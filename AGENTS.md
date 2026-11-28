@@ -152,3 +152,26 @@ cargo test --doc --workspace --all-features
 - A commit message is that one line and its sign-off: no body, no other trailers. Every commit
   is signed off under the [Developer Certificate of Origin](DCO) with `git commit -s`.
 - `git config core.hooksPath .githooks` arms the hook that holds a commit to this rule.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in GitHub Issues on `sounds-global/fundamental`, through the `gh` CLI. See
+`docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`,
+`ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Multi-context: `GLOSSARY-MAP.md` at the repo root groups the crates into contexts, each with one
+glossary at `docs/glossary/<context>.md`; system-wide ADRs live in `docs/adr/`, a context's own in
+`docs/adr/<context>/`. See `docs/agents/domain.md`.
+
+### AFK gate
+
+An unattended `/afk-tickets <parent>` run holds each ticket and the finished parent to the checks
+in `docs/agents/afk-gate.md`, and never runs what that file forbids.
