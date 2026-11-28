@@ -170,3 +170,8 @@ The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`,
 Multi-context: `GLOSSARY-MAP.md` at the repo root groups the crates into contexts, each with one
 glossary at `docs/glossary/<context>.md`; system-wide ADRs live in `docs/adr/`, a context's own in
 `docs/adr/<context>/`. See `docs/agents/domain.md`.
+
+### AFK gate
+
+An unattended `/afk-tickets <parent>` run holds each ticket and the finished parent to the checks
+in `docs/agents/afk-gate.md`, and never runs what that file forbids.
