@@ -1,10 +1,12 @@
 //! The [`ProjectPlan`] describing exactly what to scaffold.
 
-use crate::helpers::DomainCrate;
 use std::path::PathBuf;
 
 use crate::Surface;
 use crate::engine::Engine;
+use crate::helpers::{
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
+};
 
 pub(crate) const DEFAULT_APP: &str = "main";
 pub(crate) const DEFAULT_SOCKET_PORT: u16 = 9000;
@@ -38,12 +40,24 @@ pub(crate) struct ProjectPlan {
     pub databases: Vec<Engine>,
     /// The slice store's backend when several are wired; `None` defaults it (YSQL when present).
     pub sync_store: Option<Engine>,
-    pub domain: DomainCrate,
+    /// The domain crates the app depends on; `fun new` scaffolds the first.
+    pub domains: AppDomains,
+    /// What the domain `fun new` scaffolds is set up for, each once, in module order.
+    pub contents: Vec<DomainContent>,
+    /// The features apps outside the plan ask of the scaffolded domain: those of the apps
+    /// `fun add domain --app` adds it to. The domain is written with them, as with the plan's own.
+    pub asked_features: Vec<DomainCargoFeature>,
 }
 
 impl ProjectPlan {
-    /// A plan for the validated name, path and surfaces: app [`DEFAULT_APP`], no database.
-    pub(crate) fn new(name: &str, path: PathBuf, surfaces: &[Surface]) -> Self {
+    /// A plan for the validated name, path and surfaces, whose app depends on each of `domains`:
+    /// app [`DEFAULT_APP`] and no database.
+    pub(crate) fn new(
+        name: &str,
+        path: PathBuf,
+        surfaces: &[Surface],
+        domains: AppDomains,
+    ) -> Self {
         Self {
             name: name.to_string(),
             app_name: DEFAULT_APP.to_string(),
@@ -62,26 +76,68 @@ impl ProjectPlan {
             tailwind: false,
             databases: Vec::new(),
             sync_store: None,
-            domain: DomainCrate::scaffolded(),
+            domains,
+            contents: Vec::new(),
+            asked_features: Vec::new(),
         }
     }
 
-    /// Depend on `domain` rather than the crate `fun new` scaffolds at `domain/`.
+    /// The domain crate `fun new` scaffolds: the first of the plan's domains.
+    pub(crate) fn scaffolded_domain(&self) -> &DomainCrate {
+        self.domains.first()
+    }
+
+    /// The features the app's crates ask of each of its domains: `server` for any app, `sync-server`
+    /// for a sync server, `device` for its browser or native bundle, and `events` for a worker,
+    /// whose handlers take the messages a domain's `events` module declares.
+    pub(crate) fn domain_features(&self) -> Vec<DomainCargoFeature> {
+        let mut features = Vec::new();
+        if self.has_app() {
+            features.push(DomainCargoFeature::Server);
+        }
+        if self.sync {
+            features.push(DomainCargoFeature::SyncServer);
+            if self.is_web_shaped() {
+                features.push(DomainCargoFeature::Device);
+            }
+        }
+        if self.worker {
+            features.push(DomainCargoFeature::Events);
+        }
+        features
+    }
+
+    /// What the app's templates need its first domain to hold: the `events` module for a
+    /// worker, whose sample message lives there.
+    pub(crate) fn first_domain_contents(&self) -> &'static [DomainContent] {
+        if self.worker {
+            &WorkerSample::CONTENTS
+        } else {
+            &[]
+        }
+    }
+
+    /// The names of [`Self::domain_features`], as a non-web app's dependency line on a domain
+    /// asks for them.
+    pub(crate) fn dependency_features(&self) -> Vec<&'static str> {
+        self.domain_features()
+            .into_iter()
+            .map(DomainCargoFeature::name)
+            .collect()
+    }
+
+    /// Set the features apps outside the plan ask of the scaffolded domain.
     #[must_use]
-    pub(crate) fn with_domain(mut self, domain: DomainCrate) -> Self {
-        self.domain = domain;
+    pub(crate) fn with_asked_features(mut self, features: Vec<DomainCargoFeature>) -> Self {
+        self.asked_features = features;
         self
     }
 
-    pub(crate) fn domain_features(&self) -> Vec<&'static str> {
-        let mut features = Vec::new();
-        if self.has_app() || self.web {
-            features.push("server");
-        }
-        if self.sync {
-            features.push("sync-server");
-        }
-        features
+    /// Set what the scaffolded domain is set up for.
+    #[must_use]
+    pub(crate) fn with_contents(mut self, contents: Vec<DomainContent>) -> Self {
+        self.contents = contents;
+        self
     }
 
     #[must_use]
@@ -164,26 +220,40 @@ impl ProjectPlan {
     }
 }
 
-/// Hyphens, legal in a package name but not a Rust path, become underscores.
-fn sanitize_crate_name(name: &str) -> String {
-    name.replace('-', "_")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
+        ProjectPlan::new(name, PathBuf::from(name), surfaces, AppDomains::single())
+    }
+
     #[test]
     fn hyphens_become_underscores_in_the_app_crate_name() {
-        let plan = ProjectPlan::new("my-app", PathBuf::from("my-app"), &[Surface::Worker])
-            .with_app("my-svc");
+        let plan = plan("my-app", &[Surface::Worker]).with_app("my-svc");
         assert_eq!(plan.app_crate_name, "my_svc");
         assert_eq!(plan.name, "my-app");
     }
 
     #[test]
+    fn the_plan_holds_the_domain_it_was_given() {
+        let plan = plan("my-app", &[]);
+        assert_eq!(plan.domains, AppDomains::single());
+    }
+
+    #[test]
+    fn the_domain_fun_new_scaffolds_is_the_first_of_the_plans() {
+        let domains = AppDomains::scaffolded_as(&["shared", "billing"]);
+        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[], domains);
+        assert_eq!(
+            plan.scaffolded_domain(),
+            &DomainCrate::scaffolded_as("shared")
+        );
+    }
+
+    #[test]
     fn no_surfaces_is_domain_only() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[]);
+        let plan = plan("acme", &[]);
         assert!(!plan.has_app());
         assert!(!plan.worker);
         assert!(!plan.socket);
@@ -191,7 +261,7 @@ mod tests {
 
     #[test]
     fn surface_flags_track_the_selection() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket]);
+        let plan = plan("acme", &[Surface::Socket]);
         assert!(plan.has_app());
         assert!(plan.socket);
         assert!(!plan.worker);
@@ -199,7 +269,7 @@ mod tests {
 
     #[test]
     fn defaults_are_the_main_app_on_the_default_port_with_no_database() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket]);
+        let plan = plan("acme", &[Surface::Socket]);
         assert_eq!(plan.app_name, "main");
         assert_eq!(plan.app_crate_name, "main");
         assert_eq!(plan.socket_port, DEFAULT_SOCKET_PORT);
@@ -208,7 +278,7 @@ mod tests {
 
     #[test]
     fn builders_override_app_port_and_databases() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket])
+        let plan = plan("acme", &[Surface::Socket])
             .with_app("billing-svc")
             .with_socket_port(8080)
             .with_databases(vec![Engine::SqlDb, Engine::CqlDb]);
@@ -220,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_web_app_registers_its_islands_crate() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Web]).with_app("www");
+        let plan = plan("acme", &[Surface::Web]).with_app("www");
         assert_eq!(
             plan.workspace_members(),
             vec!["apps/www".to_string(), "apps/www/islands".to_string()]
@@ -233,15 +303,14 @@ mod tests {
             vec![Surface::Web, Surface::Sync],
             vec![Surface::Web, Surface::Native],
         ] {
-            let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &surfaces).with_app("www");
+            let plan = plan("acme", &surfaces).with_app("www");
             assert!(!plan.has_islands_crate(), "{surfaces:?}");
         }
     }
 
     #[test]
     fn workspace_members_registers_native_and_its_hooks() {
-        let plan =
-            ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Native]).with_app("desk");
+        let plan = plan("acme", &[Surface::Native]).with_app("desk");
         assert_eq!(
             plan.workspace_members(),
             vec![

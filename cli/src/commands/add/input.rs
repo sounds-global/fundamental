@@ -14,6 +14,8 @@ pub(crate) struct AddArgs {
 pub(crate) enum AddCommand {
     /// Add a new app crate and register it in `fun.toml`.
     App(AddAppArgs),
+    /// Add a domain crate at `domain/<name>/` and register it in the workspace.
+    Domain(AddDomainArgs),
     /// Add a runtime surface to an existing app.
     Surface(AddSurfaceArgs),
     /// Create a `migrations/<engine>/` directory with a sample first migration.
@@ -24,7 +26,8 @@ pub(crate) enum AddCommand {
     Commands(AddCommandsArgs),
     /// Add a `[commands]` shell script to `fun.toml` for `fun run`.
     Command(AddCommandArgs),
-    /// Scaffold an authorization schema (`#[derive(Namespace)]`) and its wiring.
+    /// Wire authorization into an app: the engine and the schema assembled from its domains'
+    /// namespaces.
     Authz(AddAuthzArgs),
 }
 
@@ -47,9 +50,29 @@ pub(crate) struct AddAppArgs {
     /// Set up Tailwind CSS for the web surface
     #[arg(long)]
     pub tailwind: bool,
-    /// The domain crate the app depends on, when the project has several under `domain/`
-    #[arg(long, value_name = "CRATE")]
-    pub domain: Option<String>,
+    /// The domains the app depends on, e.g. `--domain shared,billing`, when the project has several
+    #[arg(long, value_name = "DOMAINS", value_delimiter = ',')]
+    pub domain: Option<Vec<String>>,
+    /// Skip all interactive prompts, taking defaults
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AddDomainArgs {
+    /// Name of the domain to create, at `domain/<name>/` as the package `domain_<name>`
+    pub name: String,
+    /// What the domain is set up for, as on `fun new`, e.g. `--with models,actions`; `none` for a
+    /// bare crate (prompted for when omitted; unattended, none)
+    #[arg(long, value_name = "CONTENTS", value_delimiter = ',')]
+    pub with: Option<Vec<String>>,
+    /// The apps that use the domain, e.g. `--app main,web` (prompted for when omitted, none
+    /// ticked; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
+    /// The existing domains the new one depends on, e.g. `--on shared` (never prompted for)
+    #[arg(long, value_name = "DOMAINS", value_delimiter = ',')]
+    pub on: Option<Vec<String>>,
     /// Skip all interactive prompts, taking defaults
     #[arg(long)]
     pub yes: bool,
@@ -65,9 +88,10 @@ pub(crate) struct AddSurfaceArgs {
     /// For the `web` surface: wire up Tailwind CSS
     #[arg(long)]
     pub tailwind: bool,
-    /// For the `web` surface: the domain crate it depends on, when the project has several
-    #[arg(long, value_name = "CRATE")]
-    pub domain: Option<String>,
+    /// For the `web` surface: the domains it depends on, e.g. `--domain shared,billing`, when
+    /// the project has several
+    #[arg(long, value_name = "DOMAINS", value_delimiter = ',')]
+    pub domain: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]

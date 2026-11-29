@@ -1,11 +1,13 @@
 //! Interactive prompts for scaffolding; [`PlanResolver`](super::PlanResolver) decides when each runs.
 
-use dialoguer::{Confirm, Input, MultiSelect};
+use dialoguer::{Confirm, Input, MultiSelect, Select};
 use fundamental::Validate;
+use tracing::instrument;
 
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
+use crate::helpers::{DomainContent, DomainEntry, DomainListing, DomainName};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -44,6 +46,16 @@ impl ScaffoldPrompts {
             .map_err(prompt_failed)
     }
 
+    /// Prompt for the domain's name, offering `default`, until it is a valid crate name.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or [`CliError::Validation`]
+    /// if the answer the prompt accepted is not a domain name after all.
+    #[instrument(skip(self), fields(default = default.as_str()))]
+    pub(crate) fn domain_name(&self, default: &DomainName) -> CliResult<DomainName> {
+        answered_domain_name(default, ask_domain_name)
+    }
+
     /// Multi-select of the surfaces; none yields a domain-only library project.
     ///
     /// # Errors
@@ -76,6 +88,38 @@ impl ScaffoldPrompts {
             .map_err(prompt_failed)?;
 
         Ok(selected.into_iter().map(|i| items[i].0).collect())
+    }
+
+    /// Multi-select of what the domain is set up for, none ticked; none yields a bare crate.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside its choices.
+    #[instrument(skip_all)]
+    pub(crate) fn domain_contents(&self) -> CliResult<Vec<DomainContent>> {
+        let labels: Vec<&str> = DomainContent::ALL.iter().map(|c| c.label()).collect();
+        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+            .with_prompt(
+                "What does the domain hold? (space to toggle, enter to confirm — none is fine)",
+            )
+            .items(&labels)
+            .defaults(&vec![false; labels.len()])
+            .interact()
+            .map_err(prompt_failed)?;
+        ticked
+            .into_iter()
+            .map(|index| {
+                DomainContent::ALL
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| CliError::PromptFailed {
+                        reason: format!(
+                            "the contents multi-select answered {index}, outside its {} choices",
+                            DomainContent::ALL.len()
+                        ),
+                    })
+            })
+            .collect()
     }
 
     /// Prompt for the app name, defaulting to [`DEFAULT_APP`].
@@ -116,6 +160,72 @@ impl ScaffoldPrompts {
         Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
     }
 
+    /// Select one of the project's domains by name, returning the one chosen.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside the listing.
+    #[instrument(skip_all, fields(domains = crates.len()))]
+    pub(crate) fn domain<'c>(&self, crates: &'c DomainListing) -> CliResult<&'c DomainEntry> {
+        let names: Vec<&str> = crates.names().collect();
+        let index = Select::with_theme(&Ui::prompt_theme())
+            .with_prompt("Which domain?")
+            .items(&names)
+            .default(0)
+            .interact()
+            .map_err(prompt_failed)?;
+        selected_domain(crates, index)
+    }
+
+    /// Multi-select of the project's domains by name, none ticked, returning those chosen.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside the listing.
+    #[instrument(skip_all, fields(domains = crates.len()))]
+    pub(crate) fn domains<'c>(&self, crates: &'c DomainListing) -> CliResult<Vec<&'c DomainEntry>> {
+        let names: Vec<&str> = crates.names().collect();
+        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+            .with_prompt("Which domains does the app use? (space to toggle, enter to confirm)")
+            .items(&names)
+            .defaults(&vec![false; names.len()])
+            .interact()
+            .map_err(prompt_failed)?;
+        ticked
+            .into_iter()
+            .map(|index| selected_domain(crates, index))
+            .collect()
+    }
+
+    /// Multi-select of `apps` that use a new domain, none ticked, returning those ticked.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside `apps`.
+    #[instrument(skip_all, fields(apps = apps.len()))]
+    pub(crate) fn apps(&self, apps: &[String]) -> CliResult<Vec<String>> {
+        ticked_apps(
+            "Which apps use the domain? (space to toggle, enter to confirm — none is fine)",
+            apps,
+        )
+    }
+
+    /// Multi-select of `apps` that serve a new `item` (`action`, `slice`), none ticked,
+    /// returning those ticked.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside `apps`.
+    #[instrument(skip_all, fields(item, apps = apps.len()))]
+    pub(crate) fn serving_apps(&self, item: &str, apps: &[String]) -> CliResult<Vec<String>> {
+        ticked_apps(
+            &format!(
+                "Which apps serve the new {item}? Each gains it in its mount list (space to toggle, enter to confirm — none is fine)"
+            ),
+            apps,
+        )
+    }
+
     /// Ask whether to set up Tailwind CSS for the web surface.
     ///
     /// # Errors
@@ -141,8 +251,190 @@ impl ScaffoldPrompts {
     }
 }
 
+/// The domain name `ask` answers when offered `default`.
+///
+/// # Errors
+/// What `ask` returns, or [`CliError::Validation`] if its answer is not a domain name.
+#[instrument(skip_all, fields(default = default.as_str()))]
+fn answered_domain_name(
+    default: &DomainName,
+    ask: impl FnOnce(&DomainName) -> CliResult<String>,
+) -> CliResult<DomainName> {
+    DomainName::parse(&ask(default)?)
+}
+
+/// The answer to the domain-name prompt, which asks again until it is a valid crate name.
+#[instrument(skip_all, fields(default = default.as_str()))]
+fn ask_domain_name(default: &DomainName) -> CliResult<String> {
+    Input::with_theme(&Ui::prompt_theme())
+        .with_prompt("Domain name")
+        .default(default.as_str().to_owned())
+        .validate_with(|input: &String| domain_name_answer(input))
+        .interact_text()
+        .map_err(prompt_failed)
+}
+
+/// Whether the prompt takes `input` as the domain's name, or asks again with what it broke.
+fn domain_name_answer(input: &str) -> Result<(), String> {
+    DomainName::parse(input)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Multi-select of `apps` under `prompt`, none ticked, returning those ticked.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+/// outside `apps`.
+fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
+    let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+        .with_prompt(prompt)
+        .items(apps)
+        .defaults(&vec![false; apps.len()])
+        .interact()
+        .map_err(prompt_failed)?;
+    ticked
+        .into_iter()
+        .map(|index| {
+            apps.get(index)
+                .cloned()
+                .ok_or_else(|| CliError::PromptFailed {
+                    reason: format!(
+                        "the apps multi-select answered {index}, outside its {} choices",
+                        apps.len()
+                    ),
+                })
+        })
+        .collect()
+}
+
 pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {
     CliError::PromptFailed {
         reason: format!("prompt failed: {e}"),
+    }
+}
+
+/// The entry of `crates` at the position the domain select answered with.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] for a position outside the listing.
+fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEntry> {
+    crates.get(index).ok_or_else(|| CliError::PromptFailed {
+        reason: format!(
+            "the domain select answered {index}, outside its {} choices",
+            crates.len()
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+    use crate::helpers::{DomainsProject, logged};
+
+    fn acme() -> DomainName {
+        DomainName::parse("acme").expect("a valid domain name")
+    }
+
+    #[test]
+    fn the_prompt_takes_a_crate_name() {
+        assert_eq!(domain_name_answer("shop"), Ok(()));
+    }
+
+    #[test]
+    fn the_prompt_asks_again_with_the_rule_a_name_broke() {
+        let refused = domain_name_answer("1bad").expect_err("an invalid domain name");
+        assert!(
+            refused.contains("name must start with a letter or underscore"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_prompt_asks_again_for_an_empty_name() {
+        let refused = domain_name_answer("").expect_err("an empty domain name");
+        assert!(refused.contains("name cannot be empty"), "{refused}");
+    }
+
+    #[test]
+    fn the_prompt_is_offered_the_default() {
+        let mut offered = None;
+        answered_domain_name(&acme(), |default| {
+            offered = Some(default.clone());
+            Ok("shop".to_owned())
+        })
+        .expect("a valid answer");
+        assert_eq!(offered, Some(acme()));
+    }
+
+    #[test]
+    fn the_answer_to_the_prompt_is_the_domain_name() {
+        let domain = answered_domain_name(&acme(), |_default| Ok("shop".to_owned()));
+        assert_eq!(domain.expect("a valid answer").as_str(), "shop");
+    }
+
+    #[test]
+    fn an_answer_with_hyphens_is_spelled_with_underscores() {
+        let domain = answered_domain_name(&acme(), |_default| Ok("my-shop".to_owned()));
+        assert_eq!(domain.expect("a valid answer").as_str(), "my_shop");
+    }
+
+    #[test]
+    fn an_answer_that_is_no_domain_name_is_a_validation_failure() {
+        let error = answered_domain_name(&acme(), |_default| Ok("1bad".to_owned()))
+            .expect_err("an invalid answer");
+        assert!(matches!(error, CliError::Validation(_)), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_004");
+    }
+
+    #[test]
+    fn answering_the_prompt_is_a_span_naming_the_default() {
+        let (_domain, logs) = logged(|| answered_domain_name(&acme(), |_| Ok("shop".to_owned())));
+        assert!(
+            logs.contains("answered_domain_name{default=\"acme\"}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_cannot_run_is_a_prompt_failure() {
+        let error = answered_domain_name(&acme(), |_default| {
+            Err(CliError::PromptFailed {
+                reason: "prompt failed: not a terminal".to_owned(),
+            })
+        })
+        .expect_err("no prompt");
+        assert!(matches!(error, CliError::PromptFailed { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_003");
+    }
+
+    /// The listing of a project with one crate under `domain/` for each name.
+    fn listing(names: &[&str]) -> DomainListing {
+        DomainsProject::new(names).project().domain_crates()
+    }
+
+    #[test]
+    fn the_select_answers_the_domain_at_its_position_in_name_order() {
+        let crates = listing(&["shared", "billing"]);
+        assert_eq!(selected_domain(&crates, 1).unwrap().name(), "shared");
+    }
+
+    #[test]
+    fn a_position_outside_the_listing_is_a_prompt_failure() {
+        let crates = listing(&["billing", "shared"]);
+        let err = selected_domain(&crates, 2).unwrap_err();
+        assert!(
+            matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices"))
+        );
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn any_position_in_an_empty_listing_is_a_prompt_failure() {
+        let crates = listing(&[]);
+        let err = selected_domain(&crates, 0).unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }));
     }
 }

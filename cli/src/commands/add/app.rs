@@ -4,16 +4,27 @@ use super::AddAppArgs;
 use crate::commands::new::generate_app_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{DomainCrate, Manifest, Project, add_workspace_member};
+use crate::helpers::{Manifest, Project, WorkerSample, add_workspace_member};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
+use tracing::instrument;
 
 /// Scaffold `apps/<name>/`, register it in `fun.toml` and the workspace, as a `fun new` app.
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
-/// `--db`, a failed prompt, or an unwritable file.
+/// `--db`, a `--domain` naming no domain, several domains and no `--domain` in an unattended
+/// run, a domain that defines a feature the app needs differently, a failed prompt, or an
+/// unwritable file. A feature a domain lacks is added to it, and reported. A worker's sample
+/// message is written into the `events` module of the app's first domain, with the module and
+/// its feature when the domain lacks them; one the domain already has is kept.
+#[instrument(
+    skip(args, ctx),
+    fields(name = %args.name, domain = ?args.domain, yes = args.yes),
+    err(Debug)
+)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     ProjectName::new(&args.name).validate()?;
 
@@ -43,22 +54,31 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
     let app_dir = project.app_dir(&args.name);
-    let domain_dir = project.resolve_domain_crate(args.domain.as_deref())?;
-    let domain = DomainCrate::read(project.root(), &domain_dir)?;
-    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces)
+    let domains = resolver.app_domains(args.domain.as_deref(), &project)?;
+    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces, domains)
         .with_app(&args.name)
         .with_socket_port(port)
         .with_databases(databases)
         .with_sync_store(sync_store)
-        .with_tailwind(tailwind)
-        .with_domain(domain);
-    plan.domain.require(&plan.domain_features())?;
+        .with_tailwind(tailwind);
+    // Staged before the review, so a conflicting definition is refused before anything is written.
+    let provisions = plan.domains.provision(
+        project.root(),
+        plan.first_domain_contents(),
+        &plan.domain_features(),
+    )?;
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }
 
+    for provision in &provisions {
+        provision.apply(prompts.ui())?;
+    }
+    if plan.worker {
+        WorkerSample::write_into(project.root(), plan.domains.first(), prompts.ui())?;
+    }
     generate_app_crate(&plan, &app_dir)?;
 
     manifest.add_app(&args.name, &surfaces, port)?;
@@ -102,6 +122,7 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
     ui.section("Review");
     ui.detail(format!("app       {}", plan.app_name));
     ui.detail(format!("path      {}", plan.path.display()));
+    ui.detail(format!("domains   {}", plan.domains.packages()));
     if plan.has_app() {
         ui.detail(format!("surfaces  {}", surfaces_label(plan)));
         if plan.socket {

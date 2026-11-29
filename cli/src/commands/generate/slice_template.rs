@@ -1,11 +1,13 @@
 //! Rendering of a generated slice source file.
 
+use super::ItemName;
 use crate::engine::Engine;
 
-/// The `domain/src/sync/<snake>.rs` source: a syncable base model and a `#[slice]` resolver.
+/// The domain crate's `src/slices/<snake>.rs` source: a syncable base model and a `#[slice]` resolver.
 ///
 /// YSQL keys on one id; YCQL on `((owner_id), id)`, the owner being the outbox's partition key.
-pub(super) fn slice_source(snake: &str, pascal: &str, engine: &Engine) -> String {
+pub(super) fn slice_source(name: &ItemName, engine: &Engine) -> String {
+    let (snake, pascal) = (name.snake(), name.pascal());
     // Named apart from the `{pascal}` marker `#[slice]` emits.
     let (engine_attr, model_body) = match engine {
         Engine::CqlDb => (
@@ -54,7 +56,7 @@ mod tests {
 
     #[test]
     fn sql_slice_keys_on_an_id_and_marks_the_owner() {
-        let src = slice_source("mine", "Mine", &Engine::SqlDb);
+        let src = slice_source(&ItemName::parse("mine").unwrap(), &Engine::SqlDb);
         assert!(src.contains("#[slice(MineRow, \"mine\")]"));
         assert!(src.contains("#[model(offline, syncable, sql, table = \"mine\")]"));
         assert!(src.contains("#[model(id)]"));
@@ -70,7 +72,7 @@ mod tests {
 
     #[test]
     fn cql_slice_keys_on_the_owner_partition_and_marks_the_owner() {
-        let src = slice_source("mine", "Mine", &Engine::CqlDb);
+        let src = slice_source(&ItemName::parse("mine").unwrap(), &Engine::CqlDb);
         assert!(src.contains("#[model(offline, syncable, cql, table = \"mine\")]"));
         assert!(src.contains("#[model(partition_key, owner)]"), "{src}");
         assert!(src.contains("#[model(id, clustering_key)]"), "{src}");
@@ -79,7 +81,10 @@ mod tests {
 
     #[test]
     fn an_unknown_engine_falls_back_to_the_sql_shape() {
-        let src = slice_source("mine", "Mine", &Engine::Other("duckdb".into()));
+        let src = slice_source(
+            &ItemName::parse("mine").unwrap(),
+            &Engine::Other("duckdb".into()),
+        );
         assert!(src.contains("#[model(offline, syncable, sql, table = \"mine\")]"));
     }
 }

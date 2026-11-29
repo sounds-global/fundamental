@@ -1,11 +1,17 @@
 //! `fun add surface <kind>`: add a runtime surface to an existing app.
 
+use std::fs;
 use std::path::Path;
 
-use super::AddSurfaceArgs;
+use tracing::{debug, instrument, warn};
+
 use super::app_lib;
+use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
-use crate::helpers::{DomainCrate, Manifest, Project};
+use crate::helpers::{
+    AppDomains, DomainCargoFeature, DomainContent, DomainFeature, DomainProvision, Manifest,
+    Project, WorkerSample, write_file,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -13,8 +19,26 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 
 /// Register the surface in `fun.toml` and add its builder line, handlers and feature to the app.
 ///
+/// The domains of a web surface are resolved, and checked for their `server` feature, before
+/// anything is written: a refusal leaves `fun.toml` and the app as they were. A domain that
+/// lacks the feature (`sync-server` for the sync surface, `events` for a worker) has it added,
+/// and the output says so. A worker's sample message is written into the `events` module of the
+/// app's first domain, which is added when the domain lacks it.
+/// A `--domain` given to any other surface than web is ignored, and the output says so.
+///
 /// # Errors
-/// A [`CliError`] if the project or app cannot be found, or the surface is already declared.
+/// A [`CliError`] if the project or app cannot be found, the surface is already declared, a
+/// prompt fails, or a file cannot be read or written. For the web surface also: a `--domain`
+/// naming no domain ([`CliError::UnknownDomain`]), several domains and no `--domain` in an
+/// unattended run ([`CliError::AmbiguousDomainCrate`]), a multi-select confirmed with none ticked
+/// ([`CliError::NoDomainChosen`]), a domain at `domain/<name>/` the workspace does not declare
+/// ([`CliError::UndeclaredDomain`]). For the web and sync surfaces, a domain that defines the
+/// feature differently ([`CliError::DomainFeatureConflict`]).
+#[instrument(skip(args, ctx), fields(app = %args.app, kind = args.kind.as_str()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let mut manifest = Manifest::load(&project.manifest_path())?;
@@ -34,6 +58,8 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let prompts = ScaffoldPrompts::new(ctx);
     let resolver = PlanResolver::new(&prompts, console::user_attended());
     let tailwind = resolver.tailwind(args.tailwind, &[args.kind])?;
+    let ui = prompts.ui();
+    let (route, provisions) = surface_route(&resolver, &args, &project, ui)?;
 
     // Matches the `fun new` defaults (worker ignores it).
     manifest.add_surface(&args.app, args.kind, args.kind.default_port())?;
@@ -41,34 +67,264 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
         manifest.set_web_css_command(&args.app, TAILWIND_CSS_COMMAND)?;
     }
     manifest.save()?;
-
-    // The native surface is a sibling crate of all-new files, so it is generated outright.
-    if args.kind == Surface::Native {
-        generate_native_tree(&project, &manifest, &args.app)?;
+    for provision in &provisions {
+        provision.apply(ui)?;
     }
-    // Only surfaces that depend on the domain crate ask which one, so a worker needs no `--domain`.
-    let domain = match args.kind {
+
+    match route {
+        SurfaceRoute::Web(domains) => {
+            add_web(&project, &manifest, &args, &domains, ui)?;
+            print_web_guidance(ui, &args.app, tailwind, &domains);
+        }
+        SurfaceRoute::Native => add_native(&project, &manifest, &args, ui)?,
+        SurfaceRoute::BuilderLine => {
+            if args.kind == Surface::Worker {
+                write_worker_sample(&project, &args.app, ui)?;
+            }
+            add_builder_line(&project, &manifest, &args, ui)?;
+        }
+    }
+    ui.blank();
+    Ok(())
+}
+
+/// The way a surface is added to its app, with what that way needs resolved before `fun.toml` or
+/// any file is written.
+#[derive(Debug, PartialEq, Eq)]
+enum SurfaceRoute {
+    /// The web surface: its islands crate, depending on these domains, each with its `server`
+    /// feature.
+    Web(AppDomains),
+    /// The native surface: a sibling crate of all-new files.
+    Native,
+    /// A surface that is one builder line on the app's `App`.
+    BuilderLine,
+}
+
+/// The way the surface of `args` is added, with what its domains lack for it, decided before
+/// anything is written.
+///
+/// The web surface resolves its domains and stages the `server` feature each lacks. The sync
+/// surface stages the `sync-server` feature each of the app's domains lacks, and a worker the
+/// `events` feature, with the `events` module of the first, where its sample message lives. Every
+/// other surface reads the app's domains from its manifest once it is added; a `--domain` given
+/// to a surface other than web is reported as ignored, in the output and as a warning.
+///
+/// # Errors
+/// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web, sync and worker
+/// surfaces, [`CliError::DomainFeatureConflict`] for a domain that defines the feature
+/// differently.
+#[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str(), domains = ?args.domain))]
+fn surface_route(
+    resolver: &PlanResolver<'_>,
+    args: &AddSurfaceArgs,
+    project: &Project,
+    ui: &Ui,
+) -> CliResult<(SurfaceRoute, Vec<DomainProvision>)> {
+    match args.kind {
         Surface::Web => {
-            let dir = project.resolve_domain_crate(args.domain.as_deref())?;
-            DomainCrate::read(project.root(), &dir)?
+            let domains = resolver.app_domains(args.domain.as_deref(), project)?;
+            let provisions =
+                domains.provision(project.root(), &[], &[DomainCargoFeature::Server])?;
+            Ok((SurfaceRoute::Web(domains), provisions))
         }
-        _ => DomainCrate::scaffolded(),
+        Surface::Native => Ok((
+            reading_the_apps_domains(SurfaceRoute::Native, args, ui),
+            Vec::new(),
+        )),
+        Surface::Sync => {
+            let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
+            let feature = DomainCargoFeature::SyncServer;
+            Ok((route, feature_provisions(project, &args.app, feature, &[])?))
+        }
+        Surface::Worker => {
+            let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
+            let feature = DomainCargoFeature::Events;
+            let provisions =
+                feature_provisions(project, &args.app, feature, &WorkerSample::CONTENTS)?;
+            Ok((route, provisions))
+        }
+        Surface::Socket | Surface::Api => Ok((
+            reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui),
+            Vec::new(),
+        )),
+    }
+}
+
+/// What each domain of `app` that has a manifest lacks to declare `feature`, which the added
+/// surface asks of it, and the first of them to hold `first_contents` too; one with no manifest
+/// to edit is left, with a warning.
+///
+/// # Errors
+/// [`CliError::DomainFeatureConflict`] for a domain that defines the feature differently, or a
+/// manifest that cannot be read.
+#[instrument(skip(project), fields(root = %project.root().display(), feature = feature.name()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
+fn feature_provisions(
+    project: &Project,
+    app: &str,
+    feature: DomainCargoFeature,
+    first_contents: &[DomainContent],
+) -> CliResult<Vec<DomainProvision>> {
+    let root = project.root();
+    let domains = project.app_domains(app);
+    domains
+        .with_first_contents(first_contents)
+        .filter(|(domain, _)| {
+            let present = domain.has_manifest_under(root);
+            if !present {
+                warn!(
+                    package = domain.package(),
+                    feature = feature.name(),
+                    "no manifest for the domain; its feature is left to declare by hand"
+                );
+            }
+            present
+        })
+        .map(|(domain, contents)| DomainProvision::plan(root, domain, contents, &[feature]))
+        .collect()
+}
+
+/// `route`, a way that reads the app's domains from its manifest and so resolves none here; a
+/// `--domain` the surface was given is reported as ignored.
+fn reading_the_apps_domains(route: SurfaceRoute, args: &AddSurfaceArgs, ui: &Ui) -> SurfaceRoute {
+    let flagged = args.domain.is_some();
+    debug!(
+        flagged,
+        "not the web surface: the app's domains are read from its manifest"
+    );
+    if flagged {
+        report_domain_flag_ignored(args.kind, ui);
+    }
+    route
+}
+
+/// Tells the developer, and the log, that `--domain` was given to a surface that does not take it.
+fn report_domain_flag_ignored(kind: Surface, ui: &Ui) {
+    warn!(
+        kind = kind.as_str(),
+        "`--domain` chooses the domains of the web surface only; ignored for this one"
+    );
+    ui.note(domain_flag_ignored_note(kind));
+}
+
+/// The line that tells the developer `--domain` was ignored for the `kind` surface.
+fn domain_flag_ignored_note(kind: Surface) -> String {
+    format!(
+        "`--domain` is ignored: it chooses the domains of the web surface only, and the {} surface uses the domains the app already depends on",
+        kind.as_str()
+    )
+}
+
+/// Writes the worker's sample message into the app's first domain, whose `events` module the
+/// surface's provision has added; a domain with no manifest was left alone, and so is its sample,
+/// which is logged.
+///
+/// # Errors
+/// [`CliError::FileIo`] when a file cannot be read or written.
+#[instrument(skip(project, ui), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
+fn write_worker_sample(project: &Project, app: &str, ui: &Ui) -> CliResult<()> {
+    let domains = project.app_domains(app);
+    let first = domains.first();
+    if !first.has_manifest_under(project.root()) {
+        warn!(
+            package = first.package(),
+            "no manifest for the domain; the worker's sample message is left to write by hand"
+        );
+        return Ok(());
+    }
+    WorkerSample::write_into(project.root(), first, ui)
+}
+
+/// The native surface: a sibling crate of all-new files, so it is generated outright.
+#[instrument(skip_all, fields(app = %args.app))]
+fn add_native(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    ui: &Ui,
+) -> CliResult<()> {
+    let domains = project.app_domains(&args.app);
+    generate_native_tree(project, manifest, &args.app, domains)?;
+    print_added(ui, args);
+    print_native_guidance(ui, &args.app);
+    Ok(())
+}
+
+/// The web surface: its islands crate; the caller prints the setup to wire by hand.
+///
+/// It alone asks which domains (`--domain`), so the other surfaces need no such flag; the caller
+/// has already given each of `domains` the `server` feature.
+#[instrument(skip_all, fields(app = %args.app, domains = %domains.packages()))]
+fn add_web(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    domains: &AppDomains,
+    ui: &Ui,
+) -> CliResult<()> {
+    let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
+        || manifest.has_surface(&args.app, Surface::Native);
+    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, domains)? {
+        ui.status(format!(
+            "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
+            args.app
+        ));
+    }
+    print_added(ui, args);
+    Ok(())
+}
+
+/// A surface that is one builder line on the app's `App`, with its handlers and features.
+#[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str()))]
+fn add_builder_line(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    ui: &Ui,
+) -> CliResult<()> {
+    let domains = project.app_domains(&args.app);
+    let addition = SurfaceAddition {
+        app: &args.app,
+        kind: args.kind,
+        web: manifest.has_surface(&args.app, Surface::Web),
+        domains: &domains,
     };
-    if args.kind == Surface::Web {
-        domain.require(&["server"])?;
-        let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
-            || manifest.has_surface(&args.app, Surface::Native);
-        if !app_crate_bundle && write_islands_crate(project.root(), &args.app, &domain)? {
-            prompts.ui().status(format!(
-                "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
-                args.app
-            ));
+    let edit = add_to_app(project, &addition)?;
+    print_added(ui, args);
+    print_app_guidance(ui, &addition, edit)
+}
+
+/// What [`add_to_app`] did to the app's library and manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppEdit {
+    /// Neither file was touched: the surface is left to add by hand.
+    LeftAlone,
+    /// The surface is in the library, with every feature it needs in the manifest.
+    Added,
+    /// The surface is in the library, but the manifest had no list to ask the domain's feature in.
+    AddedWithoutDomainFeature,
+}
+
+impl AppEdit {
+    /// Whether the feature `kind` needs of the domain is still to be enabled by hand.
+    fn leaves_domain_feature(self, kind: Surface) -> bool {
+        match self {
+            Self::LeftAlone => kind.domain_feature().is_some(),
+            Self::Added => false,
+            Self::AddedWithoutDomainFeature => true,
         }
     }
+}
 
-    let web = manifest.has_surface(&args.app, Surface::Web);
-    let added = add_to_app(&project, &args.app, args.kind, web)?;
-    let ui = prompts.ui();
+fn print_added(ui: &Ui, args: &AddSurfaceArgs) {
     ui.blank();
     ui.section(format!(
         "Added {} surface to {}",
@@ -76,73 +332,121 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
         args.app
     ));
     ui.blank();
-    match args.kind {
-        Surface::Native => print_native_guidance(ui, &args.app),
-        Surface::Web => print_web_guidance(ui, &args.app, tailwind, &domain),
-        kind => print_app_guidance(ui, &args.app, kind, added)?,
-    }
-    ui.blank();
-    Ok(())
 }
 
-/// Adds `kind` to the app's `App` and its feature to the manifest, answering whether it could.
+/// Adds the surface to the app's `App` and its features to the manifest, answering what it did.
+///
+/// [`AppEdit::LeftAlone`] leaves the app untouched: its library cannot be read, or has no `app()`
+/// built by `fundamental::app!()`. Both files are read before either is written. A manifest with
+/// no list to ask a domain's feature in is a warning and [`AppEdit::AddedWithoutDomainFeature`].
 ///
 /// # Errors
-/// [`CliError::Io`] if the library or the manifest cannot be read or written.
-fn add_to_app(project: &Project, app: &str, kind: Surface, web: bool) -> CliResult<bool> {
-    use crate::helpers::write_file;
-
-    if matches!(kind, Surface::Native | Surface::Web) {
-        return Ok(false);
-    }
-    let dir = project.app_dir(app);
+/// [`CliError::FileIo`] if the manifest cannot be read, or either file cannot be written.
+#[instrument(
+    skip_all,
+    fields(
+        app = addition.app,
+        kind = addition.kind.as_str(),
+        web = addition.web,
+        domains = %addition.domains.packages()
+    )
+)]
+fn add_to_app(project: &Project, addition: &SurfaceAddition<'_>) -> CliResult<AppEdit> {
+    let dir = project.app_dir(addition.app);
     let lib_path = dir.join("src").join("lib.rs");
-    let Ok(lib) = std::fs::read_to_string(&lib_path) else {
-        return Ok(false);
+    let Some(added) = with_surface(&lib_path, addition) else {
+        return Ok(AppEdit::LeftAlone);
     };
-    let Some(added) = app_lib::add_surface(&lib, app, kind, web) else {
-        return Ok(false);
-    };
-    write_file(&lib_path, &added)?;
     let manifest_path = dir.join("Cargo.toml");
-    let manifest = std::fs::read_to_string(&manifest_path).map_err(|e| CliError::Io {
-        path: manifest_path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    let asked = app_lib::add_feature(&manifest, kind, web);
-    let manifest = asked.as_deref().unwrap_or(&manifest);
-    if let Some(manifest) = app_lib::add_domain_feature(manifest, kind, web).or(asked) {
+    let manifest =
+        fs::read_to_string(&manifest_path).map_err(|e| CliError::file_io(&manifest_path, e))?;
+    write_file(&lib_path, &added)?;
+    let asked = app_lib::add_feature(&manifest, addition.kind, addition.web);
+    let domain_feature =
+        app_lib::add_domain_feature(asked.as_deref().unwrap_or(&manifest), addition);
+    let (edited, edit) = settle_domain_feature(&manifest_path, asked, domain_feature);
+    if let Some(manifest) = edited {
         write_file(&manifest_path, &manifest)?;
     }
-    Ok(true)
+    Ok(edit)
+}
+
+/// The manifest text to write, if any, and what the edit amounts to, given the manifest that
+/// `asked` the surface's own feature and what became of the domain's.
+///
+/// A manifest with no list to ask the domain's feature in is a warning naming it.
+fn settle_domain_feature(
+    manifest_path: &Path,
+    asked: Option<String>,
+    domain_feature: DomainFeature,
+) -> (Option<String>, AppEdit) {
+    match domain_feature {
+        DomainFeature::Added(with_domain) => (Some(with_domain), AppEdit::Added),
+        DomainFeature::NotNeeded | DomainFeature::AlreadyAsked => (asked, AppEdit::Added),
+        DomainFeature::NoListToEdit => {
+            warn!(
+                manifest = %manifest_path.display(),
+                "the app manifest has no feature list under the name of each domain; their feature is left to enable by hand"
+            );
+            (asked, AppEdit::AddedWithoutDomainFeature)
+        }
+    }
+}
+
+/// The library at `path` with the surface added to its `App`.
+///
+/// `None`, with a warning, when it cannot be read or has no `app()` built by `fundamental::app!()`:
+/// the surface is then left for the developer to add by hand.
+#[instrument(skip_all, fields(path = %path.display(), kind = addition.kind.as_str()))]
+fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
+    let lib = fs::read_to_string(path)
+        .inspect_err(|error| {
+            warn!(path = %path.display(), ?error, "app library unreadable; the surface is left to add by hand");
+        })
+        .ok()?;
+    app_lib::add_surface(&lib, addition).or_else(|| {
+        warn!(path = %path.display(), "no `app()` built by `fundamental::app!()`; the surface is left to add by hand");
+        None
+    })
 }
 
 /// Write `apps/<app>/islands` and register it; one already there is left alone (`Ok(false)`).
 ///
 /// # Errors
 /// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
-fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResult<bool> {
+#[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
+fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
-    use crate::helpers::{add_workspace_member, write_file};
+    use crate::helpers::{add_workspace_member, sanitize_crate_name};
 
     let islands = root.join("apps").join(app).join("islands");
     if islands.join("Cargo.toml").exists() {
         return Ok(false);
     }
-    let app_crate = app.replace('-', "_");
+    let app_crate = sanitize_crate_name(app);
     write_file(
         &islands.join("Cargo.toml"),
-        &islands_cargo_toml(&app_crate, domain),
+        &islands_cargo_toml(&app_crate, domains),
     )?;
     write_file(
         &islands.join("src").join("lib.rs"),
-        &islands_lib_rs(app, &app_crate),
+        &islands_lib_rs(app, &app_crate, domains),
     )?;
     add_workspace_member(&root.join("Cargo.toml"), &format!("apps/{app}/islands"))?;
     Ok(true)
 }
 
-fn generate_native_tree(project: &Project, manifest: &Manifest, app: &str) -> CliResult<()> {
+/// Generate `apps/<app>/native` and register it and its hooks crate in the workspace.
+///
+/// # Errors
+/// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
+#[instrument(skip_all, fields(app = app, domains = %domains.packages()))]
+fn generate_native_tree(
+    project: &Project,
+    manifest: &Manifest,
+    app: &str,
+    domains: AppDomains,
+) -> CliResult<()> {
     use crate::commands::new::generate_native_crate;
     use crate::commands::scaffold::ProjectPlan;
     use crate::helpers::add_workspace_member;
@@ -153,7 +457,7 @@ fn generate_native_tree(project: &Project, manifest: &Manifest, app: &str) -> Cl
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "app".to_owned())
     });
-    let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native]).with_app(app);
+    let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
     let workspace = project.workspace_manifest_path();
     add_workspace_member(&workspace, &format!("apps/{app}/native"))?;
@@ -163,27 +467,44 @@ fn generate_native_tree(project: &Project, manifest: &Manifest, app: &str) -> Cl
 
 /// What is left for an added surface, or the exact line to add when the library has no `app()`.
 ///
+/// The feature to enable by hand is named after each domain, as the app's manifest names it.
+///
 /// # Errors
 /// [`CliError::Internal`] for a surface that is not one builder line (web, native).
-fn print_app_guidance(ui: &Ui, app: &str, kind: Surface, added: bool) -> CliResult<()> {
+fn print_app_guidance(ui: &Ui, addition: &SurfaceAddition<'_>, edit: AppEdit) -> CliResult<()> {
+    let SurfaceAddition {
+        app, kind, domains, ..
+    } = *addition;
     let line =
         crate::commands::new::surface_line(kind, false).ok_or_else(|| CliError::Internal {
             detail: format!("{} surface has no builder line", kind.as_str()),
         })?;
-    if added {
-        ui.status(format!(
-            "added `{}` to app() in apps/{app}/src/lib.rs, with its handlers and its features",
-            line.lines().next().unwrap_or_default().trim()
-        ));
-    } else {
-        ui.section(format!(
-            "Add it to the `App` in apps/{app}/src/lib.rs, after `fundamental::app!()`"
-        ));
-        for code in line.lines() {
-            ui.code(code.trim());
+    let first = line.lines().next().unwrap_or_default().trim();
+    match edit {
+        AppEdit::Added => ui.status(format!(
+            "added `{first}` to app() in apps/{app}/src/lib.rs, with its handlers and its features"
+        )),
+        AppEdit::AddedWithoutDomainFeature => ui.status(format!(
+            "added `{first}` to app() in apps/{app}/src/lib.rs, with its handlers; the domain's feature is left to enable"
+        )),
+        AppEdit::LeftAlone => {
+            ui.section(format!(
+                "Add it to the `App` in apps/{app}/src/lib.rs, after `fundamental::app!()`"
+            ));
+            for code in line.lines() {
+                ui.code(code.trim());
+            }
         }
-        if kind == Surface::Sync {
-            ui.note("enable `domain/sync-server` on the app's domain dependency");
+    }
+    if let Some(feature) = kind.domain_feature()
+        && edit.leaves_domain_feature(kind)
+    {
+        for domain in domains.iter() {
+            ui.note(format!(
+                "enable `{}/{}` on the app's domain dependency",
+                domain.dependency_key(),
+                feature.name()
+            ));
         }
     }
     print_surface_notes(ui, kind);
@@ -230,23 +551,29 @@ fn print_native_guidance(ui: &Ui, app: &str) {
 
 /// The web setup to wire by hand: wasm library target, Leptos dependencies, `pages/`, build script.
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
-fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) {
+fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domains: &AppDomains) {
     ui.detail(format!(
         "In apps/{app}/Cargo.toml, build a wasm library alongside the binary:"
     ));
     ui.code("[lib]");
     ui.code("crate-type = [\"cdylib\", \"rlib\"]");
     ui.code("[features]");
-    ui.code("# `domain/server` is the shared crate's server capability (its `#[action]`");
+    let server = domains.feature_entries("server");
+    ui.code(server_capability_comment(domains));
     ui.code("# handlers and the engines they query). The browser build enables neither, and");
     ui.code("# links neither — while using the very same model types.");
-    ui.code("ssr = [\"fundamental/web\", \"domain/server\"]  # the server build (default)");
+    ui.code(format!(
+        "ssr = [\"fundamental/web\", {}]  # the server build (default)",
+        server.join(", ")
+    ));
     ui.code("hydrate = [\"fundamental/web-hydrate\"]       # the browser build");
     ui.code("[dependencies]");
-    ui.code(format!(
-        "{}  # non-optional: compiled into both builds",
-        domain.dependency(2, &[])
-    ));
+    for domain in domains.iter() {
+        ui.code(format!(
+            "{}  # non-optional: compiled into both builds",
+            domain.dependency(2, &[])
+        ));
+    }
     ui.code("leptos = { version = \"0.8\", default-features = false, features = [\"islands\"] }");
     ui.code("serde = { version = \"1\", features = [\"derive\"] }");
     ui.code("wasm-bindgen = \"0.2\"");
@@ -262,7 +589,7 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) 
     ui.blank();
     ui.detail("Declare the domain actions this app mounts — `mount_actions!` generates the");
     ui.detail("browser stubs, so no build-time source scan is involved:");
-    ui.code("fundamental::mount_actions! { domain::actions::create_thing }");
+    ui.code(mount_actions_example(domains));
     ui.blank();
     ui.detail(format!(
         "Write pages under apps/{app}/pages/ (a `page` fn per file):"
@@ -297,14 +624,36 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) 
     }
 }
 
+/// The first line of the comment over the `ssr` feature, naming the `server` feature of each domain.
+fn server_capability_comment(domains: &AppDomains) -> String {
+    let features: Vec<String> = domains
+        .iter()
+        .map(|domain| format!("`{}/server`", domain.dependency_key()))
+        .collect();
+    format!(
+        "# {} is a domain crate's server capability (its `#[action]`",
+        features.join(" or ")
+    )
+}
+
+/// The `mount_actions!` example, with one action of each domain under the domain's own name.
+fn mount_actions_example(domains: &AppDomains) -> String {
+    let actions: Vec<String> = domains
+        .iter()
+        .map(|domain| format!("{}::actions::create_thing", domain.crate_name()))
+        .collect();
+    format!("fundamental::mount_actions! {{ {} }}", actions.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use tempfile::TempDir;
 
     use super::*;
+    use crate::helpers::{DomainAddition, DomainDependency, ShopProject, logged};
 
-    fn workspace() -> tempfile::TempDir {
-        let root = tempfile::tempdir().expect("a project");
+    fn workspace() -> TempDir {
+        let root = TempDir::new().expect("a project");
         fs::write(
             root.path().join("Cargo.toml"),
             "[workspace]\nmembers = [\"domain\", \"apps/www\"]\n",
@@ -313,11 +662,514 @@ mod tests {
         root
     }
 
+    /// The sync surface being added to `www`, which depends on `domains`.
+    fn sync(domains: &AppDomains) -> SurfaceAddition<'_> {
+        SurfaceAddition {
+            app: "www",
+            kind: Surface::Sync,
+            web: false,
+            domains,
+        }
+    }
+
+    /// The shop project with its domain's manifest gone: the app's domain is then the single
+    /// `domain`, which has no manifest to edit.
+    fn with_no_domain_manifest() -> ShopProject {
+        let shop = ShopProject::new();
+        shop.remove("domain/shop/Cargo.toml");
+        shop
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_given_no_feature() {
+        let shop = with_no_domain_manifest();
+        let provisions = feature_provisions(
+            shop.project(),
+            "www",
+            DomainCargoFeature::Events,
+            &WorkerSample::CONTENTS,
+        )
+        .expect("planned");
+        assert!(provisions.is_empty(), "{provisions:?}");
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_a_warning_naming_it_and_the_feature() {
+        let shop = with_no_domain_manifest();
+        let (_planned, logs) = logged(|| {
+            feature_provisions(
+                shop.project(),
+                "www",
+                DomainCargoFeature::Events,
+                &WorkerSample::CONTENTS,
+            )
+        });
+        assert!(
+            logs.contains("WARN")
+                && logs
+                    .contains("no manifest for the domain; its feature is left to declare by hand")
+                && logs.contains("package=\"domain\"")
+                && logs.contains("feature=\"events\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_worker_sample_for_a_domain_with_no_manifest_is_not_written() {
+        let shop = with_no_domain_manifest();
+        write_worker_sample(shop.project(), "www", &Ui::new(true)).expect("left alone");
+        assert!(!shop.path("domain/src/events/hello.rs").exists());
+    }
+
+    #[test]
+    fn a_worker_sample_for_a_domain_with_no_manifest_is_a_warning_naming_it() {
+        let shop = with_no_domain_manifest();
+        let (_written, logs) =
+            logged(|| write_worker_sample(shop.project(), "www", &Ui::new(true)));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("the worker's sample message is left to write by hand")
+                && logs.contains("package=\"domain\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_sync_surface_is_added_with_every_feature_it_needs() {
+        let shop = ShopProject::new();
+        let domain = shop.project().app_domains("www");
+        let edit = add_to_app(shop.project(), &sync(&domain)).expect("added");
+        assert_eq!(edit, AppEdit::Added);
+    }
+
+    #[test]
+    fn a_sync_surface_asks_the_apps_domain_for_its_slices() {
+        let shop = ShopProject::new();
+        let domain = shop.project().app_domains("www");
+        add_to_app(shop.project(), &sync(&domain)).expect("added");
+        let manifest = shop.read("apps/www/Cargo.toml");
+        assert!(
+            manifest.contains("features = [\"sync-server\", \"server\"]"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_name_the_domain_leaves_its_feature_to_enable_by_hand() {
+        let shop = ShopProject::new();
+        let edit = add_to_app(shop.project(), &sync(&AppDomains::single())).expect("added");
+        assert_eq!(edit, AppEdit::AddedWithoutDomainFeature);
+    }
+
+    #[test]
+    fn a_domain_feature_left_to_enable_by_hand_is_a_warning_naming_the_manifest_and_the_domain() {
+        let shop = ShopProject::new();
+        let single = AppDomains::single();
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
+        let manifest = shop.path("apps/www/Cargo.toml");
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("no feature list under the name of each domain")
+                && logs.contains(&format!("manifest={}", manifest.display()))
+                && logs.contains("domains=domain"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_name_the_domain_still_gets_the_surface_and_its_feature() {
+        let shop = ShopProject::new();
+        add_to_app(shop.project(), &sync(&AppDomains::single())).expect("added");
+        let manifest = shop.read("apps/www/Cargo.toml");
+        assert!(
+            manifest.contains("features = [\"sync_server\", \"app\"]"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn a_feature_left_by_an_added_surface_is_still_to_enable_by_hand() {
+        assert!(AppEdit::AddedWithoutDomainFeature.leaves_domain_feature(Surface::Sync));
+    }
+
+    #[test]
+    fn a_surface_added_with_its_features_leaves_none_to_enable() {
+        assert!(!AppEdit::Added.leaves_domain_feature(Surface::Sync));
+    }
+
+    #[test]
+    fn a_sync_surface_left_to_add_by_hand_leaves_its_domain_feature_too() {
+        assert!(AppEdit::LeftAlone.leaves_domain_feature(Surface::Sync));
+    }
+
+    #[test]
+    fn a_worker_left_to_add_by_hand_leaves_its_domain_feature_too() {
+        assert!(AppEdit::LeftAlone.leaves_domain_feature(Surface::Worker));
+    }
+
+    #[test]
+    fn a_surface_that_serves_no_domain_code_leaves_no_domain_feature_when_added_by_hand() {
+        assert!(!AppEdit::LeftAlone.leaves_domain_feature(Surface::Socket));
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_is_left_alone() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/src/lib.rs");
+        let edit = add_to_app(shop.project(), &sync(&AppDomains::single()));
+        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_is_a_warning() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/src/lib.rs");
+        let single = AppDomains::single();
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
+        assert!(
+            logs.contains("WARN") && logs.contains("app library unreadable"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_library_with_no_app_is_left_alone() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", "pub fn nothing() {}\n");
+        let edit = add_to_app(shop.project(), &sync(&AppDomains::single()));
+        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+    }
+
+    #[test]
+    fn a_library_with_no_app_is_a_warning() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", "pub fn nothing() {}\n");
+        let single = AppDomains::single();
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
+        assert!(
+            logs.contains("WARN") && logs.contains("no `app()` built by"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_manifest_is_an_io_failure() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::new();
+        shop.remove("apps/www/Cargo.toml");
+        let error = add_to_app(shop.project(), &sync(&AppDomains::single()))
+            .expect_err("no manifest to edit");
+        assert!(matches!(error, CliError::FileIo { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_102");
+    }
+
+    #[test]
+    fn an_unreadable_manifest_fails_before_the_library_is_written() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/Cargo.toml");
+        let _error = add_to_app(shop.project(), &sync(&AppDomains::single()));
+        assert_eq!(shop.read("apps/www/src/lib.rs"), ShopProject::LIB);
+    }
+
+    #[test]
+    fn adding_to_the_library_is_a_span_naming_its_path_and_the_surface() {
+        let shop = ShopProject::new();
+        let single = AppDomains::single();
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
+        let lib = shop.path("apps/www/src/lib.rs");
+        assert!(
+            logs.contains(&format!(
+                "with_surface{{path={} kind=\"sync\"",
+                lib.display()
+            )),
+            "{logs}"
+        );
+    }
+
+    /// The project's `fun.toml`, declaring `www` with the surface about to be added.
+    fn manifest_of(shop: &ShopProject) -> Manifest {
+        shop.put(
+            "fun.toml",
+            "[project]\nname = \"shop\"\n\n[apps.www.sync]\n",
+        );
+        Manifest::load(&shop.project().manifest_path()).expect("the manifest")
+    }
+
+    fn sync_args() -> AddSurfaceArgs {
+        AddSurfaceArgs {
+            app: "www".to_owned(),
+            kind: Surface::Sync,
+            tailwind: false,
+            domain: None,
+        }
+    }
+
+    #[test]
+    fn adding_a_builder_line_is_a_span_naming_the_app_and_the_surface() {
+        let shop = ShopProject::new();
+        let manifest = manifest_of(&shop);
+        let ctx = CommandContext::new(true);
+        let (added, logs) =
+            logged(|| add_builder_line(shop.project(), &manifest, &sync_args(), ctx.ui()));
+        added.expect("added");
+        assert!(
+            logs.contains("add_builder_line{app=www kind=\"sync\"}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn adding_a_web_surface_is_a_span_naming_the_app_and_its_domains() {
+        let shop = ShopProject::new();
+        let manifest = manifest_of(&shop);
+        let ctx = CommandContext::new(true);
+        let args = AddSurfaceArgs {
+            kind: Surface::Web,
+            domain: Some(vec!["shop".to_owned()]),
+            ..sync_args()
+        };
+        let domains = AppDomains::scaffolded_as(&["shop", "billing"]);
+        let (added, logs) =
+            logged(|| add_web(shop.project(), &manifest, &args, &domains, ctx.ui()));
+        added.expect("added");
+        assert!(
+            logs.contains("add_web{app=www domains=domain_shop, domain_billing}"),
+            "{logs}"
+        );
+    }
+
+    fn web_args(domain: Option<&[&str]>) -> AddSurfaceArgs {
+        AddSurfaceArgs {
+            kind: Surface::Web,
+            domain: domain.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            ..sync_args()
+        }
+    }
+
+    /// The way [`surface_route`] answers for `args` in an unattended, quiet run.
+    fn route_of(shop: &ShopProject, args: &AddSurfaceArgs) -> CliResult<SurfaceRoute> {
+        let prompts = ScaffoldPrompts::new(CommandContext::new(true));
+        let resolver = PlanResolver::new(&prompts, false);
+        surface_route(&resolver, args, shop.project(), prompts.ui()).map(|(route, _)| route)
+    }
+
+    /// The arguments that add the surface `kind` to `www`, with no flag.
+    fn args_of(kind: Surface) -> AddSurfaceArgs {
+        AddSurfaceArgs {
+            kind,
+            ..sync_args()
+        }
+    }
+
+    #[test]
+    fn a_web_surface_stages_the_server_feature_a_domain_lacks() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let prompts = ScaffoldPrompts::new(CommandContext::new(true));
+        let resolver = PlanResolver::new(&prompts, false);
+        let (_route, provisions) = surface_route(
+            &resolver,
+            &web_args(Some(&["shop", "billing"])),
+            shop.project(),
+            prompts.ui(),
+        )
+        .expect("billing gains the feature");
+        let staged: Vec<_> = provisions.iter().map(DomainProvision::additions).collect();
+        assert_eq!(
+            staged,
+            [
+                &[][..],
+                &[
+                    DomainAddition::Dependency(DomainDependency::Fundamental),
+                    DomainAddition::Feature(DomainCargoFeature::Server),
+                ][..],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_web_surface_is_refused_when_a_domain_defines_the_server_feature_differently() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::beside_a_bare_billing();
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n[features]\nserver = []\n",
+        );
+        let error = route_of(&shop, &web_args(Some(&["shop", "billing"])))
+            .expect_err("billing defines server without the framework");
+        assert!(
+            matches!(&error, CliError::DomainFeatureConflict { package, feature, .. }
+                if package == "domain_billing" && feature == "server"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_091");
+        assert_eq!(error.http_status_code(), 409);
+    }
+
+    #[test]
+    fn a_web_surface_is_added_with_the_domains_the_flag_names() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let route = route_of(&shop, &web_args(Some(&["shop"]))).expect("shop serves");
+        assert_eq!(route, SurfaceRoute::Web(shop.project().app_domains("www")));
+    }
+
+    #[test]
+    fn a_web_surface_among_several_domains_and_none_named_is_refused_unattended() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::beside_a_bare_billing();
+        let error = route_of(&shop, &web_args(None)).expect_err("two and none named");
+        assert!(
+            matches!(&error, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shop"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_053");
+    }
+
+    #[test]
+    fn a_web_surface_is_refused_for_a_domain_the_workspace_does_not_declare() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::beside_an_undeclared_billing();
+        let error = route_of(&shop, &web_args(Some(&["billing"])))
+            .expect_err("billing has no name of its own");
+        assert!(
+            matches!(&error, CliError::UndeclaredDomain { package, .. } if package == "domain_billing"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_089");
+    }
+
+    #[test]
+    fn a_native_surface_is_added_as_its_own_crate() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let route = route_of(&shop, &args_of(Surface::Native)).expect("nothing to refuse");
+        assert_eq!(route, SurfaceRoute::Native);
+    }
+
+    #[test]
+    fn every_other_surface_is_added_as_a_builder_line() {
+        let shop = ShopProject::beside_a_bare_billing();
+        for kind in [
+            Surface::Worker,
+            Surface::Socket,
+            Surface::Api,
+            Surface::Sync,
+        ] {
+            let route = route_of(&shop, &args_of(kind)).expect("nothing to refuse");
+            assert_eq!(route, SurfaceRoute::BuilderLine, "{}", kind.as_str());
+        }
+    }
+
+    #[test]
+    fn a_domain_flag_on_a_surface_other_than_web_is_a_warning_naming_the_surface() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let args = AddSurfaceArgs {
+            domain: Some(vec!["nope".to_owned()]),
+            ..sync_args()
+        };
+        let (route, logs) = logged(|| route_of(&shop, &args));
+        assert_eq!(
+            route.expect("ignored, not refused"),
+            SurfaceRoute::BuilderLine
+        );
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("the web surface only; ignored")
+                && logs.contains("kind=\"sync\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_surface_other_than_web_with_no_domain_flag_warns_of_nothing() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let (_route, logs) = logged(|| route_of(&shop, &sync_args()));
+        assert!(!logs.contains("WARN"), "{logs}");
+    }
+
+    #[test]
+    fn the_note_for_an_ignored_domain_flag_names_the_surface() {
+        assert_eq!(
+            domain_flag_ignored_note(Surface::Sync),
+            "`--domain` is ignored: it chooses the domains of the web surface only, and the sync surface uses the domains the app already depends on"
+        );
+    }
+
+    #[test]
+    fn the_web_hint_names_the_server_feature_of_the_one_domain() {
+        assert_eq!(
+            server_capability_comment(&AppDomains::scaffolded_as(&["shop"])),
+            "# `domain_shop/server` is a domain crate's server capability (its `#[action]`"
+        );
+    }
+
+    #[test]
+    fn the_web_hint_names_the_server_feature_of_each_of_several_domains() {
+        assert_eq!(
+            server_capability_comment(&AppDomains::scaffolded_as(&["shared", "billing"])),
+            "# `domain_shared/server` or `domain_billing/server` is a domain crate's server capability (its `#[action]`"
+        );
+    }
+
+    #[test]
+    fn the_mount_example_names_an_action_of_the_one_domain() {
+        assert_eq!(
+            mount_actions_example(&AppDomains::single()),
+            "fundamental::mount_actions! { domain::actions::create_thing }"
+        );
+    }
+
+    #[test]
+    fn the_mount_example_names_an_action_of_each_of_several_domains() {
+        assert_eq!(
+            mount_actions_example(&AppDomains::scaffolded_as(&["shared", "billing"])),
+            "fundamental::mount_actions! { domain_shared::actions::create_thing, domain_billing::actions::create_thing }"
+        );
+    }
+
+    #[test]
+    fn a_sync_surface_asks_each_of_the_apps_domains_for_its_slices() {
+        let shop = ShopProject::beside_a_bare_billing();
+        shop.put(
+            "apps/www/Cargo.toml",
+            "[package]\nname = \"www\"\n\n[dependencies]\n\
+             fundamental = { workspace = true, features = [\"app\"] }\n\
+             domain_shop = { workspace = true, features = [\"server\"] }\n\
+             domain_billing = { workspace = true, features = [\"server\"] }\n",
+        );
+        let domains = shop.project().app_domains("www");
+        add_to_app(shop.project(), &sync(&domains)).expect("added");
+        let manifest = shop.read("apps/www/Cargo.toml");
+        assert_eq!(
+            manifest
+                .matches("features = [\"sync-server\", \"server\"]")
+                .count(),
+            2,
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn adding_a_native_surface_is_a_span_naming_the_app() {
+        let shop = ShopProject::new();
+        let manifest = manifest_of(&shop);
+        let ctx = CommandContext::new(true);
+        let args = AddSurfaceArgs {
+            kind: Surface::Native,
+            ..sync_args()
+        };
+        let (added, logs) = logged(|| add_native(shop.project(), &manifest, &args, ctx.ui()));
+        added.expect("added");
+        assert!(logs.contains("add_native{app=www}"), "{logs}");
+    }
+
     #[test]
     fn a_web_surface_brings_its_islands_crate() {
         let root = workspace();
         let wrote =
-            write_islands_crate(root.path(), "www", &DomainCrate::scaffolded()).expect("written");
+            write_islands_crate(root.path(), "www", &AppDomains::single()).expect("written");
         assert!(wrote);
         let toml = fs::read_to_string(root.path().join("apps/www/islands/Cargo.toml"))
             .expect("the manifest");
@@ -333,12 +1185,23 @@ mod tests {
         let islands = root.path().join("apps/www/islands");
         fs::create_dir_all(&islands).expect("the islands");
         fs::write(islands.join("Cargo.toml"), "# mine").expect("the developer's");
-        let wrote = write_islands_crate(root.path(), "www", &DomainCrate::scaffolded())
+        let wrote = write_islands_crate(root.path(), "www", &AppDomains::single())
             .expect("nothing to write");
         assert!(!wrote);
         assert_eq!(
             fs::read_to_string(islands.join("Cargo.toml")).expect("kept"),
             "# mine"
+        );
+    }
+
+    #[test]
+    fn writing_the_islands_crate_is_a_span_naming_the_app_and_the_domain() {
+        let root = workspace();
+        let (_wrote, logs) =
+            logged(|| write_islands_crate(root.path(), "www", &AppDomains::single()));
+        assert!(
+            logs.contains("app=\"www\"") && logs.contains("domains=domain"),
+            "{logs}"
         );
     }
 }

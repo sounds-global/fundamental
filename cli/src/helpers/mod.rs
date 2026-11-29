@@ -1,37 +1,107 @@
 //! Shared helpers for command handlers.
 
 mod app_bin;
+mod app_domain_feature_edit;
+mod app_domains;
+mod ask_domain_feature;
 mod cargo_target_dir;
 mod command_entry;
 mod command_index;
 mod command_source;
 mod crate_manifest;
+mod crate_name_problems;
+mod dependency_source;
+mod dependency_table;
+mod domain_addition;
+mod domain_cargo_feature;
+mod domain_content;
+mod domain_content_home;
 mod domain_crate;
+mod domain_dependency;
+mod domain_entry;
+mod domain_feature;
+mod domain_listing;
+mod domain_messages;
+mod domain_module;
+mod domain_name;
+mod domain_namespaces;
+mod domain_provision;
+#[cfg(test)]
+mod domains_project;
+mod existing_domain;
+mod existing_file_refusal;
 mod git;
+#[cfg(test)]
+mod logged;
 mod main_bin;
 mod manifest;
 mod manifest_command;
+mod messages_part;
 mod migration_stub;
 mod module_decl;
 mod project;
+mod quoted_list;
+mod read_if_present;
+mod refuse_existing_file;
+mod sanitize_crate_name;
+mod serving_apps;
+#[cfg(test)]
+mod shop_project;
+mod worker_sample;
 mod workspace_members;
 mod write_binary_file;
 mod write_file;
+mod write_new_file;
 
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
+pub(crate) use app_domain_feature_edit::AppDomainFeatureEdit;
+pub(crate) use app_domains::AppDomains;
+pub(crate) use ask_domain_feature::ask_domain_feature;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
 pub(crate) use command_index::CommandIndex;
 pub(crate) use command_source::CommandSource;
 pub(crate) use crate_manifest::CrateManifest;
+pub(crate) use crate_name_problems::crate_name_problems;
+pub(crate) use dependency_source::DependencySource;
+pub(crate) use dependency_table::DependencyTable;
+pub(crate) use domain_addition::DomainAddition;
+pub(crate) use domain_cargo_feature::DomainCargoFeature;
+pub(crate) use domain_content::DomainContent;
+pub(crate) use domain_content_home::DomainContentHome;
 pub(crate) use domain_crate::DomainCrate;
+pub(crate) use domain_dependency::{DomainDependency, FUNDAMENTAL_GIT, OFF_WASM};
+pub(crate) use domain_entry::DomainEntry;
+pub(crate) use domain_feature::DomainFeature;
+pub(crate) use domain_listing::DomainListing;
+pub(crate) use domain_messages::DomainMessages;
+pub(crate) use domain_module::DomainModule;
+pub(crate) use domain_name::DomainName;
+pub(crate) use domain_namespaces::domain_namespaces;
+pub(crate) use domain_provision::DomainProvision;
+#[cfg(test)]
+pub(crate) use domains_project::DomainsProject;
+pub(crate) use existing_domain::ExistingDomain;
+pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use git::git;
+#[cfg(test)]
+pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;
 pub(crate) use manifest::Manifest;
 pub(crate) use manifest_command::ManifestCommand;
+pub(crate) use messages_part::MessagesPart;
 pub(crate) use migration_stub::{down_stub, up_stub};
 pub(crate) use module_decl::ensure_module_decl;
 pub(crate) use project::Project;
+pub(crate) use quoted_list::quoted_list;
+pub(crate) use read_if_present::read_if_present;
+pub(crate) use refuse_existing_file::refuse_existing_file;
+pub(crate) use sanitize_crate_name::sanitize_crate_name;
+pub(crate) use serving_apps::ServingApps;
+#[cfg(test)]
+pub(crate) use shop_project::ShopProject;
+pub(crate) use worker_sample::WorkerSample;
 pub(crate) use workspace_members::add_workspace_member;
 pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;
+pub(crate) use write_new_file::write_new_file;

@@ -2,6 +2,7 @@
 
 use super::ProjectPlan;
 use super::templates::TRACING_INIT;
+use crate::helpers::DomainModule;
 
 /// The neutral starter icon set from `cargo tauri icon`, so `fun build --bundle` packages as is.
 pub(super) const ICON_FILES: &[(&str, &[u8])] = &[
@@ -107,7 +108,7 @@ pub(super) fn native_lib_rs(plan: &ProjectPlan) -> String {
     // On a sync app the host owns the durable offline database the webview reads.
     let sync_host_items = if plan.sync {
         format!(
-            "\n// List the same `domain::sync::*` markers the server mounts with `mount_slices!`.\n\
+            "\n// List the same {slices} markers the server mounts with `mount_slices!`.\n\
              fundamental::mount_device_slices! {{}}\n\n\
              /// The dev sync server (`fun dev {app}`), or `FUNDAMENTAL_SYNC_URL` and `FUNDAMENTAL_SYNC_TOKEN`.\n\
              fn sync_host_config() -> fundamental::native::SyncHostConfig {{\n\
@@ -122,6 +123,7 @@ pub(super) fn native_lib_rs(plan: &ProjectPlan) -> String {
              \x20   config\n\
              }}\n",
             sync_port = plan.sync_port,
+            slices = plan.domains.paths(&DomainModule::Slices.item_path()),
         )
     } else {
         String::new()
@@ -556,13 +558,21 @@ pub(super) fn android_hooks_plugin_kt(plan: &ProjectPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Surface;
+    use crate::helpers::{AppDomains, DomainCrate, DomainName};
     use std::path::PathBuf;
 
     fn plan() -> ProjectPlan {
+        plan_of(&[Surface::Native])
+    }
+
+    fn plan_of(surfaces: &[Surface]) -> ProjectPlan {
+        let domain = DomainName::parse("acme-shop").expect("a valid domain name");
         ProjectPlan::new(
             "acme-shop",
             PathBuf::from("acme-shop"),
-            &[crate::Surface::Native],
+            surfaces,
+            AppDomains::one(DomainCrate::scaffolded(&domain)),
         )
     }
 
@@ -672,11 +682,7 @@ mod tests {
     }
 
     fn sync_plan() -> ProjectPlan {
-        ProjectPlan::new(
-            "acme-shop",
-            PathBuf::from("acme-shop"),
-            &[crate::Surface::Native, crate::Surface::Sync],
-        )
+        plan_of(&[Surface::Native, Surface::Sync])
     }
 
     #[test]
@@ -715,6 +721,15 @@ mod tests {
         assert!(
             toml.contains("features = [\"native\", \"native-sync-host\"]"),
             "{toml}"
+        );
+    }
+
+    #[test]
+    fn the_device_slices_comment_names_the_slices_module() {
+        let lib = native_lib_rs(&sync_plan());
+        assert!(
+            lib.contains("// List the same `domain_acme_shop::slices::<Slice>` markers"),
+            "{lib}"
         );
     }
 

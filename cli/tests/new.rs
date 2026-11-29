@@ -2,12 +2,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use tempfile::TempDir;
+use toml::Table;
 
 mod common;
-use common::cargo_in_generated;
+use common::{cargo_in_generated, manifest_text, rewrite, single_domain_project};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,18 +58,22 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
         "Cargo.toml",
         ".gitignore",
         "README.md",
-        "domain/Cargo.toml",
-        "domain/src/lib.rs",
+        "domain/acme/Cargo.toml",
+        "domain/acme/src/lib.rs",
     ] {
         assert!(root.join(f).exists(), "missing {f}");
     }
+    assert!(
+        !root.join("domain/Cargo.toml").exists(),
+        "no crate directly at domain/"
+    );
 
     assert!(
         !root.join("apps").exists(),
         "domain-only must not emit apps/"
     );
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(
         !toml.contains("[apps"),
         "domain-only must have no [apps]: {toml}"
@@ -76,11 +81,630 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
     assert!(toml.contains("name = \"acme\""));
 
     let workspace = read(&root.join("Cargo.toml"));
-    assert!(workspace.contains("members = [\"domain\"]"), "{workspace}");
+    assert!(
+        workspace.contains("members = [\"domain/acme\"]"),
+        "{workspace}"
+    );
 
-    let domain_toml = read(&root.join("domain/Cargo.toml"));
-    assert!(domain_toml.contains("name = \"domain\""), "{domain_toml}");
+    let domain_toml = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_acme\""),
+        "{domain_toml}"
+    );
     assert!(domain_toml.contains("edition = \"2024\""));
+}
+
+/// The root of a new domain-only project `acme`.
+fn domain_only_acme() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes"]);
+    (tmp, root)
+}
+
+#[test]
+fn a_new_domain_has_no_sync_module() {
+    let (_tmp, root) = domain_only_acme();
+
+    assert!(!root.join("domain/acme/src/sync").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("mod sync"), "{lib}");
+}
+
+/// The root of a new domain-only project `acme` whose domain holds `with`.
+fn acme_with(with: &str) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes", "--with", with]);
+    (tmp, root)
+}
+
+#[test]
+fn a_new_domain_gates_its_slices_module_on_the_sync_feature() {
+    let (_tmp, root) = acme_with("slices");
+
+    assert!(root.join("domain/acme/src/slices/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_new_domain_has_no_projections_module_while_none_is_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices");
+
+    assert!(!root.join("domain/acme/src/projections").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("projections"), "{lib}");
+}
+
+#[test]
+fn with_projections_gates_the_projections_module_on_the_sync_server_feature() {
+    let (_tmp, root) = acme_with("projections");
+
+    assert!(root.join("domain/acme/src/projections/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_projections_declares_the_sync_features_and_the_server_side_one() {
+    let (_tmp, root) = acme_with("projections");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for name in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
+#[test]
+fn with_authz_gates_the_authz_module_on_the_authz_feature() {
+    let (_tmp, root) = acme_with("authz");
+
+    assert!(root.join("domain/acme/src/authz/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_authz_declares_the_feature_that_forwards_the_authorization_schema() {
+    let (_tmp, root) = acme_with("authz");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    assert_eq!(
+        features["authz"],
+        toml::Value::Array(vec![toml::Value::String(
+            "fundamental/authz-schema".to_owned()
+        )]),
+        "{features:?}"
+    );
+}
+
+#[test]
+fn a_new_domain_has_no_authz_module_while_none_is_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices,projections,events");
+
+    assert!(!root.join("domain/acme/src/authz").exists());
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    assert!(!features.contains_key("authz"), "{features:?}");
+}
+
+#[test]
+fn with_messages_writes_the_source_language_file_with_no_message_yet() {
+    let (_tmp, root) = acme_with("messages");
+
+    assert_eq!(
+        read(&root.join("domain/acme/locales/en/messages.mf2")),
+        "@locale en\n---\n"
+    );
+}
+
+#[test]
+fn with_messages_writes_the_build_script_that_builds_them() {
+    let (_tmp, root) = acme_with("messages");
+
+    let build = read(&root.join("domain/acme/build.rs"));
+    assert!(
+        build.contains("fn main() {\n    fundamental_messages_build::generate();\n}"),
+        "{build}"
+    );
+}
+
+#[test]
+fn with_messages_declares_the_messages_module_in_the_crate_root() {
+    let (_tmp, root) = acme_with("messages");
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("\nfundamental::messages::messages!();\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_messages_takes_fundamental_with_messages_and_the_build_script_s_dependency() {
+    let (_tmp, root) = acme_with("models,messages");
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    assert_eq!(
+        manifest["dependencies"]["fundamental"]["features"],
+        toml::Value::Array(vec![toml::Value::String("messages".to_owned())]),
+        "{manifest:?}"
+    );
+    assert!(
+        manifest["build-dependencies"]
+            .get("fundamental_messages_build")
+            .is_some(),
+        "{manifest:?}"
+    );
+}
+
+#[test]
+fn with_messages_declares_no_cargo_feature() {
+    let (_tmp, root) = acme_with("messages");
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    assert!(!manifest.contains_key("features"), "{manifest:?}");
+}
+
+#[test]
+fn a_new_domain_has_no_messages_while_none_are_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices,projections,events,authz");
+
+    assert!(!root.join("domain/acme/locales").exists());
+    assert!(!root.join("domain/acme/build.rs").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("messages!"), "{lib}");
+}
+
+#[test]
+fn with_projections_writes_no_slices_module() {
+    let (_tmp, root) = acme_with("projections");
+
+    assert!(!root.join("domain/acme/src/slices").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("slices"), "{lib}");
+}
+
+#[test]
+fn a_new_domain_with_slices_keeps_its_sync_feature_names() {
+    let (_tmp, root) = acme_with("slices");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for name in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
+#[test]
+fn with_models_writes_the_models_module() {
+    let (_tmp, root) = acme_with("models");
+
+    assert!(root.join("domain/acme/src/models/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod models;\n"), "{lib}");
+}
+
+#[test]
+fn with_models_writes_no_actions_or_slices_module() {
+    let (_tmp, root) = acme_with("models");
+
+    let src = root.join("domain/acme/src");
+    assert!(!src.join("actions").exists());
+    assert!(!src.join("slices").exists());
+    let lib = read(&src.join("lib.rs"));
+    assert!(!lib.contains("actions") && !lib.contains("slices"), "{lib}");
+}
+
+#[test]
+fn with_models_takes_no_dependency_of_actions() {
+    let (_tmp, root) = acme_with("models");
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(!manifest.contains("[target."), "{manifest}");
+    assert!(!manifest.contains("\"server\""), "{manifest}");
+}
+
+#[test]
+fn with_models_declares_no_feature_of_slices() {
+    let (_tmp, root) = acme_with("models");
+
+    assert!(features_of(&root, "domain/acme/Cargo.toml").is_empty());
+}
+
+#[test]
+fn with_models_depends_on_the_framework_and_serde_through_the_workspace() {
+    let (_tmp, root) = acme_with("models");
+
+    let dependencies = dependencies_of(&root, "domain/acme/Cargo.toml");
+    for name in ["fundamental", "serde"] {
+        assert_eq!(
+            dependencies[name].get("workspace"),
+            Some(&toml::Value::Boolean(true)),
+            "{name}: {dependencies:?}"
+        );
+    }
+}
+
+#[test]
+fn with_actions_builds_the_framework_server_off_wasm() {
+    let (_tmp, root) = acme_with("actions");
+
+    let manifest: Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let off_wasm = &manifest["target"]["cfg(not(target_arch = \"wasm32\"))"]["dependencies"];
+    assert_eq!(
+        off_wasm["fundamental"]["features"],
+        toml::Value::from(vec!["server"])
+    );
+}
+
+#[test]
+fn with_actions_writes_the_actions_module() {
+    let (_tmp, root) = acme_with("actions");
+
+    assert!(root.join("domain/acme/src/actions/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod actions;\n"), "{lib}");
+}
+
+/// The domain crate of a new domain-only project `acme` made with `extra`.
+fn bare_acme(extra: &[&str]) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let mut args = vec!["--yes"];
+    args.extend(extra);
+    run_new("acme", &root, &args);
+    (tmp, root)
+}
+
+#[test]
+fn a_domain_made_unattended_without_with_is_a_bare_crate() {
+    let (_tmp, root) = bare_acme(&[]);
+
+    assert_bare(&root);
+}
+
+#[test]
+fn a_domain_made_with_none_is_a_bare_crate() {
+    let (_tmp, root) = bare_acme(&["--with", "none"]);
+
+    assert_bare(&root);
+}
+
+/// The domain `acme` under `root` is a library crate holding no module, dependency or feature.
+fn assert_bare(root: &Path) {
+    let domain = root.join("domain/acme");
+    let entries: Vec<_> = fs::read_dir(domain.join("src"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(entries, ["lib.rs"]);
+    let lib = read(&domain.join("src/lib.rs"));
+    assert!(!lib.contains("mod "), "{lib}");
+    let manifest: Table = read(&domain.join("Cargo.toml")).parse().unwrap();
+    let tables: Vec<&str> = manifest.keys().map(String::as_str).collect();
+    assert_eq!(tables, ["lints", "package"], "{manifest:?}");
+}
+
+/// What a refused `fun new acme --with <with> --yes` printed on stderr, and the project root.
+fn refused_with(with: &str) -> (TempDir, PathBuf, Output) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["new", "acme"])
+        .arg(&root)
+        .args(["--yes", "--with", with])
+        .output()
+        .expect("spawn fun");
+    (tmp, root, out)
+}
+
+#[test]
+fn an_unknown_with_name_fails_the_run() {
+    let (_tmp, _root, out) = refused_with("models,views");
+    assert!(!out.status.success());
+}
+
+#[test]
+fn an_unknown_with_name_is_refused_with_the_valid_names() {
+    let (_tmp, _root, out) = refused_with("models,views");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "error[CLI_090]: unknown domain content 'views'; expected none, models, actions, slices, projections"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unknown_with_name_scaffolds_nothing() {
+    let (_tmp, root, _out) = refused_with("views");
+    assert!(!root.exists());
+}
+
+#[test]
+fn fun_new_reviews_what_the_domain_holds() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = run_new_capture("acme", &root, &["--yes", "--with", "slices,models"]);
+    assert!(out.contains("holds     models, slices"), "{out}");
+}
+
+/// The parsed `file` of a new project `acme` with a worker app.
+fn acme_manifest(file: &str) -> Table {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--surfaces", "worker"]);
+    read(&root.join(file)).parse().unwrap()
+}
+
+#[test]
+fn the_workspace_declares_the_domain_as_a_dependency_by_its_path() {
+    let workspace = acme_manifest("Cargo.toml");
+    assert_eq!(
+        workspace["workspace"]["dependencies"]["domain_acme"]["path"].as_str(),
+        Some("domain/acme")
+    );
+}
+
+#[test]
+fn the_workspace_lists_the_domain_crate_as_a_member() {
+    let workspace = acme_manifest("Cargo.toml");
+    let members = workspace["workspace"]["members"].as_array().unwrap();
+    assert!(
+        members.iter().any(|m| m.as_str() == Some("domain/acme")),
+        "{members:?}"
+    );
+}
+
+#[test]
+fn the_app_depends_on_the_domain_by_name_through_the_workspace() {
+    let app = acme_manifest("apps/main/Cargo.toml");
+    assert_eq!(
+        app["dependencies"]["domain_acme"]["workspace"].as_bool(),
+        Some(true)
+    );
+}
+
+#[test]
+fn the_app_no_longer_names_the_fixed_domain_alias() {
+    let app = acme_manifest("apps/main/Cargo.toml");
+    let dependencies = app["dependencies"].as_table().unwrap();
+    assert!(!dependencies.contains_key("domain"), "{dependencies:?}");
+}
+
+/// `fun new my-app --yes`.
+fn hyphenated_project() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("my-app");
+    run_new("my-app", &root, &["--yes"]);
+    (tmp, root)
+}
+
+#[test]
+fn a_hyphenated_project_names_its_domain_package_with_underscores() {
+    let (_tmp, root) = hyphenated_project();
+
+    let domain_toml = read(&root.join("domain/my_app/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_my_app\""),
+        "{domain_toml}"
+    );
+}
+
+#[test]
+fn a_hyphenated_project_has_no_domain_directory_spelled_with_hyphens() {
+    let (_tmp, root) = hyphenated_project();
+
+    assert!(!root.join("domain/my-app").exists());
+}
+
+#[test]
+fn a_hyphenated_project_keeps_its_own_name_as_given() {
+    let (_tmp, root) = hyphenated_project();
+
+    assert!(manifest_text(&root).contains("name = \"my-app\""));
+}
+
+/// `fun new acme --surfaces <surfaces> --domain shop`, with what it printed.
+fn shop_project(surfaces: &str) -> (TempDir, PathBuf, String) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let stdout = run_new_capture("acme", &root, &["--surfaces", surfaces, "--domain", "shop"]);
+    (tmp, root, stdout)
+}
+
+#[test]
+fn the_domain_flag_names_the_domain_crate() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
+    let domain_toml = read(&root.join("domain/shop/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_shop\""),
+        "{domain_toml}"
+    );
+}
+
+#[test]
+fn the_domain_flag_leaves_no_domain_named_after_the_project() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
+    assert!(!root.join("domain/acme").exists());
+}
+
+#[test]
+fn the_app_depends_on_the_domain_the_flag_names() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml
+            .contains("domain_shop = { workspace = true, features = [\"server\", \"events\"] }"),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn the_workspace_declares_the_domain_the_flag_names() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
+    let workspace = read(&root.join("Cargo.toml"));
+    assert!(
+        workspace.contains("domain_shop = { path = \"domain/shop\" }"),
+        "{workspace}"
+    );
+}
+
+#[test]
+fn fun_new_prints_the_domain_by_its_path() {
+    let (_tmp, _root, stdout) = shop_project("worker");
+
+    assert!(stdout.contains("domain/shop"), "{stdout}");
+}
+
+#[test]
+fn fun_new_prints_the_domain_by_its_package() {
+    let (_tmp, _root, stdout) = shop_project("worker");
+
+    assert!(stdout.contains("domain_shop"), "{stdout}");
+}
+
+/// `fun new acme --yes --domain 1bad`: where it would have scaffolded, and how it ended.
+fn refused_domain_run() -> (TempDir, PathBuf, Output) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .arg("new")
+        .arg("acme")
+        .arg(&root)
+        .args(["--yes", "--domain", "1bad"])
+        .output()
+        .expect("spawn fun");
+    (tmp, root, out)
+}
+
+/// What `fun new acme --yes --domain 1bad` printed to stderr.
+fn refused_domain_stderr() -> String {
+    let (_tmp, _root, out) = refused_domain_run();
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn an_invalid_domain_name_fails_the_run() {
+    let (_tmp, _root, out) = refused_domain_run();
+    assert!(!out.status.success(), "an invalid --domain must fail");
+}
+
+#[test]
+fn an_invalid_domain_name_is_a_validation_failure() {
+    let stderr = refused_domain_stderr();
+    assert!(stderr.contains("CLI_004"), "{stderr}");
+}
+
+#[test]
+fn an_invalid_domain_name_is_reported_as_one() {
+    let stderr = refused_domain_stderr();
+    assert!(stderr.contains("Invalid domain name"), "{stderr}");
+}
+
+#[test]
+fn an_invalid_domain_name_is_refused_by_the_rules_of_a_project_name() {
+    let stderr = refused_domain_stderr();
+    assert!(
+        stderr.contains("name must start with a letter or underscore"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_invalid_domain_name_scaffolds_nothing() {
+    let (_tmp, root, _out) = refused_domain_run();
+    assert!(!root.exists(), "a refused run must not scaffold anything");
+}
+
+#[test]
+fn generated_comments_name_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain_shop::<Action>` this app serves"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn generated_comments_never_name_the_fixed_domain_alias() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(!lib.contains("`domain::"), "{lib}");
+}
+
+#[test]
+fn a_web_app_depends_on_the_domain_through_the_workspace_without_features() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain_shop = { workspace = true }"),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn a_web_apps_features_name_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(app_toml.contains("\"domain_shop/server\""), "{app_toml}");
+}
+
+#[test]
+fn a_web_apps_features_never_name_the_fixed_domain_alias() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(!app_toml.contains("\"domain/"), "{app_toml}");
+}
+
+#[test]
+fn the_islands_crate_depends_on_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain_shop = { workspace = true }"),
+        "{islands_toml}"
+    );
+}
+
+#[test]
+fn the_islands_entry_links_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain_shop as _;"), "{islands}");
+}
+
+#[test]
+fn the_readme_names_the_domain_by_its_path() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let readme = read(&root.join("README.md"));
+    assert!(readme.contains("`domain/shop/`"), "{readme}");
 }
 
 #[test]
@@ -89,12 +713,12 @@ fn new_scaffolds_parallel_tests_and_optimised_test_dependencies() {
     let root = tmp.path().join("acme");
     run_new("acme", &root, &["--yes"]);
 
-    let nextest: toml::Table = read(&root.join(".config/nextest.toml")).parse().unwrap();
+    let nextest: Table = read(&root.join(".config/nextest.toml")).parse().unwrap();
     assert_eq!(
         nextest["profile"]["default"]["test-threads"].as_str(),
         Some("num-cpus")
     );
-    let workspace: toml::Table = read(&root.join("Cargo.toml")).parse().unwrap();
+    let workspace: Table = read(&root.join("Cargo.toml")).parse().unwrap();
     assert_eq!(
         workspace["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
         Some(2)
@@ -128,7 +752,7 @@ fn new_writes_one_settings_file_and_ignores_the_machines() {
     );
     let manifest =
         fundamental_manifest::Manifest::load(&root).expect("the generated settings load");
-    assert_eq!(manifest.files(), [std::path::PathBuf::from("fun.toml")]);
+    assert_eq!(manifest.files(), [PathBuf::from("fun.toml")]);
 }
 
 #[test]
@@ -143,7 +767,7 @@ fn the_app_defaults_to_main() {
     let main = read(&root.join("apps/main/src/main.rs"));
     assert!(main.contains("main::app().run()"), "{main}");
 
-    let fundamental = common::manifest_text(&root);
+    let fundamental = manifest_text(&root);
     assert!(fundamental.contains("[apps.main]"), "{fundamental}");
     assert!(fundamental.contains("name = \"acme\""), "{fundamental}");
 }
@@ -162,13 +786,13 @@ fn a_custom_app_name_sanitizes_its_crate_and_threads_everywhere() {
     let lib = read(&root.join("apps/my-svc/src/lib.rs"));
     assert!(lib.contains("fundamental::app!()"), "{lib}");
 
-    let fundamental = common::manifest_text(&root);
+    let fundamental = manifest_text(&root);
     assert!(fundamental.contains("[apps.my-svc]"), "{fundamental}");
     assert!(fundamental.contains("name = \"acme\""), "{fundamental}");
 
     let workspace = read(&root.join("Cargo.toml"));
     assert!(
-        workspace.contains("members = [\"domain\", \"apps/my-svc\"]"),
+        workspace.contains("members = [\"domain/acme\", \"apps/my-svc\"]"),
         "{workspace}"
     );
 }
@@ -179,7 +803,7 @@ fn a_custom_socket_port_lands_in_the_manifest() {
     let root = tmp.path().join("p");
     run_new("p", &root, &["--surfaces", "socket", "--port", "8443"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("socket = { port = 8443 }"), "{toml}");
 }
 
@@ -189,7 +813,7 @@ fn a_database_choice_writes_config_and_enables_the_feature() {
     let root = tmp.path().join("d");
     run_new("d", &root, &["--surfaces", "worker", "--db", "sql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.sql]"), "{toml}");
     assert!(toml.contains("url = "), "{toml}");
 
@@ -208,7 +832,7 @@ fn cql_writes_a_keyspace_stub_and_the_cql_feature() {
     let root = tmp.path().join("sc");
     run_new("sc", &root, &["--surfaces", "worker", "--db", "cql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.cql]"), "{toml}");
     assert!(toml.contains("keyspace = \"main\""), "{toml}");
 
@@ -222,7 +846,7 @@ fn both_databases_can_be_selected_together() {
     let root = tmp.path().join("both");
     run_new("both", &root, &["--surfaces", "worker", "--db", "sql,cql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.sql]"), "{toml}");
     assert!(toml.contains("[apps.main.database.cql]"), "{toml}");
 
@@ -265,8 +889,8 @@ fn worker_app_emits_a_binary_and_a_domain() {
     run_new("w", &root, &["--surfaces", "worker"]);
 
     assert!(
-        root.join("domain/Cargo.toml").exists(),
-        "app project must still emit the shared domain/ crate"
+        root.join("domain/w/Cargo.toml").exists(),
+        "app project must still emit the domain crate"
     );
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
@@ -276,7 +900,7 @@ fn worker_app_emits_a_binary_and_a_domain() {
         "{lib}"
     );
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main]"), "{toml}");
     assert!(toml.contains("worker = {}"), "{toml}");
     assert!(!toml.contains("socket"), "{toml}");
@@ -289,13 +913,13 @@ fn worker_app_emits_a_binary_and_a_domain() {
         "{app_toml}"
     );
     assert!(
-        app_toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
+        app_toml.contains("domain_w = { workspace = true, features = [\"server\", \"events\"] }"),
         "{app_toml}"
     );
 
     let workspace = read(&root.join("Cargo.toml"));
     assert!(
-        workspace.contains("members = [\"domain\", \"apps/main\"]"),
+        workspace.contains("members = [\"domain/w\", \"apps/main\"]"),
         "{workspace}"
     );
     assert!(
@@ -311,7 +935,7 @@ fn socket_app_emits_a_keyed_socket_surface_with_a_port() {
     let root = tmp.path().join("s");
     run_new("s", &root, &["--surfaces", "socket"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main]"), "{toml}");
     assert!(toml.contains("socket = { port = 9000 }"), "{toml}");
     assert!(!toml.contains("worker"), "{toml}");
@@ -336,7 +960,7 @@ fn both_surfaces_emit_worker_and_socket() {
     let root = tmp.path().join("b");
     run_new("b", &root, &["--surfaces", "worker,socket"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("worker = {}"), "{toml}");
     assert!(toml.contains("socket = { port = 9000 }"), "{toml}");
 
@@ -528,6 +1152,52 @@ fn generated_every_surface_project_builds() {
 }
 
 #[test]
+fn a_project_with_an_added_domain_builds() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("domainproof");
+    run_new(
+        "domainproof",
+        &root,
+        &[
+            "--surfaces",
+            "worker",
+            "--domain",
+            "shared",
+            "--with",
+            "models",
+        ],
+    );
+    let added = fun_in(
+        &root,
+        &[
+            "add",
+            "domain",
+            "billing",
+            "--with",
+            "models,actions",
+            "--app",
+            "main",
+            "--on",
+            "shared",
+        ],
+    );
+    assert!(
+        added.status.success(),
+        "fun add domain failed:\n{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    build_against_this_checkout(&root);
+
+    let output = cargo_in_generated(&root, &["build"]);
+
+    assert!(
+        output.status.success(),
+        "the project with an added domain does not build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn add_surface_then_builds() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("shapeproof");
@@ -563,8 +1233,14 @@ fn build_against_this_checkout(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let mut manifests = vec![root.join("Cargo.toml")];
-    if let Ok(apps) = fs::read_dir(root.join("apps")) {
-        manifests.extend(apps.flatten().map(|app| app.path().join("Cargo.toml")));
+    for members in ["apps", "domain"] {
+        if let Ok(crates) = fs::read_dir(root.join(members)) {
+            manifests.extend(
+                crates
+                    .flatten()
+                    .map(|member| member.path().join("Cargo.toml")),
+            );
+        }
     }
     for manifest in manifests.into_iter().filter(|m| m.exists()) {
         let patched = read(&manifest)
@@ -583,6 +1259,13 @@ fn build_against_this_checkout(root: &Path) {
                 ),
             )
             .replace(
+                &format!("fundamental_messages_build = {{ git = \"{git}\" }}"),
+                &format!(
+                    "fundamental_messages_build = {{ path = {:?} }}",
+                    repo.join("crates/messages_build")
+                ),
+            )
+            .replace(
                 &format!("git = \"{git}\""),
                 &format!("path = {:?}", repo.display()),
             );
@@ -590,7 +1273,7 @@ fn build_against_this_checkout(root: &Path) {
     }
 }
 
-fn fun_in(root: &Path, args: &[&str]) -> std::process::Output {
+fn fun_in(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fun"))
         .args(args)
         .env("CARGO_NET_OFFLINE", "true")
@@ -599,64 +1282,118 @@ fn fun_in(root: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn fun")
 }
 
-/// Moves the one domain crate to `domain/shared` as `domain_shared`, the workspace listing members by glob.
-fn split_the_domain(root: &Path) {
-    let shared = root.join("domain_shared_tmp");
-    fs::rename(root.join("domain"), &shared).unwrap();
-    fs::create_dir_all(root.join("domain")).unwrap();
-    fs::rename(&shared, root.join("domain/shared")).unwrap();
-    let manifest = root.join("domain/shared/Cargo.toml");
-    let renamed = read(&manifest).replacen("name = \"domain\"", "name = \"domain_shared\"", 1);
-    fs::write(&manifest, renamed).unwrap();
-    let main = root.join("apps/main/Cargo.toml");
-    let repointed = read(&main).replace(
-        "domain = { path = \"../../domain\"",
-        "domain = { package = \"domain_shared\", path = \"../../domain/shared\"",
-    );
-    fs::write(&main, repointed).unwrap();
-    let workspace = root.join("Cargo.toml");
-    let text = read(&workspace);
-    let start = text.find("members = [").expect("a members array");
-    let end = start + text[start..].find(']').expect("its end") + 1;
-    let globbed = format!(
-        "{}members = [\"domain/*\", \"apps/*\"]{}",
-        &text[..start],
-        &text[end..]
-    );
-    fs::write(&workspace, globbed).unwrap();
-}
-
-fn split_domain_project() -> (TempDir, std::path::PathBuf) {
+fn worker_project() -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "worker"]);
-    split_the_domain(&root);
     (tmp, root)
 }
 
-#[test]
-fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
-    let (_tmp, root) = split_domain_project();
-    let members_before = read(&root.join("Cargo.toml"));
+/// A project split by hand: its one domain crate at `domain/shared` as `domain_shared`, which the
+/// workspace does not declare and the app depends on by path as `domain`, members listed by glob.
+fn hand_split_project() -> (TempDir, PathBuf) {
+    let (tmp, root) = worker_project();
+    fs::rename(root.join("domain/app"), root.join("domain/shared")).unwrap();
+    rewrite(&root.join("domain/shared/Cargo.toml"), |text| {
+        text.replacen("name = \"domain_app\"", "name = \"domain_shared\"", 1)
+    });
+    rewrite(&root.join("apps/main/Cargo.toml"), |text| {
+        text.replace(
+            "domain_app = { workspace = true",
+            "domain = { package = \"domain_shared\", path = \"../../domain/shared\"",
+        )
+    });
+    rewrite(&root.join("Cargo.toml"), |text| {
+        let start = text.find("members = [").expect("a members array");
+        let end = start + text[start..].find(']').expect("its end") + 1;
+        format!(
+            "{}members = [\"domain/*\", \"apps/*\"]{}",
+            &text[..start],
+            &text[end..]
+        )
+        .lines()
+        .filter(|line| !line.starts_with("domain_app = "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+    });
+    (tmp, root)
+}
 
+/// Adds the worker app `billing` to the project at `root`.
+fn add_billing_app(root: &Path) {
     let out = fun_in(
-        &root,
+        root,
         &["add", "app", "billing", "--surfaces", "worker", "--yes"],
     );
     assert!(out.status.success(), "add app failed: {out:?}");
+}
 
-    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+/// Declares the domain `name` of the project at `root` in the root `[workspace.dependencies]`,
+/// with the line `CLI_089` prints.
+fn declare_domain(root: &Path, name: &str) {
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen(
+            "[workspace.dependencies]\n",
+            &format!("[workspace.dependencies]\ndomain_{name} = {{ path = \"domain/{name}\" }}\n"),
+            1,
+        )
+    });
+}
+
+#[test]
+fn an_app_added_beside_a_hand_split_domain_the_workspace_does_not_declare_is_refused() {
+    let (_tmp, root) = hand_split_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker"]);
+
+    assert!(!out.status.success(), "the domain has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        app_toml.contains(
-            "domain = { package = \"domain_shared\", path = \"../../domain/shared\", features = [\"server\"] }"
-        ),
-        "{app_toml}"
+        stderr.contains("error[CLI_089]: the domain crate `domain_shared`")
+            && stderr.contains("domain_shared = { path = \"domain/shared\" }"),
+        "{stderr}"
     );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn an_app_added_beside_a_hand_split_domain_once_declared_depends_on_it_by_its_own_name() {
+    let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
+    add_billing_app(&root);
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
     assert_eq!(
-        read(&root.join("Cargo.toml")),
-        members_before,
-        "`apps/*` already names the new app"
+        dependencies["domain_shared"]["workspace"].as_bool(),
+        Some(true),
+        "{dependencies}"
     );
+    assert!(!dependencies.contains_key("domain"), "{dependencies}");
+}
+
+#[test]
+fn an_app_added_beside_a_hand_split_domain_is_already_a_member_by_the_glob() {
+    let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
+    let members_before = read(&root.join("Cargo.toml"));
+    add_billing_app(&root);
+
+    assert_eq!(read(&root.join("Cargo.toml")), members_before);
+}
+
+#[test]
+fn a_hand_split_project_with_an_app_added_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
+    add_billing_app(&root);
+
+    assert_workspace_resolves(&root);
+}
+
+/// Points the workspace's git sources at this checkout and asks cargo to resolve the graph.
+fn assert_workspace_resolves(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let workspace_cargo = root.join("Cargo.toml");
@@ -673,7 +1410,7 @@ fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
             &format!("path = {:?}", repo.display()),
         );
     fs::write(&workspace_cargo, local).unwrap();
-    let metadata = cargo_in_generated(&root, &["metadata", "--format-version", "1"]);
+    let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
     assert!(
         metadata.status.success(),
         "the workspace does not resolve:\n{}",
@@ -682,8 +1419,268 @@ fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
 }
 
 #[test]
+fn a_project_with_an_added_domain_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = worker_project();
+    let web = fun_in(&root, &["add", "app", "web", "--surfaces", "web", "--yes"]);
+    assert!(web.status.success(), "add app failed: {web:?}");
+    let added = fun_in(
+        &root,
+        &[
+            "add", "domain", "billing", "--with", "models", "--app", "main,web", "--on", "app",
+        ],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+
+    assert_workspace_resolves(&root);
+}
+
+#[test]
+fn an_app_added_to_a_new_project_depends_on_the_domain_by_name() {
+    let (_tmp, root) = worker_project();
+    add_billing_app(&root);
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain_app = { workspace = true, features = [\"server\", \"events\"] }"),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn a_new_project_with_an_app_added_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = worker_project();
+    add_billing_app(&root);
+
+    assert_workspace_resolves(&root);
+}
+
+/// Adds the app `billing`, a worker with an API, to the project at `root`.
+fn add_billing_api_app(root: &Path) {
+    let out = fun_in(
+        root,
+        &["add", "app", "billing", "--surfaces", "worker,api", "--yes"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+}
+
+#[test]
+fn an_app_added_to_a_single_domain_project_keeps_the_domain_alias() {
+    let (_tmp, root) = single_domain_project();
+    add_billing_api_app(&root);
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert!(
+        app_toml
+            .contains("domain = { path = \"../../domain\", features = [\"server\", \"events\"] }"),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn the_comments_of_an_app_added_to_a_single_domain_project_name_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_billing_api_app(&root);
+
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain::<Action>` this API serves."),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_single_domain_project_with_an_app_added_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = single_domain_project();
+    add_billing_api_app(&root);
+
+    assert_workspace_resolves(&root);
+}
+
+/// Adds the sync surface to the app `main` of the project at `root`, answering what it printed.
+fn add_sync_surface(root: &Path) -> String {
+    let out = fun_in(root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() {
+    let (_tmp, root) = worker_project();
+    add_sync_surface(&root);
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "domain_app = { workspace = true, features = [\"sync-server\", \"server\", \"events\"] }"
+        ),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn the_comments_of_a_sync_surface_added_to_a_new_project_name_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+    add_sync_surface(&root);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain_app::slices::<Slice>` this surface serves."),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() {
+    let (_tmp, root) = single_domain_project();
+    add_sync_surface(&root);
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "domain = { path = \"../../domain\", features = [\"sync-server\", \"server\", \"events\"] }"
+        ),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn the_comments_of_a_sync_surface_added_to_a_single_domain_project_name_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_sync_surface(&root);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain::slices::<Slice>` this surface serves."),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_that_names_no_domain_names_the_projects_only_domain() {
+    let (_tmp, root) = worker_project();
+    rewrite(&root.join("apps/main/Cargo.toml"), |text| {
+        text.lines()
+            .filter(|line| !line.starts_with("domain_app = "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    });
+
+    let stdout = add_sync_surface(&root);
+    assert!(
+        stdout.contains("enable `domain_app/sync-server` on the app's domain dependency"),
+        "{stdout}"
+    );
+}
+
+/// What `fun add surface sync` prints for an app whose library has no `app()` to edit.
+fn sync_hint_without_an_app_fn(root: &Path) -> String {
+    fs::write(root.join("apps/main/src/lib.rs"), "pub fn nothing() {}\n").unwrap();
+    let out = fun_in(root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn the_hint_for_a_sync_surface_added_by_hand_names_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = sync_hint_without_an_app_fn(&root);
+    assert!(
+        stdout.contains("enable `domain_app/sync-server` on the app's domain dependency"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_hint_for_a_sync_surface_added_by_hand_names_the_single_domain() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = sync_hint_without_an_app_fn(&root);
+    assert!(
+        stdout.contains("enable `domain/sync-server` on the app's domain dependency"),
+        "{stdout}"
+    );
+}
+
+/// What `fun add surface web` prints in the project at `root`.
+fn add_web_surface(root: &Path) -> String {
+    let out = fun_in(root, &["add", "surface", "web"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn the_islands_crate_of_a_web_surface_added_to_a_single_domain_project_depends_on_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_web_surface(&root);
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain = { path = \"../../../domain\" }"),
+        "{islands_toml}"
+    );
+}
+
+#[test]
+fn the_islands_entry_of_a_web_surface_added_to_a_single_domain_project_links_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_web_surface(&root);
+
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain as _;"), "{islands}");
+}
+
+#[test]
+fn the_hints_for_a_web_surface_added_to_a_single_domain_project_name_domain() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = add_web_surface(&root);
+    assert!(stdout.contains("\"domain/server\""), "{stdout}");
+}
+
+#[test]
+fn the_islands_crate_of_a_web_surface_added_to_a_new_project_depends_on_the_named_domain() {
+    let (_tmp, root) = worker_project();
+    add_web_surface(&root);
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain_app = { workspace = true }"),
+        "{islands_toml}"
+    );
+}
+
+#[test]
+fn the_islands_entry_of_a_web_surface_added_to_a_new_project_links_the_named_domain() {
+    let (_tmp, root) = worker_project();
+    add_web_surface(&root);
+
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain_app as _;"), "{islands}");
+}
+
+#[test]
+fn the_feature_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_web_surface(&root);
+    assert!(stdout.contains("\"domain_app/server\""), "{stdout}");
+}
+
+#[test]
+fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_web_surface(&root);
+    assert!(
+        stdout.contains("mount_actions! { domain_app::actions::create_thing }"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn add_app_asks_which_domain_crate_when_there_are_several() {
-    let (_tmp, root) = split_domain_project();
+    let (_tmp, root) = worker_project();
     let second = root.join("domain/billing");
     fs::create_dir_all(&second).unwrap();
     fs::write(
@@ -691,6 +1688,7 @@ fn add_app_asks_which_domain_crate_when_there_are_several() {
         "[package]\nname = \"domain_billing\"\n",
     )
     .unwrap();
+    declare_domain(&root, "billing");
 
     let out = fun_in(
         &root,
@@ -719,26 +1717,863 @@ fn add_app_asks_which_domain_crate_when_there_are_several() {
             "--yes",
         ],
     );
-    assert!(!out.status.success(), "a crate lacking `server` is refused");
+    assert!(
+        out.status.success(),
+        "the named crate is used, and gains the `server` feature it lacked: {out:?}"
+    );
+}
+
+/// Copies the directory `from` to `to`, files and directories alike.
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A worker project with two domains, `shared` and `billing`: `billing` is a copy of the crate
+/// `fun new` wrote for `shared`, a member the workspace declares as a dependency like it.
+fn two_domain_project() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("app");
+    run_new(
+        "app",
+        &root,
+        &["--surfaces", "worker", "--domain", "shared"],
+    );
+    copy_dir(&root.join("domain/shared"), &root.join("domain/billing"));
+    rewrite(&root.join("domain/billing/Cargo.toml"), |text| {
+        text.replacen("name = \"domain_shared\"", "name = \"domain_billing\"", 1)
+    });
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen(
+            "\"domain/shared\"",
+            "\"domain/shared\", \"domain/billing\"",
+            1,
+        )
+        .replacen(
+            "domain_shared = { path = \"domain/shared\" }\n",
+            "domain_shared = { path = \"domain/shared\" }\n\
+             domain_billing = { path = \"domain/billing\" }\n",
+            1,
+        )
+    });
+    (tmp, root)
+}
+
+/// Runs `fun add app billing --yes` with `extra` in the project at `root`.
+fn add_billing_with(root: &Path, extra: &[&str]) -> Output {
+    let mut args = vec!["add", "app", "billing", "--yes"];
+    args.extend(extra);
+    fun_in(root, &args)
+}
+
+/// The dependency tables of the manifest at `file` under `root`.
+fn dependencies_of(root: &Path, file: &str) -> Table {
+    let manifest: Table = read(&root.join(file)).parse().expect("a manifest");
+    manifest["dependencies"]
+        .as_table()
+        .expect("a [dependencies] table")
+        .clone()
+}
+
+/// The `[features]` table of the manifest at `file` under `root`, empty when it has none.
+fn features_of(root: &Path, file: &str) -> Table {
+    let manifest: Table = read(&root.join(file)).parse().expect("a manifest");
+    manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_app_added_with_two_domains_depends_on_each_by_its_own_name() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "domain_shared = { workspace = true, features = [\"server\", \"events\"] }\n\
+             domain_billing = { workspace = true, features = [\"server\", \"events\"] }\n"
+        ),
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn an_app_added_with_two_domains_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    assert_workspace_resolves(&root);
+}
+
+/// A web, API and sync app: every surface that asks its domains for a feature or mounts their items.
+#[test]
+fn an_app_added_with_two_domains_builds() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &[
+            "--surfaces",
+            "web,api,sync",
+            "--db",
+            "sql",
+            "--domain",
+            "shared,billing",
+        ],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+    build_against_this_checkout(&root);
+
+    let output = cargo_in_generated(&root, &["build", "-p", "billing"]);
+
+    assert!(
+        output.status.success(),
+        "the app with two domains failed to build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_mount_lists_of_an_app_added_with_two_domains_are_empty() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "api,sync", "--domain", "shared,billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    for list in [
+        "mount_actions! {}",
+        "mount_slices! {}",
+        "mount_projections! {}",
+    ] {
+        assert!(
+            lib.contains(&format!("fundamental::{list}\n")),
+            "{list}: {lib}"
+        );
+    }
+}
+
+#[test]
+fn the_comments_of_an_app_added_with_two_domains_name_each_by_its_package() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    assert!(
+        lib.contains(
+            "// List each `domain_shared::<Action>` or `domain_billing::<Action>` this API serves."
+        ),
+        "{lib}"
+    );
+}
+
+#[test]
+fn an_app_added_with_one_of_two_domains_depends_on_that_one_alone() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    assert!(
+        dependencies.contains_key("domain_billing"),
+        "{dependencies}"
+    );
+    assert!(
+        !dependencies.contains_key("domain_shared"),
+        "{dependencies}"
+    );
+}
+
+#[test]
+fn the_review_of_an_app_added_with_two_domains_lists_them() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("domains   domain_shared, domain_billing"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_app_added_with_a_domain_named_twice_depends_on_it_once() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing,shared"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert_eq!(
+        app_toml.matches("domain_shared = ").count(),
+        1,
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn an_app_added_with_spaces_around_its_domain_names_depends_on_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared, billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    for package in ["domain_shared", "domain_billing"] {
+        assert!(
+            dependencies.contains_key(package),
+            "{package}: {dependencies}"
+        );
+    }
+}
+
+#[test]
+fn an_app_added_with_an_empty_item_in_its_domain_list_is_refused() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "shared,"]);
+
+    assert!(!out.status.success(), "an empty name is no domain");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("CLI_054"), "{stderr}");
+    assert!(stderr.contains("error[CLI_087]"), "{stderr}");
     assert!(
         !root.join("apps/billing").exists(),
         "nothing is written when refused"
     );
+}
+
+#[test]
+fn an_unattended_add_app_among_two_domains_fails_listing_them() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker"]);
+
+    assert!(
+        !out.status.success(),
+        "two domains must not be guessed between"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_053]: several domain crates (billing, shared)"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn an_app_added_with_a_domain_the_project_lacks_is_refused() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "shared,stock"]);
+
+    assert!(!out.status.success(), "`stock` is no domain of the project");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_087]: no domain named `stock`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("billing, shared"), "{stderr}");
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+/// What `fun add surface web --domain shared,billing` answers in the project at `root`.
+fn add_web_surface_with(root: &Path, domains: &str) -> Output {
+    fun_in(root, &["add", "surface", "web", "--domain", domains])
+}
+
+#[test]
+fn the_islands_crate_of_a_web_surface_added_with_two_domains_depends_on_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/main/islands/Cargo.toml");
+    for package in ["domain_shared", "domain_billing"] {
+        assert_eq!(
+            dependencies[package]["workspace"].as_bool(),
+            Some(true),
+            "{package}: {dependencies}"
+        );
+    }
+}
+
+#[test]
+fn the_islands_entry_of_a_web_surface_added_with_two_domains_links_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(
+        islands.contains("use domain_shared as _;\nuse domain_billing as _;\n"),
+        "{islands}"
+    );
+}
+
+#[test]
+fn the_feature_hint_for_a_web_surface_added_with_two_domains_names_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"domain_shared/server\", \"domain_billing/server\""),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_web_surface_among_two_domains_fails_listing_them() {
+    let (_tmp, root) = two_domain_project();
+    let out = fun_in(&root, &["add", "surface", "web"]);
+
+    assert!(
+        !out.status.success(),
+        "two domains must not be guessed between"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_053]: several domain crates (billing, shared)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_web_surface_refused_for_want_of_a_domain_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    let before = read(&root.join("fun.toml"));
+
+    let out = fun_in(&root, &["add", "surface", "web", "--tailwind"]);
+
+    assert!(!out.status.success(), "refused: {out:?}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_refused_for_want_of_a_domain_is_added_once_the_domains_are_named() {
+    let (_tmp, root) = two_domain_project();
+    let refused = fun_in(&root, &["add", "surface", "web"]);
+    assert!(!refused.status.success(), "refused: {refused:?}");
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    assert!(root.join("apps/main/islands/Cargo.toml").is_file());
+}
+
+#[test]
+fn a_web_surface_refused_for_an_unknown_domain_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,stock");
+
+    assert!(!out.status.success(), "refused: {out:?}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_refused_for_a_domain_defining_server_differently_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    fs::write(
+        root.join("domain/billing/Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\n\n[features]\nserver = []\n",
+    )
+    .unwrap();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_091]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_adds_the_server_feature_a_domain_lacks_and_reports_it() {
+    let (_tmp, root) = two_domain_project();
+    fs::write(
+        root.join("domain/billing/Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("added the `server` feature to domain_billing"),
+        "{stdout}"
+    );
+    assert_eq!(
+        features_of(&root, "domain/billing/Cargo.toml")["server"],
+        toml::Value::from(vec!["fundamental/server"])
+    );
+}
+
+#[test]
+fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "mount_actions! { domain_shared::actions::create_thing, domain_billing::actions::create_thing }"
+        ),
+        "{stdout}"
+    );
+}
+
+/// The project of [`two_domain_project`] whose workspace does not declare `billing` as a
+/// dependency: a second domain added by hand as a member only.
+fn two_domain_project_with_billing_undeclared() -> (TempDir, PathBuf) {
+    let (tmp, root) = two_domain_project();
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen("domain_billing = { path = \"domain/billing\" }\n", "", 1)
+    });
+    (tmp, root)
+}
+
+#[test]
+fn an_app_added_with_two_domains_is_refused_when_the_workspace_declares_one_of_them_not() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+
+    assert!(!out.status.success(), "billing has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_089]: the domain crate `domain_billing`")
+            && stderr.contains("domain_billing = { path = \"domain/billing\" }"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn a_web_surface_added_with_two_domains_is_refused_when_the_workspace_declares_one_of_them_not() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_089]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn an_app_added_with_the_one_domain_the_workspace_does_not_declare_is_refused() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "billing"]);
+
+    assert!(!out.status.success(), "billing has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_089]: the domain crate `domain_billing`")
+            && stderr.contains("domain_billing = { path = \"domain/billing\" }"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn a_web_surface_added_with_the_one_domain_the_workspace_does_not_declare_is_refused() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_089]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_with_two_domains_asks_each_for_its_slices() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let out = fun_in(&root, &["add", "surface", "sync", "--app", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    for package in ["domain_shared", "domain_billing"] {
+        let features = dependencies[package]["features"].to_string();
+        assert!(
+            features.contains("\"sync-server\""),
+            "{package}: {features}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_with_two_domains_names_each_in_its_comments() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let out = fun_in(&root, &["add", "surface", "sync", "--app", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    assert!(
+        lib.contains("`domain_shared::slices::<Slice>` or `domain_billing::slices::<Slice>`"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_domain_flag_given_to_a_surface_other_than_web_is_reported_as_ignored() {
+    let (_tmp, root) = two_domain_project();
+    let out = fun_in(&root, &["add", "surface", "sync", "--domain", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("`--domain` is ignored") && stdout.contains("the sync surface uses"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_web_surface_added_with_a_domain_the_project_lacks_is_refused() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,stock");
+
+    assert!(!out.status.success(), "`stock` is no domain of the project");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_087]: no domain named `stock`"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/main/islands").exists(),
+        "no islands crate is written"
+    );
+}
+
+/// A new domain-only project `acme` with a bare domain, and `fun add app main --surfaces
+/// <surfaces> --yes` run in it.
+fn app_added_beside_a_bare_domain(surfaces: &str) -> (TempDir, PathBuf, Output) {
+    let (tmp, root) = bare_acme(&[]);
+    let out = fun_in(
+        &root,
+        &["add", "app", "main", "--surfaces", surfaces, "--yes"],
+    );
+    (tmp, root, out)
+}
+
+#[test]
+fn an_app_added_beside_a_bare_domain_gives_it_the_server_feature() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("worker");
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    assert_eq!(
+        features_of(&root, "domain/acme/Cargo.toml")["server"],
+        toml::Value::from(vec!["fundamental/server"])
+    );
+}
+
+#[test]
+fn an_app_added_beside_a_bare_domain_reports_each_addition() {
+    let (_tmp, _root, out) = app_added_beside_a_bare_domain("worker");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for addition in [
+        "added the `fundamental` dependency to domain_acme",
+        "added the `server` feature to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_syncing_web_app_added_beside_a_bare_domain_gives_it_each_sync_feature() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("web,sync");
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for feature in ["server", "sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+    }
+}
+
+#[test]
+fn an_app_added_beside_a_domain_that_has_its_features_adds_nothing() {
+    let (_tmp, root) = worker_project();
 
     let out = fun_in(
         &root,
+        &["add", "app", "billing", "--surfaces", "worker", "--yes"],
+    );
+
+    assert!(out.status.success(), "add app failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("added the"), "{stdout}");
+}
+
+/// A bare domain `acme` that defines `server` without the framework's server, and the refused
+/// `fun add app main` run beside it.
+fn app_refused_beside_a_hand_defined_server() -> (TempDir, PathBuf, Output) {
+    let (tmp, root) = bare_acme(&[]);
+    rewrite(&root.join("domain/acme/Cargo.toml"), |text| {
+        format!("{text}\n[features]\nserver = []\n")
+    });
+    let out = fun_in(
+        &root,
+        &["add", "app", "main", "--surfaces", "worker", "--yes"],
+    );
+    (tmp, root, out)
+}
+
+#[test]
+fn an_app_is_refused_beside_a_domain_that_defines_server_differently() {
+    let (_tmp, _root, out) = app_refused_beside_a_hand_defined_server();
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "error[CLI_091]: the domain crate `domain_acme` defines its `server` feature differently — it must list \"fundamental/server\""
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_refused_app_leaves_the_domain_and_writes_no_app() {
+    let (_tmp, root, _out) = app_refused_beside_a_hand_defined_server();
+
+    assert!(!root.join("apps").exists());
+    assert_eq!(
+        features_of(&root, "domain/acme/Cargo.toml")["server"],
+        toml::Value::Array(Vec::new())
+    );
+}
+
+/// Each `--with` choice alone, then all together, each in a project with a worker app: the
+/// workspace builds clean under clippy.
+#[test]
+fn each_with_choice_alone_and_all_together_builds() {
+    for with in [
+        "none",
+        "models",
+        "actions",
+        "slices",
+        "events",
+        "authz",
+        "messages",
+        "models,actions,slices,events,authz,messages",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("withproof");
+        run_new(
+            "withproof",
+            &root,
+            &["--surfaces", "worker", "--db", "sql", "--with", with],
+        );
+        build_against_this_checkout(&root);
+
+        let output =
+            cargo_in_generated(&root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+
+        assert!(
+            output.status.success(),
+            "the project made `--with {with}` is not clippy-clean:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// The workspace under `root`, holding the bare domain `acme` and no app, builds clean under
+/// clippy.
+fn assert_bare_domain_builds(root: &Path) {
+    assert_bare(root);
+    build_against_this_checkout(root);
+
+    let output = cargo_in_generated(root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+
+    assert!(
+        output.status.success(),
+        "the bare domain is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A domain made unattended with no app and no `--with` is bare, and builds.
+#[test]
+fn a_domain_made_unattended_without_with_builds() {
+    let (_tmp, root) = bare_acme(&[]);
+
+    assert_bare_domain_builds(&root);
+}
+
+/// A domain made with `--with none` and no app is bare, and builds.
+#[test]
+fn a_domain_made_with_none_builds() {
+    let (_tmp, root) = bare_acme(&["--with", "none"]);
+
+    assert_bare_domain_builds(&root);
+}
+
+/// A bare domain, then an app added beside it, which gives the domain the features it asks for.
+#[test]
+fn an_app_added_beside_a_bare_domain_builds() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("worker");
+    assert!(out.status.success(), "add app failed: {out:?}");
+    build_against_this_checkout(&root);
+
+    let output = cargo_in_generated(&root, &["build"]);
+
+    assert!(
+        output.status.success(),
+        "the app added beside a bare domain failed to build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A web and worker project: the sample message lives in the domain's `events` module, the
+/// handler in the app, and the workspace builds clean under clippy, with the domain still
+/// compiling for the browser.
+#[test]
+fn a_worker_project_with_its_sample_message_in_the_domain_builds_clean() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("eventproof");
+    run_new("eventproof", &root, &["--surfaces", "web,worker"]);
+    assert!(root.join("domain/eventproof/src/events/hello.rs").is_file());
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(&root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+    assert!(
+        clippy.status.success(),
+        "the web and worker project is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
         &[
-            "add",
-            "app",
-            "billing",
-            "--surfaces",
-            "worker",
-            "--domain",
-            "shared",
-            "--yes",
+            "check",
+            "-p",
+            "domain_eventproof",
+            "--target",
+            "wasm32-unknown-unknown",
         ],
     );
-    assert!(out.status.success(), "the named crate is used: {out:?}");
+    assert!(
+        browser.status.success(),
+        "the domain with events must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+/// A domain made `--with authz` builds clean under clippy with its authorization schema on.
+#[test]
+fn a_domain_made_with_authz_builds_with_its_schema_on() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--with", "authz"]);
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(
+        &root,
+        &[
+            "clippy",
+            "--all-targets",
+            "--features",
+            "authz",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(
+        clippy.status.success(),
+        "the domain with authz is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
+    );
+}
+
+/// A domain made `--with events` builds clean under clippy with its messaging on, and compiles
+/// for the browser, where it is off.
+#[test]
+fn a_domain_made_with_events_builds_and_compiles_for_the_browser() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--with", "events"]);
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(
+        &root,
+        &[
+            "clippy",
+            "--all-targets",
+            "--features",
+            "events",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(
+        clippy.status.success(),
+        "the domain with events is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with events must compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
 }

@@ -2,18 +2,28 @@
 
 use std::path::PathBuf;
 
+use tracing::{debug, instrument};
+
 use super::NewArgs;
 use super::generate::generate;
+use crate::Surface;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
+use crate::helpers::{AppDomains, DomainContent, DomainCrate};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Resolve every choice, confirm the plan, and scaffold the project.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid or missing name, an existing directory, an unknown `--db`, a
-/// failed prompt, or unwritable files.
+/// A [`CliError`] for an invalid or missing name, an invalid `--domain`, an existing directory,
+/// an unknown `--with` or `--db`, a failed prompt, or unwritable files.
+#[instrument(
+    skip(args, ctx),
+    fields(name = ?args.name, domain = ?args.domain, with = ?args.with, app = ?args.app, yes = args.yes),
+    err(Debug)
+)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     let prompts = ScaffoldPrompts::new(ctx);
     prompts.intro();
@@ -30,7 +40,10 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         });
     }
 
+    let domain = resolver.domain(args.domain.as_deref(), &name)?;
+    let contents = resolver.domain_contents(args.with.as_deref())?;
     let surfaces = resolver.surfaces(args.surfaces.as_deref())?;
+    let contents = with_what_the_surfaces_need(contents, &surfaces);
     let app = resolver.app(args.app.as_deref(), &surfaces)?;
     let port = resolver.port(args.port, &surfaces, DEFAULT_SOCKET_PORT);
     let mut databases = resolver.databases(args.db.as_deref(), &surfaces)?;
@@ -43,7 +56,9 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     }
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
-    let plan = ProjectPlan::new(&name, path, &surfaces)
+    let domains = AppDomains::one(DomainCrate::scaffolded(&domain));
+    let plan = ProjectPlan::new(&name, path, &surfaces, domains)
+        .with_contents(contents)
         .with_app(&app)
         .with_socket_port(port)
         .with_databases(databases)
@@ -58,6 +73,24 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     generate(&plan)?;
     print_success(prompts.ui(), &plan);
     Ok(())
+}
+
+/// `contents` with what the template of `surfaces` needs of the domain: `events` for a worker,
+/// whose sample message lives there; whether it was added is logged.
+fn with_what_the_surfaces_need(
+    mut contents: Vec<DomainContent>,
+    surfaces: &[Surface],
+) -> Vec<DomainContent> {
+    let needed = surfaces.contains(&Surface::Worker) && !contents.contains(&DomainContent::Events);
+    debug!(
+        needed,
+        "the worker's sample message needs the domain's `events` module"
+    );
+    if needed {
+        contents.push(DomainContent::Events);
+        contents.sort();
+    }
+    contents
 }
 
 /// Interactive runs ask; non-interactive runs print the plan and proceed.
@@ -77,7 +110,12 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
     ui.section("Review");
     ui.detail(format!("project   {}", plan.name));
     ui.detail(format!("path      {}", plan.path.display()));
-    ui.detail("domain    domain/ (shared model crate)");
+    ui.detail(format!(
+        "domain    {}/ ({})",
+        plan.scaffolded_domain().dir(),
+        plan.scaffolded_domain().package()
+    ));
+    ui.detail(format!("holds     {}", contents_label(plan)));
     if plan.has_app() {
         ui.detail(format!(
             "app       {} · {}",
@@ -100,6 +138,18 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
         ui.detail("library   no runtime surfaces");
     }
     ui.blank();
+}
+
+/// What the domain holds, as the review lists it: the chosen contents, or that it is bare.
+fn contents_label(plan: &ProjectPlan) -> String {
+    if plan.contents.is_empty() {
+        return "nothing yet (a bare crate; generators add what they need)".to_owned();
+    }
+    plan.contents
+        .iter()
+        .map(|content| content.name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn surfaces_label(plan: &ProjectPlan) -> String {
@@ -134,7 +184,11 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     ui.blank();
     ui.section(format!("Created {}", plan.name));
     ui.detail(plan.path.display());
-    ui.detail("domain (shared model crate)");
+    ui.detail(format!(
+        "{} ({}, the domain crate)",
+        plan.scaffolded_domain().dir(),
+        plan.scaffolded_domain().package()
+    ));
     if plan.has_app() {
         ui.detail(format!("app {} · {}", plan.app_name, surfaces_label(plan)));
     } else {

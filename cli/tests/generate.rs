@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 mod common;
-use common::cargo_in_generated;
+use common::{SINGLE, cargo_in_generated, manifest_text, single_domain_project};
 
 fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
@@ -88,7 +88,7 @@ fn generate_action_writes_dtos_handler_and_reexports() {
     let out = run_in(&root, &["generate", "action", "greet"]);
     assert!(out.status.success(), "generate action failed: {out:?}");
 
-    let action = read(&root.join("domain/src/actions/greet.rs"));
+    let action = read(&root.join("domain/acme/src/actions/greet.rs"));
     assert!(action.contains("pub struct GreetRequest {"), "{action}");
     assert!(action.contains("pub struct GreetResponse {"), "{action}");
     assert!(!action.contains("#[cfg"), "{action}");
@@ -102,21 +102,196 @@ fn generate_action_writes_dtos_handler_and_reexports() {
     );
     assert!(action.contains("pub async fn greet("), "{action}");
 
-    let actions_mod = read(&root.join("domain/src/actions/mod.rs"));
+    let actions_mod = read(&root.join("domain/acme/src/actions/mod.rs"));
     assert!(actions_mod.contains("mod greet;"), "{actions_mod}");
     assert!(actions_mod.contains("pub use greet::*;"), "{actions_mod}");
-    let lib = read(&root.join("domain/src/lib.rs"));
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
     assert!(lib.contains("pub mod actions;"), "{lib}");
     assert!(lib.contains("pub use actions::*;"), "{lib}");
 
     assert!(
-        read(&root.join("domain/Cargo.toml")).contains("serde"),
+        read(&root.join("domain/acme/Cargo.toml")).contains("serde"),
         "serde dep missing"
     );
 }
 
+/// A domain-only project with a second domain crate at `domain/billing`, beside `domain/acme`.
+fn several_domains_project() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--yes"]);
+    let billing = root.join("domain/billing");
+    fs::create_dir_all(billing.join("src")).unwrap();
+    fs::write(
+        billing.join("Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    fs::write(billing.join("src/lib.rs"), "").unwrap();
+    (tmp, root)
+}
+
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+fn generate_action_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "action", "greet", "--domain", "billing"],
+    );
+    assert!(out.status.success(), "generate action failed: {out:?}");
+
+    assert!(root.join("domain/billing/src/actions/greet.rs").is_file());
+    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
+}
+
+#[test]
+fn generate_slice_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "slice", "mine", "--domain", "acme"]);
+    assert!(out.status.success(), "generate slice failed: {out:?}");
+
+    assert!(root.join("domain/acme/src/slices/mine.rs").is_file());
+    assert!(!root.join("domain/billing/src/slices").exists());
+}
+
+#[test]
+fn generate_model_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "model", "Post", "--domain", "acme"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+
+    assert!(root.join("domain/acme/src/models/post.rs").is_file());
+    assert!(!root.join("domain/billing/src/models").exists());
+}
+
+/// `fun generate <kind> <name> --crate domain` is a usage error that writes no `written` file.
+fn assert_refuses_the_removed_crate_flag(kind: &str, name: &str, written: &str) {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", kind, name, "--crate", "domain"]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--crate"), "{stderr}");
+    assert!(!root.join("domain/acme/src").join(written).exists());
+}
+
+#[test]
+fn generate_model_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("model", "Post", "models/post.rs");
+}
+
+#[test]
+fn generate_action_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("action", "greet", "actions/greet.rs");
+}
+
+#[test]
+fn generate_slice_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("slice", "mine", "slices/mine.rs");
+}
+
+/// Unattended, with two domains and no `--domain`, `fun generate <kind> <name>` fails naming both and writes into neither.
+fn assert_refuses_to_choose_among_several_domains(kind: &str, name: &str, written: &str) {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", kind, name]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_053"), "{stderr}");
+    assert!(stderr.contains("acme, billing"), "{stderr}");
+    assert!(stderr.contains("--domain <name>"), "{stderr}");
+    assert!(!stderr.contains("--crate"), "{stderr}");
+    for domain in ["acme", "billing"] {
+        let src = root.join("domain").join(domain).join("src");
+        assert!(!src.join(written).exists(), "{domain}");
+    }
+}
+
+#[test]
+fn an_unattended_generate_model_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("model", "Post", "models/post.rs");
+}
+
+#[test]
+fn an_unattended_generate_action_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("action", "greet", "actions/greet.rs");
+}
+
+#[test]
+fn an_unattended_generate_slice_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("slice", "mine", "slices/mine.rs");
+}
+
+#[test]
+fn generate_refuses_a_domain_flag_naming_no_domain() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", "action", "greet", "--domain", "typo"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_087"), "{stderr}");
+    assert!(stderr.contains("no domain named `typo`"), "{stderr}");
+    assert!(!stderr.contains("several domain crates"), "{stderr}");
+    assert!(root.join("domain/acme/src").is_dir());
+    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
+}
+
+/// The domain `acme` as an older `fun new` wrote it: a gated `sync` module holding a slice, and
+/// no `slices` or `projections` module.
+fn project_with_a_sync_module() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--yes", "--with", "models,actions"]);
+    let src = root.join("domain/acme/src");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod actions;\npub mod models;\n#[cfg(feature = \"sync\")]\npub mod sync;\n",
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("sync")).unwrap();
+    fs::write(src.join("sync/mod.rs"), "mod old;\npub use old::*;\n").unwrap();
+    fs::write(src.join("sync/old.rs"), "// an older slice\n").unwrap();
+    (tmp, root)
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_goes_into_slices() {
+    let (_tmp, root) = project_with_a_sync_module();
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert!(root.join("domain/acme/src/slices/mine.rs").is_file());
+    assert!(!root.join("domain/acme/src/sync/mine.rs").exists());
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_adds_the_gated_slices_module() {
+    let (_tmp, root) = project_with_a_sync_module();
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert_eq!(
+        lib,
+        "pub mod actions;\npub mod models;\n#[cfg(feature = \"sync\")]\npub mod sync;\n\
+         #[cfg(feature = \"sync\")]\npub mod slices;\n"
+    );
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_leaves_that_module_untouched() {
+    let (_tmp, root) = project_with_a_sync_module();
+    let sync = root.join("domain/acme/src/sync");
+    let before = snapshot(&sync);
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert_eq!(snapshot(&sync), before);
+}
+
+#[test]
 fn generate_slice_writes_model_resolver_and_feature_matrix() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
@@ -124,7 +299,7 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(out.status.success(), "generate slice failed: {out:?}");
 
     // No database wired, so the example model defaults to the YSQL shape.
-    let slice = read(&root.join("domain/src/sync/mine.rs"));
+    let slice = read(&root.join("domain/acme/src/slices/mine.rs"));
     assert!(
         slice.contains("#[model(offline, syncable, sql, table = \"mine\")]"),
         "{slice}"
@@ -135,14 +310,16 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(slice.contains("async fn mine(ctx: SliceContext"), "{slice}");
     assert!(!slice.contains("#[cfg"), "{slice}");
 
-    let sync_mod = read(&root.join("domain/src/sync/mod.rs"));
-    assert!(sync_mod.contains("mod mine;"), "{sync_mod}");
-    assert!(sync_mod.contains("pub use mine::*;"), "{sync_mod}");
-    let lib = read(&root.join("domain/src/lib.rs"));
-    assert!(lib.contains("#[cfg(feature = \"sync\")]"), "{lib}");
-    assert!(lib.contains("pub mod sync;"), "{lib}");
+    let slices_mod = read(&root.join("domain/acme/src/slices/mod.rs"));
+    assert!(slices_mod.contains("mod mine;"), "{slices_mod}");
+    assert!(slices_mod.contains("pub use mine::*;"), "{slices_mod}");
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;\n"),
+        "{lib}"
+    );
 
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert!(cargo.contains("device = ["), "{cargo}");
     assert!(cargo.contains("sync-server = ["), "{cargo}");
     assert!(cargo.contains("fundamental/sync_server"), "{cargo}");
@@ -169,7 +346,7 @@ fn generate_model_into_a_domain_only_project() {
     );
     assert!(out.status.success(), "generate model failed: {out:?}");
 
-    let model = read(&root.join("domain/src/models/post.rs"));
+    let model = read(&root.join("domain/acme/src/models/post.rs"));
     assert!(model.contains("use fundamental::Model;"), "{model}");
     assert!(model.contains("use uuid::Uuid;"), "{model}");
     assert!(
@@ -185,17 +362,17 @@ fn generate_model_into_a_domain_only_project() {
     assert!(model.contains("pub title: String,"), "{model}");
     assert!(model.contains("pub views: i64,"), "{model}");
 
-    assert!(read(&root.join("domain/src/lib.rs")).contains("pub mod models;"));
-    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
+    assert!(read(&root.join("domain/acme/src/lib.rs")).contains("pub mod models;"));
+    assert!(read(&root.join("domain/acme/src/models/mod.rs")).contains("pub mod post;"));
 
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert!(cargo.contains("uuid"), "uuid dep missing: {cargo}");
     assert!(cargo.contains("\"v4\""), "uuid v4 feature missing: {cargo}");
     assert!(cargo.contains("serde"), "serde dep missing: {cargo}");
     assert_engine_capability(&cargo, "sql");
 
     // An empty stub, not DDL derived from the fields.
-    let migrations = root.join("domain/migrations/sql");
+    let migrations = root.join("domain/acme/migrations/sql");
     let up_body = read(&find_with_suffix(&migrations, "_create_post.up.sql"));
     let down_body = read(&find_with_suffix(&migrations, "_create_post.down.sql"));
 
@@ -220,18 +397,191 @@ fn generate_model_routes_into_the_shared_domain_even_with_a_surface() {
     let out = run_in(&root, &["generate", "model", "Widget", "-f", "sku:String"]);
     assert!(out.status.success(), "generate model failed: {out:?}");
 
-    assert!(root.join("domain/src/models/widget.rs").exists());
-    let lib_rs = read(&root.join("domain/src/lib.rs"));
+    assert!(root.join("domain/acme/src/models/widget.rs").exists());
+    let lib_rs = read(&root.join("domain/acme/src/lib.rs"));
     assert!(lib_rs.contains("pub mod models;"), "{lib_rs}");
-    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod widget;"));
+    assert!(read(&root.join("domain/acme/src/models/mod.rs")).contains("pub mod widget;"));
     assert!(
         !root.join("apps/main/src/models").exists(),
-        "models must route to domain/, not the app"
+        "models must route to the domain crate, not the app"
     );
 
-    let migrations = root.join("domain/migrations/sql");
+    let migrations = root.join("domain/acme/migrations/sql");
     let _up = find_with_suffix(&migrations, "_create_widget.up.sql");
     let _down = find_with_suffix(&migrations, "_create_widget.down.sql");
+}
+
+/// What `fun generate <args>` printed, run in the project at `root`.
+///
+/// # Panics
+/// If the run fails.
+fn generated_stdout(root: &Path, args: &[&str]) -> String {
+    let mut command = vec!["generate"];
+    command.extend_from_slice(args);
+    let out = run_in(root, &command);
+    assert!(out.status.success(), "generate {args:?} failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_generated_action_is_printed_by_its_path_in_the_named_domain() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+    assert!(
+        stdout.contains("domain/acme/src/actions/greet.rs"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_generated_actions_mount_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+    assert!(
+        stdout.contains("mount_actions! { domain_acme::Greet }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_generated_slice_is_printed_by_its_path_in_the_named_domain() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+    assert!(
+        stdout.contains("domain/acme/src/slices/mine.rs"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_generated_slices_mount_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+    assert!(
+        stdout.contains("mount_slices! { domain_acme::slices::Mine }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_generated_models_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+    assert!(
+        stdout.contains("Generated model Post (domain_acme)"),
+        "{stdout}"
+    );
+}
+
+/// The single-domain project of an older `fun new`, with the model `Post` generated into it.
+fn single_domain_project_with_a_model() -> (TempDir, PathBuf) {
+    let (tmp, root) = single_domain_project();
+    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+    (tmp, root)
+}
+
+#[test]
+fn a_model_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
+    assert!(root.join("domain/src/models/post.rs").exists());
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_is_declared_in_its_models() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
+    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_brings_its_migration_there() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
+    let _up = find_with_suffix(&root.join("domain/migrations/sql"), "_create_post.up.sql");
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
+    assert!(!root.join("domain").join(SINGLE).exists());
+}
+
+#[test]
+fn a_generated_models_hint_names_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+    assert!(stdout.contains("Generated model Post (domain)"), "{stdout}");
+}
+
+#[test]
+fn an_action_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["action", "greet"]);
+
+    assert!(root.join("domain/src/actions/greet.rs").exists());
+}
+
+#[test]
+fn an_action_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["action", "greet"]);
+
+    assert!(!root.join("domain").join(SINGLE).exists());
+}
+
+#[test]
+fn a_generated_action_is_printed_by_its_path_in_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+    assert!(stdout.contains("domain/src/actions/greet.rs"), "{stdout}");
+}
+
+#[test]
+fn a_generated_actions_mount_hint_names_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+    assert!(
+        stdout.contains("mount_actions! { domain::Greet }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_slice_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert!(root.join("domain/src/slices/mine.rs").exists());
+}
+
+#[test]
+fn a_slice_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert!(!root.join("domain").join(SINGLE).exists());
+}
+
+#[test]
+fn a_generated_slices_hint_names_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+    assert!(
+        stdout.contains("mount_slices! { domain::slices::Mine }"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -252,17 +602,17 @@ fn generate_model_targets_cql() {
     );
     assert!(out.status.success(), "generate model (cql) failed: {out:?}");
 
-    let model = read(&root.join("domain/src/models/event.rs"));
+    let model = read(&root.join("domain/acme/src/models/event.rs"));
     assert!(
         model.contains("#[model(cql, table = \"event\")]"),
         "{model}"
     );
     assert!(!model.contains("cfg_attr"), "{model}");
     assert!(model.contains("#[model(partition_key)]"), "{model}");
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert_engine_capability(&cargo, "cql");
 
-    let migrations = root.join("domain/migrations/cql");
+    let migrations = root.join("domain/acme/migrations/cql");
     let up = read(&find_with_suffix(&migrations, "_create_event.up.cql"));
     assert!(
         up.lines()
@@ -372,11 +722,15 @@ fn generated_model_compiles_with_and_without_its_engine() {
 
     point_at_local_repo(&root);
 
-    assert_cargo_check(&root, &["check", "-p", "domain"], "no engine capability");
+    assert_cargo_check(
+        &root,
+        &["check", "-p", "domain_proof"],
+        "no engine capability",
+    );
 
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain", "--features", "sql"],
+        &["check", "-p", "domain_proof", "--features", "sql"],
         "the sql capability",
     );
 }
@@ -404,7 +758,7 @@ fn generated_domain_compiles_for_the_browser_a_storeless_host_and_a_server() {
         &[
             "check",
             "-p",
-            "domain",
+            "domain_wproof",
             "--target",
             "wasm32-unknown-unknown",
         ],
@@ -412,12 +766,12 @@ fn generated_domain_compiles_for_the_browser_a_storeless_host_and_a_server() {
     );
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain"],
+        &["check", "-p", "domain_wproof"],
         "a host that owns no store",
     );
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain", "--features", "server"],
+        &["check", "-p", "domain_wproof", "--features", "server"],
         "a server: persistence + handlers",
     );
 }
@@ -439,7 +793,7 @@ fn generated_slice_domain_compiles_for_device_and_sync_server() {
         &[
             "check",
             "-p",
-            "domain",
+            "domain_sproof",
             "--features",
             "device",
             "--target",
@@ -454,7 +808,7 @@ fn generated_slice_domain_compiles_for_device_and_sync_server() {
 
     let server = cargo_in_generated(
         &root,
-        &["check", "-p", "domain", "--features", "sync-server"],
+        &["check", "-p", "domain_sproof", "--features", "sync-server"],
     );
     assert!(
         server.status.success(),
@@ -627,7 +981,7 @@ fn native_only_app_is_a_library_with_the_native_tree() {
         assert!(app.join(file).exists(), "missing {file}");
     }
 
-    assert!(common::manifest_text(&root).contains("native = {}"));
+    assert!(manifest_text(&root).contains("native = {}"));
     let workspace = read(&root.join("Cargo.toml"));
     assert!(workspace.contains("\"apps/main/native\""));
     assert!(workspace.contains("\"apps/main/native/hooks\""));
@@ -674,6 +1028,27 @@ fn point_at_local_repo(root: &Path) {
     }
     fs::write(&cargo_path, cargo).unwrap();
 
+    // A domain with messages builds them with `fundamental_messages_build`, a build dependency.
+    let messages_build = repo.join("crates/messages_build");
+    for domain in fs::read_dir(root.join("domain"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let manifest = domain.path().join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let text = read(&manifest).replace(
+            &format!("fundamental_messages_build = {{ git = \"{git}\" }}"),
+            &format!(
+                "fundamental_messages_build = {{ path = \"{}\" }}",
+                messages_build.display()
+            ),
+        );
+        fs::write(&manifest, text).unwrap();
+    }
+
     let build_crate = repo.join("crates/build");
     for manifest in [
         root.join("apps/main/Cargo.toml"),
@@ -691,4 +1066,2056 @@ fn point_at_local_repo(root: &Path) {
         );
         fs::write(&manifest, text).unwrap();
     }
+}
+
+/// Every file under `dir`, with its contents, sorted by path.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).unwrap_or_else(|e| panic!("read_dir {next:?}: {e}")) {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let contents = read(&path);
+                files.push((path, contents));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// A second run for an existing target fails with `CLI_085`, names the file, and writes nothing.
+fn assert_refuses_to_overwrite(root: &Path, args: &[&str], target: &str) {
+    let first = run_in(root, args);
+    assert!(first.status.success(), "the first run failed: {first:?}");
+    let target_path = root.join(target);
+    fs::write(&target_path, "// edited by hand\n").expect("edit the generated file");
+    let before = snapshot(root);
+
+    let second = run_in(root, args);
+
+    assert!(
+        !second.status.success(),
+        "a second run must fail: {second:?}"
+    );
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("CLI_085"), "expected CLI_085: {stderr}");
+    assert!(stderr.contains(target), "the file is not named: {stderr}");
+    assert_eq!(
+        read(&target_path),
+        "// edited by hand\n",
+        "the existing file was replaced"
+    );
+    assert_eq!(snapshot(root), before, "the refusal wrote something");
+}
+
+#[test]
+fn generate_action_refuses_to_overwrite_an_existing_action() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "action", "greet"],
+        "domain/acme/src/actions/greet.rs",
+    );
+}
+
+#[test]
+fn generate_slice_refuses_to_overwrite_an_existing_slice() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "slice", "mine"],
+        "domain/acme/src/slices/mine.rs",
+    );
+}
+
+#[test]
+fn generate_model_refuses_to_overwrite_an_existing_model() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "model", "Post"],
+        "domain/acme/src/models/post.rs",
+    );
+}
+
+/// `--force` is not a flag of the generator: the run is refused and writes nothing.
+fn assert_takes_no_force_flag(args: &[&str]) {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, args);
+
+    assert!(!out.status.success(), "{args:?} must be refused: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--force"), "{args:?}: {stderr}");
+    assert_eq!(snapshot(&root), before, "{args:?} wrote something");
+}
+
+#[test]
+fn generate_model_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "model", "Post", "--force"]);
+}
+
+#[test]
+fn generate_action_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "action", "greet", "--force"]);
+}
+
+#[test]
+fn generate_slice_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "slice", "mine", "--force"]);
+}
+
+/// A new domain-only project `acme` whose domain was made with no `--with`: a bare crate.
+fn bare_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--yes"])
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_adds_the_actions_module() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["action", "greet"]);
+
+    assert!(root.join("domain/acme/src/actions/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod actions;\n"), "{lib}");
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_adds_the_server_build_off_wasm() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["action", "greet"]);
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains(
+            "[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\n\
+             fundamental = { workspace = true, features = [\"server\"] }\n"
+        ),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_reports_each_addition() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+
+    for addition in [
+        "added the `actions` module to domain_acme",
+        "added the `fundamental` dependency to domain_acme",
+        "added the `serde` dependency to domain_acme",
+        "added the `fundamental` dependency with `server` off wasm to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn an_action_generated_into_a_domain_with_actions_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "actions"]);
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_slice_generated_into_a_bare_domain_adds_the_sync_features_and_reports_each() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    for feature in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+        let reported = format!("added the `{feature}` feature to domain_acme");
+        assert!(stdout.contains(&reported), "{reported}: {stdout}");
+    }
+    assert!(
+        stdout.contains("added the `slices` module to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_model_generated_into_a_bare_domain_adds_the_models_module_and_reports_it() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    assert!(root.join("domain/acme/src/models/mod.rs").is_file());
+    assert!(
+        stdout.contains("added the `models` module to domain_acme"),
+        "{stdout}"
+    );
+    let models = read(&root.join("domain/acme/src/models/mod.rs"));
+    assert!(models.starts_with("//! Domain models"), "{models}");
+    assert!(models.contains("pub mod post;"), "{models}");
+}
+
+#[test]
+fn a_model_generated_into_a_bare_domain_reports_uuid_and_the_engine_features() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    for addition in [
+        "added the `uuid` dependency to domain_acme",
+        "added the `sql` feature (`fundamental/sql`) to domain_acme",
+        "added the `server` feature to domain_acme",
+        "added the `server` feature's `sql` entry to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_second_model_in_the_same_domain_adds_and_reports_nothing() {
+    let (_tmp, root) = bare_project();
+    generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    let stdout = generated_stdout(&root, &["model", "Comment", "-f", "body:String"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_slice_generated_into_a_bare_domain_reports_uuid_and_the_engine_features() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+
+    for addition in [
+        "added the `uuid` dependency to domain_acme",
+        "added the `sql` feature (`fundamental/sql`) to domain_acme",
+        "added the `server` feature's `sql` entry to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_model_generated_into_a_bare_domain_gives_server_its_whole_definition() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("server = [\"fundamental/server\", \"sql\"]"),
+        "{manifest}"
+    );
+}
+
+/// The bare domain `acme` defining `sync` without the framework's own sync.
+fn domain_with_a_hand_defined_sync() -> (TempDir, PathBuf) {
+    let (tmp, root) = bare_project();
+    let manifest = root.join("domain/acme/Cargo.toml");
+    let text = format!("{}\n[features]\nsync = []\n", read(&manifest));
+    fs::write(&manifest, text).unwrap();
+    (tmp, root)
+}
+
+#[test]
+fn a_slice_is_refused_when_the_domain_defines_sync_differently() {
+    let (_tmp, root) = domain_with_a_hand_defined_sync();
+
+    let out = run_in(&root, &["generate", "slice", "mine"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_091]")
+            && stderr.contains("`domain_acme` defines its `sync` feature differently"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_refused_slice_writes_nothing() {
+    let (_tmp, root) = domain_with_a_hand_defined_sync();
+    let before = snapshot(&root.join("domain"));
+
+    run_in(&root, &["generate", "slice", "mine"]);
+
+    assert_eq!(snapshot(&root.join("domain")), before);
+}
+
+/// An API project `acme` whose app `main` serves actions from `fun new`.
+fn api_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "api", "--yes"])
+}
+
+#[test]
+fn an_action_generated_for_an_app_is_added_to_its_action_mount_list() {
+    let (_tmp, root) = api_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+        "{lib}"
+    );
+}
+
+/// A project `acme` whose app `main` is a web app with a native shell, synced.
+fn native_sync_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "web,native,sync", "--yes"])
+}
+
+#[test]
+fn a_slice_generated_for_an_app_is_added_to_its_server_mount_list() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_slices! { domain_acme::slices::Mine }\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_slice_generated_for_a_native_app_is_added_to_its_device_mount_list() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/native/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_device_slices! { domain_acme::slices::Mine }\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_native_app_given_a_slice_depends_on_its_domain() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let manifest = read(&root.join("apps/main/native/Cargo.toml"));
+    assert!(
+        manifest.contains("domain_acme = { workspace = true, features = [\"sync\"] }"),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn an_action_wired_into_an_app_is_not_left_to_paste() {
+    let (_tmp, root) = api_project();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert!(
+        stdout.contains(
+            "added domain_acme::CreateInvoice to `mount_actions!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("serve it"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_generated_for_several_apps_is_added_to_each() {
+    let (_tmp, root) = api_project();
+    let added = run_in(
+        &root,
+        &["add", "app", "admin", "--surfaces", "api", "--yes"],
+    );
+    assert!(added.status.success(), "add app failed: {added:?}");
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main,admin"]);
+
+    for app in ["main", "admin"] {
+        let lib = read(&root.join(format!("apps/{app}/src/lib.rs")));
+        assert!(
+            lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+            "{app}: {lib}"
+        );
+    }
+}
+
+#[test]
+fn an_action_already_in_an_apps_mount_list_is_not_added_twice() {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let listed = read(&lib_path).replace(
+        "fundamental::mount_actions! {}",
+        "fundamental::mount_actions! { domain_acme::CreateInvoice }",
+    );
+    fs::write(&lib_path, &listed).unwrap();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&lib_path), listed);
+    assert!(
+        stdout.contains("already lists domain_acme::CreateInvoice"),
+        "{stdout}"
+    );
+}
+
+/// Generates the action `create_invoice` for `main` after its `lib.rs` is rewritten by `edit`;
+/// the file as it was rewritten and what the run printed.
+fn action_beside_an_edited_mount_list(edit: impl Fn(&str) -> String) -> (String, String, String) {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let edited = edit(&read(&lib_path));
+    fs::write(&lib_path, &edited).unwrap();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    (edited, read(&lib_path), stdout)
+}
+
+#[test]
+fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warning() {
+    let (edited, after, stdout) = action_beside_an_edited_mount_list(|lib| {
+        lib.replace(
+            "fundamental::mount_actions! {}",
+            "fundamental::mount_actions! {\n    domain_acme::Other,\n}",
+        )
+    });
+
+    assert_eq!(after, edited);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("the list does not close on the line it opens")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
+    let (edited, after, stdout) =
+        action_beside_an_edited_mount_list(|lib| lib.replace("fundamental::mount_actions! {}", ""));
+
+    assert_eq!(after, edited);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("it declares no such list")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "action", "create_invoice", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_009]"), "{stderr}");
+    assert!(!root.join("domain/acme/src/actions").exists());
+}
+
+#[test]
+fn an_action_for_an_app_that_does_not_depend_on_its_domain_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let added = run_in(&root, &["add", "domain", "billing", "--yes"]);
+    assert!(added.status.success(), "add domain failed: {added:?}");
+
+    let out = run_in(
+        &root,
+        &[
+            "generate", "action", "charge", "--domain", "billing", "--app", "main",
+        ],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_094]")
+            && stderr.contains("`main` does not depend on `domain_billing`"),
+        "{stderr}"
+    );
+    assert!(!root.join("domain/billing/src/actions").exists());
+}
+
+#[test]
+fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "worker", "--yes"]);
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new action")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_wired_into_an_api_app_builds() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    point_at_local_repo(&root);
+
+    let checked = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        checked.status.success(),
+        "the API app serving the generated action must compile:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn an_action_is_wired_into_an_app_of_an_older_project_by_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+    let added = run_in(&root, &["add", "surface", "api"]);
+    assert!(added.status.success(), "add surface failed: {added:?}");
+
+    generated_stdout(&root, &["action", "greet", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_actions! { domain::Greet }\n"),
+        "{lib}"
+    );
+}
+
+/// The arguments of `fun generate projection summary` over the slice `mine`'s row model.
+const PROJECTION: [&str; 4] = ["projection", "summary", "--source", "slices::MineRow"];
+
+/// The project `acme` with a sync app `main` and the slice `mine` to project from.
+fn sync_project_with_a_slice() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--surfaces", "sync", "--yes"]);
+    generated_stdout(&root, &["slice", "mine"]);
+    (tmp, root)
+}
+
+#[test]
+fn generate_projection_writes_its_model_and_handler_naming_its_sources() {
+    let (_tmp, root) = sync_project_with_a_slice();
+
+    generated_stdout(&root, &PROJECTION);
+
+    let projection = read(&root.join("domain/acme/src/projections/summary.rs"));
+    assert!(
+        projection.contains("pub struct SummaryRow {"),
+        "{projection}"
+    );
+    assert!(
+        projection.contains("#[model(offline, syncable, table = \"summary\")]"),
+        "{projection}"
+    );
+    assert!(
+        projection
+            .contains("#[projection(SummaryRow, sources(crate::slices::MineRow), \"summary\")]"),
+        "{projection}"
+    );
+    assert!(
+        projection.contains("pub async fn summary(\n    _ctx: ProjectionContext,"),
+        "{projection}"
+    );
+    let projections_mod = read(&root.join("domain/acme/src/projections/mod.rs"));
+    assert!(
+        projections_mod.contains("mod summary;"),
+        "{projections_mod}"
+    );
+    assert!(
+        projections_mod.contains("pub use summary::*;"),
+        "{projections_mod}"
+    );
+}
+
+#[test]
+fn a_projection_generated_into_a_domain_without_the_choice_adds_the_module_and_features_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains("added the `projections` module to domain_acme"),
+        "{stdout}"
+    );
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    for feature in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+        let reported = format!("added the `{feature}` feature to domain_acme");
+        assert!(stdout.contains(&reported), "{reported}: {stdout}");
+    }
+}
+
+#[test]
+fn a_projection_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "projections"]);
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_projection_generated_for_an_app_is_added_to_its_projection_mount_list() {
+    let (_tmp, root) = sync_project_with_a_slice();
+
+    let mut args = PROJECTION.to_vec();
+    args.extend(["--app", "main"]);
+    let stdout = generated_stdout(&root, &args);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_projections! { domain_acme::projections::Summary }\n"),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::projections::Summary to `mount_projections!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("keep it fresh"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_projection_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = sync_project_with_a_slice();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &PROJECTION);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_projections! { domain_acme::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_projection_for_an_app_without_sync_warns_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--app",
+            "main",
+        ],
+    );
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new projection")
+            && stdout
+                .contains("fundamental::mount_projections! { domain_acme::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn generate_projection_refuses_to_overwrite_an_existing_projection() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "projection", "summary", "--source", "Message"],
+        "domain/acme/src/projections/summary.rs",
+    );
+}
+
+#[test]
+fn generate_projection_takes_no_force_flag() {
+    assert_takes_no_force_flag(&[
+        "generate",
+        "projection",
+        "summary",
+        "--source",
+        "Message",
+        "--force",
+    ]);
+}
+
+#[test]
+fn generate_projection_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--domain",
+            "billing",
+        ],
+    );
+
+    assert!(
+        root.join("domain/billing/src/projections/summary.rs")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/src/projections").exists());
+}
+
+#[test]
+fn an_unattended_generate_projection_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "projection", "summary", "--source", "Message"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+    for domain in ["acme", "billing"] {
+        let projections = root.join("domain").join(domain).join("src/projections");
+        assert!(!projections.exists(), "{domain}");
+    }
+}
+
+#[test]
+fn generate_projection_refuses_the_removed_crate_flag() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--crate",
+            "domain",
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!root.join("domain/acme/src/projections").exists());
+}
+
+#[test]
+fn generate_projection_without_a_source_is_a_usage_error_that_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "projection", "summary"]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--source"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_projection_source_that_is_no_path_is_refused_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "projection",
+            "summary",
+            "--source",
+            "slices::Mine-Row",
+        ],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_095]") && stderr.contains("`Mine-Row` is not a Rust identifier"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_projection_with_several_sources_names_each() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "slices::MineRow,Message",
+        ],
+    );
+
+    let projection = read(&root.join("domain/acme/src/projections/summary.rs"));
+    assert!(
+        projection.contains("sources(crate::slices::MineRow, crate::Message)"),
+        "{projection}"
+    );
+}
+
+#[test]
+fn a_projection_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    assert!(root.join("domain/src/projections/summary.rs").is_file());
+    assert!(!root.join("domain").join(SINGLE).exists());
+    assert!(
+        stdout.contains("mount_projections! { domain::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_projection_wired_into_a_sync_app_builds_for_the_sync_server_and_its_domain_for_the_device() {
+    let (_tmp, root) = sync_project_with_a_slice();
+    let mut args = PROJECTION.to_vec();
+    args.extend(["--app", "main"]);
+    generated_stdout(&root, &args);
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        server.status.success(),
+        "the sync app keeping the generated projection fresh must compile:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let device = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--features",
+            "device",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        device.status.success(),
+        "the domain must still compile for a wasm device with --features device:\n{}",
+        String::from_utf8_lossy(&device.stderr)
+    );
+}
+
+#[test]
+fn a_new_sync_project_with_projections_compiles_for_the_sync_server_and_the_device() {
+    let (_tmp, root) = new_project(
+        "pproof",
+        &["--surfaces", "sync", "--with", "projections", "--yes"],
+    );
+    point_at_local_repo(&root);
+
+    assert_cargo_check(&root, &["check", "-p", "main"], "the sync server");
+    assert_cargo_check(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_pproof",
+            "--features",
+            "device",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+        "a wasm device",
+    );
+}
+
+const EVENT: [&str; 2] = ["event", "order_placed"];
+
+/// The project `acme` with a worker app `main`.
+fn worker_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "worker", "--yes"])
+}
+
+#[test]
+fn generate_event_writes_one_message_type_bound_to_its_subject() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(
+        &root,
+        &["event", "order_placed", "--subject", "shop.orders.placed"],
+    );
+
+    let event = read(&root.join("domain/acme/src/events/order_placed.rs"));
+    assert!(
+        event.contains(
+            "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Message)]\n\
+             #[subject = \"shop.orders.placed\"]\n\
+             pub struct OrderPlaced {"
+        ),
+        "{event}"
+    );
+    let events_mod = read(&root.join("domain/acme/src/events/mod.rs"));
+    assert!(
+        events_mod.contains("mod order_placed;") && events_mod.contains("pub use order_placed::*;"),
+        "{events_mod}"
+    );
+}
+
+#[test]
+fn an_event_without_a_subject_is_published_on_its_name_under_events() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &EVENT);
+
+    let event = read(&root.join("domain/acme/src/events/order_placed.rs"));
+    assert!(
+        event.contains("#[subject = \"events.order_placed\"]"),
+        "{event}"
+    );
+}
+
+#[test]
+fn an_event_generated_into_a_domain_without_the_choice_adds_the_module_and_feature_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"events\")]\npub mod events;\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("events = [\"fundamental/nats\"]"),
+        "{manifest}"
+    );
+    assert!(
+        stdout.contains("added the `events` module to domain_acme")
+            && stdout.contains("added the `events` feature to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "events"]);
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn an_event_generated_for_a_worker_app_is_added_to_its_message_mount_list() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains(
+            "fundamental::mount_messages! { domain_acme::events::Hello, domain_acme::events::OrderPlaced }\n"
+        ),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::events::OrderPlaced to `mount_messages!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("subscribe to it —"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_event_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_messages! { domain_acme::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_for_an_app_without_a_worker_warns_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new event")
+            && stdout.contains("fundamental::mount_messages! { domain_acme::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = worker_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "event", "order_placed", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_event_refuses_to_overwrite_an_existing_event() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "event", "order_placed"],
+        "domain/acme/src/events/order_placed.rs",
+    );
+}
+
+#[test]
+fn generate_event_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "event", "order_placed", "--force"]);
+}
+
+#[test]
+fn an_event_subject_with_a_wildcard_is_refused_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "event", "order_placed", "--subject", "shop.*"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_096]") && stderr.contains("shop.*"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_event_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["event", "order_placed", "--domain", "billing"]);
+
+    assert!(
+        root.join("domain/billing/src/events/order_placed.rs")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/src/events").exists());
+}
+
+#[test]
+fn an_unattended_generate_event_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "event", "order_placed"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_event_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert!(root.join("domain/src/events/order_placed.rs").is_file());
+    assert!(
+        stdout.contains("mount_messages! { domain::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_new_worker_project_keeps_its_sample_message_in_the_domain() {
+    let (_tmp, root) = worker_project();
+
+    let hello = read(&root.join("domain/acme/src/events/hello.rs"));
+    assert!(
+        hello.contains("#[subject = \"events.hello\"]\npub struct Hello {"),
+        "{hello}"
+    );
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"events\")]\npub mod events;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_new_worker_project_keeps_its_handler_in_the_app() {
+    let (_tmp, root) = worker_project();
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_messages! { domain_acme::events::Hello }")
+            && lib.contains(
+                "async fn on_hello(message: ReceivedMessage<domain_acme::events::Hello>)"
+            )
+            && !lib.contains("struct Hello"),
+        "{lib}"
+    );
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"server\", \"events\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn an_app_added_with_a_worker_puts_its_sample_message_into_a_domain_without_events() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(
+        &root,
+        &["add", "app", "jobs", "--surfaces", "worker", "--yes"],
+    );
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("domain/acme/src/events/hello.rs").is_file());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("added the `events` module to domain_acme")
+            && stdout.contains("added the sample message `Hello` to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_worker_surface_added_to_an_app_puts_its_sample_message_into_the_domain() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(&root, &["add", "surface", "worker", "--app", "main"]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("domain/acme/src/events/hello.rs").is_file());
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"events\", \"server\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn an_event_wired_into_an_app_that_does_not_ask_for_events_makes_it_ask() {
+    let (_tmp, root) = worker_project();
+    let app_toml = root.join("apps/main/Cargo.toml");
+    let older = read(&app_toml).replace(
+        "features = [\"server\", \"events\"]",
+        "features = [\"server\"]",
+    );
+    fs::write(&app_toml, older).unwrap();
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert!(
+        read(&app_toml)
+            .contains("domain_acme = { workspace = true, features = [\"events\", \"server\"] }"),
+        "{}",
+        read(&app_toml)
+    );
+    assert!(
+        stdout.contains("asked for `domain_acme/events` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_wired_into_an_app_that_asks_for_events_leaves_its_manifest() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("apps/main/Cargo.toml"));
+
+    generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/Cargo.toml")), before);
+}
+
+#[test]
+fn an_event_wired_into_a_worker_app_builds() {
+    let (_tmp, root) = worker_project();
+    generated_stdout(
+        &root,
+        &[
+            "event",
+            "order_placed",
+            "--subject",
+            "shop.orders.placed",
+            "--app",
+            "main",
+        ],
+    );
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["clippy", "-p", "main", "--", "-D", "warnings"]);
+    assert!(
+        server.status.success(),
+        "the worker app mounting the generated event must compile clean:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with the event must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+const NAMESPACE: [&str; 2] = ["namespace", "document"];
+
+/// `fun add authz` run in the project at `root` for the app `app`; what it printed.
+///
+/// # Panics
+/// If the run fails.
+fn added_authz(root: &Path, app: &str) -> String {
+    let out = run_in(root, &["add", "authz", "--app", app]);
+    assert!(
+        out.status.success(),
+        "add authz --app {app} failed: {out:?}"
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn generate_namespace_writes_one_file_with_a_namespace() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &NAMESPACE);
+
+    let namespace = read(&root.join("domain/acme/src/authz/document.rs"));
+    assert!(
+        namespace.contains("#[derive(Namespace)]\npub enum Document {"),
+        "{namespace}"
+    );
+    let authz_mod = read(&root.join("domain/acme/src/authz/mod.rs"));
+    assert!(
+        authz_mod.contains("mod document;") && authz_mod.contains("pub use document::*;"),
+        "{authz_mod}"
+    );
+}
+
+#[test]
+fn a_namespace_generated_into_a_domain_without_the_choice_adds_the_module_and_feature_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("authz = [\"fundamental/authz-schema\"]"),
+        "{manifest}"
+    );
+    assert!(
+        stdout.contains("added the `authz` module to domain_acme")
+            && stdout.contains("added the `authz` feature to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "authz"]);
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn generate_namespace_refuses_to_overwrite_an_existing_namespace() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "namespace", "document"],
+        "domain/acme/src/authz/document.rs",
+    );
+}
+
+#[test]
+fn generate_namespace_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "namespace", "document", "--force"]);
+}
+
+#[test]
+fn generate_namespace_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["namespace", "document", "--domain", "billing"]);
+
+    assert!(root.join("domain/billing/src/authz/document.rs").is_file());
+    assert!(!root.join("domain/acme/src/authz").exists());
+}
+
+#[test]
+fn an_unattended_generate_namespace_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "namespace", "document"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_namespace_with_an_invalid_name_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "namespace", "Not A Name"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_namespace_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert!(root.join("domain/src/authz/document.rs").is_file());
+    assert!(stdout.contains("domain::authz::Document"), "{stdout}");
+}
+
+#[test]
+fn a_namespace_for_an_app_with_an_assembled_schema_is_added_to_it() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+
+    let stdout = generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains("    assemble_schema! { domain_acme::authz::Document }\n"),
+        "{authz}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::authz::Document to `assemble_schema!` in apps/main/src/authz.rs"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_wired_into_an_app_makes_it_ask_the_domain_for_authz() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+
+    generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"authz\", \"server\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn a_namespace_for_an_app_without_an_assembled_schema_prints_the_line_and_says_to_add_authz() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root.join("apps"));
+
+    let stdout = generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    assert_eq!(snapshot(&root.join("apps")), before);
+    assert!(
+        stdout.contains("assemble_schema! { domain_acme::authz::Document }")
+            && stdout.contains("fun add authz --app main"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_namespace_without_an_app_edits_no_app_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+    let before = snapshot(&root.join("apps"));
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert_eq!(snapshot(&root.join("apps")), before);
+    assert!(
+        stdout.contains("assemble_schema! { domain_acme::authz::Document }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "namespace", "document", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn add_authz_assembles_the_namespaces_of_the_apps_domain() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["namespace", "user"]);
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains(
+            "    assemble_schema! { domain_acme::authz::Document, domain_acme::authz::User }\n"
+        ),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_declares_no_namespace_type_in_the_app() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        !authz.contains("derive(Namespace)") && !authz.contains("enum "),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_writes_the_engine_wiring() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains("pub fn authorizer<S: TupleStore + 'static>(store: S)")
+            && authz.contains("impl HasAuthorizer for AppState"),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_without_namespaces_assembles_an_empty_list() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(authz.contains("    assemble_schema! {}\n"), "{authz}");
+}
+
+#[test]
+fn add_authz_declares_the_module_in_the_app() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(lib.contains("\npub mod authz;\n"), "{lib}");
+}
+
+#[test]
+fn add_authz_turns_on_the_frameworks_authorization_and_asks_the_domain_for_its_namespaces() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &NAMESPACE);
+
+    let stdout = added_authz(&root, "main");
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains(
+            "fundamental = { workspace = true, features = [\"app\", \"api\", \"authz\"] }"
+        ) && app.contains("domain_acme = { workspace = true, features = [\"authz\", \"server\"] }"),
+        "{app}"
+    );
+    assert!(
+        stdout.contains("asked for `domain_acme/authz` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_authz_asks_every_contributing_domain_for_authz() {
+    let (_tmp, root) = api_project();
+    let added = run_in(
+        &root,
+        &["add", "domain", "billing", "--app", "main", "--yes"],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+    generated_stdout(&root, &["namespace", "document", "--domain", "acme"]);
+    generated_stdout(&root, &["namespace", "invoice", "--domain", "billing"]);
+
+    let stdout = added_authz(&root, "main");
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    let asks = |key: &str| {
+        app.lines()
+            .any(|line| line.starts_with(&format!("{key} = ")) && line.contains("\"authz\""))
+    };
+    assert!(asks("domain_acme") && asks("domain_billing"), "{app}");
+    assert!(
+        stdout.contains("asked for `domain_acme/authz` in apps/main/Cargo.toml")
+            && stdout.contains("asked for `domain_billing/authz` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_authz_reports_only_the_edits_it_made() {
+    let (_tmp, root) = api_project();
+    let manifest = root.join("apps/main/Cargo.toml");
+    let asked = read(&manifest).replace(
+        "features = [\"app\", \"api\"]",
+        "features = [\"app\", \"api\", \"authz\"]",
+    );
+    assert!(asked.contains("\"authz\""), "{asked}");
+    fs::write(&manifest, asked).unwrap();
+    let lib = root.join("apps/main/src/lib.rs");
+    fs::write(&lib, format!("{}\npub mod authz;\n", read(&lib))).unwrap();
+
+    let stdout = added_authz(&root, "main");
+
+    assert!(
+        !stdout.contains("asked for `fundamental/authz`")
+            && !stdout.contains("declared `pub mod authz;`"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_authz_gates_the_module_on_the_server_build_of_a_web_app() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "web", "--yes"]);
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"ssr\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    let ssr = app
+        .lines()
+        .find(|line| line.starts_with("ssr = "))
+        .unwrap_or_else(|| panic!("no ssr feature: {app}"));
+    assert!(
+        ssr.contains("\"fundamental/authz\"") && ssr.contains("\"domain_acme/authz\""),
+        "{ssr}"
+    );
+}
+
+#[test]
+fn add_authz_refuses_to_overwrite_the_apps_authz_module() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+    let authz = root.join("apps/main/src/authz.rs");
+    fs::write(&authz, "// edited by hand\n").unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["add", "authz", "--app", "main"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_097") && stderr.contains("apps/main/src/authz.rs"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn add_authz_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["add", "authz", "--app", "nope"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_namespace_assembled_by_add_authz_builds() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["namespace", "user"]);
+    added_authz(&root, "main");
+    generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+    let document = root.join("domain/acme/src/authz/document.rs");
+    let related = read(&document)
+        .replace(
+            "use fundamental::Namespace;\n",
+            "use fundamental::Namespace;\n\nuse super::User;\n",
+        )
+        .replace(
+            "pub enum Document {\n",
+            "pub enum Document {\n    /// Direct owners of the document.\n    #[relation(direct(User))]\n    Owner,\n",
+        );
+    fs::write(&document, related).unwrap();
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["clippy", "-p", "main", "--", "-D", "warnings"]);
+    assert!(
+        server.status.success(),
+        "the app assembling the generated namespaces must compile clean:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with namespaces must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+/// The domain's source-language file.
+const MESSAGES: &str = "domain/acme/locales/en/messages.mf2";
+
+fn messages_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--yes", "--with", "messages"])
+}
+
+#[test]
+fn generate_message_adds_it_to_the_source_language_file() {
+    let (_tmp, root) = messages_project();
+
+    generated_stdout(&root, &["message", "panel.save_for_owner"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave_for_owner = Save for owner\n"
+    );
+}
+
+#[test]
+fn generate_message_says_the_text_it_is_given() {
+    let (_tmp, root) = messages_project();
+
+    generated_stdout(&root, &["message", "greeting", "--text", "Hello {$name}"]);
+
+    assert!(
+        read(&root.join(MESSAGES)).contains("\ngreeting = Hello {$name}\n"),
+        "{}",
+        read(&root.join(MESSAGES))
+    );
+}
+
+#[test]
+fn a_second_message_of_a_section_joins_it() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+
+    generated_stdout(&root, &["message", "panel.cancel"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave = Save\ncancel = Cancel\n"
+    );
+}
+
+#[test]
+fn a_generated_message_is_printed_by_the_function_it_becomes() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save_for_owner"]);
+
+    assert!(
+        stdout.contains("domain/acme/locales/en/messages.mf2")
+            && stdout.contains("domain_acme::m::panel::save_for_owner"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_message_with_a_keyword_part_is_printed_by_its_raw_identifier() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.type"]);
+
+    assert!(stdout.contains("domain_acme::m::panel::r#type"), "{stdout}");
+}
+
+#[test]
+fn a_message_with_a_path_keyword_part_is_refused_and_writes_nothing() {
+    let (_tmp, root) = messages_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.self"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_099"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_message_generated_into_a_domain_without_the_choice_sets_up_its_messages_and_reports_each() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave = Save\n"
+    );
+    assert!(
+        read(&root.join("domain/acme/build.rs"))
+            .contains("fundamental_messages_build::generate();")
+    );
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("\nfundamental::messages::messages!();\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("fundamental = { workspace = true, features = [\"messages\"] }")
+            && manifest.contains("[build-dependencies]\nfundamental_messages_build = { git = "),
+        "{manifest}"
+    );
+    for addition in [
+        "added the messages directory `locales/en/messages.mf2` to domain_acme",
+        "added the `build.rs` that builds its messages to domain_acme",
+        "added the messages module `m` to domain_acme",
+        "added the `fundamental` dependency with `messages` to domain_acme",
+        "added the `fundamental_messages_build` build dependency to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_message_that_already_exists_is_refused_and_the_file_is_unchanged() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "message", "panel.save", "--text", "Keep"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_098") && stderr.contains("locales/en/messages.mf2"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_another_source_file_declares_is_refused() {
+    let (_tmp, root) = messages_project();
+    fs::write(
+        root.join("domain/acme/locales/en/panel.mf2"),
+        "@locale en\n---\n[panel]\nsave = Save\n",
+    )
+    .unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_098") && stderr.contains("panel.mf2"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_with_an_invalid_name_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "Panel.Save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_099"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_whose_text_is_no_message_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "message", "greeting", "--text", "Hello {oops"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_100"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_for_a_domain_whose_build_script_does_other_work_is_refused() {
+    let (_tmp, root) = bare_project();
+    fs::write(root.join("domain/acme/build.rs"), "fn main() {}\n").unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_101") && stderr.contains("build.rs"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_message_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["message", "panel.save", "--domain", "billing"]);
+
+    assert!(
+        root.join("domain/billing/locales/en/messages.mf2")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/locales").exists());
+}
+
+#[test]
+fn an_unattended_generate_message_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_message_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert!(root.join("domain/locales/en/messages.mf2").is_file());
+    assert!(stdout.contains("domain::m::panel::save"), "{stdout}");
+}
+
+#[test]
+fn generate_message_mounts_nothing_in_an_app() {
+    let (_tmp, root) = api_project();
+    let app = read(&root.join("apps/main/src/lib.rs"));
+    let manifest = read(&root.join("apps/main/Cargo.toml"));
+
+    generated_stdout(&root, &["message", "panel.save"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), app);
+    assert_eq!(read(&root.join("apps/main/Cargo.toml")), manifest);
+}
+
+#[test]
+fn messages_check_passes_on_a_domain_with_messages() {
+    let (_tmp, root) = messages_project();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(["messages", "check"])
+        .env_remove("CI")
+        .env("CARGO_NET_OFFLINE", "true")
+        .current_dir(&root)
+        .output()
+        .expect("spawn fun");
+
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("domain_acme: complete"), "{stdout}");
+}
+
+#[test]
+fn a_generated_message_builds_and_is_said_by_its_function() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(
+        &root,
+        &["message", "panel.greeting", "--text", "Hello {$name}"],
+    );
+    point_at_local_repo(&root);
+    let tests = root.join("domain/acme/tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(
+        tests.join("says.rs"),
+        "//! The generated message is said by its function.\n\n\
+         #[test]\n\
+         fn the_greeting_says_the_name() {\n\
+         \x20   assert_eq!(domain_acme::m::panel::greeting(\"Ada\").format_in(\"en\"), \"Hello Ada\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let said = cargo_in_generated(&root, &["test", "-p", "domain_acme"]);
+    assert!(
+        said.status.success(),
+        "the generated message must build and be said:\n{}",
+        String::from_utf8_lossy(&said.stderr)
+    );
+    let clean = cargo_in_generated(
+        &root,
+        &["clippy", "-p", "domain_acme", "--", "-D", "warnings"],
+    );
+    assert!(
+        clean.status.success(),
+        "the domain with messages must compile clean:\n{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with messages must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+    let checked = run_in(&root, &["messages", "check"]);
+    assert!(checked.status.success(), "{checked:?}");
+}
+
+#[test]
+fn a_message_generated_into_a_bare_domain_builds_native_and_for_the_browser() {
+    let (_tmp, root) = bare_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+    point_at_local_repo(&root);
+
+    assert_cargo_check(&root, &["check", "-p", "domain_acme"], "the native target");
+    assert_cargo_check(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+        "the browser",
+    );
 }

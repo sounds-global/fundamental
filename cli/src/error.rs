@@ -1,10 +1,16 @@
 //! The [`CliError`] type returned by `fun` command handlers.
 
+use std::io;
+use std::path::Path;
+
 use fundamental::Error;
 use fundamental::authz::AuthzError;
 use fundamental::core::validate::ValidationErrors;
 use fundamental::nats::NatsError;
 use fundamental::seed::SeedError;
+use toml_edit::TomlError;
+
+use crate::helpers::ExistingDomain;
 
 /// Errors returned by `fun` command handlers, each with a stable `CLI_0xx` code.
 #[derive(Debug, Error)]
@@ -34,6 +40,15 @@ pub(crate) enum CliError {
         status = 400
     )]
     InvalidProjectName { name: String, reason: String },
+
+    /// The supplied domain name failed validation.
+    #[error(
+        code = "CLI_086",
+        message = "Invalid domain name: {reason}",
+        developer_message = "Invalid domain name '{name}': {reason}",
+        status = 400
+    )]
+    InvalidDomainName { name: String, reason: String },
 
     /// An interactive prompt could not be completed.
     #[error(code = "CLI_003", message = "Prompt failed: {reason}", status = 400)]
@@ -227,6 +242,20 @@ pub(crate) enum CliError {
     )]
     Io { path: String, reason: String },
 
+    /// A file or directory could not be read or written, with the I/O error that says why.
+    /// Built with [`CliError::file_io`]; [`Self::Io`] is for a failure described in words.
+    #[error(
+        code = "CLI_102",
+        message = "Could not read or write {path}",
+        developer_message = "Failed to read or write {path}: {source}",
+        status = 500
+    )]
+    FileIo {
+        path: String,
+        #[source]
+        source: io::Error,
+    },
+
     /// The command was run outside any Fundamental project.
     #[error(
         code = "CLI_008",
@@ -261,6 +290,20 @@ pub(crate) enum CliError {
         status = 500
     )]
     TomlParse { path: String, reason: String },
+
+    /// A TOML file is not valid TOML, with the parser's error that says where. Built with
+    /// [`CliError::toml_syntax`]; [`Self::TomlParse`] is for a valid file of the wrong shape.
+    #[error(
+        code = "CLI_103",
+        message = "{path} is not valid TOML",
+        developer_message = "Failed to parse {path}: {source}",
+        status = 500
+    )]
+    TomlSyntax {
+        path: String,
+        #[source]
+        source: TomlError,
+    },
 
     /// A supplied model name was not a valid Rust type identifier.
     #[error(
@@ -344,21 +387,155 @@ pub(crate) enum CliError {
     )]
     NoDomainCrate { domain: String },
 
-    /// `fun generate` found several domain crates and was not told which to use.
+    /// A command found several domain crates and was not told which to use.
     #[error(
         code = "CLI_053",
-        message = "several domain crates ({crates}) — name one with `--crate <name>` (`fun generate`) or `--domain <name>` (`fun add app`)",
+        message = "several domain crates ({crates}) — name one with `--domain <name>`; `fun add app` and `fun add surface web` also take a list, `--domain <name>,<name>`",
         status = 400
     )]
     AmbiguousDomainCrate { crates: String },
 
-    /// A generated app asks its domain crate for a feature the crate does not declare.
+    /// A `fun generate` target file already exists; a generator never overwrites one.
     #[error(
-        code = "CLI_054",
-        message = "the domain crate `{package}` declares no `{feature}` feature, which the app needs — add it to its [features]",
+        code = "CLI_085",
+        message = "{path} already exists; `fun generate` never overwrites a file, since that would discard its edits. Pick another name, or move the file away first",
+        status = 409
+    )]
+    GeneratedFileExists { path: String },
+
+    /// `--domain` named a domain the project does not have.
+    #[error(
+        code = "CLI_087",
+        message = "no domain named `{name}` — the project's domains are: {domains}",
         status = 400
     )]
-    DomainFeatureMissing { package: String, feature: String },
+    UnknownDomain { name: String, domains: String },
+
+    /// The select of an app's domains was confirmed with none ticked.
+    #[error(
+        code = "CLI_088",
+        message = "no domain chosen ({domains}) — an app depends on at least one; tick one, or name them with `--domain <list>`",
+        status = 400
+    )]
+    NoDomainChosen { domains: String },
+
+    /// A domain chosen for an app is not declared in the root `[workspace.dependencies]`.
+    #[error(
+        code = "CLI_089",
+        message = "the domain crate `{package}` is not in the root [workspace.dependencies], so an app cannot depend on it under its own name — add `{line}` there",
+        status = 400
+    )]
+    UndeclaredDomain { package: String, line: String },
+
+    /// `--with` named something that is no kind of domain code.
+    #[error(
+        code = "CLI_090",
+        message = "unknown domain content '{value}'; expected {valid}",
+        status = 400
+    )]
+    UnknownDomainContent { value: String, valid: String },
+
+    /// A domain crate defines a feature a command needs without an entry the command needs it
+    /// to list, so the command refuses rather than edit a deliberate definition.
+    #[error(
+        code = "CLI_091",
+        message = "the domain crate `{package}` defines its `{feature}` feature differently — it must list {expected}; change it there, or remove it to have it written for you",
+        status = 409
+    )]
+    DomainFeatureConflict {
+        package: String,
+        feature: String,
+        expected: String,
+    },
+
+    /// `fun add domain` named a domain the project already has, as a directory under `domain/`
+    /// or a package the root `[workspace.dependencies]` declares.
+    #[error(
+        code = "CLI_092",
+        message = "the domain `{name}` already exists ({found}); `fun add domain` never writes over a domain, so pick another name",
+        status = 409
+    )]
+    DomainExists { name: String, found: ExistingDomain },
+
+    /// `fun add domain` ran in a project whose `domain/` is itself the one domain crate.
+    #[error(
+        code = "CLI_093",
+        message = "this project's `domain/` is itself its one domain crate (the package `{package}`), so no second domain can sit beside it. Move it by hand first: move `domain/` to `domain/<name>/` and rename its package to `domain_<name>`; in the root Cargo.toml, list `\"domain/<name>\"` in `[workspace] members` in its place and add `domain_<name> = {{ path = \"domain/<name>\" }}` to `[workspace.dependencies]`; in each app, replace `domain = {{ path = … }}` with `domain_<name> = {{ workspace = true }}` keeping its features, rename its `domain/…` feature entries to `domain_<name>/…` and its `domain::` paths to `domain_<name>::`. Then run `fun add domain` again",
+        status = 409
+    )]
+    SingleDomainLayout { package: String },
+
+    /// A generator's `--app` named an app that does not depend on the domain it writes into.
+    #[error(
+        code = "CLI_094",
+        message = "the app `{app}` does not depend on `{package}`, so it cannot serve what is generated there; leave it out of `--app`, or make it depend on the domain first (`fun add domain --app` does this for a new domain)",
+        status = 400
+    )]
+    AppWithoutDomain { app: String, package: String },
+
+    /// A `fun generate projection --source` was not a Rust path to a model of the domain crate.
+    #[error(
+        code = "CLI_095",
+        message = "invalid projection source '{value}': {reason}; name a syncable model by its path in the domain crate, e.g. `--source slices::MineRow`",
+        status = 400
+    )]
+    InvalidProjectionSource { value: String, reason: String },
+
+    /// A `fun generate event --subject` was not a subject a message can be published on.
+    #[error(
+        code = "CLI_096",
+        message = "invalid event subject '{value}': {source}; name a dotted subject without wildcards, e.g. `--subject shop.orders.placed`",
+        status = 400
+    )]
+    InvalidEventSubject {
+        value: String,
+        #[source]
+        source: NatsError,
+    },
+
+    /// `fun add authz` found the app's authorization module already written; it never
+    /// overwrites one.
+    #[error(
+        code = "CLI_097",
+        message = "{path} already exists; `fun add authz` never overwrites it, since that would discard the schema it assembles. Add a namespace to its `assemble_schema!` list with `fun generate namespace <name> --app <app>`, or move the file away first",
+        status = 409
+    )]
+    AuthzModuleExists { path: String },
+
+    /// `fun generate message` named a message the domain's source language already declares;
+    /// the file is left as it was.
+    #[error(
+        code = "CLI_098",
+        message = "the message `{id}` already exists in {path}; `fun generate message` never changes a message it did not add. Pick another name, or edit that message in place",
+        status = 409
+    )]
+    MessageExists { id: String, path: String },
+
+    /// `fun generate message` was given a name that is no message id.
+    #[error(
+        code = "CLI_099",
+        message = "invalid message name '{value}': {reason}; name it by its dotted id, each part a lowercase letter then lowercase letters, digits and underscores, e.g. `panel.save_for_owner`",
+        status = 400
+    )]
+    InvalidMessageName { value: String, reason: String },
+
+    /// `fun generate message --text` was not a MessageFormat 2 message, or would not stay one
+    /// line of the source-language file.
+    #[error(
+        code = "CLI_100",
+        message = "invalid text for the message `{id}`: {problems}; give one line of MessageFormat 2, e.g. `--text 'Hello {{$name}}'`, with a literal `{{`, `}}` or `\\` escaped by a `\\`",
+        status = 400
+    )]
+    InvalidMessageText { id: String, problems: String },
+
+    /// A domain crate's `build.rs` does something other than build its messages, so the messages
+    /// build cannot be added to it without editing it.
+    #[error(
+        code = "CLI_101",
+        message = "{path} already exists and does not build the crate's messages; `fun` never edits a build script it did not write. Call `fundamental_messages_build::generate();` from its `main` yourself, with `fundamental_messages_build` under `[build-dependencies]`",
+        status = 409
+    )]
+    BuildScriptTaken { path: String },
 
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
@@ -546,9 +723,56 @@ pub(crate) enum CliError {
     Dev(#[from] fundamental_dev::DevError),
 }
 
+impl CliError {
+    /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
+    /// as its cause.
+    pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
+        Self::FileIo {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
+    /// The [`Self::TomlSyntax`] for `source`, the parser's error on the file at `path`, which
+    /// it keeps as its cause.
+    pub(crate) fn toml_syntax(path: &Path, source: TomlError) -> Self {
+        Self::TomlSyntax {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_io_failure_keeps_its_cause() {
+        use std::error::Error as _;
+        let err = CliError::file_io(
+            Path::new("domain/shop/src/lib.rs"),
+            io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert_eq!(err.error_code(), "CLI_102");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if path == "domain/shop/src/lib.rs"),
+            "{err:?}"
+        );
+        let cause = err.source().expect("the I/O error is its cause");
+        assert_eq!(cause.to_string(), "denied");
+    }
+
+    #[test]
+    fn a_toml_syntax_error_keeps_its_cause() {
+        use std::error::Error as _;
+        let source = "not = [toml".parse::<toml_edit::DocumentMut>().unwrap_err();
+        let err = CliError::toml_syntax(Path::new("Cargo.toml"), source);
+        assert_eq!(err.error_code(), "CLI_103");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(err.source().is_some(), "{err:?}");
+    }
     use fundamental::config::{EnvironmentOrigin, resolve_environment};
     use fundamental::core::{BuildProfile, Environment};
     use fundamental::seed::guard_environment;
@@ -658,5 +882,51 @@ mod tests {
         assert_eq!(err.http_status_code(), 400);
         assert!(err.to_string().contains("gate"));
         assert!(err.to_string().contains("docs"));
+    }
+
+    #[test]
+    fn an_existing_domain_is_a_conflict_naming_what_was_found() {
+        let err = CliError::DomainExists {
+            name: "shared".to_owned(),
+            found: ExistingDomain::Directory {
+                dir: "domain/shared".to_owned(),
+            },
+        };
+        assert_eq!(err.error_code(), "CLI_092");
+        assert_eq!(err.http_status_code(), 409);
+        assert!(err.to_string().contains("domain/shared/ is there"));
+    }
+
+    #[test]
+    fn an_existing_authz_module_is_a_conflict_naming_the_file_and_what_to_do() {
+        let err = CliError::AuthzModuleExists {
+            path: "apps/main/src/authz.rs".to_owned(),
+        };
+        assert_eq!(err.error_code(), "CLI_097");
+        assert_eq!(err.http_status_code(), 409);
+        let message = err.to_string();
+        assert!(
+            message.contains("apps/main/src/authz.rs already exists")
+                && message.contains("fun generate namespace <name> --app <app>"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_single_domain_layout_is_a_conflict_that_explains_the_manual_move() {
+        let err = CliError::SingleDomainLayout {
+            package: "domain".to_owned(),
+        };
+        assert_eq!(err.error_code(), "CLI_093");
+        assert_eq!(err.http_status_code(), 409);
+        let message = err.to_string();
+        assert!(
+            message.contains("move `domain/` to `domain/<name>/`"),
+            "{message}"
+        );
+        assert!(
+            message.contains("domain_<name> = { workspace = true }"),
+            "{message}"
+        );
     }
 }

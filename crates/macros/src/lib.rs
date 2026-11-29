@@ -929,7 +929,8 @@ pub fn mount_actions(input: TokenStream) -> TokenStream {
 /// Declare the messages an app handles: a crate-local `MountedMessage` trait that
 /// [`#[subscribe]`](macro@subscribe) requires, and `describe_messages()` off wasm.
 ///
-/// Invoke it once at the crate root.
+/// Invoke it once at the crate root. Each message is a path, so one a domain crate declares is
+/// named where it lives: `mount_messages! { domain_shop::events::OrderPlaced }`.
 ///
 /// # Example
 /// ```ignore

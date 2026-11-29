@@ -18,6 +18,92 @@ pub(crate) enum GenerateCommand {
 
     /// Scaffold a domain slice (an offline-sync query) and its syncable base model.
     Slice(GenerateSliceArgs),
+
+    /// Scaffold a domain projection (a read model the sync server keeps fresh) and its
+    /// recompute handler.
+    Projection(GenerateProjectionArgs),
+
+    /// Scaffold a domain event: a message type bound to its subject, which a worker subscribes to.
+    Event(GenerateEventArgs),
+
+    /// Scaffold a domain namespace: an authorization object type an app's schema assembles.
+    Namespace(GenerateNamespaceArgs),
+
+    /// Add a localized message to the domain's source-language file, typed by the next build.
+    Message(GenerateMessageArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GenerateMessageArgs {
+    /// The message id, dotted parts of lowercase snake case such as `panel.save_for_owner`; it
+    /// is called as `m::panel::save_for_owner` after the next build
+    pub name: String,
+
+    /// The message in the source language, one line of MessageFormat 2 such as
+    /// `--text 'Hello {$name}'` (default: the id's last part as words, `Save for owner`)
+    #[arg(long)]
+    pub text: Option<String>,
+
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GenerateNamespaceArgs {
+    /// The namespace name, a Rust identifier such as `document`; its PascalCase names the type
+    pub name: String,
+
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose assembled schema gains the new namespace, e.g. `--app main,web` (prompted
+    /// for when omitted, among the apps that depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GenerateEventArgs {
+    /// The event name, a Rust identifier such as `order_placed`; its PascalCase names the message
+    /// type
+    pub name: String,
+
+    /// The NATS subject the message is published on, e.g. `--subject shop.orders.placed`
+    /// (default: `events.<name>`)
+    #[arg(long)]
+    pub subject: Option<String>,
+
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new event, e.g. `--app main,jobs` (prompted for when
+    /// omitted, among the apps that run a worker and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GenerateProjectionArgs {
+    /// The projection name, a Rust identifier such as `channel_summary`; its PascalCase names the
+    /// marker and the model
+    pub name: String,
+
+    /// The source models whose changes recompute the projection, each a syncable model by its
+    /// path in the domain crate, e.g. `--source slices::MineRow,models::message::Message`
+    #[arg(long, value_name = "MODELS", value_delimiter = ',', required = true)]
+    pub source: Vec<String>,
+
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new projection, e.g. `--app main,web` (prompted for
+    /// when omitted, among the apps that serve sync and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
@@ -29,9 +115,14 @@ pub(crate) struct GenerateSliceArgs {
     #[arg(long)]
     pub db: Option<String>,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new slice, e.g. `--app main,web` (prompted for when
+    /// omitted, among the apps that serve sync and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
@@ -39,9 +130,14 @@ pub(crate) struct GenerateActionArgs {
     /// The action name, a Rust identifier such as `greet`; its PascalCase prefixes the types
     pub name: String,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new action, e.g. `--app main,web` (prompted for when
+    /// omitted, among the apps that serve actions and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
@@ -61,9 +157,9 @@ pub(crate) struct GenerateModelArgs {
     #[arg(long, default_value = "sql")]
     pub db: String,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
 }
 
 #[cfg(test)]

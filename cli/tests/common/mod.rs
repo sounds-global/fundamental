@@ -1,58 +1,53 @@
 //! What the integration tests that build a *generated* project share.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+#[allow(dead_code, reason = "each test binary uses its own subset")]
+#[expect(
+    clippy::allow_attributes,
+    reason = "an `expect` would fail in the binaries that use all of it"
+)]
+mod cargo_in_generated;
+#[allow(dead_code, reason = "each test binary uses its own subset")]
+#[expect(
+    clippy::allow_attributes,
+    reason = "an `expect` would fail in the binaries that use all of it"
+)]
+mod generated_build_dir;
+mod manifest_text;
+mod rewrite;
+mod single_domain_project;
 
-const GENERATED: &str = "generated-builds";
-
-/// Runs `cargo <args>` in the generated project at `project`, in a build directory of its own.
-///
-/// An inherited `CARGO_TARGET_DIR` would put every generated workspace in one directory,
-/// each build invalidating the last.
-///
-/// # Panics
-/// If cargo cannot be spawned.
-pub fn cargo_in_generated(project: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO"))
-        .args(args)
-        .current_dir(project)
-        .env("CARGO_TARGET_DIR", generated_build_dir(project))
-        .output()
-        .unwrap_or_else(|error| panic!("spawn cargo {args:?} in {}: {error}", project.display()))
-}
-
-/// Nested inside the `target/` in play, so `cargo clean` still reaches it.
-pub fn generated_build_dir(project: &Path) -> PathBuf {
-    let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(workspace_target, PathBuf::from);
-    let name = project.file_name().unwrap_or_else(|| {
-        panic!(
-            "a generated project has a directory name: {}",
-            project.display()
-        )
-    });
-    base.join(GENERATED).join(name)
-}
-
-fn workspace_target() -> PathBuf {
-    // From the manifest, not the working directory a test may have left.
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the cli package sits inside the workspace root")
-        .join("target")
-}
-
-/// The project's `fun.toml` at `root`, as text.
-///
-/// # Panics
-/// If it cannot be read.
-#[allow(dead_code)]
+#[allow(unused_imports)]
 #[expect(
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
-    reason = "readability baseline"
+    reason = "each test binary uses its own subset"
 )]
-pub fn manifest_text(root: &Path) -> String {
-    let file = root.join("fun.toml");
-    std::fs::read_to_string(&file)
-        .unwrap_or_else(|error| panic!("read {}: {error}", file.display()))
-}
+pub use cargo_in_generated::cargo_in_generated;
+#[allow(unused_imports)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "each test binary uses its own subset"
+)]
+pub use generated_build_dir::generated_build_dir;
+#[allow(unused_imports)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "each test binary uses its own subset"
+)]
+pub use manifest_text::manifest_text;
+#[allow(unused_imports)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "each test binary uses its own subset"
+)]
+pub use rewrite::rewrite;
+#[allow(unused_imports)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "each test binary uses its own subset"
+)]
+pub use single_domain_project::{SINGLE, single_domain_project};

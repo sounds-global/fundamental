@@ -3,8 +3,10 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
-
-const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
+use crate::helpers::{
+    DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
+    quoted_list,
+};
 
 /// The generated `main`'s tracing setup: `RUST_LOG`, else `info`; the caller imports `EnvFilter`.
 pub(super) const TRACING_INIT: &str = "\x20   tracing_subscriber::fmt()\n\
@@ -73,7 +75,7 @@ fn database_stub(app: &str, db: &str, engine: &crate::engine::Engine) -> String 
 
 /// The root workspace `Cargo.toml`, declaring the shared dependencies once.
 pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
-    let mut members = vec!["\"domain\"".to_string()];
+    let mut members = vec![format!("\"{}\"", plan.scaffolded_domain().dir())];
     members.extend(
         plan.workspace_members()
             .into_iter()
@@ -90,8 +92,11 @@ pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
          serde = {{ version = \"1\", features = [\"derive\"] }}\n\
          # `log` everywhere, so a crate built alone counts `cognitive_complexity` as the workspace does.\n\
          tracing = {{ version = \"0.1\", features = [\"log\"] }}\n\
-         tracing-subscriber = {{ version = \"0.3\", features = [\"env-filter\"] }}\n",
+         tracing-subscriber = {{ version = \"0.3\", features = [\"env-filter\"] }}\n\
+         # The project's domain crates; a member names one with `{{ workspace = true }}`.\n\
+         {domain}\n",
         git = FUNDAMENTAL_GIT,
+        domain = plan.scaffolded_domain().workspace_dependency(),
     );
     if plan.native {
         out.push_str(
@@ -204,80 +209,150 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
         "# {name}\n\n\
          Built with [Fundamental](https://github.com/sounds-global/fundamental).\n\n\
          ## Structure\n\n\
-         The `domain/` crate holds your shared model types; every app depends on it. \
-         Run `fun generate model <Name>` to add a model there. Each surface lives in \
-         its own `apps/<name>/` crate.\n\n\
+         The `{domain}/` crate (`{package}`) holds your shared model types; every app \
+         depends on it. Run `fun generate model <Name>` to add a model there. Each surface \
+         lives in its own `apps/<name>/` crate.\n\n\
          ## Building\n\n\
          This project depends on `fundamental` straight from its git repository, declared \
          once in the workspace `Cargo.toml` under `[workspace.dependencies]`. To build \
          against a local checkout instead, change that `git` line to a `path`.\n",
         name = plan.name,
+        domain = plan.scaffolded_domain().dir(),
+        package = plan.scaffolded_domain().package(),
     )
 }
 
-/// The shared `domain` library crate's `Cargo.toml`: each engine a feature `server` implies.
+/// The domain crate's `Cargo.toml`: the dependencies and features of each chosen content, the
+/// features the app and the plan's other apps ask of it, and, with models, each engine as a
+/// feature `server` implies.
 pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
-    // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
-    let mut engine_features = String::new();
-    let mut server_engines = String::new();
-    for engine in &plan.databases {
-        let feature = match engine.feature() {
-            "cql" => "cql",
-            _ => "sql",
-        };
-        engine_features.push_str(&format!("{feature} = [\"fundamental/{feature}\"]\n"));
-        server_engines.push_str(&format!(", \"{feature}\""));
+    let engines = domain_engines(plan);
+    let mut requested = plan.domain_features();
+    requested.extend(plan.asked_features.iter().copied());
+    if !engines.is_empty() {
+        requested.push(DomainCargoFeature::Server);
     }
-    format!(
+    let (dependencies, features) = DomainContent::takes(&plan.contents, requested);
+
+    let mut out = format!(
         "[package]\n\
-         name = \"domain\"\n\
+         name = \"{package}\"\n\
          version = \"0.1.0\"\n\
          edition = \"2024\"\n\n\
          [lints]\n\
-         workspace = true\n\n\
-         [dependencies]\n\
-         fundamental = {{ workspace = true }}\n\
-         serde = {{ workspace = true }}\n\n\
-         # `#[action]` gates its route off the wasm target, so the action layer is native-only.\n\
-         [target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\n\
-         fundamental = {{ workspace = true, features = [\"server\"] }}\n\n\
-         [features]\n\
-         default = []\n\n\
-         # \"This build is a server\": it implies the engines its handlers call.\n\
-         server = [\"fundamental/server\"{server_engines}]\n\n\
-         {engine_features}\n\
-         # Slice sync: a browser or device build enables `device`, a slice server `sync-server`.\n\
-         sync = [\"fundamental/sync\"]\n\
-         device = [\"sync\", \"fundamental/ws_client\"]\n\
-         sync-server = [\"sync\", \"fundamental/sync_server\"]\n"
-    )
+         workspace = true\n",
+        package = plan.scaffolded_domain().package(),
+    );
+    for (table, comment) in [
+        (DependencyTable::Everywhere, ""),
+        (
+            DependencyTable::OffWasm,
+            "# `#[action]` gates its route off the wasm target, so the action layer is native-only.\n",
+        ),
+        (
+            DependencyTable::Build,
+            "# The build script turns `locales/` into the typed messages module `m`.\n",
+        ),
+    ] {
+        let listed: Vec<&DomainDependency> = dependencies
+            .iter()
+            .filter(|dependency| dependency.table() == table)
+            .collect();
+        if listed.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("\n{comment}{}\n", table.header()));
+        for dependency in listed {
+            out.push_str(&dependency.line());
+            out.push('\n');
+        }
+    }
+    if !features.is_empty() {
+        out.push_str("\n[features]\n");
+        out.push_str(&domain_features_toml(&features, &engines));
+    }
+    out
 }
 
-/// The shared `domain` library crate's `src/lib.rs`, declaring the modules the generators write into.
+/// The engine features of the domain crate: one per database, when it holds models.
+fn domain_engines(plan: &ProjectPlan) -> Vec<&'static str> {
+    if !plan.contents.contains(&DomainContent::Models) {
+        return Vec::new();
+    }
+    // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
+    plan.databases
+        .iter()
+        .map(|engine| match engine.feature() {
+            "cql" => "cql",
+            _ => "sql",
+        })
+        .collect()
+}
+
+/// The `[features]` body of a domain crate: `features`, with `engines` listed by `server` and
+/// each declared after it.
+fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> String {
+    let mut out = String::new();
+    if features.contains(&DomainCargoFeature::Server) {
+        let entries = quoted_list(DomainCargoFeature::Server.entries().iter().chain(engines));
+        out.push_str("# \"This build is a server\": it implies the engines its handlers call.\n");
+        out.push_str(&format!("server = [{entries}]\n"));
+        for engine in engines {
+            out.push_str(&format!("{engine} = [\"fundamental/{engine}\"]\n"));
+        }
+    }
+    let sync: Vec<&DomainCargoFeature> = features
+        .iter()
+        .filter(|feature| feature.is_slice_sync())
+        .collect();
+    if !sync.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Slice sync: a browser or device build enables `device`, a slice server `sync-server`.\n",
+        );
+        for feature in sync {
+            out.push_str(&feature.line());
+            out.push('\n');
+        }
+    }
+    if features.contains(&DomainCargoFeature::Events) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Messaging: a server build that publishes or subscribes to `events` enables it; a browser build never does.\n",
+        );
+        out.push_str(&DomainCargoFeature::Events.line());
+        out.push('\n');
+    }
+    if features.contains(&DomainCargoFeature::Authz) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Authorization: an app that assembles the `authz` namespaces into its schema enables it.\n",
+        );
+        out.push_str(&DomainCargoFeature::Authz.line());
+        out.push('\n');
+    }
+    out
+}
+
+/// The domain crate's `src/lib.rs`, declaring the module of each chosen content.
 pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
-    format!(
-        "//! Domain types and logic for the `{name}` project, compiled into every surface.\n\n\
-         pub mod actions;\n\
-         pub mod models;\n\
-         #[cfg(feature = \"sync\")]\n\
-         pub mod sync;\n",
-        name = plan.name
-    )
-}
-
-/// The `domain/src/sync/mod.rs` stub, compiled only under the `sync` feature.
-pub(super) fn domain_sync_mod_rs() -> String {
-    "//! Syncable models and their `#[slice]` resolvers.\n".to_string()
-}
-
-/// The `domain/src/models/mod.rs` stub: the home for `#[derive(Model)]` types.
-pub(super) fn domain_models_mod_rs() -> String {
-    "//! Domain models (`#[derive(Model)]`).\n".to_string()
-}
-
-/// The `domain/src/actions/mod.rs` stub: the home for `#[action]` handlers and their types.
-pub(super) fn domain_actions_mod_rs() -> String {
-    "//! Domain actions (`#[action]`) and their request/response types.\n".to_string()
+    let mut out = format!(
+        "//! Domain types and logic for the `{name}` project, compiled into every surface.\n",
+        name = plan.name,
+    );
+    if !plan.contents.is_empty() {
+        out.push('\n');
+    }
+    for content in &plan.contents {
+        out.push_str(&content.root_lines());
+    }
+    out
 }
 
 /// Whether the slice store is YCQL-backed: `sync_store` if chosen, else YSQL when present.
@@ -299,6 +374,8 @@ pub(super) fn sync_uses_cql(plan: &ProjectPlan) -> bool {
 /// The web app crate's `Cargo.toml`: an `rlib` beside the server binary, with `ssr` and `hydrate` modes.
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
 pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
+    let domain_sync_server = plan.domains.feature_entries("sync-server");
+    let domain_server = plan.domains.feature_entries("server");
     // A native-only crate's ssr build serves the sibling `native/` crate, which needs only `web`.
     let mut ssr = vec!["\"fundamental/web\""];
     if plan.web {
@@ -311,9 +388,14 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
         } else {
             "\"fundamental/sql\""
         });
-        ssr.push("\"domain/sync-server\"");
+        ssr.extend(domain_sync_server.iter().map(String::as_str));
     }
-    ssr.push("\"domain/server\"");
+    ssr.extend(domain_server.iter().map(String::as_str));
+    // A worker's handlers take the messages a domain's `events` module declares.
+    let domain_events = plan.domains.feature_entries("events");
+    if plan.worker {
+        ssr.extend(domain_events.iter().map(String::as_str));
+    }
     ssr.push("\"leptos/ssr\"");
     if plan.web {
         ssr.extend([
@@ -325,9 +407,12 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     let ssr = ssr.join(", ");
     // A sync app's browser build is the device: offline mirror, sync engine and `use_live`.
     let hydrate = if plan.sync {
-        "[\"fundamental/web-hydrate\", \"fundamental/web-live\", \"fundamental/sync\", \"fundamental/ws_client\", \"domain/device\", \"leptos/hydrate\"]"
+        format!(
+            "[\"fundamental/web-hydrate\", \"fundamental/web-live\", \"fundamental/sync\", \"fundamental/ws_client\", {}, \"leptos/hydrate\"]",
+            plan.domains.feature_entries("device").join(", ")
+        )
     } else {
-        "[\"fundamental/web-hydrate\", \"leptos/hydrate\"]"
+        "[\"fundamental/web-hydrate\", \"leptos/hydrate\"]".to_owned()
     };
     // A native-only app crate is a library hosted by the sibling `native/` crate.
     let bin_section = if plan.web {
@@ -341,7 +426,7 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     } else {
         String::new()
     };
-    let domain = plan.domain.dependency(2, &[]);
+    let domain = plan.domains.dependencies(2, &[]);
     let bin_deps = if plan.web {
         "tokio = { workspace = true, optional = true }\n\
          tracing = { workspace = true, optional = true }\n\
@@ -410,9 +495,10 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
         "//! `{app}` app: browser (wasm) entry, built with `--features hydrate`.\n\n\
          #[cfg(feature = \"hydrate\")]\n\
          include!(concat!(env!(\"OUT_DIR\"), \"/hydrate.rs\"));\n\n\
-         // List each `domain::<Action>` this app serves; an unlisted one has no stub to call.\n\
+         // List each {actions} this app serves; an unlisted one has no stub to call.\n\
          fundamental::mount_actions! {{}}\n\
-         {slices}{server}"
+         {slices}{server}",
+        actions = plan.domains.paths("<Action>"),
     )
 }
 
@@ -546,10 +632,26 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
+    use crate::helpers::{AppDomains, DomainCrate, DomainName};
     use std::path::PathBuf;
+    use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
-        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces)
+        let domain = DomainName::parse("demo").expect("a valid domain name");
+        plan_beside(surfaces, DomainCrate::scaffolded(&domain))
+    }
+
+    fn plan_beside(surfaces: &[Surface], domain: DomainCrate) -> ProjectPlan {
+        plan_with(surfaces, AppDomains::one(domain))
+    }
+
+    fn plan_with(surfaces: &[Surface], domains: AppDomains) -> ProjectPlan {
+        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces, domains)
+    }
+
+    /// An app that depends on the domains `shared` and `billing`.
+    fn beside_two_domains(surfaces: &[Surface]) -> ProjectPlan {
+        plan_with(surfaces, AppDomains::scaffolded_as(&["shared", "billing"]))
     }
 
     fn combinations(web: bool) -> Vec<Vec<Surface>> {
@@ -818,6 +920,155 @@ mod tests {
     }
 
     #[test]
+    fn an_app_beside_two_domains_depends_on_each_with_the_features_it_needs() {
+        let toml = app_cargo_toml(&beside_two_domains(&[Surface::Api, Surface::Sync]));
+        let manifest: Table = toml.parse().expect("a manifest");
+        for package in ["domain_shared", "domain_billing"] {
+            let features = manifest["dependencies"][package]["features"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{package} asks for features: {toml}"));
+            let features: Vec<_> = features.iter().filter_map(|f| f.as_str()).collect();
+            assert_eq!(features, ["server", "sync-server"], "{package}");
+        }
+    }
+
+    #[test]
+    fn a_web_app_beside_two_domains_asks_each_for_its_server_and_device_builds() {
+        let toml = web_app_cargo_toml(&beside_two_domains(&[Surface::Web, Surface::Sync]));
+        let manifest: Table = toml.parse().expect("a manifest");
+        let listed = |feature: &str| -> Vec<String> {
+            manifest["features"][feature]
+                .as_array()
+                .expect("a feature list")
+                .iter()
+                .filter_map(|entry| entry.as_str())
+                .filter(|entry| entry.starts_with("domain_"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            listed("ssr"),
+            [
+                "domain_shared/sync-server",
+                "domain_billing/sync-server",
+                "domain_shared/server",
+                "domain_billing/server"
+            ]
+        );
+        assert_eq!(
+            listed("hydrate"),
+            ["domain_shared/device", "domain_billing/device"]
+        );
+    }
+
+    #[test]
+    fn a_web_app_beside_two_domains_depends_on_each_without_features() {
+        let toml = web_app_cargo_toml(&beside_two_domains(&[Surface::Web]));
+        assert!(
+            toml.contains(
+                "domain_shared = { workspace = true }\ndomain_billing = { workspace = true }\n"
+            ),
+            "{toml}"
+        );
+    }
+
+    #[test]
+    fn the_comments_of_a_web_app_beside_two_domains_name_each() {
+        let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
+        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+        assert!(
+            lib.contains("// List each `domain_shared::<Action>` or `domain_billing::<Action>` this app serves;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "// List each `domain_shared::slices::<Slice>` or `domain_billing::slices::<Slice>` this surface serves."
+            ),
+            "{lib}"
+        );
+    }
+
+    /// A web and sync app beside the single crate at `domain/`.
+    fn beside_the_single_domain() -> ProjectPlan {
+        plan_beside(&[Surface::Web, Surface::Sync], DomainCrate::single())
+    }
+
+    #[test]
+    fn an_app_beside_the_single_domain_crate_depends_on_it_by_path_as_domain() {
+        let toml = web_app_cargo_toml(&beside_the_single_domain());
+        assert!(
+            toml.contains("domain = { path = \"../../domain\" }"),
+            "{toml}"
+        );
+    }
+
+    #[test]
+    fn an_app_beside_the_single_domain_crate_asks_domain_for_its_features() {
+        let toml = web_app_cargo_toml(&beside_the_single_domain());
+        assert!(toml.contains("\"domain/sync-server\""), "{toml}");
+        assert!(toml.contains("\"domain/server\""), "{toml}");
+        assert!(toml.contains("\"domain/device\""), "{toml}");
+    }
+
+    #[test]
+    fn the_actions_comment_beside_the_single_domain_crate_names_it_domain() {
+        let lib = web_lib_rs(&beside_the_single_domain());
+        assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
+    }
+
+    #[test]
+    fn the_slices_comment_beside_the_single_domain_crate_names_it_domain() {
+        let lib = web_lib_rs(&beside_the_single_domain());
+        assert!(lib.contains("`domain::slices::<Slice>`"), "{lib}");
+    }
+
+    #[test]
+    fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(
+            lib.contains("// List each `domain_demo::<Action>`"),
+            "{lib}"
+        );
+    }
+
+    #[test]
+    fn the_slices_comment_in_a_web_library_names_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(lib.contains("`domain_demo::slices::<Slice>`"), "{lib}");
+    }
+
+    #[test]
+    fn the_projections_comment_in_a_web_library_names_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(
+            lib.contains("`domain_demo::projections::<Projection>`"),
+            "{lib}"
+        );
+    }
+
+    #[test]
+    fn comments_in_an_api_library_name_the_domain_by_its_package() {
+        let api = app_lib_rs(&plan(&[Surface::Api]));
+        assert!(
+            api.contains("// List each `domain_demo::<Action>`"),
+            "{api}"
+        );
+    }
+
+    #[test]
+    fn a_web_apps_features_name_the_domain_by_its_package() {
+        let toml = web_app_cargo_toml(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(toml.contains("\"domain_demo/sync-server\""), "{toml}");
+        assert!(toml.contains("\"domain_demo/device\""), "{toml}");
+    }
+
+    #[test]
+    fn a_web_apps_features_never_name_the_fixed_domain_alias() {
+        let toml = web_app_cargo_toml(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(!toml.contains("\"domain/"), "{toml}");
+    }
+
+    #[test]
     fn live_boot_variants_parse_and_match_their_surfaces() {
         let native_sync = plan(&[Surface::Web, Surface::Native, Surface::Sync]);
         let src = web_live_boot_rs(&native_sync);
@@ -917,7 +1168,7 @@ mod tests {
     fn the_test_profile_optimises_dependencies() {
         for layout in [vec![Surface::Worker], vec![]] {
             let workspace = workspace_cargo_toml(&plan(&layout));
-            let parsed: toml::Table = workspace.parse().expect("valid TOML");
+            let parsed: Table = workspace.parse().expect("valid TOML");
             assert!(parsed["profile"].get("test").is_none(), "{workspace}");
             assert_eq!(
                 parsed["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
@@ -929,7 +1180,7 @@ mod tests {
 
     #[test]
     fn the_nextest_configuration_runs_tests_in_parallel() {
-        let parsed: toml::Table = nextest_toml().parse().expect("valid TOML");
+        let parsed: Table = nextest_toml().parse().expect("valid TOML");
         assert_eq!(
             parsed["profile"]["default"]["test-threads"].as_str(),
             Some("num-cpus")
@@ -947,7 +1198,7 @@ mod tests {
 
     #[test]
     fn the_slow_tests_wait_for_a_release() {
-        let parsed: toml::Table = nextest_toml().parse().expect("valid TOML");
+        let parsed: Table = nextest_toml().parse().expect("valid TOML");
         let fast = "not (test(/^stack::/) or test(/^browser::/))";
         assert_eq!(
             parsed["profile"]["default"]["default-filter"].as_str(),
@@ -978,7 +1229,7 @@ mod tests {
         }
 
         let app = app_cargo_toml(&plan(&[Surface::Worker]));
-        let domain = domain_cargo_toml(&plan(&[]));
+        let domain = domain_cargo_toml(&plan(&[]).with_contents(vec![DomainContent::Models]));
         assert!(
             app.contains("fundamental = { workspace = true, features = ["),
             "{app}"
@@ -997,35 +1248,59 @@ mod tests {
     fn workspace_members_pair_the_domain_with_each_app() {
         let app = workspace_cargo_toml(&plan(&[Surface::Worker]));
         assert!(
-            app.contains("members = [\"domain\", \"apps/main\"]"),
+            app.contains("members = [\"domain/demo\", \"apps/main\"]"),
             "{app}"
         );
 
         let library = workspace_cargo_toml(&plan(&[]));
-        assert!(library.contains("members = [\"domain\"]"), "{library}");
+        assert!(library.contains("members = [\"domain/demo\"]"), "{library}");
+    }
+
+    #[test]
+    fn the_workspace_declares_the_domain_as_a_dependency_by_its_path() {
+        let workspace = workspace_cargo_toml(&plan(&[Surface::Worker]));
+        let parsed: Table = workspace.parse().expect("valid TOML");
+        assert_eq!(
+            parsed["workspace"]["dependencies"]["domain_demo"]["path"].as_str(),
+            Some("domain/demo"),
+            "{workspace}"
+        );
     }
 
     #[test]
     fn app_asks_the_shared_domain_crate_for_its_server_capability() {
-        let toml = app_cargo_toml(&plan(&[Surface::Worker]));
+        let toml = app_cargo_toml(&plan(&[Surface::Api]));
         assert!(
-            toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
+            toml.contains("domain_demo = { workspace = true, features = [\"server\"] }"),
             "{toml}"
         );
 
-        let domain = domain_cargo_toml(&plan(&[]));
-        assert!(domain.contains("name = \"domain\""), "{domain}");
+        let domain = domain_cargo_toml(&plan(&[Surface::Worker]));
+        assert!(domain.contains("name = \"domain_demo\""), "{domain}");
         assert!(
             domain.contains("server = [\"fundamental/server\"]"),
             "{domain}"
         );
-        assert!(domain.contains("default = []"), "{domain}");
+    }
+
+    #[test]
+    fn a_feature_another_app_asks_is_written_as_the_plan_app_would_ask_it() {
+        let contents = vec![DomainContent::Models, DomainContent::Actions];
+        let asked = domain_cargo_toml(
+            &plan(&[])
+                .with_contents(contents.clone())
+                .with_asked_features(vec![DomainCargoFeature::Server]),
+        );
+        let own = domain_cargo_toml(&plan(&[Surface::Api]).with_contents(contents));
+        assert_eq!(asked, own);
     }
 
     #[test]
     fn a_chosen_engine_becomes_a_capability_feature_that_server_implies() {
         let domain = domain_cargo_toml(
-            &plan(&[Surface::Api]).with_databases(vec![crate::engine::Engine::SqlDb]),
+            &plan(&[Surface::Api])
+                .with_contents(vec![DomainContent::Models])
+                .with_databases(vec![crate::engine::Engine::SqlDb]),
         );
         assert!(domain.contains("sql = [\"fundamental/sql\"]"), "{domain}");
         let server = domain
@@ -1039,7 +1314,9 @@ mod tests {
     #[test]
     fn only_the_chosen_engine_gets_a_capability_feature() {
         let domain = domain_cargo_toml(
-            &plan(&[Surface::Api]).with_databases(vec![crate::engine::Engine::CqlDb]),
+            &plan(&[Surface::Api])
+                .with_contents(vec![DomainContent::Models])
+                .with_databases(vec![crate::engine::Engine::CqlDb]),
         );
         assert!(domain.contains("cql = [\"fundamental/cql\"]"), "{domain}");
         assert!(!domain.contains("sql"), "{domain}");
@@ -1058,24 +1335,40 @@ mod tests {
 
     #[test]
     fn the_domain_lib_gates_neither_the_models_nor_the_action_types() {
-        let lib = domain_lib_rs(&plan(&[Surface::Api]));
+        let lib = domain_lib_rs(&plan(&[Surface::Api]).with_contents(DomainContent::ALL.to_vec()));
         assert!(lib.contains("pub mod models;"), "{lib}");
         assert!(lib.contains("pub mod actions;"), "{lib}");
         assert!(!lib.contains("target_arch"), "{lib}");
-        assert_eq!(lib.matches("#[cfg(feature").count(), 1, "{lib}");
-        assert!(lib.contains("#[cfg(feature = \"sync\")]"), "{lib}");
+        // The only gates are those of the slices, projections, events and authz modules.
+        assert_eq!(lib.matches("#[cfg(feature").count(), 4, "{lib}");
+        assert!(
+            lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("#[cfg(feature = \"events\")]\npub mod events;"),
+            "{lib}"
+        );
     }
 
     #[test]
     fn only_the_web_apps_ssr_build_asks_for_the_domain_server_capability() {
         let toml = web_app_cargo_toml(&plan(&[Surface::Web]));
         assert!(
-            toml.contains("domain = { path = \"../../domain\" }"),
+            toml.contains("domain_demo = { workspace = true }"),
             "domain must be a non-optional dependency: {toml}"
         );
         let domain_line = toml
             .lines()
-            .find(|l| l.trim_start().starts_with("domain = "))
+            .find(|l| l.trim_start().starts_with("domain_demo = "))
             .expect("a domain dependency line");
         assert!(
             !domain_line.contains("optional"),
@@ -1087,7 +1380,7 @@ mod tests {
             .find(|l| l.starts_with("ssr = "))
             .expect("an ssr feature line");
         assert!(
-            ssr.contains("domain/server"),
+            ssr.contains("\"domain_demo/server\""),
             "the server build must ask for the domain's server capability: {ssr}"
         );
 
@@ -1096,7 +1389,7 @@ mod tests {
             .find(|l| l.starts_with("hydrate = "))
             .expect("a hydrate feature line");
         assert!(
-            !hydrate.contains("domain/server") && !hydrate.contains("domain/sync-server"),
+            !hydrate.contains("/server") && !hydrate.contains("/sync-server"),
             "hydrate must not turn on a domain server feature: {hydrate}"
         );
     }

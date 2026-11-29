@@ -9,6 +9,172 @@ The first public release.
 
 ### Added
 
+- `fun new --with models,actions,slices` chooses what the domain crate is set up for. Each
+  choice brings its module, its dependencies and its Cargo features together, and the domain
+  holds only what was chosen: `models` writes `src/models/` with `fundamental` and `serde`;
+  `actions` writes `src/actions/` and also builds `fundamental` with `server` off the wasm
+  target; `slices` writes `src/slices/` under the `sync` feature and declares `sync`, `device`
+  and `sync-server`. A run at a terminal offers a multi-select of the choices with none ticked.
+  Without the flag an unattended run chooses none, and `--with none` says so: the domain is a
+  bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
+  the project's app asks of it. A name that is no choice is refused with `CLI_090`
+  (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
+  reviews what the domain holds before it writes. The `jobs` choice arrives with its
+  generator.
+- A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
+  that lacks their module, add the module, its dependencies and its Cargo features, and print
+  each addition, as in: added the `actions` module to domain_acme. `fun generate model` and
+  `slice` also add, and print, the `uuid` dependency a row's id is minted with, the engine's
+  feature (`sql = ["fundamental/sql"]`) and the engine in the `server` feature, which is
+  written whole when the domain lacks it. The dependency is taken from the
+  workspace when the workspace declares it (`serde = { workspace = true }`), and from a version
+  or the framework's git repository otherwise. A domain manifest edited so that its `features`,
+  `dependencies` or `target` entry is not a table is refused with `CLI_011` (`TomlParse`),
+  which names the entry, where a generator stopped with a panic.
+- `fun add domain <name>` adds another domain to a project: it scaffolds `domain/<name>/` as
+  the package `domain_<name>`, the same crate `fun new` writes for the same `--with` choice
+  (prompted for at a terminal, none unattended), lists it in the root `[workspace] members` and
+  declares it in `[workspace.dependencies]` after the domains already there. `--app main,web`
+  adds it to each of those apps' `Cargo.toml`, asking it for the features the app asks of its
+  first domain, except `events` and `authz`, which it asks only of a domain holding that
+  module: on the dependency line of a worker or API app
+  (`domain_billing = { workspace = true, features = ["server"] }`), and beside each
+  `domain_<other>/<feature>` entry of a web app's `ssr` and `hydrate` lists. The new domain is
+  given each such feature, written as `fun new` writes it for an app that asks it, and the
+  output says so. A run at a terminal offers the project's apps,
+  none ticked; unattended, no app is changed without `--app`. `--on shared` makes the new domain
+  depend on `domain_shared = { workspace = true }`; it is never prompted for. There is no
+  database option: engine features arrive with the first model generated into the domain. Every
+  refusal comes before anything is written: a name that already exists, as a directory under
+  `domain/` or a package the workspace declares, with `CLI_092` (`DomainExists`); a project
+  whose `domain/` is itself its one domain crate with `CLI_093` (`SingleDomainLayout`), which
+  spells out the manual move to `domain/<name>/`; an `--app` naming no app with `CLI_009`; an
+  `--on` naming no domain with `CLI_087`, or one the workspace does not declare with `CLI_089`;
+  an invalid name with `CLI_086`; an unknown `--with` name with `CLI_090`; and an `--app`
+  whose `Cargo.toml` has a `dependencies` or `features` entry that is not a table with
+  `CLI_011`.
+- A file `fun` cannot read or write while it sets up or edits a domain fails with `CLI_102`
+  (`FileIo`), and a manifest that is not valid TOML with `CLI_103` (`TomlSyntax`); each keeps
+  the underlying error as its cause, so the log shows why. `CLI_007` and `CLI_011` remain for
+  the failures described without one, such as a `features` entry that is not a table.
+- `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
+  domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
+- An app can depend on several domains. `fun add app` and `fun add surface web` take a list,
+  `--domain shared,billing`, and the app depends on each domain under its own name
+  (`domain_shared = { workspace = true, features = ["server"] }`, one line per domain), asks
+  each for the features its surfaces need, and names each in the comments beside its mount
+  lists, which are left empty. Without the flag, a project with one domain wires that domain
+  without asking; with several, a run at a terminal offers a multi-select of the domains, none
+  ticked, and an unattended run fails with `CLI_053`, which lists them. Confirming the
+  multi-select with none ticked fails with `CLI_088` (`NoDomainChosen`), since an app depends
+  on at least one domain. A name in the list that is no domain of the project is refused with
+  `CLI_087`, and a domain named twice is taken once; a name is taken without the spaces around
+  it. `fun add app` prints the chosen domains in its review. A domain at `domain/<name>/` is
+  depended on through the root `[workspace.dependencies]`: when it does not declare a chosen
+  domain, whether one was chosen or several, the command fails with `CLI_089`
+  (`UndeclaredDomain`), which prints the line to add there, and writes nothing. This includes a
+  project split by hand whose one domain the workspace does not declare: `fun add app` wrote
+  such a domain as `domain = { package = …, path = … }` and now asks for that line first. Only
+  the single crate at `domain/` keeps the alias `domain`. `fun add surface web`
+  resolves and checks its domains before it writes anything, so a refusal leaves `fun.toml` as
+  it was and the corrected command can be run again. A surface added later to an app that
+  depends on several domains (`fun add surface api|sync|native|…`) names each of them, in the
+  order the app's `Cargo.toml` lists them: the sync
+  surface asks each for `sync-server`, and the comments and the native crate name each. A
+  `--domain` given to a surface other than web is ignored, and the command now says so. The
+  web setup `fun add surface web` prints names every chosen domain in its `server` feature
+  comment and its `mount_actions!` example. `CLI_053` now also says that `fun add app` and
+  `fun add surface web` take a list, and `CLI_087` lists the project's domains without
+  saying the flag takes one.
+- `fun generate action` and `fun generate slice` take `--app main,admin` and add the new item
+  to each named app's mount list, so it is served without a hand edit:
+  `fundamental::mount_actions! { domain_acme::CreateInvoice }` in the `src/lib.rs` of an API,
+  web or native app, `fundamental::mount_slices! { domain_acme::slices::Mine }` in a sync app's,
+  and, for a native sync app, the same slice in `mount_device_slices!` in
+  `native/src/lib.rs`, whose `Cargo.toml` then depends on the domain with the `sync` feature
+  its `slices` module is built under (`domain_acme = { workspace = true, features = ["sync"] }`).
+  Each edit is printed. An item the list already names
+  is not added again. A run at a terminal without the flag offers the apps that have a surface
+  that serves the item and depend on the domain, none ticked; an unattended run without it edits
+  no app and prints the line to paste, as before; once an app is wired, the line is no longer
+  printed. Only a plain braced list on one line, as `fun new` writes it, is edited: when the list
+  is missing, declared twice, spread over several lines or holds anything but paths, or the app
+  has no surface that serves the item, the file is left as it is, and a warning says why and
+  prints the line to paste. An `--app` naming no app is refused with `CLI_009`, one that does
+  not depend on the domain with the new `CLI_094` (`AppWithoutDomain`), and one whose
+  `Cargo.toml` cannot be read with that read error; all before anything is written.
+- `fun generate projection <name> --source slices::MineRow,Message` scaffolds a projection: one
+  file, `src/projections/<name>.rs` in the domain crate, holding a syncable `<Name>Row` model and
+  its `#[projection(<Name>Row, sources(crate::slices::MineRow, crate::Message), "<name>")]`
+  recompute handler, which starts empty. Each `--source` is a model by its path in the domain
+  crate; at least one is required, and one that is no Rust path is refused with the new
+  `CLI_095` (`InvalidProjectionSource`) before anything is written. `--with projections` on
+  `fun new` and `fun add domain` sets a domain up for it: the `projections` module under the
+  `sync-server` feature, with `fundamental`, `serde` and the `sync`, `device` and `sync-server`
+  features. Run against a domain without the choice, the generator adds the module and what it
+  needs, and prints each addition. `--app main` adds the projection to the app's
+  `fundamental::mount_projections! { domain_acme::projections::Summary }`; without it the line
+  is printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing
+  file (`CLI_085`) and the edit of the mount list match the other generators. The prompt for
+  `--with` lists `projections`, and the error for an unknown name lists it among the valid ones.
+- `fun generate event <name>` scaffolds a message payload a publisher and a subscriber share:
+  one file, `src/events/<name>.rs` in the domain crate, holding the public `<Name>` type with
+  `#[derive(Serialize, Deserialize, Message)]` and `#[subject = "events.<name>"]`, its fields
+  left to fill in. `--subject shop.orders.placed` binds it to another subject; one that no
+  message can be published on (empty, a wildcard, a leading, trailing or doubled dot, or a
+  character outside `[A-Za-z0-9._-]`) is refused with the new `CLI_096`
+  (`InvalidEventSubject`), which carries the messaging error as its source, before anything is
+  written. `--with events` on `fun new` and `fun add domain` sets a domain up for it: the
+  `events` module, compiled under the new `events = ["fundamental/nats"]` feature so the
+  domain still builds for the browser, with `fundamental` and `serde`. Run against a domain
+  without the choice, the generator adds the module and the feature, and prints each addition.
+  `--app main` adds the event to a worker app's
+  `fundamental::mount_messages! { domain_acme::events::OrderPlaced }`, and makes the app's
+  dependency on the domain ask for `events` when it does not yet; without the flag the line is
+  printed, and an app without a worker surface is warned about and given the line. Handlers
+  stay in the app. `--domain`, the several-domains behaviour, the refusal to overwrite an
+  existing file (`CLI_085`), `--app` refusals and the edit of the mount list match the other
+  generators. The prompt for `--with` lists `events`, and the error for an unknown name lists
+  it among the valid ones.
+- `fun generate namespace <name>` scaffolds an authorization object type beside the domain
+  objects it protects: one file, `src/authz/<name>.rs` in the domain crate, holding the public
+  `<Name>` enum with `#[derive(Namespace)]` and no relation yet, with how one is written in a
+  comment. `--with authz` on `fun new` and `fun add domain` sets a domain up for it: the `authz`
+  module, compiled under the new `authz = ["fundamental/authz-schema"]` feature, so a build that
+  checks no permission, the browser's among them, does not compile the authorization crate.
+  Run against a domain without the choice, the generator adds the module and the feature, and
+  prints each addition. `--app main` adds the namespace to the schema the app assembles, the
+  `assemble_schema! { domain_acme::authz::Document }` list in the `src/authz.rs` that
+  `fun add authz` writes, and makes the app's dependency on the domain ask for `authz` when it
+  does not yet; for an app without that file nothing is edited, and the line is printed with a
+  note to run `fun add authz --app main`, which assembles it. Without the flag the line is
+  printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing file
+  (`CLI_085`), `--app` refusals and the edit of the list match the other generators. The prompt
+  for `--with` lists `authz`, and the error for an unknown name lists it among the valid ones.
+- `fun generate message <id>` adds a localized message to a domain: one line,
+  `save_for_owner = Save for owner`, under the `[panel]` section of the source-language file
+  `locales/en/messages.mf2` for the id `panel.save_for_owner`, so the next build makes it the
+  typed function `domain_acme::m::panel::save_for_owner`. `--text 'Hello {$name}'` gives the
+  message in MessageFormat 2, its placeholders becoming the function's arguments; without it
+  the text is the id's last part as words. An id is dotted parts, each a lowercase letter then
+  lowercase letters, digits and underscores, and none of `self`, `super` and `crate`, which no
+  Rust path can name; any other is refused with the new `CLI_099` (`InvalidMessageName`). A part
+  that is a keyword is printed as the raw identifier the build declares, `m::panel::r#type`.
+  `fun messages check` reports the new message as unused until code says it. An id that any source-language file of the domain already declares
+  is refused with the new `CLI_098` (`MessageExists`), which names the file, and a text that is
+  not one line of MessageFormat 2 with the new `CLI_100` (`InvalidMessageText`); either way the
+  file is left as it was. `--with messages` on `fun new` and `fun add domain` sets a domain up
+  for its messages: the messages directory `locales/en/messages.mf2`, which starts with no
+  message, the `build.rs` that builds it, the `fundamental::messages::messages!();` line that
+  declares the module `m`, `fundamental` with its `messages` feature, and
+  `fundamental_messages_build` under `[build-dependencies]`. The directory is the framework's
+  `locales/`, the one `fun messages check` checks, and the domain builds for the browser. Run
+  against a domain without the choice, the generator adds each of these and prints each
+  addition; a domain whose `build.rs` does something else is refused with the new `CLI_101`
+  (`BuildScriptTaken`), since `fun` never edits a build script it did not write. Nothing is
+  mounted in an app, which says a domain's message by calling its function. `--domain` and the
+  several-domains behaviour match the other generators. The prompt for `--with` lists
+  `messages`, and the error for an unknown name lists it among the valid ones.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against
@@ -673,6 +839,101 @@ The first public release.
 
 ### Changed
 
+- **Breaking:** `fun add app` adds a Cargo feature its surfaces need from a domain when the
+  domain lacks it, and prints each addition, where it refused with `CLI_054`
+  (`DomainFeatureMissing`, now removed): `server` for any app, `sync-server` for a sync server
+  and `device` for the browser or native bundle of a syncing web app, with `sync` and the
+  `fundamental` dependency they rest on. It still refuses, now with `CLI_091`
+  (`DomainFeatureConflict`), when the domain defines the feature without an entry the feature
+  needs (`server = []` rather than `server = ["fundamental/server", …]`), and writes nothing;
+  the generators and `fun add surface` refuse such a definition the same way. A script that
+  matched `CLI_054` matches `CLI_091` for the conflict, and needs no step for a missing feature.
+- **Breaking:** a domain created by `fun new` holds only what `--with` chose. Unattended without
+  the flag it is a bare crate, where it held `models`, `actions`, `slices` and `projections`
+  modules and every sync feature: pass `--with models,actions,slices` for the modules a script
+  relied on, or let the generators add them. `fun new` no longer writes an empty
+  `src/projections/`; it arrives with the `projections` choice. A `server` feature a model
+  generator writes into a domain that has none is now `server = ["fundamental/server", "<engine>"]`,
+  where it was `server = ["<engine>"]`.
+- **Breaking:** `fun new` creates the domain crate at `domain/<name>/` as the package
+  `domain_<name>`, no longer directly at `domain/` as the package `domain`. The name comes from
+  the new `--domain <name>` flag, a prompt in an attended run, or the project name by default,
+  always with hyphens written as underscores (`fun new my-app` gives `domain/my_app/` and
+  `domain_my_app`); it follows the rules of a project name, and one that breaks them is refused
+  as an invalid domain name (`CLI_086` inside `CLI_004`). The root `Cargo.toml` lists the crate
+  as a member and declares it under `[workspace.dependencies]`, and each app depends on it under
+  its own name (`domain_acme = { workspace = true, features = ["server"] }`) instead of the
+  fixed alias `domain`, so its features read `domain_acme/server` and code names its items
+  `domain_acme::…`. Comments in generated code and the hints `fun generate` and `fun add
+  surface` print use that name and the crate's real path (`fun generate model` says
+  `Generated model Post (domain_acme)` where it said `(domain crate)`), and a generator reads
+  the domain crate before it writes anything, so one it cannot read fails with nothing
+  generated. A project whose `domain/` is itself a
+  crate keeps working with every command, and keeps its `domain` alias: `fun add app`,
+  `fun add surface` and `fun generate` read which layout a project has. A script that reads
+  `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
+  `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
+  change.
+- **Breaking:** `fun add authz` keeps the engine wiring and the schema assembly in the app and
+  no longer declares sample namespaces there; namespaces belong to the domain's `authz` module.
+  The `src/authz.rs` it writes assembles every namespace the app's domains declare (a `pub enum`
+  deriving `Namespace` in a domain's `src/authz/mod.rs`, or in a child module it re-exports with
+  `pub use <name>::*;`) in one `assemble_schema! { … }` list, which an empty project leaves
+  empty and `fun generate namespace --app` adds to, beside the `NativeEngine` builder, the
+  `AppState` and its `HasAuthorizer`. It now also wires the module in: the app's `src/lib.rs`
+  declares `pub mod authz;`, its `fundamental` asks for `authz`, and its dependency on each
+  domain that declares a namespace asks for that domain's `authz`. Each edit it makes is
+  reported, and one the app already has is left as it is; a web app does all three in its
+  server build (`ssr`). An app `fun.toml` does not declare is refused with
+  `CLI_009`, and an existing `src/authz.rs` with the new `CLI_097` (`AuthzModuleExists`), where
+  it was overwritten. A project whose app declares its own `User` and `Document` from an
+  earlier `fun add authz` keeps working; to follow the convention, run
+  `fun generate namespace user` and `fun generate namespace document`, move their relations
+  there, and list them in the app's schema.
+- **Breaking:** the worker template keeps its sample message in the domain and its handler in
+  the app. `fun new --surfaces worker` adds the `events` choice to the domain and writes the
+  `Hello` message to `src/events/hello.rs` there; the app's `mount_messages!` and
+  `#[subscribe]` handler name it as `domain_acme::events::Hello`, and the app no longer
+  declares a `Hello` of its own. `fun add app` with a worker surface and `fun add surface
+  worker` write the same sample into the app's first domain, adding the `events` module and
+  feature it lacks and keeping a `hello.rs` it already has (still declared in `events/mod.rs`
+  unless that already declares `mod hello` in any form, with a warning when the file does not
+  declare a top-level `pub struct Hello`), and print each addition. A worker
+  app asks each of its domains for `events` (`features = ["server", "events"]`, or
+  `domain_acme/events` in a web app's `ssr` list), and each domain is given the feature when it
+  lacks it; `fun add surface worker` prints the feature to enable by hand when the app's
+  manifest has no list to add it to. An existing worker app needs no change; to follow the
+  convention, move its message types into the domain's `events` module and name them by that
+  path.
+- **Breaking:** a domain keeps its slices in a `slices` module and its projections in a
+  `projections` module, where it kept both in one `sync` module. `fun new` scaffolds
+  `src/slices/` compiled under the `sync` feature and `src/projections/` under `sync-server`,
+  and no `src/sync/`; the domain's Cargo feature names (`server`, `sync`, `device`,
+  `sync-server`) do not change. `fun generate slice` writes `src/slices/<name>.rs`, declares
+  `#[cfg(feature = "sync")] pub mod slices;` when the crate root lacks it, and prints
+  `mount_slices! { domain_acme::slices::Mine }`; the comments beside an app's `mount_slices!`
+  and `mount_projections!` name `<domain>::slices::<Slice>` and
+  `<domain>::projections::<Projection>`, and the comment beside a native sync app's
+  `mount_device_slices!` names `<domain>::slices::<Slice>`. The generator writes to `slices`
+  even in a project that has a `sync` module, which it leaves untouched. An existing project
+  moves each slice file from `src/sync/` to `src/slices/`, renames `pub mod sync;` to
+  `pub mod slices;` in the crate root (keeping its `#[cfg(feature = "sync")]`), moves any
+  projection into a `projections` module gated on `#[cfg(feature = "sync-server")]`, and
+  changes every `<domain>::sync::…` path in its apps' `mount_slices!` and
+  `mount_projections!` to the new module.
+- **Breaking:** every `fun generate` subcommand (`model`, `action`, `slice`) chooses its
+  domain crate with `--domain <name>`, the flag `fun add app` already uses. `--crate` is
+  removed with no alias: use `--domain <name>` instead. In a project with several domains, a
+  run at a terminal that omits the flag now offers a select of the domains; an unattended run
+  still fails with `CLI_053`, which lists them and now names `--domain`.
+- **Breaking:** a `--domain` value that names no domain (`fun generate`, `fun add app`,
+  `fun add surface`) fails with its own error, `CLI_087`, which names the value and lists the
+  project's domains. It was reported as `CLI_053`, "several domain crates", even in a project
+  with one domain: a script that matches `CLI_053` for a mistyped name matches `CLI_087`
+  instead. `CLI_053` still means several domains and no `--domain`.
+- **Breaking:** `fun generate model --domain <name>` in a project with no `domain/` directory
+  fails with `CLI_052` (no domain crate) and writes nothing. The flag was ignored there, as
+  `--crate` was, and the model went into the app: leave the flag out to write into the app.
 - A YCQL page read (`CqlQuery::execute`) reads its records' translations in one companion
   query instead of one per record: two round trips for a page, where there were one plus one
   per row. The page comes from one partition, so the read is by that partition, bounded to the
@@ -946,6 +1207,24 @@ The first public release.
 
 ### Fixed
 
+- `mount_messages!` takes a message named by its path in another module or crate
+  (`mount_messages! { domain_acme::events::Hello }`). It read the `::` after the first segment
+  as the `:` of its `sets:` form and failed with `expected sets:`, so only a message in scope
+  under its bare name could be mounted.
+- `fun generate model`, `fun generate action` and `fun generate slice` no longer replace a file
+  that exists. A second run for the same name used to overwrite the file and every edit made
+  to it; it now fails with `CLI_085`, naming the file, and writes nothing: no module line, no
+  manifest edit, no migration. There is no `--force`: to generate the file again, move or
+  delete it first, or pick another name.
+- `fun new ""` (and an empty `--app`) is refused as an invalid name (`CLI_004`) instead of
+  panicking in the name validation.
+- `fun add surface sync` says so when it could not ask the app's domain crate for its
+  `sync-server` feature (the app's `Cargo.toml` names no domain with a feature list): it prints
+  `enable `<domain>/sync-server` on the app's domain dependency` and logs a warning naming the
+  manifest, where it used to report the surface as added `with its handlers and its features`.
+  `<domain>` is the domain crate the app's `Cargo.toml` names; when it names none, it is the
+  project's only domain crate (`domain_acme`), and the fixed `domain` only in a project with
+  several domain crates or none.
 - Two processes fetching the pinned Tailwind at once on a new machine no longer fail: each
   downloads into its own file before the verified binary is moved into place.
 - A YCQL page read with its translations is `Send` again: the companion query's bound values

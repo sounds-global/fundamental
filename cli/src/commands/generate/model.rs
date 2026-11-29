@@ -1,22 +1,31 @@
 //! `fun generate model <NAME>`: scaffold a domain model and its empty migration pair.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use super::model_template::model_source;
-use super::{Field, GenerateModelArgs, ModelName};
+use super::{Field, GenerateModelArgs, ModelName, target_domain};
 use crate::commands::migrate::migration_timestamp;
+use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
-use crate::helpers::{CrateManifest, Project, ensure_module_decl, write_file};
-use crate::helpers::{down_stub, up_stub};
+use crate::helpers::{
+    CrateManifest, DomainContent, DomainCrate, DomainProvision, ExistingFileRefusal, Project,
+    down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
+};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
-/// Where a generated model lives: a shared `domain/` crate or a single app.
+/// Where a generated model lives: a domain crate under `domain/`, or a single app.
 enum ModelCrate {
-    Domain { dir: PathBuf },
-    App { dir: PathBuf },
+    /// The domain crate `domain`, which lies at `dir`.
+    Domain {
+        dir: PathBuf,
+        domain: DomainCrate,
+    },
+    App {
+        dir: PathBuf,
+    },
 }
 
 impl ModelCrate {
@@ -26,7 +35,7 @@ impl ModelCrate {
 
     fn dir(&self) -> &PathBuf {
         match self {
-            ModelCrate::Domain { dir } | ModelCrate::App { dir } => dir,
+            ModelCrate::Domain { dir, .. } | ModelCrate::App { dir } => dir,
         }
     }
 
@@ -45,10 +54,11 @@ impl ModelCrate {
         }
     }
 
-    fn label(&self) -> &'static str {
+    /// What the success line calls it: a domain crate by its package name, an app as `app crate`.
+    fn label(&self) -> &str {
         match self {
-            ModelCrate::Domain { .. } => "domain",
-            ModelCrate::App { .. } => "app",
+            ModelCrate::Domain { domain, .. } => domain.package(),
+            ModelCrate::App { .. } => "app crate",
         }
     }
 }
@@ -56,8 +66,9 @@ impl ModelCrate {
 /// Write the model, wire it into its crate, amend `Cargo.toml`, and write an empty migration pair.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name or field, no project, or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app), err(Debug))]
+/// A [`CliError`](crate::CliError) for an invalid name or field, no project, what
+/// [`resolve_model_crate`] refuses, a model file that already exists, or an unwritable file.
+#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -69,19 +80,31 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let engine = Engine::parse(&args.db);
 
     let project = Project::discover()?;
-    let model_crate = resolve_model_crate(&project, &args.app, args.crate_name.as_deref())?;
+    let prompts = ScaffoldPrompts::new(ctx);
+    let model_crate = resolve_model_crate(&project, &prompts, &args.app, args.domain.as_deref())?;
 
     let model_path = model_crate
         .src_dir()
         .join("models")
         .join(format!("{}.rs", name.snake()));
-    write_file(&model_path, &model_source(&name, &fields, &engine))?;
+    // Planned first, so nothing is written for a domain whose manifest cannot be read.
+    let provision = models_provision(&project, &model_crate, &engine)?;
+    write_new_file(
+        &model_path,
+        &model_source(&name, &fields, &engine),
+        ExistingFileRefusal::Generated,
+    )?;
+    if let Some(provision) = &provision {
+        provision.apply(prompts.ui())?;
+    }
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");
-    ensure_module_decl(&models_mod, &format!("pub mod {};", name.snake()))?;
-    ensure_module_decl(&model_crate.entry_file(), model_crate.models_decl())?;
+    ensure_module_decl(&models_mod, None, &format!("pub mod {};", name.snake()))?;
+    ensure_module_decl(&model_crate.entry_file(), None, model_crate.models_decl())?;
 
-    amend_cargo_toml(&model_crate, &engine)?;
+    if let ModelCrate::App { dir } = &model_crate {
+        amend_app_cargo_toml(dir, &engine)?;
+    }
 
     let (up_rel, down_rel, stem) =
         write_migration(&project, &args.app, &model_crate, &name, &engine)?;
@@ -93,7 +116,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     );
     let model_rel = relative_to(project.root(), &model_path);
     print_success(
-        ctx.ui(),
+        prompts.ui(),
         &name,
         &model_crate,
         &model_rel,
@@ -104,43 +127,112 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     Ok(())
 }
 
-/// A domain crate when `domain/` exists (resolved or asked for), else the named app.
+/// What a domain crate lacks to hold models stored with `engine`: the `models` module, its
+/// dependencies, `uuid` and the engine's features, each reported when it is added; `None` for an
+/// app, which gets its module and dependencies below.
 ///
 /// # Errors
-/// [`CliError`](crate::CliError) when `domain/` holds no crate, or several and none was named.
+/// What [`DomainProvision::plan`] and [`DomainProvision::plan_storage`] refuse.
+#[instrument(
+    skip_all,
+    fields(
+        root = %project.root().display(),
+        dir = %model_crate.dir().display(),
+        engine = engine.feature(),
+    ),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
+fn models_provision(
+    project: &Project,
+    model_crate: &ModelCrate,
+    engine: &Engine,
+) -> CliResult<Option<DomainProvision>> {
+    match model_crate {
+        ModelCrate::Domain { domain, .. } => {
+            let mut provision =
+                DomainProvision::plan(project.root(), domain, &[DomainContent::Models], &[])?;
+            provision.plan_storage(engine.feature())?;
+            Ok(Some(provision))
+        }
+        ModelCrate::App { .. } => {
+            debug!("the model goes into an app: its manifest is amended after the model");
+            Ok(None)
+        }
+    }
+}
+
+/// Where the model goes: a domain crate when the project has a `domain/` directory or the run
+/// names a domain, else the named app.
+///
+/// `--domain` is never dropped: in a project with no `domain/` it is refused instead of writing
+/// the model into the app. The branch taken is logged with what chose it.
+///
+/// # Errors
+/// What [`target_domain()`] refuses: [`CliError::NoDomainCrate`](crate::CliError::NoDomainCrate)
+/// (`CLI_052`) when `domain/` holds no crate, or when `--domain` is given and there is no
+/// `domain/`; [`CliError::UnknownDomain`](crate::CliError::UnknownDomain) (`CLI_087`) for a
+/// `--domain` that names no domain; [`CliError::AmbiguousDomainCrate`](crate::CliError::AmbiguousDomainCrate)
+/// (`CLI_053`) for several domains and none named in an unattended run;
+/// [`CliError::PromptFailed`](crate::CliError::PromptFailed) when the select cannot run; and
+/// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax)
+/// for a domain crate whose `Cargo.toml` cannot be read or is not valid TOML, and
+/// [`CliError::TomlParse`](crate::CliError::TomlParse) for one that names no package.
+#[instrument(skip(project, prompts), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,
+    prompts: &ScaffoldPrompts,
     app: &str,
     wanted: Option<&str>,
 ) -> CliResult<ModelCrate> {
-    if project.domain_dir().is_dir() {
+    if goes_into_a_domain(project, wanted) {
+        let domain = target_domain(prompts, project, wanted)?;
         return Ok(ModelCrate::Domain {
-            dir: project.resolve_domain_crate(wanted)?,
+            dir: domain.dir_under(project.root()),
+            domain,
         });
     }
-    Ok(ModelCrate::App {
-        dir: project.app_dir(app),
-    })
+    Ok(app_model_crate(project, app))
 }
 
-/// Add `uuid` and `serde`, and the engine: a capability feature on a domain crate, direct on an app.
+/// Whether the model goes into a domain crate, logged with the two facts that decide it.
+fn goes_into_a_domain(project: &Project, wanted: Option<&str>) -> bool {
+    let has_domain_dir = project.domain_dir().is_dir();
+    let into_domain = has_domain_dir || wanted.is_some();
+    debug!(
+        has_domain_dir,
+        domain = wanted,
+        into_domain,
+        "decided whether the model goes into a domain crate"
+    );
+    into_domain
+}
+
+/// The app as the model's crate, logged as the branch taken.
+fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
+    debug!(
+        app,
+        "no domain directory and no --domain: the model goes into the app"
+    );
+    ModelCrate::App {
+        dir: project.app_dir(app),
+    }
+}
+
+/// Add `uuid`, `serde` and the engine, as a feature of `fundamental`, to the app at `dir`, which
+/// holds the model; a domain crate gets these through its [`DomainProvision`].
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written.
-fn amend_cargo_toml(model_crate: &ModelCrate, engine: &Engine) -> CliResult<()> {
-    let cargo_path = model_crate.dir().join("Cargo.toml");
-    let mut manifest = CrateManifest::load(&cargo_path)?;
+fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
+    let mut manifest = CrateManifest::load(&dir.join("Cargo.toml"))?;
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.
-    manifest.ensure_dependency("uuid", "1", &["v4", "js"]);
-    manifest.ensure_dependency("serde", "1", &["derive"]);
-    match model_crate {
-        ModelCrate::Domain { .. } => {
-            manifest.ensure_engine_capability(engine.feature());
-        }
-        ModelCrate::App { .. } => {
-            manifest.ensure_fundamental_feature(engine.feature())?;
-        }
-    }
+    manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
+    manifest.ensure_dependency("serde", "1", &["derive"])?;
+    manifest.ensure_fundamental_feature(engine.feature())?;
     manifest.save()
 }
 
@@ -157,7 +249,7 @@ fn write_migration(
 ) -> CliResult<(String, String, String)> {
     let base = match model_crate {
         ModelCrate::App { .. } => project.app_dir(app),
-        ModelCrate::Domain { dir } => dir.clone(),
+        ModelCrate::Domain { dir, .. } => dir.clone(),
     };
     let engine_dir = base.join("migrations").join(engine.dir_name());
 
@@ -193,7 +285,7 @@ fn print_success(
 ) {
     ui.blank();
     ui.section(format!(
-        "Generated model {} ({} crate)",
+        "Generated model {} ({})",
         name.type_name(),
         model_crate.label()
     ));
@@ -212,6 +304,53 @@ fn print_success(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CliError;
+    use crate::helpers::{DomainsProject, ShopProject, logged};
+
+    fn prompts() -> ScaffoldPrompts {
+        ScaffoldPrompts::new(CommandContext::new(true))
+    }
+
+    #[test]
+    fn a_model_goes_into_the_app_of_a_project_without_a_domain_directory() {
+        let fixture = DomainsProject::new(&[]);
+        let project = fixture.project();
+        let model_crate = resolve_model_crate(project, &prompts(), "main", None).unwrap();
+        assert!(
+            matches!(&model_crate, ModelCrate::App { dir } if *dir == fixture.path("apps/main"))
+        );
+    }
+
+    #[test]
+    fn a_domain_flag_is_refused_in_a_project_without_a_domain_directory() {
+        use fundamental::core::Error as _;
+
+        let fixture = DomainsProject::new(&[]);
+        let refused = resolve_model_crate(fixture.project(), &prompts(), "main", Some("billing"));
+        let Err(error) = refused else {
+            panic!("the model went into the app although --domain was given");
+        };
+        assert!(matches!(error, CliError::NoDomainCrate { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_052");
+    }
+
+    #[test]
+    fn a_model_goes_into_the_projects_only_domain() {
+        let shop = ShopProject::new();
+        let model_crate = resolve_model_crate(shop.project(), &prompts(), "www", None).unwrap();
+        assert!(
+            matches!(&model_crate, ModelCrate::Domain { dir, .. } if *dir == shop.path("domain/shop"))
+        );
+    }
+
+    #[test]
+    fn the_branch_that_sends_a_model_into_the_app_is_logged_with_the_app() {
+        let fixture = DomainsProject::new(&[]);
+        let (_crate, logs) =
+            logged(|| resolve_model_crate(fixture.project(), &prompts(), "main", None));
+        assert!(logs.contains("the model goes into the app"), "{logs}");
+        assert!(logs.contains("app=\"main\""), "{logs}");
+    }
 
     #[test]
     fn feature_maps_backend_to_fundamental_feature() {
@@ -224,10 +363,27 @@ mod tests {
     fn domain_crate_uses_a_pub_models_decl_and_lib_entry() {
         let mc = ModelCrate::Domain {
             dir: PathBuf::from("/x/domain"),
+            domain: DomainCrate::single(),
         };
         assert_eq!(mc.models_decl(), "pub mod models;");
         assert!(mc.entry_file().ends_with("src/lib.rs"));
-        assert_eq!(mc.label(), "domain");
+    }
+
+    #[test]
+    fn a_domain_crate_is_labelled_by_its_package() {
+        let mc = ModelCrate::Domain {
+            dir: PathBuf::from("/x/domain/acme"),
+            domain: DomainCrate::scaffolded_as("acme"),
+        };
+        assert_eq!(mc.label(), "domain_acme");
+    }
+
+    #[test]
+    fn an_app_crate_is_labelled_as_the_app_crate() {
+        let mc = ModelCrate::App {
+            dir: PathBuf::from("/x/apps/main"),
+        };
+        assert_eq!(mc.label(), "app crate");
     }
 
     #[test]
@@ -237,6 +393,5 @@ mod tests {
         };
         assert_eq!(mc.models_decl(), "mod models;");
         assert!(mc.entry_file().ends_with("src/main.rs"));
-        assert_eq!(mc.label(), "app");
     }
 }
