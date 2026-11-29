@@ -1,34 +1,35 @@
 //! [`AppDomainFeatureEdit`]: an app manifest's staged edit asking its domain for a feature.
 
-use std::fs;
-use std::path::PathBuf;
-
 use tracing::{debug, info, instrument, warn};
 
 use crate::helpers::{
-    DomainCargoFeature, DomainCrate, DomainFeature, Manifest, Project, ask_domain_feature,
-    write_file,
+    CrateManifest, DomainCargoFeature, DomainCrate, DomainFeature, Manifest, Project,
+    ask_domain_feature,
 };
 use crate::ui::Ui;
-use crate::{CliError, CliResult, Surface};
+use crate::{CliResult, Surface};
 
 /// One app manifest's staged edit asking its dependency on a domain for a feature, for an app a
 /// generated item is wired into, decided before anything is written.
+///
+/// The edit is staged on a loaded [`CrateManifest`], which the command saves once, with every
+/// other edit it stages on the same manifest.
 #[derive(Debug)]
 pub(crate) struct AppDomainFeatureEdit {
     app: String,
-    path: PathBuf,
     feature: DomainCargoFeature,
     outcome: DomainFeature,
 }
 
 impl AppDomainFeatureEdit {
     /// What each of `apps` lacks to ask `domain` for `feature`: in the `ssr` feature of a web
-    /// app, on its dependency line otherwise.
+    /// app, in its dependency's `features` otherwise. Each app's manifest is loaded and the edit
+    /// staged on it, which is handed back beside the edit, unwritten.
     ///
     /// # Errors
-    /// [`CliError::Manifest`] when `fun.toml` cannot be read or is refused, or
-    /// [`CliError::FileIo`] when an app's `Cargo.toml` cannot be read.
+    /// [`CliError::Manifest`](crate::CliError::Manifest) when `fun.toml` cannot be read or is
+    /// refused, [`CliError::FileIo`](crate::CliError::FileIo) when an app's `Cargo.toml` cannot
+    /// be read, or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax) when it is not valid TOML.
     #[instrument(
         skip_all,
         fields(package = domain.package(), feature = feature.name()),
@@ -43,35 +44,31 @@ impl AppDomainFeatureEdit {
         domain: &DomainCrate,
         apps: impl Iterator<Item = &'a str>,
         feature: DomainCargoFeature,
-    ) -> CliResult<Vec<Self>> {
+    ) -> CliResult<Vec<(CrateManifest, Self)>> {
         let manifest = Manifest::load(&project.manifest_path())?;
         apps.map(|app| {
             let web = manifest.has_surface(app, Surface::Web);
-            let path = project.app_dir(app).join("Cargo.toml");
-            let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
-            Ok(Self::plan_in(app, path, &text, web, domain, feature))
+            let mut cargo = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
+            let edit = Self::plan_in(app, &mut cargo, web, domain, feature);
+            Ok((cargo, edit))
         })
         .collect()
     }
 
-    /// What the manifest `text` of the app `app`, at `path`, lacks to ask `domain` for
-    /// `feature`: in the `ssr` feature when `web`, on its dependency line otherwise.
+    /// Stages on `manifest`, the app `app`'s, what it lacks to ask `domain` for `feature`: in the
+    /// `ssr` feature when `web`, in its dependency's `features` otherwise. The feature is
+    /// inserted first in that list; a manifest with no such list is left as it is.
     ///
-    /// For a command that edits the same manifest more than once before writing it, each edit
-    /// planned on the text the one before it [`staged`](Self::staged).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the same inputs `plan` reads per app, handed over by a caller that already read them"
-    )]
+    /// A command that edits the same manifest more than once stages each edit on it in turn and
+    /// saves it once.
     pub(crate) fn plan_in(
         app: &str,
-        path: PathBuf,
-        text: &str,
+        manifest: &mut CrateManifest,
         web: bool,
         domain: &DomainCrate,
         feature: DomainCargoFeature,
     ) -> Self {
-        let outcome = ask_domain_feature(text, domain.dependency_key(), web, feature);
+        let outcome = ask_domain_feature(manifest, domain.dependency_key(), web, feature);
         debug!(
             app,
             web,
@@ -82,35 +79,39 @@ impl AppDomainFeatureEdit {
         );
         Self {
             app: app.to_owned(),
-            path,
             feature,
             outcome,
         }
     }
 
-    /// The manifest's text once it asks for the feature: `None` when it is left as it is.
-    pub(crate) fn staged(&self) -> Option<&str> {
-        match &self.outcome {
-            DomainFeature::Added(manifest) => Some(manifest),
+    /// Whether the edit changed the manifest it was staged on, which is then to be saved.
+    pub(crate) fn edited(&self) -> bool {
+        match self.outcome {
+            DomainFeature::Added => true,
             DomainFeature::AlreadyAsked
             | DomainFeature::NotNeeded
-            | DomainFeature::NoListToEdit => None,
+            | DomainFeature::NoListToEdit => false,
         }
     }
 
-    /// Writes the app's manifest when it now asks for the feature, then [reports](Self::report)
-    /// the outcome.
+    /// Saves `manifest`, the one the edit was staged on, when the edit changed it, then
+    /// [reports](Self::report) the outcome.
     ///
     /// # Errors
-    /// [`CliError::FileIo`] when the manifest cannot be written.
+    /// [`CliError::FileIo`](crate::CliError::FileIo) when the manifest cannot be written.
     #[instrument(skip_all, fields(app = %self.app, package = domain.package()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    pub(crate) fn apply(&self, domain: &DomainCrate, ui: &Ui) -> CliResult<()> {
-        if let Some(manifest) = self.staged() {
-            write_file(&self.path, manifest)?;
+    pub(crate) fn apply(
+        &self,
+        manifest: &CrateManifest,
+        domain: &DomainCrate,
+        ui: &Ui,
+    ) -> CliResult<()> {
+        if self.edited() {
+            manifest.save()?;
         }
         self.report(domain, ui);
         Ok(())
@@ -127,7 +128,7 @@ impl AppDomainFeatureEdit {
         let app = &self.app;
         let feature = format!("{}/{}", domain.dependency_key(), self.feature.name());
         match &self.outcome {
-            DomainFeature::Added(_) => {
+            DomainFeature::Added => {
                 info!(app, feature, "the app now asks the domain for the feature");
                 ui.status(format!("asked for `{feature}` in apps/{app}/Cargo.toml"));
             }
@@ -165,11 +166,10 @@ mod tests {
     use super::*;
     use crate::helpers::{ShopProject, logged};
 
-    /// The staged edit of `www`'s manifest in `shop` asking for `events`, with `outcome`.
-    fn edit_of(shop: &ShopProject, outcome: DomainFeature) -> AppDomainFeatureEdit {
+    /// The staged edit of `www`'s manifest asking for `events`, with `outcome`.
+    fn edit_of(outcome: DomainFeature) -> AppDomainFeatureEdit {
         AppDomainFeatureEdit {
             app: "www".to_owned(),
-            path: shop.path("apps/www/Cargo.toml"),
             feature: DomainCargoFeature::Events,
             outcome,
         }
@@ -179,12 +179,26 @@ mod tests {
         DomainCrate::scaffolded_as("shop")
     }
 
+    /// `www`'s manifest in `shop`, loaded.
+    fn www_manifest(shop: &ShopProject) -> CrateManifest {
+        CrateManifest::load(&shop.path("apps/www/Cargo.toml")).expect("www's manifest")
+    }
+
     #[test]
     fn a_manifest_with_no_list_to_ask_in_is_left_as_it_was() {
         let shop = ShopProject::new();
-        let before = shop.read("apps/www/Cargo.toml");
-        edit_of(&shop, DomainFeature::NoListToEdit)
-            .apply(&domain_shop(), &Ui::new(true))
+        let before = "[dependencies]\ndomain_shop = { workspace = true }\n";
+        shop.put("apps/www/Cargo.toml", before);
+        let mut manifest = www_manifest(&shop);
+        let edit = AppDomainFeatureEdit::plan_in(
+            "www",
+            &mut manifest,
+            false,
+            &domain_shop(),
+            DomainCargoFeature::Events,
+        );
+        assert_eq!(edit.outcome, DomainFeature::NoListToEdit);
+        edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("nothing to write");
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
     }
@@ -192,8 +206,9 @@ mod tests {
     #[test]
     fn a_manifest_with_no_list_to_ask_in_is_a_warning_naming_the_app_and_the_feature() {
         let shop = ShopProject::new();
-        let edit = edit_of(&shop, DomainFeature::NoListToEdit);
-        let (applied, logs) = logged(|| edit.apply(&domain_shop(), &Ui::new(true)));
+        let edit = edit_of(DomainFeature::NoListToEdit);
+        let manifest = www_manifest(&shop);
+        let (applied, logs) = logged(|| edit.apply(&manifest, &domain_shop(), &Ui::new(true)));
         applied.expect("nothing to write");
         assert!(
             logs.contains("WARN")
@@ -207,16 +222,29 @@ mod tests {
     #[test]
     fn a_manifest_that_now_asks_for_the_feature_is_written() {
         let shop = ShopProject::new();
-        let asked = "domain_shop = { workspace = true, features = [\"events\"] }\n".to_owned();
-        edit_of(&shop, DomainFeature::Added(asked.clone()))
-            .apply(&domain_shop(), &Ui::new(true))
+        let mut manifest = www_manifest(&shop);
+        let edit = AppDomainFeatureEdit::plan_in(
+            "www",
+            &mut manifest,
+            false,
+            &domain_shop(),
+            DomainCargoFeature::Events,
+        );
+        edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("written");
-        assert_eq!(shop.read("apps/www/Cargo.toml"), asked);
+        assert!(
+            shop.read("apps/www/Cargo.toml").contains(
+                "domain_shop = { workspace = true, features = [\"events\", \"server\"] }"
+            ),
+            "{}",
+            shop.read("apps/www/Cargo.toml")
+        );
     }
 
     #[test]
-    fn planning_reads_each_app_named_and_asks_for_the_feature_named() {
+    fn planning_reads_each_app_named_and_stages_the_feature_named_unwritten() {
         let shop = ShopProject::new();
+        let before = shop.read("apps/www/Cargo.toml");
         let edits = AppDomainFeatureEdit::plan(
             shop.project(),
             &domain_shop(),
@@ -225,35 +253,36 @@ mod tests {
         )
         .expect("planned");
         assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].feature, DomainCargoFeature::Authz);
+        let (manifest, edit) = &edits[0];
+        assert_eq!(edit.feature, DomainCargoFeature::Authz);
+        assert!(
+            manifest
+                .text()
+                .contains("domain_shop = { workspace = true, features = [\"authz\", \"server\"] }"),
+            "{}",
+            manifest.text()
+        );
+        assert_eq!(shop.read("apps/www/Cargo.toml"), before);
     }
 
     const TWO_DOMAINS: &str = "[dependencies]\ndomain_shop = { workspace = true, features = [\"server\"] }\ndomain_billing = { workspace = true, features = [\"server\"] }\n";
 
     #[test]
-    fn an_edit_planned_on_the_text_another_staged_keeps_both() {
+    fn edits_staged_on_one_manifest_keep_both() {
         let shop = ShopProject::new();
-        let path = shop.path("apps/www/Cargo.toml");
-        let first = AppDomainFeatureEdit::plan_in(
-            "www",
-            path.clone(),
-            TWO_DOMAINS,
-            false,
-            &domain_shop(),
-            DomainCargoFeature::Authz,
-        );
-        let staged = first.staged().expect("the first edit asks for the feature");
-        let second = AppDomainFeatureEdit::plan_in(
-            "www",
-            path,
-            staged,
-            false,
-            &DomainCrate::scaffolded_as("billing"),
-            DomainCargoFeature::Authz,
-        );
-        let both = second
-            .staged()
-            .expect("the second edit asks for the feature");
+        shop.put("apps/www/Cargo.toml", TWO_DOMAINS);
+        let mut manifest = www_manifest(&shop);
+        for domain in [domain_shop(), DomainCrate::scaffolded_as("billing")] {
+            let edit = AppDomainFeatureEdit::plan_in(
+                "www",
+                &mut manifest,
+                false,
+                &domain,
+                DomainCargoFeature::Authz,
+            );
+            assert!(edit.edited());
+        }
+        let both = manifest.text();
         assert!(
             both.contains("domain_shop = { workspace = true, features = [\"authz\", \"server\"] }")
                 && both.contains(
@@ -264,17 +293,16 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_that_already_asks_stages_nothing() {
-        let shop = ShopProject::new();
-        let edit = edit_of(&shop, DomainFeature::AlreadyAsked);
-        assert_eq!(edit.staged(), None);
+    fn a_manifest_that_already_asks_is_not_edited() {
+        let edit = edit_of(DomainFeature::AlreadyAsked);
+        assert!(!edit.edited());
     }
 
     #[test]
     fn reporting_writes_nothing_and_logs_the_ask() {
         let shop = ShopProject::new();
         let before = shop.read("apps/www/Cargo.toml");
-        let edit = edit_of(&shop, DomainFeature::Added("edited\n".to_owned()));
+        let edit = edit_of(DomainFeature::Added);
         let ((), logs) = logged(|| edit.report(&domain_shop(), &Ui::new(true)));
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
         assert!(

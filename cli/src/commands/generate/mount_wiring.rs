@@ -31,8 +31,9 @@ pub(crate) struct MountWiring {
     domain: DomainCrate,
     apps: Vec<(String, Vec<MountList>)>,
     /// One per chosen app whose mount lists name the item, for an item whose module its domain
-    /// builds under a feature ([`MountKind::domain_feature`](super::MountKind::domain_feature)).
-    asks: Vec<AppDomainFeatureEdit>,
+    /// builds under a feature ([`MountKind::domain_feature`](super::MountKind::domain_feature)):
+    /// the app's manifest with the edit staged on it, and the edit.
+    asks: Vec<(CrateManifest, AppDomainFeatureEdit)>,
 }
 
 impl MountWiring {
@@ -47,7 +48,7 @@ impl MountWiring {
     /// # Errors
     /// [`CliError::AppNotFound`](crate::CliError::AppNotFound) for an app in `flag` that `fun.toml` does not declare,
     /// [`CliError::AppWithoutDomain`](crate::CliError::AppWithoutDomain) for one that does not depend on `domain`,
-    /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlParse`](crate::CliError::TomlParse) for one whose `Cargo.toml` cannot be read,
+    /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax) for one whose `Cargo.toml` cannot be read or is not TOML,
     /// [`CliError::PromptFailed`](crate::CliError::PromptFailed), or a `fun.toml` that cannot be read.
     #[instrument(
         skip(prompts, project, domain, item),
@@ -143,8 +144,8 @@ impl MountWiring {
                 self.settle(&project.app_dir(app), app, *list, ui)?;
             }
         }
-        for ask in &self.asks {
-            ask.apply(&self.domain, ui)?;
+        for (manifest, ask) in &self.asks {
+            ask.apply(manifest, &self.domain, ui)?;
         }
         Ok(())
     }
@@ -468,17 +469,17 @@ mod tests {
     /// The wiring of the event `Mine` into `www`'s `mount_messages!`, planned to ask the domain
     /// for `events` in `www`'s manifest.
     fn event_wiring_with_its_ask(project: &ShopProject) -> MountWiring {
-        let path = project.path("apps/www/Cargo.toml");
-        let text = project.read("apps/www/Cargo.toml");
+        let mut manifest =
+            CrateManifest::load(&project.path("apps/www/Cargo.toml")).expect("www's manifest");
+        let ask = AppDomainFeatureEdit::plan_in(
+            "www",
+            &mut manifest,
+            false,
+            &shop(),
+            DomainCargoFeature::Events,
+        );
         MountWiring {
-            asks: vec![AppDomainFeatureEdit::plan_in(
-                "www",
-                path,
-                &text,
-                false,
-                &shop(),
-                DomainCargoFeature::Events,
-            )],
+            asks: vec![(manifest, ask)],
             ..wiring(MountKind::Event, &[MountList::Messages])
         }
     }

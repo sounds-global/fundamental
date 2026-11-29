@@ -1,69 +1,60 @@
 //! [`ask_domain_feature`]: an app's manifest asking its dependency on a domain for a feature.
 
-use crate::helpers::{DomainCargoFeature, DomainFeature};
+use crate::helpers::{CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit};
 
 /// `manifest` asking the domain it names `key` for `feature`: in the `ssr` feature of a web
-/// app, on the dependency line otherwise.
+/// app, in the `features` of its dependency otherwise. The feature is inserted first in that
+/// list; a manifest with no such list is left as it is.
 pub(crate) fn ask_domain_feature(
-    manifest: &str,
+    manifest: &mut CrateManifest,
     key: &str,
     web: bool,
     feature: DomainCargoFeature,
 ) -> DomainFeature {
     let name = feature.name();
-    let quoted = if web {
-        format!("\"{key}/{name}\"")
+    let edit = if web {
+        manifest.ask_crate_feature("ssr", &format!("{key}/{name}"))
     } else {
-        format!("\"{name}\"")
+        manifest.ask_dependency_feature(key, name)
     };
-    let Some((at, end)) = domain_feature_list(manifest, key, web) else {
-        return DomainFeature::NoListToEdit;
-    };
-    if manifest[at..end].contains(&quoted) {
-        return DomainFeature::AlreadyAsked;
+    match edit {
+        FeatureListEdit::Added => DomainFeature::Added,
+        FeatureListEdit::AlreadyListed => DomainFeature::AlreadyAsked,
+        FeatureListEdit::NoList => DomainFeature::NoListToEdit,
     }
-    DomainFeature::Added(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
-}
-
-/// Where the entries of the list that asks the domain `key` for features start and end: the
-/// `ssr` feature of a web app, the `features` of the dependency line otherwise.
-fn domain_feature_list(manifest: &str, key: &str, web: bool) -> Option<(usize, usize)> {
-    let (line_start, list) = if web {
-        ("ssr = [".to_owned(), "ssr = [")
-    } else {
-        (format!("{key} = {{"), "features = [")
-    };
-    let start = line_starting_with(manifest, &line_start)?;
-    let line_end = start
-        + manifest[start..]
-            .find('\n')
-            .unwrap_or(manifest.len() - start);
-    let at = start + manifest[start..line_end].find(list)? + list.len();
-    let end = at + manifest[at..line_end].find(']')?;
-    Some((at, end))
-}
-
-/// Where the first line of `manifest` that starts with `prefix` starts.
-fn line_starting_with(manifest: &str, prefix: &str) -> Option<usize> {
-    manifest
-        .find(&format!("\n{prefix}"))
-        .map(|at| at + 1)
-        .or_else(|| manifest.starts_with(prefix).then_some(0))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
-    const APP: &str = "fundamental = { workspace = true, features = [\"app\"] }\n\
+    const APP: &str = "[dependencies]\n\
+        fundamental = { workspace = true, features = [\"app\"] }\n\
         domain_shop = { workspace = true, features = [\"server\"] }\n";
+
+    /// `text` asking `key` for `feature`, with the manifest it then holds.
+    fn asked(
+        text: &str,
+        key: &str,
+        web: bool,
+        feature: DomainCargoFeature,
+    ) -> (DomainFeature, String) {
+        let mut manifest =
+            CrateManifest::parse(Path::new("apps/main/Cargo.toml"), text).expect("valid TOML");
+        let outcome = ask_domain_feature(&mut manifest, key, web, feature);
+        (outcome, manifest.text())
+    }
 
     #[test]
     fn the_dependency_line_is_asked_for_the_feature() {
         assert_eq!(
-            ask_domain_feature(APP, "domain_shop", false, DomainCargoFeature::Events),
-            DomainFeature::Added(
-                "fundamental = { workspace = true, features = [\"app\"] }\n\
+            asked(APP, "domain_shop", false, DomainCargoFeature::Events),
+            (
+                DomainFeature::Added,
+                "[dependencies]\n\
+                 fundamental = { workspace = true, features = [\"app\"] }\n\
                  domain_shop = { workspace = true, features = [\"events\", \"server\"] }\n"
                     .to_owned()
             )
@@ -72,11 +63,12 @@ mod tests {
 
     #[test]
     fn a_web_app_is_asked_for_the_feature_in_its_server_build() {
-        let web = "ssr = [\"fundamental/web\"]\n";
+        let web = "[features]\nssr = [\"fundamental/web\"]\n";
         assert_eq!(
-            ask_domain_feature(web, "domain_shop", true, DomainCargoFeature::Events),
-            DomainFeature::Added(
-                "ssr = [\"domain_shop/events\", \"fundamental/web\"]\n".to_owned()
+            asked(web, "domain_shop", true, DomainCargoFeature::Events),
+            (
+                DomainFeature::Added,
+                "[features]\nssr = [\"domain_shop/events\", \"fundamental/web\"]\n".to_owned()
             )
         );
     }
@@ -86,8 +78,9 @@ mod tests {
         let web = "[package]\nname = \"www\"\n\n[features]\ndefault = [\"ssr\"]\n\
                    ssr = [\"fundamental/web\"]\nhydrate = []\n";
         assert_eq!(
-            ask_domain_feature(web, "domain_shop", true, DomainCargoFeature::Authz),
-            DomainFeature::Added(
+            asked(web, "domain_shop", true, DomainCargoFeature::Authz),
+            (
+                DomainFeature::Added,
                 "[package]\nname = \"www\"\n\n[features]\ndefault = [\"ssr\"]\n\
                  ssr = [\"domain_shop/authz\", \"fundamental/web\"]\nhydrate = []\n"
                     .to_owned()
@@ -98,37 +91,34 @@ mod tests {
     #[test]
     fn a_feature_already_asked_for_is_left_as_it_is() {
         assert_eq!(
-            ask_domain_feature(APP, "domain_shop", false, DomainCargoFeature::Server),
-            DomainFeature::AlreadyAsked
+            asked(APP, "domain_shop", false, DomainCargoFeature::Server),
+            (DomainFeature::AlreadyAsked, APP.to_owned())
         );
     }
 
     #[test]
     fn a_manifest_that_does_not_name_the_domain_has_no_list_to_edit() {
         assert_eq!(
-            ask_domain_feature(APP, "domain_billing", false, DomainCargoFeature::Events),
-            DomainFeature::NoListToEdit
+            asked(APP, "domain_billing", false, DomainCargoFeature::Events),
+            (DomainFeature::NoListToEdit, APP.to_owned())
         );
     }
 
     #[test]
     fn a_dependency_line_without_features_has_no_list_to_edit() {
-        let app = "domain_shop = { workspace = true }\n";
+        let app = "[dependencies]\ndomain_shop = { workspace = true }\n";
         assert_eq!(
-            ask_domain_feature(app, "domain_shop", false, DomainCargoFeature::Events),
-            DomainFeature::NoListToEdit
+            asked(app, "domain_shop", false, DomainCargoFeature::Events),
+            (DomainFeature::NoListToEdit, app.to_owned())
         );
     }
 
     #[test]
-    fn a_dependency_named_on_the_first_line_is_found() {
-        let app = "domain_shop = { workspace = true, features = [\"server\"] }\n";
+    fn a_web_app_with_no_server_build_has_no_list_to_edit() {
+        let web = "[features]\nhydrate = []\n";
         assert_eq!(
-            ask_domain_feature(app, "domain_shop", false, DomainCargoFeature::Events),
-            DomainFeature::Added(
-                "domain_shop = { workspace = true, features = [\"events\", \"server\"] }\n"
-                    .to_owned()
-            )
+            asked(web, "domain_shop", true, DomainCargoFeature::Events),
+            (DomainFeature::NoListToEdit, web.to_owned())
         );
     }
 }

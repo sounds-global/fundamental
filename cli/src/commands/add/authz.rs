@@ -1,6 +1,5 @@
 //! `fun add authz`: wire authorization into an app, assembling its domains' namespaces.
 
-use std::fs;
 use std::path::Path;
 
 use tracing::{debug, info, instrument};
@@ -113,11 +112,11 @@ fn contributing_domains(project: &Project, app: &str) -> CliResult<Vec<Contribut
 }
 
 /// The app manifest's staged edit: each contributing domain asked for `authz`, then
-/// `fundamental` asked for `authz`, all on one text written once.
+/// `fundamental` asked for `authz`, all staged on one manifest written once.
 struct AppManifestEdit<'a> {
     asks: Vec<(&'a DomainCrate, AppDomainFeatureEdit)>,
     cargo: CrateManifest,
-    /// Whether the text differs from the manifest as it was read.
+    /// Whether the manifest differs from the one read.
     edited: bool,
     /// Whether `fundamental` was asked for `authz` by this edit, rather than already.
     fundamental_added: bool,
@@ -143,31 +142,25 @@ impl<'a> AppManifestEdit<'a> {
         web: bool,
         contributing: &'a [ContributingDomain],
     ) -> CliResult<Self> {
-        let text = fs::read_to_string(cargo_path).map_err(|e| CliError::file_io(cargo_path, e))?;
-        let mut staged = text.clone();
+        let mut cargo = CrateManifest::load(cargo_path)?;
         let mut asks = Vec::with_capacity(contributing.len());
         for ContributingDomain { domain, .. } in contributing {
-            // Each ask is planned on the text the one before it staged, so none undoes another.
+            // Each ask is staged on the one manifest, so none undoes another.
             let ask = AppDomainFeatureEdit::plan_in(
                 app,
-                cargo_path.to_path_buf(),
-                &staged,
+                &mut cargo,
                 web,
                 domain,
                 DomainCargoFeature::Authz,
             );
-            if let Some(asked) = ask.staged() {
-                staged = asked.to_owned();
-            }
             asks.push((domain, ask));
         }
-        let mut cargo = CrateManifest::parse(cargo_path, &staged)?;
         let fundamental_added = if web {
             cargo.ensure_crate_feature("ssr", &format!("fundamental/{FUNDAMENTAL_AUTHZ}"))?
         } else {
             cargo.ensure_fundamental_feature(FUNDAMENTAL_AUTHZ)?
         };
-        let edited = fundamental_added || staged != text;
+        let edited = fundamental_added || asks.iter().any(|(_, ask)| ask.edited());
         debug!(
             app,
             web, fundamental_added, edited, "planned the app manifest's edit"
