@@ -22,6 +22,11 @@ cargo test --doc <crates>
 
 When the ticket changed no crate (documentation only), the two test commands are skipped.
 
+`cargo test --doc` takes only the crates of `<crates>` that have a library target. A crate with
+none (a binary-only crate such as `fundamental_cli`) has no doctests, and cargo exits 101 with
+`no library targets found` when asked for them, so it is left out of that command. When no crate
+of `<crates>` has a library target, the command is skipped, and that is a pass.
+
 ## Parent-completion gate
 
 Run once, when every ticket of the parent is closed, against the whole branch.
