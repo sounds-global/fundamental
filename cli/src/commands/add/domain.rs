@@ -61,7 +61,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     // Staged in memory, so an unreadable app manifest is refused before anything is written.
     let wired = apps
         .iter()
-        .map(|app| stage_app(&project, app, &domain))
+        .map(|app| AppWiring::staged(&project, app, &domain))
         .collect::<CliResult<Vec<_>>>()?;
 
     let plan = ProjectPlan::new(
@@ -88,13 +88,8 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     report_given_for_apps(ui, &plan);
     depend_on_bases(&project, &domain, &bases)?;
     register_in_workspace(&project, &domain)?;
-    for (app, app_manifest, _) in &wired {
-        app_manifest.save()?;
-        info!(
-            app,
-            package = domain.package(),
-            "the app now depends on the domain"
-        );
+    for wiring in &wired {
+        wiring.save(&domain)?;
     }
 
     print_success(ui, &name, &plan, &bases, &apps);
@@ -234,30 +229,39 @@ fn given_for_apps(contents: &[DomainContent], asked: &[DomainCargoFeature]) -> V
     dependencies.chain(features).collect()
 }
 
-/// The app `app`'s manifest, staged to depend on `domain` as it depends on its first domain,
-/// with the features that asks of `domain`; nothing is written.
-///
-/// An app that depends on none of the project's domains gets a plain workspace dependency,
-/// which is logged. Only a domain feature is asked of `domain`; any other is logged as left out.
-///
-/// # Errors
-/// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an entry
-/// to gain the dependency is not a table.
-#[instrument(skip(project, domain), fields(package = domain.package()))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "each tracing event's expansion is counted"
-)]
-fn stage_app(
-    project: &Project,
-    app: &str,
-    domain: &DomainCrate,
-) -> CliResult<(String, CrateManifest, Vec<DomainCargoFeature>)> {
-    let mut manifest = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
-    let domains = project.app_domains(app);
-    let beside = domains.first().dependency_key();
-    let asked =
-        match manifest.depend_as_on(beside, domain.dependency_key(), DomainCargoFeature::named)? {
+/// One app's manifest, staged in memory to depend on the new domain, with the features it asks
+/// of it.
+struct AppWiring {
+    app: String,
+    manifest: CrateManifest,
+    asked: Vec<DomainCargoFeature>,
+}
+
+impl AppWiring {
+    /// The app `app`'s manifest, staged to depend on `domain` as it depends on its first domain,
+    /// with the features that asks of `domain`; nothing is written.
+    ///
+    /// An app that depends on none of the project's domains gets a plain workspace dependency,
+    /// which is logged. Only a domain feature is asked of `domain`; any other is logged as left
+    /// out.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an
+    /// entry to gain the dependency is not a table.
+    #[instrument(skip(project, domain), fields(package = domain.package()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
+    fn staged(project: &Project, app: &str, domain: &DomainCrate) -> CliResult<Self> {
+        let mut manifest = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
+        let domains = project.app_domains(app);
+        let beside = domains.first().dependency_key();
+        let asked = match manifest.depend_as_on(
+            beside,
+            domain.dependency_key(),
+            DomainCargoFeature::named,
+        )? {
             Some(asked) => asked,
             None => {
                 warn!(
@@ -269,20 +273,37 @@ fn stage_app(
                 Vec::new()
             }
         };
-    debug!(
-        app,
-        beside,
-        ?asked,
-        "staged the app's dependency on the domain"
-    );
-    Ok((app.to_owned(), manifest, asked))
+        debug!(
+            app,
+            beside,
+            ?asked,
+            "staged the app's dependency on the domain"
+        );
+        Ok(Self {
+            app: app.to_owned(),
+            manifest,
+            asked,
+        })
+    }
+
+    /// Writes the staged manifest, so the app depends on `domain`.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] when the manifest cannot be written.
+    fn save(&self, domain: &DomainCrate) -> CliResult<()> {
+        self.manifest.save()?;
+        info!(
+            app = self.app,
+            package = domain.package(),
+            "the app now depends on the domain"
+        );
+        Ok(())
+    }
 }
 
 /// Every feature the staged apps ask of the new domain, each once, in manifest order.
-fn features_asked(
-    wired: &[(String, CrateManifest, Vec<DomainCargoFeature>)],
-) -> Vec<DomainCargoFeature> {
-    DomainCargoFeature::closure(wired.iter().flat_map(|(_, _, asked)| asked.iter().copied()))
+fn features_asked(wired: &[AppWiring]) -> Vec<DomainCargoFeature> {
+    DomainCargoFeature::closure(wired.iter().flat_map(|wiring| wiring.asked.iter().copied()))
 }
 
 /// The project's name from `fun.toml`, or the name of its directory when it names none.
@@ -379,7 +400,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{ShopProject, logged};
     use fundamental_manifest::Manifest as ProjectManifest;
 
     #[test]
@@ -407,6 +428,72 @@ mod tests {
                 DomainAddition::Dependency(crate::helpers::DomainDependency::Fundamental),
                 DomainAddition::Feature(DomainCargoFeature::Server),
             ]
+        );
+    }
+
+    fn billing() -> DomainCrate {
+        DomainCrate::scaffolded(&DomainName::parse("billing").expect("a valid name"))
+    }
+
+    #[test]
+    fn an_app_is_wired_to_ask_the_new_domain_what_it_asks_its_first_domain() {
+        let shop = ShopProject::new();
+        let wiring = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        assert_eq!(wiring.app, "www");
+        assert_eq!(wiring.asked, [DomainCargoFeature::Server]);
+    }
+
+    #[test]
+    fn an_app_wiring_writes_nothing_until_it_is_saved() {
+        let shop = ShopProject::new();
+        let before = shop.read("apps/www/Cargo.toml");
+        let wiring = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        assert_eq!(shop.read("apps/www/Cargo.toml"), before);
+
+        wiring.save(&billing()).unwrap();
+        let after = shop.read("apps/www/Cargo.toml");
+        assert!(
+            after.contains("domain_billing = { workspace = true, features = [\"server\"] }"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn an_app_on_no_domain_is_wired_plainly_and_asks_nothing() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/Cargo.toml", "[package]\nname = \"www\"\n");
+        let (wiring, logs) = logged(|| AppWiring::staged(shop.project(), "www", &billing()));
+        let wiring = wiring.unwrap();
+        assert!(wiring.asked.is_empty(), "{:?}", wiring.asked);
+        assert!(logs.contains("takes no dependency on a domain"), "{logs}");
+        wiring.save(&billing()).unwrap();
+        let after = shop.read("apps/www/Cargo.toml");
+        assert!(
+            after.contains("domain_billing = { workspace = true }"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn an_app_whose_manifest_cannot_be_read_is_refused() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/Cargo.toml");
+        let err = AppWiring::staged(shop.project(), "www", &billing())
+            .err()
+            .expect("no manifest");
+        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn the_features_asked_are_those_of_every_app_each_once() {
+        let shop = ShopProject::new();
+        let mut first = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        first.asked = vec![DomainCargoFeature::Server];
+        let mut second = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        second.asked = vec![DomainCargoFeature::Server, DomainCargoFeature::Device];
+        assert_eq!(
+            features_asked(&[first, second]),
+            DomainCargoFeature::closure([DomainCargoFeature::Server, DomainCargoFeature::Device])
         );
     }
 
