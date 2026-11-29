@@ -19,8 +19,8 @@ The first public release.
   bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
   the project's app asks of it. A name that is no choice is refused with `CLI_090`
   (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
-  reviews what the domain holds before it writes. The later choices (`projections`, `events`,
-  `jobs`, `authz`, `messages`) arrive with their generators.
+  reviews what the domain holds before it writes. The later choices (`events`, `jobs`, `authz`,
+  `messages`) arrive with their generators.
 - A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
   that lacks their module, add the module, its dependencies and its Cargo features, and print
   each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
@@ -95,6 +95,20 @@ The first public release.
   prints the line to paste. An `--app` naming no app is refused with `CLI_009`, one that does
   not depend on the domain with the new `CLI_094` (`AppWithoutDomain`), and one whose
   `Cargo.toml` cannot be read with that read error; all before anything is written.
+- `fun generate projection <name> --source slices::MineRow,Message` scaffolds a projection: one
+  file, `src/projections/<name>.rs` in the domain crate, holding a syncable `<Name>Row` model and
+  its `#[projection(<Name>Row, sources(crate::slices::MineRow, crate::Message), "<name>")]`
+  recompute handler, which starts empty. Each `--source` is a model by its path in the domain
+  crate; at least one is required, and one that is no Rust path is refused with the new
+  `CLI_095` (`InvalidProjectionSource`) before anything is written. `--with projections` on
+  `fun new` and `fun add domain` sets a domain up for it: the `projections` module under the
+  `sync-server` feature, with `fundamental`, `serde` and the `sync`, `device` and `sync-server`
+  features. Run against a domain without the choice, the generator adds the module and what it
+  needs, and prints each addition. `--app main` adds the projection to the app's
+  `fundamental::mount_projections! { domain_acme::projections::Summary }`; without it the line
+  is printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing
+  file (`CLI_085`) and the edit of the mount list match the other generators. The prompt for
+  `--with` lists `projections`, and the error for an unknown name lists it among the valid ones.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against

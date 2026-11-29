@@ -195,6 +195,24 @@ fn an_added_domain_an_app_asks_for_server_is_the_crate_fun_new_writes_for_that_a
 }
 
 #[test]
+fn an_added_domain_with_projections_holds_the_gated_module_and_its_features() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["billing", "--with", "projections"]);
+
+    assert!(root.join("domain/billing/src/projections/mod.rs").is_file());
+    let lib = read(&root.join("domain/billing/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+    let package = toml_of(&root, "domain/billing/Cargo.toml");
+    let features = package["features"].as_table().expect("a features table");
+    for name in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
+#[test]
 fn an_added_domain_holds_only_what_with_chose() {
     let (_tmp, root) = worker_acme();
     add_domain(&root, &["billing", "--with", "models"]);

@@ -141,6 +141,37 @@ fn a_new_domain_has_no_projections_module_while_none_is_chosen() {
 }
 
 #[test]
+fn with_projections_gates_the_projections_module_on_the_sync_server_feature() {
+    let (_tmp, root) = acme_with("projections");
+
+    assert!(root.join("domain/acme/src/projections/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_projections_declares_the_sync_features_and_the_server_side_one() {
+    let (_tmp, root) = acme_with("projections");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for name in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
+#[test]
+fn with_projections_writes_no_slices_module() {
+    let (_tmp, root) = acme_with("projections");
+
+    assert!(!root.join("domain/acme/src/slices").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("slices"), "{lib}");
+}
+
+#[test]
 fn a_new_domain_with_slices_keeps_its_sync_feature_names() {
     let (_tmp, root) = acme_with("slices");
 
@@ -287,7 +318,7 @@ fn an_unknown_with_name_is_refused_with_the_valid_names() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains(
-            "error[CLI_090]: unknown domain content 'views'; expected none, models, actions, slices"
+            "error[CLI_090]: unknown domain content 'views'; expected none, models, actions, slices, projections"
         ),
         "{stderr}"
     );

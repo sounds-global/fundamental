@@ -12,6 +12,9 @@ pub(crate) enum MountList {
     Slices,
     /// `mount_device_slices!` in the native crate's `src/lib.rs`: the slices a native host syncs.
     DeviceSlices,
+    /// `mount_projections!` in the app crate's `src/lib.rs`: the projections a sync server keeps
+    /// fresh.
+    Projections,
 }
 
 impl MountList {
@@ -21,13 +24,14 @@ impl MountList {
             Self::Actions => "mount_actions",
             Self::Slices => "mount_slices",
             Self::DeviceSlices => "mount_device_slices",
+            Self::Projections => "mount_projections",
         }
     }
 
     /// The file that holds the list, relative to the app's directory, with `/` separators.
     pub(crate) fn file(self) -> &'static str {
         match self {
-            Self::Actions | Self::Slices => "src/lib.rs",
+            Self::Actions | Self::Slices | Self::Projections => "src/lib.rs",
             Self::DeviceSlices => "native/src/lib.rs",
         }
     }
@@ -188,6 +192,19 @@ mod tests {
             unplain("fundamental::mount_actions!(a::B);\n"),
             "the list does not open with a brace on its line"
         );
+    }
+
+    #[test]
+    fn the_projections_list_is_its_own_and_lies_in_the_app_crate() {
+        let source = "fundamental::mount_slices! {}\nfundamental::mount_projections! {}\n";
+        assert_eq!(
+            MountList::Projections.insert(source, "p::Summary"),
+            MountInsert::Added(
+                "fundamental::mount_slices! {}\nfundamental::mount_projections! { p::Summary }\n"
+                    .to_owned()
+            )
+        );
+        assert_eq!(MountList::Projections.file(), "src/lib.rs");
     }
 
     #[test]

@@ -13,12 +13,17 @@ mod mount_list;
 mod mount_wiring;
 mod mounted_item;
 mod pascalize;
+mod projection;
+mod projection_source;
+mod projection_template;
 mod run;
 mod slice;
 mod slice_template;
 mod target_domain;
 
-pub(crate) use input::{GenerateActionArgs, GenerateArgs, GenerateModelArgs, GenerateSliceArgs};
+pub(crate) use input::{
+    GenerateActionArgs, GenerateArgs, GenerateModelArgs, GenerateProjectionArgs, GenerateSliceArgs,
+};
 pub(crate) use run::run;
 
 use field::Field;
@@ -30,4 +35,5 @@ use mount_list::MountList;
 use mount_wiring::MountWiring;
 use mounted_item::MountedItem;
 use pascalize::pascalize;
+use projection_source::ProjectionSource;
 use target_domain::target_domain;

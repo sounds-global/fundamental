@@ -17,11 +17,15 @@ pub(crate) enum DomainContent {
     Actions,
     /// `slices`: the `slices` module of syncable models, with the sync features.
     Slices,
+    /// `projections`: the `projections` module of `#[projection]` models and their recompute
+    /// handlers, with the sync features and the server-side one it is compiled under.
+    Projections,
 }
 
 impl DomainContent {
     /// Every choice, in the order a prompt offers them and a domain crate declares their modules.
-    pub(crate) const ALL: [Self; 3] = [Self::Models, Self::Actions, Self::Slices];
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Models, Self::Actions, Self::Slices, Self::Projections];
 
     /// The choice's name, as `--with` takes it.
     pub(crate) const fn name(self) -> &'static str {
@@ -34,13 +38,14 @@ impl DomainContent {
             Self::Models => DomainModule::Models,
             Self::Actions => DomainModule::Actions,
             Self::Slices => DomainModule::Slices,
+            Self::Projections => DomainModule::Projections,
         }
     }
 
     /// The dependencies its module's code needs.
     pub(crate) const fn dependencies(self) -> &'static [DomainDependency] {
         match self {
-            Self::Models | Self::Slices => {
+            Self::Models | Self::Slices | Self::Projections => {
                 &[DomainDependency::Fundamental, DomainDependency::Serde]
             }
             Self::Actions => &[
@@ -51,12 +56,13 @@ impl DomainContent {
         }
     }
 
-    /// The Cargo features its module is built under: none, or the features of slice sync.
+    /// The Cargo features its module is built under: none, or the features of sync.
     pub(crate) const fn features(self) -> &'static [DomainCargoFeature] {
         match self {
             Self::Models | Self::Actions => &[],
-            // A slice's server half is built off the browser, so it needs `sync-server` there.
-            Self::Slices => &[
+            // A slice's server half is built off the browser, so it needs `sync-server` there; a
+            // projection is compiled only under `sync-server`, and its rows sync to devices.
+            Self::Slices | Self::Projections => &[
                 DomainCargoFeature::Sync,
                 DomainCargoFeature::Device,
                 DomainCargoFeature::SyncServer,
@@ -114,9 +120,10 @@ impl DomainContent {
     /// What a prompt shows for the choice.
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Models => "models   ·  Persisted types (#[derive(Model)])",
-            Self::Actions => "actions  ·  Server calls (#[action])",
-            Self::Slices => "slices   ·  Offline-first sync (#[slice])",
+            Self::Models => "models       ·  Persisted types (#[derive(Model)])",
+            Self::Actions => "actions      ·  Server calls (#[action])",
+            Self::Slices => "slices       ·  Offline-first sync (#[slice])",
+            Self::Projections => "projections  ·  Server-kept read models (#[projection])",
         }
     }
 
@@ -152,7 +159,7 @@ impl DomainContent {
         Ok(chosen)
     }
 
-    /// The names `--with` takes, as an error lists them: `none, models, actions, slices`.
+    /// The names `--with` takes, as an error lists them: `none, models, actions, slices, …`.
     fn valid_names() -> String {
         once("none")
             .chain(Self::ALL.iter().map(|c| c.name()))
@@ -176,7 +183,7 @@ mod tests {
     #[test]
     fn each_name_is_its_choice() {
         assert_eq!(
-            parsed(&["models", "actions", "slices"]).unwrap(),
+            parsed(&["models", "actions", "slices", "projections"]).unwrap(),
             DomainContent::ALL
         );
     }
@@ -207,7 +214,7 @@ mod tests {
         let error = parsed(&["models", "modles"]).expect_err("a typo");
         assert!(
             matches!(&error, CliError::UnknownDomainContent { value, valid }
-                if value == "modles" && valid == "none, models, actions, slices"),
+                if value == "modles" && valid == "none, models, actions, slices, projections"),
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_090");
@@ -280,9 +287,20 @@ mod tests {
     }
 
     #[test]
-    fn only_slices_bring_cargo_features() {
+    fn only_slices_and_projections_bring_cargo_features() {
         assert!(DomainContent::Models.features().is_empty());
         assert!(DomainContent::Actions.features().is_empty());
         assert!(!DomainContent::Slices.features().is_empty());
+        assert!(!DomainContent::Projections.features().is_empty());
+    }
+
+    #[test]
+    fn the_features_of_projections_include_the_sync_server_their_module_is_built_under() {
+        use DomainCargoFeature::{Device, Sync, SyncServer};
+        assert_eq!(
+            DomainContent::features_of(&[DomainContent::Projections], []),
+            [Sync, Device, SyncServer]
+        );
+        assert_eq!(DomainModule::Projections.gate(), Some(SyncServer));
     }
 }

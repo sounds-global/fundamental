@@ -12,16 +12,13 @@ pub(crate) struct MountedItem {
 
 impl MountedItem {
     /// The item `pascal` of `kind` generated into `domain`: an action by its re-export at the
-    /// crate root (`domain_acme::CreateInvoice`), a slice by its module
-    /// (`domain_acme::slices::Mine`).
+    /// crate root (`domain_acme::CreateInvoice`), a slice or a projection by its module
+    /// (`domain_acme::slices::Mine`, `domain_acme::projections::Summary`).
     pub(crate) fn new(kind: MountKind, domain: &DomainCrate, pascal: &str) -> Self {
         let path = match kind {
             MountKind::Action => format!("{}::{pascal}", domain.crate_name()),
-            MountKind::Slice => format!(
-                "{}::{}::{pascal}",
-                domain.crate_name(),
-                DomainModule::Slices.name()
-            ),
+            MountKind::Slice => module_path(domain, DomainModule::Slices, pascal),
+            MountKind::Projection => module_path(domain, DomainModule::Projections, pascal),
         };
         Self { kind, path }
     }
@@ -34,5 +31,25 @@ impl MountedItem {
     /// The path a mount list names it by.
     pub(crate) fn path(&self) -> &str {
         &self.path
+    }
+}
+
+/// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.
+fn module_path(domain: &DomainCrate, module: DomainModule, pascal: &str) -> String {
+    format!("{}::{}::{pascal}", domain.crate_name(), module.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_projection_is_named_by_its_path_in_the_projections_module() {
+        let item = MountedItem::new(
+            MountKind::Projection,
+            &DomainCrate::scaffolded_as("shop"),
+            "Summary",
+        );
+        assert_eq!(item.path(), "domain_shop::projections::Summary");
     }
 }

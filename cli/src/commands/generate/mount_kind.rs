@@ -11,6 +11,8 @@ pub(crate) enum MountKind {
     Action,
     /// A slice, served by a sync server and synced by a native host.
     Slice,
+    /// A projection, kept fresh by a sync server.
+    Projection,
 }
 
 impl MountKind {
@@ -19,6 +21,7 @@ impl MountKind {
         match self {
             Self::Action => "action",
             Self::Slice => "slice",
+            Self::Projection => "projection",
         }
     }
 
@@ -28,7 +31,7 @@ impl MountKind {
     /// An action is listed in the `mount_actions!` an API, web or native app's library holds. A
     /// slice is listed in the `mount_slices!` of a sync app that runs a server, which a native
     /// app without a web surface does not, and in the `mount_device_slices!` of a native sync
-    /// app.
+    /// app. A projection is listed in the `mount_projections!` of a sync app that runs a server.
     pub(crate) fn lists(self, manifest: &Manifest, app: &str) -> Vec<MountList> {
         let has = |surface| manifest.has_surface(app, surface);
         match self {
@@ -48,6 +51,12 @@ impl MountKind {
                 lists
             }
             Self::Slice => Vec::new(),
+            Self::Projection
+                if has(Surface::Sync) && (has(Surface::Web) || !has(Surface::Native)) =>
+            {
+                vec![MountList::Projections]
+            }
+            Self::Projection => Vec::new(),
         }
     }
 
@@ -56,6 +65,7 @@ impl MountKind {
         match self {
             Self::Action => MountList::Actions,
             Self::Slice => MountList::Slices,
+            Self::Projection => MountList::Projections,
         }
     }
 }
@@ -158,14 +168,42 @@ mod tests {
     }
 
     #[test]
+    fn a_projection_is_listed_in_the_projections_list_of_a_sync_app() {
+        assert_eq!(
+            lists_of(MountKind::Projection, &["sync"]),
+            [MountList::Projections]
+        );
+    }
+
+    #[test]
+    fn a_projection_is_listed_in_a_web_and_native_sync_app_that_runs_a_server() {
+        assert_eq!(
+            lists_of(MountKind::Projection, &["web", "native", "sync"]),
+            [MountList::Projections]
+        );
+    }
+
+    #[test]
+    fn a_projection_is_listed_nowhere_in_a_native_only_sync_app_that_runs_no_server() {
+        assert!(lists_of(MountKind::Projection, &["native", "sync"]).is_empty());
+    }
+
+    #[test]
+    fn a_projection_is_listed_nowhere_in_an_app_without_sync() {
+        assert!(lists_of(MountKind::Projection, &["api", "web"]).is_empty());
+    }
+
+    #[test]
     fn each_kind_is_named_by_its_noun() {
         assert_eq!(MountKind::Action.noun(), "action");
         assert_eq!(MountKind::Slice.noun(), "slice");
+        assert_eq!(MountKind::Projection.noun(), "projection");
     }
 
     #[test]
     fn each_kind_names_the_list_a_server_serves_it_from() {
         assert_eq!(MountKind::Action.server_list(), MountList::Actions);
         assert_eq!(MountKind::Slice.server_list(), MountList::Slices);
+        assert_eq!(MountKind::Projection.server_list(), MountList::Projections);
     }
 }

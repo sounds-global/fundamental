@@ -441,6 +441,14 @@ pub(crate) enum CliError {
     )]
     AppWithoutDomain { app: String, package: String },
 
+    /// A `fun generate projection --source` was not a Rust path to a model of the domain crate.
+    #[error(
+        code = "CLI_095",
+        message = "invalid projection source '{value}': {reason}; name a syncable model by its path in the domain crate, e.g. `--source slices::MineRow`",
+        status = 400
+    )]
+    InvalidProjectionSource { value: String, reason: String },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",

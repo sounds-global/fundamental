@@ -1544,3 +1544,361 @@ fn an_action_is_wired_into_an_app_of_an_older_project_by_the_single_domain_crate
         "{lib}"
     );
 }
+
+/// The arguments of `fun generate projection summary` over the slice `mine`'s row model.
+const PROJECTION: [&str; 4] = ["projection", "summary", "--source", "slices::MineRow"];
+
+/// The project `acme` with a sync app `main` and the slice `mine` to project from.
+fn sync_project_with_a_slice() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--surfaces", "sync", "--yes"]);
+    generated_stdout(&root, &["slice", "mine"]);
+    (tmp, root)
+}
+
+#[test]
+fn generate_projection_writes_its_model_and_handler_naming_its_sources() {
+    let (_tmp, root) = sync_project_with_a_slice();
+
+    generated_stdout(&root, &PROJECTION);
+
+    let projection = read(&root.join("domain/acme/src/projections/summary.rs"));
+    assert!(
+        projection.contains("pub struct SummaryRow {"),
+        "{projection}"
+    );
+    assert!(
+        projection.contains("#[model(offline, syncable, table = \"summary\")]"),
+        "{projection}"
+    );
+    assert!(
+        projection
+            .contains("#[projection(SummaryRow, sources(crate::slices::MineRow), \"summary\")]"),
+        "{projection}"
+    );
+    assert!(
+        projection.contains("pub async fn summary(\n    _ctx: ProjectionContext,"),
+        "{projection}"
+    );
+    let projections_mod = read(&root.join("domain/acme/src/projections/mod.rs"));
+    assert!(
+        projections_mod.contains("mod summary;"),
+        "{projections_mod}"
+    );
+    assert!(
+        projections_mod.contains("pub use summary::*;"),
+        "{projections_mod}"
+    );
+}
+
+#[test]
+fn a_projection_generated_into_a_domain_without_the_choice_adds_the_module_and_features_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains("added the `projections` module to domain_acme"),
+        "{stdout}"
+    );
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    for feature in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+        let reported = format!("added the `{feature}` feature to domain_acme");
+        assert!(stdout.contains(&reported), "{reported}: {stdout}");
+    }
+}
+
+#[test]
+fn a_projection_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "projections"]);
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_projection_generated_for_an_app_is_added_to_its_projection_mount_list() {
+    let (_tmp, root) = sync_project_with_a_slice();
+
+    let mut args = PROJECTION.to_vec();
+    args.extend(["--app", "main"]);
+    let stdout = generated_stdout(&root, &args);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_projections! { domain_acme::projections::Summary }\n"),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::projections::Summary to `mount_projections!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("keep it fresh"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_projection_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = sync_project_with_a_slice();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &PROJECTION);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_projections! { domain_acme::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_projection_for_an_app_without_sync_warns_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--app",
+            "main",
+        ],
+    );
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new projection")
+            && stdout
+                .contains("fundamental::mount_projections! { domain_acme::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn generate_projection_refuses_to_overwrite_an_existing_projection() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "projection", "summary", "--source", "Message"],
+        "domain/acme/src/projections/summary.rs",
+    );
+}
+
+#[test]
+fn generate_projection_takes_no_force_flag() {
+    assert_takes_no_force_flag(&[
+        "generate",
+        "projection",
+        "summary",
+        "--source",
+        "Message",
+        "--force",
+    ]);
+}
+
+#[test]
+fn generate_projection_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--domain",
+            "billing",
+        ],
+    );
+
+    assert!(
+        root.join("domain/billing/src/projections/summary.rs")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/src/projections").exists());
+}
+
+#[test]
+fn an_unattended_generate_projection_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "projection", "summary", "--source", "Message"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+    for domain in ["acme", "billing"] {
+        let projections = root.join("domain").join(domain).join("src/projections");
+        assert!(!projections.exists(), "{domain}");
+    }
+}
+
+#[test]
+fn generate_projection_refuses_the_removed_crate_flag() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "projection",
+            "summary",
+            "--source",
+            "Message",
+            "--crate",
+            "domain",
+        ],
+    );
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!root.join("domain/acme/src/projections").exists());
+}
+
+#[test]
+fn generate_projection_without_a_source_is_a_usage_error_that_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "projection", "summary"]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--source"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_projection_source_that_is_no_path_is_refused_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "projection",
+            "summary",
+            "--source",
+            "slices::Mine-Row",
+        ],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_095]") && stderr.contains("`Mine-Row` is not a Rust identifier"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_projection_with_several_sources_names_each() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    generated_stdout(
+        &root,
+        &[
+            "projection",
+            "summary",
+            "--source",
+            "slices::MineRow,Message",
+        ],
+    );
+
+    let projection = read(&root.join("domain/acme/src/projections/summary.rs"));
+    assert!(
+        projection.contains("sources(crate::slices::MineRow, crate::Message)"),
+        "{projection}"
+    );
+}
+
+#[test]
+fn a_projection_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["projection", "summary", "--source", "Message"]);
+
+    assert!(root.join("domain/src/projections/summary.rs").is_file());
+    assert!(!root.join("domain").join(SINGLE).exists());
+    assert!(
+        stdout.contains("mount_projections! { domain::projections::Summary }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_projection_wired_into_a_sync_app_builds_for_the_sync_server_and_its_domain_for_the_device() {
+    let (_tmp, root) = sync_project_with_a_slice();
+    let mut args = PROJECTION.to_vec();
+    args.extend(["--app", "main"]);
+    generated_stdout(&root, &args);
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        server.status.success(),
+        "the sync app keeping the generated projection fresh must compile:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let device = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--features",
+            "device",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        device.status.success(),
+        "the domain must still compile for a wasm device with --features device:\n{}",
+        String::from_utf8_lossy(&device.stderr)
+    );
+}
+
+#[test]
+fn a_new_sync_project_with_projections_compiles_for_the_sync_server_and_the_device() {
+    let (_tmp, root) = new_project(
+        "pproof",
+        &["--surfaces", "sync", "--with", "projections", "--yes"],
+    );
+    point_at_local_repo(&root);
+
+    assert_cargo_check(&root, &["check", "-p", "main"], "the sync server");
+    assert_cargo_check(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_pproof",
+            "--features",
+            "device",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+        "a wasm device",
+    );
+}
