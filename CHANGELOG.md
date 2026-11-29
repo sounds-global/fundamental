@@ -149,8 +149,10 @@ The first public release.
   typed function `domain_acme::m::panel::save_for_owner`. `--text 'Hello {$name}'` gives the
   message in MessageFormat 2, its placeholders becoming the function's arguments; without it
   the text is the id's last part as words. An id is dotted parts, each a lowercase letter then
-  lowercase letters, digits and underscores; any other is refused with the new `CLI_099`
-  (`InvalidMessageName`). An id that any source-language file of the domain already declares
+  lowercase letters, digits and underscores, and none of `self`, `super` and `crate`, which no
+  Rust path can name; any other is refused with the new `CLI_099` (`InvalidMessageName`). A part
+  that is a keyword is printed as the raw identifier the build declares, `m::panel::r#type`.
+  `fun messages check` reports the new message as unused until code says it. An id that any source-language file of the domain already declares
   is refused with the new `CLI_098` (`MessageExists`), which names the file, and a text that is
   not one line of MessageFormat 2 with the new `CLI_100` (`InvalidMessageText`); either way the
   file is left as it was. `--with messages` on `fun new` and `fun add domain` sets a domain up

@@ -76,27 +76,18 @@ impl DomainDependency {
     }
 
     /// Its line in a domain crate `fun` scaffolds: through the workspace when the scaffolded
-    /// workspace declares it (`serde = { workspace = true }`), from its source otherwise
-    /// (`fundamental_messages_build = { git = "…" }`).
+    /// workspace declares it (`serde = { workspace = true }`), from the framework's git
+    /// repository otherwise (`fundamental_messages_build = { git = "…" }`), the one source an
+    /// undeclared dependency has.
     pub(crate) fn line(self) -> String {
-        let features = self.features();
-        let mut fields = if self.is_declared_by_scaffolded_workspace() {
-            vec!["workspace = true".to_owned()]
+        let mut fields = vec![if self.is_declared_by_scaffolded_workspace() {
+            "workspace = true".to_owned()
         } else {
-            match self.source() {
-                DependencySource::Version(version, _) => vec![format!("version = \"{version}\"")],
-                DependencySource::Git(url) => vec![format!("git = \"{url}\"")],
-            }
-        };
-        let mut listed: Vec<&str> = match self.source() {
-            DependencySource::Version(_, needed) if !self.is_declared_by_scaffolded_workspace() => {
-                needed.to_vec()
-            }
-            _ => Vec::new(),
-        };
-        listed.extend(features);
-        if !listed.is_empty() {
-            fields.push(format!("features = [{}]", quoted_list(&listed)));
+            format!("git = \"{FUNDAMENTAL_GIT}\"")
+        }];
+        let features = self.features();
+        if !features.is_empty() {
+            fields.push(format!("features = [{}]", quoted_list(features)));
         }
         format!("{} = {{ {} }}", self.name(), fields.join(", "))
     }
@@ -128,6 +119,25 @@ mod tests {
             DomainDependency::MessagesBuild.line(),
             format!("fundamental_messages_build = {{ git = \"{FUNDAMENTAL_GIT}\" }}")
         );
+    }
+
+    #[test]
+    fn every_dependency_the_scaffolded_workspace_does_not_declare_comes_from_the_framework_s_git() {
+        for dependency in [
+            DomainDependency::Fundamental,
+            DomainDependency::FundamentalMessages,
+            DomainDependency::Serde,
+            DomainDependency::FundamentalServerOffWasm,
+            DomainDependency::MessagesBuild,
+        ] {
+            if !dependency.is_declared_by_scaffolded_workspace() {
+                assert_eq!(
+                    dependency.source(),
+                    DependencySource::Git(FUNDAMENTAL_GIT),
+                    "{dependency:?}"
+                );
+            }
+        }
     }
 
     #[test]

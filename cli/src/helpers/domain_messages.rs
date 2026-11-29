@@ -1,5 +1,6 @@
 //! [`DomainMessages`]: the parts that give a domain crate its own localized messages.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument};
@@ -55,13 +56,24 @@ impl DomainMessages {
         format!("{}\n", Self::ROOT_LINE)
     }
 
-    /// Writes every part into the new crate at `dir`.
+    /// Writes the messages directory and the `build.rs` into the new crate at `dir`, whose root
+    /// is written with [`Self::root_lines`].
     ///
     /// # Errors
     /// [`CliError::Io`] when a directory or file cannot be written.
+    #[instrument(fields(dir = %dir.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     pub(crate) fn write_new(dir: &Path) -> Result<(), CliError> {
-        write_file(&Self::source_file(dir), Self::STARTING_SOURCE)?;
-        write_file(&dir.join("build.rs"), Self::BUILD_SCRIPT)
+        for part in [
+            DomainAddition::MessagesDirectory,
+            DomainAddition::MessagesBuildScript,
+        ] {
+            Self::add(part, dir)?;
+        }
+        Ok(())
     }
 
     /// What the crate at `dir`, whose root reads `root`, lacks to hold its messages, in the
@@ -80,7 +92,7 @@ impl DomainMessages {
         let build_script = dir.join("build.rs");
         let has_build_script = build_script.is_file();
         if has_build_script {
-            let script = std::fs::read_to_string(&build_script).map_err(|e| CliError::Io {
+            let script = fs::read_to_string(&build_script).map_err(|e| CliError::Io {
                 path: build_script.display().to_string(),
                 reason: e.to_string(),
             })?;
@@ -174,7 +186,7 @@ mod tests {
     #[test]
     fn a_build_script_that_builds_something_else_is_refused() {
         let dir = crate_dir();
-        std::fs::write(dir.path().join("build.rs"), "fn main() {}\n").unwrap();
+        fs::write(dir.path().join("build.rs"), "fn main() {}\n").unwrap();
         let error = DomainMessages::lacking(dir.path(), "").expect_err("a foreign build.rs");
         assert!(
             matches!(&error, CliError::BuildScriptTaken { path } if path.ends_with("build.rs")),
@@ -184,23 +196,38 @@ mod tests {
         assert_eq!(error.http_status_code(), 409);
     }
 
-    #[test]
-    fn each_part_added_is_written_where_the_framework_reads_it() {
+    /// The crate at a new directory, its root a one-line doc, with every lacking part added.
+    fn crate_with_every_part_added() -> TempDir {
         let dir = crate_dir();
-        std::fs::create_dir_all(dir.path().join("src")).unwrap();
-        std::fs::write(dir.path().join("src/lib.rs"), "//! A domain.\n").unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/lib.rs"), "//! A domain.\n").unwrap();
         for addition in DomainMessages::lacking(dir.path(), "").unwrap() {
             DomainMessages::add(addition, dir.path()).unwrap();
         }
-        let read = |file: &str| std::fs::read_to_string(dir.path().join(file)).unwrap();
-        assert_eq!(read("locales/en/messages.mf2"), "@locale en\n---\n");
-        assert!(
-            read("build.rs").contains("fundamental_messages_build::generate();"),
-            "{}",
-            read("build.rs")
-        );
+        dir
+    }
+
+    fn read(dir: &TempDir, file: &str) -> String {
+        fs::read_to_string(dir.path().join(file)).unwrap()
+    }
+
+    #[test]
+    fn the_messages_directory_added_holds_the_starting_source() {
+        let dir = crate_with_every_part_added();
+        assert_eq!(read(&dir, "locales/en/messages.mf2"), "@locale en\n---\n");
+    }
+
+    #[test]
+    fn the_build_script_added_builds_the_messages() {
+        let dir = crate_with_every_part_added();
+        assert_eq!(read(&dir, "build.rs"), DomainMessages::BUILD_SCRIPT);
+    }
+
+    #[test]
+    fn the_messages_module_added_is_declared_in_the_crate_root() {
+        let dir = crate_with_every_part_added();
         assert_eq!(
-            read("src/lib.rs"),
+            read(&dir, "src/lib.rs"),
             "//! A domain.\nfundamental::messages::messages!();\n"
         );
     }

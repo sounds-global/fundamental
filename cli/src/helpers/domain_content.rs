@@ -5,7 +5,7 @@ use std::iter::once;
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{DomainCargoFeature, DomainDependency, DomainMessages, DomainModule};
+use crate::helpers::{DomainCargoFeature, DomainContentHome, DomainDependency, DomainModule};
 
 /// A kind of domain code a domain crate can be set up for. A choice brings its module, its
 /// dependencies and its Cargo features together, and a domain holds only what was chosen.
@@ -46,32 +46,29 @@ impl DomainContent {
 
     /// The choice's name, as `--with` takes it.
     pub(crate) const fn name(self) -> &'static str {
-        match self.module() {
-            Some(module) => module.name(),
-            None => "messages",
+        match self.home() {
+            DomainContentHome::Module(module) => module.name(),
+            DomainContentHome::Messages => "messages",
         }
     }
 
-    /// The module under `src/` it brings; none for `messages`, whose module the build
-    /// generates (see [`DomainMessages`]).
-    pub(crate) const fn module(self) -> Option<DomainModule> {
+    /// Where its code lives: the module under `src/` it brings, or, for `messages`, the
+    /// crate's messages, whose module the build generates (see [`DomainMessages`](crate::helpers::DomainMessages)).
+    pub(crate) const fn home(self) -> DomainContentHome {
         match self {
-            Self::Models => Some(DomainModule::Models),
-            Self::Actions => Some(DomainModule::Actions),
-            Self::Slices => Some(DomainModule::Slices),
-            Self::Projections => Some(DomainModule::Projections),
-            Self::Events => Some(DomainModule::Events),
-            Self::Authz => Some(DomainModule::Authz),
-            Self::Messages => None,
+            Self::Models => DomainContentHome::Module(DomainModule::Models),
+            Self::Actions => DomainContentHome::Module(DomainModule::Actions),
+            Self::Slices => DomainContentHome::Module(DomainModule::Slices),
+            Self::Projections => DomainContentHome::Module(DomainModule::Projections),
+            Self::Events => DomainContentHome::Module(DomainModule::Events),
+            Self::Authz => DomainContentHome::Module(DomainModule::Authz),
+            Self::Messages => DomainContentHome::Messages,
         }
     }
 
-    /// The lines the crate root declares its module with, each ending in a newline.
+    /// The lines the crate root declares its code with, each ending in a newline.
     pub(crate) fn root_lines(self) -> String {
-        match self.module() {
-            Some(module) => module.root_lines(),
-            None => DomainMessages::root_lines(),
-        }
+        self.home().root_lines()
     }
 
     /// The dependencies its module's code needs.

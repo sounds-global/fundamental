@@ -4,9 +4,23 @@ use tracing::instrument;
 
 use crate::CliError;
 
+/// The path keywords no raw identifier can spell, so no part of an id may be one.
+const PATH_KEYWORDS: &[&str] = &["self", "super", "crate"];
+
+/// The keywords the messages build (`fundamental_messages_build`) names as raw identifiers, so
+/// the path `fun` prints is the one the build declares; a test holds the two lists together.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "box", "break", "const", "continue", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "static", "struct", "trait", "true", "try", "type", "unsafe", "use",
+    "where", "while", "yield", "abstract", "become", "do", "final", "macro", "override", "priv",
+    "typeof", "unsized", "virtual",
+];
+
 /// The id of a message, `panel.save_for_owner`: dotted parts, each a lowercase letter then
-/// lowercase letters, digits and underscores, so each is the Rust name the generated module
-/// calls it by (`m::panel::save_for_owner()`).
+/// lowercase letters, digits and underscores, and none of the path keywords `self`, `super` and
+/// `crate`, so each is a Rust name the generated module can call it by
+/// (`m::panel::save_for_owner()`), a keyword as its raw identifier (`m::panel::r#type()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageId {
     id: String,
@@ -16,8 +30,9 @@ impl MessageId {
     /// The message `value` names.
     ///
     /// # Errors
-    /// [`CliError::InvalidMessageName`] for an empty value, an empty part, or a part that is not
-    /// a lowercase letter then lowercase letters, digits and underscores.
+    /// [`CliError::InvalidMessageName`] for an empty value, an empty part, a part that is not
+    /// a lowercase letter then lowercase letters, digits and underscores, or a part that is one
+    /// of the path keywords `self`, `super` and `crate`, which no raw identifier can spell.
     #[instrument(level = "debug", err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -46,6 +61,11 @@ impl MessageId {
             {
                 return Err(refuse(format!("the part `{part}` holds `{other}`")));
             }
+            if PATH_KEYWORDS.contains(&part) {
+                return Err(refuse(format!(
+                    "the part `{part}` is a Rust path keyword, which the messages module cannot be named by"
+                )));
+            }
         }
         Ok(Self {
             id: value.to_owned(),
@@ -70,9 +90,20 @@ impl MessageId {
             .map_or(self.id.as_str(), |(_, key)| key)
     }
 
-    /// The Rust path the generated module calls it by, below `m`: `panel::save_for_owner`.
+    /// The Rust path the generated module calls it by, below `m`: `panel::save_for_owner`, a
+    /// keyword part as its raw identifier, as the build names it: `panel::r#type`.
     pub(crate) fn path(&self) -> String {
-        self.id.replace('.', "::")
+        self.id
+            .split('.')
+            .map(|part| {
+                if KEYWORDS.contains(&part) {
+                    format!("r#{part}")
+                } else {
+                    part.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("::")
     }
 
     /// The text a message starts with when none is given: its key as words, the first one
@@ -89,9 +120,67 @@ impl MessageId {
 #[cfg(test)]
 mod tests {
     use fundamental::core::Error as _;
+    use fundamental_messages_build::{module, signatures};
 
     use super::*;
     use crate::helpers::logged;
+
+    /// Every Rust keyword, strict, reserved and weak, and a plain word.
+    const EVERY_KEYWORD_AND_A_WORD: &[&str] = &[
+        "as",
+        "async",
+        "await",
+        "break",
+        "const",
+        "continue",
+        "dyn",
+        "else",
+        "enum",
+        "extern",
+        "false",
+        "fn",
+        "for",
+        "if",
+        "impl",
+        "in",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "pub",
+        "ref",
+        "return",
+        "static",
+        "struct",
+        "trait",
+        "true",
+        "type",
+        "unsafe",
+        "use",
+        "where",
+        "while",
+        "abstract",
+        "become",
+        "box",
+        "do",
+        "final",
+        "gen",
+        "macro",
+        "override",
+        "priv",
+        "try",
+        "typeof",
+        "unsized",
+        "virtual",
+        "yield",
+        "macro_rules",
+        "raw",
+        "safe",
+        "union",
+        "save",
+    ];
 
     fn refused(value: &str) -> String {
         match MessageId::parse(value).expect_err("an invalid id") {
@@ -142,6 +231,42 @@ mod tests {
     #[test]
     fn a_part_with_a_hyphen_is_refused() {
         assert_eq!(refused("save-it"), "the part `save-it` holds `-`");
+    }
+
+    #[test]
+    fn a_path_keyword_part_is_refused() {
+        for keyword in PATH_KEYWORDS {
+            assert_eq!(
+                refused(&format!("panel.{keyword}")),
+                format!(
+                    "the part `{keyword}` is a Rust path keyword, which the messages module cannot be named by"
+                ),
+                "{keyword}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_keyword_part_is_called_by_its_raw_identifier() {
+        let id = MessageId::parse("panel.type").unwrap();
+        assert_eq!(id.path(), "panel::r#type");
+    }
+
+    #[test]
+    fn each_part_is_spelled_as_the_messages_build_declares_it() {
+        for word in EVERY_KEYWORD_AND_A_WORD {
+            let source = format!("@locale en\n---\n[{word}]\n{word} = Text\n");
+            let declared = signatures(&source).unwrap();
+            let module = module(&declared, "f", "C");
+            let id = MessageId::parse(&format!("{word}.{word}")).unwrap();
+            let path = id.path();
+            let (module_name, function) = path.split_once("::").unwrap();
+            assert!(
+                module.contains(&format!("pub mod {module_name} {{"))
+                    && module.contains(&format!("pub fn {function}(")),
+                "{word}: {path} in\n{module}"
+            );
+        }
     }
 
     #[test]

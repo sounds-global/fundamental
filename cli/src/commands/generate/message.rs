@@ -48,8 +48,7 @@ pub(crate) fn run(args: GenerateMessageArgs, ctx: CommandContext) -> CliResult<(
     // Planned and checked before anything is written, so a refusal leaves the domain as it was.
     let provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Messages], &[])?;
-    refuse_declared(&dir, &id, domain.package())?;
-    let source = MessageSource::read(&DomainMessages::source_file(&dir), domain.package())?;
+    let source = undeclared_source(&dir, &id, domain.package())?;
     let text = args.text.unwrap_or_else(|| id.default_text());
     let added = source.adding(&id, &text)?;
 
@@ -66,17 +65,20 @@ pub(crate) fn run(args: GenerateMessageArgs, ctx: CommandContext) -> CliResult<(
     Ok(())
 }
 
-/// Refuses `id` when any source-language file of the crate at `dir` already declares it.
+/// The source-language file of the crate at `dir` that `id` is added to, read once, after
+/// refusing `id` when any source-language file of the crate already declares it.
 ///
 /// # Errors
-/// [`CliError::MessageExists`] naming the file that declares it; [`CliError::Io`] or
+/// [`CliError::MessageExists`] naming the first file that declares it; [`CliError::Io`] or
 /// [`CliError::MessagesUnreadable`] when a file cannot be listed, read or parsed.
 #[instrument(skip(dir, id), fields(dir = %dir.display(), id = id.as_str()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
-fn refuse_declared(dir: &Path, id: &MessageId, package: &str) -> Result<(), CliError> {
+fn undeclared_source(dir: &Path, id: &MessageId, package: &str) -> Result<MessageSource, CliError> {
+    let target = DomainMessages::source_file(dir);
+    let mut kept = None;
     for file in source_files(&DomainMessages::source_dir(dir))? {
         let source = MessageSource::read(&file, package)?;
         if source.declares(id) {
@@ -85,8 +87,14 @@ fn refuse_declared(dir: &Path, id: &MessageId, package: &str) -> Result<(), CliE
                 path: file.display().to_string(),
             });
         }
+        if file == target {
+            kept = Some(source);
+        }
     }
-    Ok(())
+    match kept {
+        Some(source) => Ok(source),
+        None => MessageSource::read(&target, package),
+    }
 }
 
 /// The `.mf2` files of the source language's directory `dir`, in name order; none when it does
@@ -94,6 +102,11 @@ fn refuse_declared(dir: &Path, id: &MessageId, package: &str) -> Result<(), CliE
 ///
 /// # Errors
 /// [`CliError::Io`] when the directory exists but cannot be listed.
+#[instrument(fields(dir = %dir.display()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn source_files(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -126,7 +139,14 @@ fn source_files(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
 
 /// The summary: the file, the function the build makes of the message, and what comes next.
 fn print_success(ui: &Ui, id: &MessageId, domain: &DomainCrate, file: &Path, root: &Path) {
-    let shown = file.strip_prefix(root).unwrap_or(file);
+    let shown = file.strip_prefix(root).unwrap_or_else(|_| {
+        debug!(
+            file = %file.display(),
+            root = %root.display(),
+            "the message file lies outside the project root; its whole path is shown"
+        );
+        file
+    });
     ui.blank();
     ui.section(format!(
         "Generated message {} ({})",
@@ -139,10 +159,62 @@ fn print_success(ui: &Ui, id: &MessageId, domain: &DomainCrate, file: &Path, roo
     ui.note("after the next build, say it by calling its function:");
     ui.code(format!("{}::m::{}", domain.crate_name(), id.path()));
     ui.note(format!(
-        "translate it into each other language under {}/locales/, then check with `fun messages check`",
+        "translate it into each other language under {}/locales/; `fun messages check` passes once code says it",
         domain.dir()
     ));
     ui.blank();
     ui.command("cargo build");
     ui.blank();
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn crate_with(files: &[(&str, &str)]) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        for (name, text) in files {
+            write_file(&DomainMessages::source_dir(dir.path()).join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn id(value: &str) -> MessageId {
+        MessageId::parse(value).unwrap()
+    }
+
+    #[test]
+    fn a_message_another_file_declares_is_refused_naming_that_file() {
+        let dir = crate_with(&[
+            ("messages.mf2", DomainMessages::STARTING_SOURCE),
+            ("panel.mf2", "@locale en\n---\n[panel]\nsave = Save\n"),
+        ]);
+        let error = undeclared_source(dir.path(), &id("panel.save"), "domain_shop")
+            .expect_err("declared in panel.mf2");
+        assert!(
+            matches!(&error, CliError::MessageExists { id, path }
+                if id == "panel.save" && path.ends_with("panel.mf2")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_098");
+        assert_eq!(error.http_status_code(), 409);
+    }
+
+    #[test]
+    fn a_new_message_is_added_to_the_source_language_file() {
+        let dir = crate_with(&[("messages.mf2", "@locale en\n---\ntitle = Title\n")]);
+        let source = undeclared_source(dir.path(), &id("panel.save"), "domain_shop").unwrap();
+        assert_eq!(source.path(), DomainMessages::source_file(dir.path()));
+        assert!(source.declares(&id("title")));
+    }
+
+    #[test]
+    fn a_crate_without_a_source_language_directory_starts_from_an_empty_file() {
+        let dir = TempDir::new().unwrap();
+        let source = undeclared_source(dir.path(), &id("panel.save"), "domain_shop").unwrap();
+        assert!(!source.declares(&id("panel.save")));
+    }
 }

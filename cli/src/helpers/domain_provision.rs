@@ -8,9 +8,9 @@ use tracing::{debug, instrument};
 
 use crate::CliError;
 use crate::helpers::{
-    CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainDependency, DomainMessages, DomainModule, ensure_gated_module_decl, ensure_module_decl,
-    quoted_list, write_file,
+    CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
+    DomainCrate, DomainDependency, DomainMessages, DomainModule, ensure_gated_module_decl,
+    ensure_module_decl, quoted_list, write_file,
 };
 use crate::ui::Ui;
 
@@ -125,10 +125,13 @@ impl DomainProvision {
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
         let root = read_or_empty(&self.src.join("lib.rs"))?;
         for content in contents {
-            let Some(module) = content.module() else {
-                let lacking = DomainMessages::lacking(&self.dir, &root)?;
-                self.additions.extend(lacking);
-                continue;
+            let module = match content.home() {
+                DomainContentHome::Module(module) => module,
+                DomainContentHome::Messages => {
+                    let lacking = DomainMessages::lacking(&self.dir, &root)?;
+                    self.additions.extend(lacking);
+                    continue;
+                }
             };
             let declaration = module.declaration();
             let declared = root.lines().any(|line| line.trim() == declaration);
@@ -358,29 +361,60 @@ mod tests {
         );
     }
 
-    #[test]
-    fn applying_messages_writes_their_parts_and_gives_fundamental_its_feature() {
+    /// The shop, its root a one-line doc, once its messages are planned and applied.
+    fn shop_with_messages_applied() -> ShopProject {
         let shop = ShopProject::new();
         shop.put("domain/shop/src/lib.rs", "//! The shop.\n");
         let provision = plan_shop(&shop, &[DomainContent::Messages], &[]).unwrap();
         provision.apply(&Ui::new(true)).unwrap();
+        shop
+    }
+
+    #[test]
+    fn applying_messages_gives_fundamental_its_messages_feature() {
+        let shop = shop_with_messages_applied();
         let manifest = shop.read("domain/shop/Cargo.toml");
         assert!(
-            manifest.contains("fundamental = { workspace = true, features = [\"messages\"] }")
-                && manifest.contains("[build-dependencies]\nfundamental_messages_build = "),
+            manifest.contains("fundamental = { workspace = true, features = [\"messages\"] }"),
             "{manifest}"
         );
+    }
+
+    #[test]
+    fn applying_messages_adds_the_build_script_s_build_dependency() {
+        let shop = shop_with_messages_applied();
+        let manifest = shop.read("domain/shop/Cargo.toml");
+        assert!(
+            manifest.contains("[build-dependencies]\nfundamental_messages_build = "),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn applying_messages_writes_the_source_language_file() {
+        let shop = shop_with_messages_applied();
         assert_eq!(
             shop.read("domain/shop/locales/en/messages.mf2"),
             DomainMessages::STARTING_SOURCE
         );
+    }
+
+    #[test]
+    fn applying_messages_writes_the_build_script() {
+        let shop = shop_with_messages_applied();
         assert_eq!(
             shop.read("domain/shop/build.rs"),
             DomainMessages::BUILD_SCRIPT
         );
+    }
+
+    #[test]
+    fn applying_messages_declares_the_messages_module_in_the_crate_root() {
+        let shop = shop_with_messages_applied();
+        let root = shop.read("domain/shop/src/lib.rs");
         assert!(
-            shop.read("domain/shop/src/lib.rs")
-                .contains("fundamental::messages::messages!();"),
+            root.contains("fundamental::messages::messages!();"),
+            "{root}"
         );
     }
 

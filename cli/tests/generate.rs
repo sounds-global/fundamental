@@ -2781,6 +2781,30 @@ fn a_generated_message_is_printed_by_the_function_it_becomes() {
 }
 
 #[test]
+fn a_message_with_a_keyword_part_is_printed_by_its_raw_identifier() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.type"]);
+
+    assert!(stdout.contains("domain_acme::m::panel::r#type"), "{stdout}");
+}
+
+#[test]
+fn a_message_with_a_path_keyword_part_is_refused_and_writes_nothing() {
+    let (_tmp, root) = messages_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.self"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_099"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
 fn a_message_generated_into_a_domain_with_the_choice_adds_nothing() {
     let (_tmp, root) = messages_project();
 
@@ -3033,4 +3057,24 @@ fn a_generated_message_builds_and_is_said_by_its_function() {
     );
     let checked = run_in(&root, &["messages", "check"]);
     assert!(checked.status.success(), "{checked:?}");
+}
+
+#[test]
+fn a_message_generated_into_a_bare_domain_builds_native_and_for_the_browser() {
+    let (_tmp, root) = bare_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+    point_at_local_repo(&root);
+
+    assert_cargo_check(&root, &["check", "-p", "domain_acme"], "the native target");
+    assert_cargo_check(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+        "the browser",
+    );
 }

@@ -2,12 +2,14 @@
 
 use std::path::Path;
 
-use tracing::debug;
+use tracing::{debug, instrument};
 
 use super::ProjectPlan;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
-use crate::helpers::{DomainContent, DomainMessages, DomainModule, WorkerSample, write_file};
+use crate::helpers::{
+    DomainContent, DomainContentHome, DomainMessages, DomainModule, WorkerSample, write_file,
+};
 
 /// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
 /// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
@@ -22,9 +24,9 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
     for content in &plan.contents {
-        match content.module() {
-            Some(module) => write_module(plan, &domain, *content, module)?,
-            None => {
+        match content.home() {
+            DomainContentHome::Module(module) => write_module(plan, &domain, *content, module)?,
+            DomainContentHome::Messages => {
                 debug!(
                     content = content.name(),
                     "the choice brings no module under src/; writing its messages parts"
@@ -41,6 +43,15 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
 ///
 /// # Errors
 /// [`CliError::Io`](crate::CliError::Io) if a directory or file cannot be written.
+#[instrument(
+    skip_all,
+    fields(domain = %domain.display(), module = module.name()),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn write_module(
     plan: &ProjectPlan,
     domain: &Path,

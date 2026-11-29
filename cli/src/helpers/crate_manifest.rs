@@ -575,7 +575,9 @@ impl CrateManifest {
     /// The `[build-dependencies]` table, created when absent.
     ///
     /// # Errors
-    /// [`CliError::TomlParse`] when the crate's `build-dependencies` entry is not a table.
+    /// [`CliError::TomlParse`] when the crate's `build-dependencies` entry is not a table; the
+    /// caller's span logs it, since a span that logs its error cannot lend out the table.
+    #[instrument(skip_all, fields(path = %self.path.display()))]
     fn build_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
         let path = self.path.clone();
         self.doc
