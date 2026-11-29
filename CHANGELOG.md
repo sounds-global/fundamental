@@ -697,9 +697,11 @@ The first public release.
   removed with no alias: use `--domain <name>` instead. In a project with several domains, a
   run at a terminal that omits the flag now offers a select of the domains; an unattended run
   still fails with `CLI_053`, which lists them and now names `--domain`.
-- A `--domain` value that names no domain (`fun generate`, `fun add app`, `fun add surface`)
-  fails with its own error, `CLI_087`, which names the value and lists the project's domains.
-  It was reported as `CLI_053`, "several domain crates", even in a project with one domain.
+- **Breaking:** a `--domain` value that names no domain (`fun generate`, `fun add app`,
+  `fun add surface`) fails with its own error, `CLI_087`, which names the value and lists the
+  project's domains. It was reported as `CLI_053`, "several domain crates", even in a project
+  with one domain: a script that matches `CLI_053` for a mistyped name matches `CLI_087`
+  instead. `CLI_053` still means several domains and no `--domain`.
 - A YCQL page read (`CqlQuery::execute`) reads its records' translations in one companion
   query instead of one per record: two round trips for a page, where there were one plus one
   per row. The page comes from one partition, so the read is by that partition, bounded to the

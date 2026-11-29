@@ -7,7 +7,7 @@ use tracing::instrument;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::{DomainCrates, DomainEntry, DomainName};
+use crate::helpers::{DomainEntry, DomainListing, DomainName};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -134,7 +134,7 @@ impl ScaffoldPrompts {
     /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
     /// outside the listing.
     #[instrument(skip_all, fields(domains = crates.len()))]
-    pub(crate) fn domain<'c>(&self, crates: &'c DomainCrates) -> CliResult<&'c DomainEntry> {
+    pub(crate) fn domain<'c>(&self, crates: &'c DomainListing) -> CliResult<&'c DomainEntry> {
         let names: Vec<&str> = crates.names().collect();
         let index = Select::with_theme(&Ui::prompt_theme())
             .with_prompt("Which domain?")
@@ -142,12 +142,7 @@ impl ScaffoldPrompts {
             .default(0)
             .interact()
             .map_err(prompt_failed)?;
-        crates.get(index).ok_or_else(|| CliError::PromptFailed {
-            reason: format!(
-                "the domain select answered {index}, outside its {} choices",
-                names.len()
-            ),
-        })
+        selected_domain(crates, index)
     }
 
     /// Ask whether to set up Tailwind CSS for the web surface.
@@ -211,12 +206,28 @@ pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {
     }
 }
 
+/// The entry of `crates` at the position the domain select answered with.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] for a position outside the listing.
+fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEntry> {
+    crates.get(index).ok_or_else(|| CliError::PromptFailed {
+        reason: format!(
+            "the domain select answered {index}, outside its {} choices",
+            crates.len()
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
+    use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{Project, logged};
 
     fn acme() -> DomainName {
         DomainName::parse("acme").expect("a valid domain name")
@@ -292,5 +303,41 @@ mod tests {
         .expect_err("no prompt");
         assert!(matches!(error, CliError::PromptFailed { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_003");
+    }
+
+    /// The listing of a project with one crate under `domain/` for each name.
+    fn listing(names: &[&str]) -> (TempDir, DomainListing) {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
+        for name in names {
+            let dir = tmp.path().join("domain").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        }
+        let crates = Project::discover_from(tmp.path()).unwrap().domain_crates();
+        (tmp, crates)
+    }
+
+    #[test]
+    fn the_select_answers_the_domain_at_its_position_in_name_order() {
+        let (_tmp, crates) = listing(&["shared", "billing"]);
+        assert_eq!(selected_domain(&crates, 1).unwrap().name(), "shared");
+    }
+
+    #[test]
+    fn a_position_outside_the_listing_is_a_prompt_failure() {
+        let (_tmp, crates) = listing(&["billing", "shared"]);
+        let err = selected_domain(&crates, 2).unwrap_err();
+        assert!(
+            matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices"))
+        );
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn any_position_in_an_empty_listing_is_a_prompt_failure() {
+        let (_tmp, crates) = listing(&[]);
+        let err = selected_domain(&crates, 0).unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }));
     }
 }

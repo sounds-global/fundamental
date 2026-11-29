@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use console::user_attended;
 use tracing::{info, instrument};
 
 use super::model_template::model_source;
@@ -81,7 +82,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let resolver = PlanResolver::new(&prompts, user_attended());
     let model_crate = resolve_model_crate(&project, &resolver, &args.app, args.domain.as_deref())?;
 
     let model_path = model_crate

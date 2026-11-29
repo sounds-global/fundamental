@@ -1,5 +1,6 @@
 //! `fun generate action <NAME>`: a domain action and its request/response types.
 
+use console::user_attended;
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
@@ -23,7 +24,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let resolver = PlanResolver::new(&prompts, user_attended());
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");

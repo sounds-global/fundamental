@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use console::user_attended;
 use dialoguer::Select;
 use tracing::{info, instrument};
 
@@ -31,7 +32,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let resolver = PlanResolver::new(&prompts, user_attended());
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
@@ -73,7 +74,7 @@ fn resolve_engine(db: Option<&str>, project: &Project, ui: &Ui) -> CliResult<Eng
             Ok(Engine::SqlDb)
         }
         [only] => Ok(only.clone()),
-        many if console::user_attended() => prompt_engine(many),
+        many if user_attended() => prompt_engine(many),
         many => Err(CliError::AmbiguousDatabase {
             engines: engine_list(many),
         }),

@@ -2,11 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsStr;
+use std::fs::{DirEntry, read_dir};
+use std::io::{Error as IoError, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument, warn};
 
-use super::{DomainCrates, DomainEntry};
+use super::{DomainEntry, DomainListing};
 use crate::CliError;
 use crate::helpers::{CrateManifest, DomainCrate};
 
@@ -71,32 +74,31 @@ impl Project {
     }
 
     /// The project's domain crates: `domain/` itself, or each `domain/<name>/`.
-    pub(crate) fn domain_crates(&self) -> DomainCrates {
+    ///
+    /// A listing is never an error: what cannot be read is left out and logged with its cause, a
+    /// missing `domain/` at `debug` and every other failure at `warn`.
+    #[instrument(skip(self), fields(root = %self.root.display()))]
+    pub(crate) fn domain_crates(&self) -> DomainListing {
         let domain = self.domain_dir();
         if domain.join("Cargo.toml").is_file() {
-            let only = DomainEntry::new("domain", domain.clone());
-            return DomainCrates::new(domain, vec![only]);
+            return single_crate_listing(domain);
         }
-        let Ok(entries) = std::fs::read_dir(&domain) else {
-            debug!(domain = %domain.display(), "no domain directory");
-            return DomainCrates::new(domain, Vec::new());
+        let crates = match read_dir(&domain) {
+            Ok(entries) => entries
+                .filter_map(|entry| listed_domain(&domain, entry))
+                .collect(),
+            Err(cause) => {
+                log_unlisted_domain_dir(&domain, &cause);
+                Vec::new()
+            }
         };
-        let crates = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.join("Cargo.toml").is_file())
-            .filter_map(|p| {
-                let name = p.file_name().and_then(|n| n.to_str())?.to_string();
-                Some(DomainEntry::new(name, p))
-            })
-            .collect();
-        DomainCrates::new(domain, crates)
+        DomainListing::new(domain, crates)
     }
 
     /// The domain crate a command works on, read: `wanted`, or the only one the project has.
     ///
     /// # Errors
-    /// What [`DomainCrates::pick`] refuses, and [`CliError::Io`] or [`CliError::TomlParse`]
+    /// What [`DomainListing::pick`] refuses, and [`CliError::Io`] or [`CliError::TomlParse`]
     /// when the crate's `Cargo.toml` cannot be read or names no package.
     #[instrument(skip(self), fields(root = %self.root.display()))]
     pub(crate) fn domain(&self, wanted: Option<&str>) -> Result<DomainCrate, CliError> {
@@ -218,7 +220,7 @@ impl Project {
 
     fn apps_matching(&self, predicate: impl Fn(&Path) -> bool) -> Vec<String> {
         let apps_dir = self.root.join("apps");
-        let Ok(entries) = std::fs::read_dir(&apps_dir) else {
+        let Ok(entries) = read_dir(&apps_dir) else {
             debug!(apps_dir = %apps_dir.display(), "no apps directory");
             return Vec::new();
         };
@@ -235,6 +237,80 @@ impl Project {
 /// The one item of `crates`; none when there are no crates or several.
 fn only_crate<T>(crates: Vec<T>) -> Option<T> {
     <[T; 1]>::try_from(crates).ok().map(|[only]| only)
+}
+
+/// The listing of the single-crate shape: `domain/` is itself the one domain crate.
+fn single_crate_listing(domain: PathBuf) -> DomainListing {
+    debug!(domain = %domain.display(), "domain/ is itself the one domain crate");
+    let only = DomainEntry::new("domain", domain.clone());
+    DomainListing::new(domain, vec![only])
+}
+
+/// Logs why `domain/` lists no crate: missing at `debug`, any other failure at `warn`.
+fn log_unlisted_domain_dir(domain: &Path, cause: &IoError) {
+    if cause.kind() == ErrorKind::NotFound {
+        log_missing_domain_dir(domain, cause);
+    } else {
+        log_unreadable_domain_dir(domain, cause);
+    }
+}
+
+fn log_missing_domain_dir(domain: &Path, cause: &IoError) {
+    debug!(domain = %domain.display(), %cause, "no domain directory");
+}
+
+fn log_unreadable_domain_dir(domain: &Path, cause: &IoError) {
+    warn!(
+        domain = %domain.display(),
+        %cause,
+        "the domain directory cannot be read: listing no domain"
+    );
+}
+
+/// The domain crate one entry of `domain/` is, or `None` with the reason it is left out logged.
+fn listed_domain(domain: &Path, entry: Result<DirEntry, IoError>) -> Option<DomainEntry> {
+    let path = readable_entry(domain, entry)?;
+    if !holds_a_crate(&path) {
+        return None;
+    }
+    let name = utf8_dir_name(&path)?;
+    Some(DomainEntry::new(name, path))
+}
+
+/// The path of an entry of `domain/`, or `None` with the read failure logged.
+fn readable_entry(domain: &Path, entry: Result<DirEntry, IoError>) -> Option<PathBuf> {
+    match entry {
+        Ok(entry) => Some(entry.path()),
+        Err(cause) => {
+            warn!(
+                domain = %domain.display(),
+                %cause,
+                "left out an entry of the domain directory that cannot be read"
+            );
+            None
+        }
+    }
+}
+
+/// Whether `path` holds a `Cargo.toml`, logging the path that does not.
+fn holds_a_crate(path: &Path) -> bool {
+    let is_crate = path.join("Cargo.toml").is_file();
+    if !is_crate {
+        debug!(path = %path.display(), "left out: no Cargo.toml, so not a domain crate");
+    }
+    is_crate
+}
+
+/// The directory name of the crate at `path`, or `None` with the path logged when it is not UTF-8.
+fn utf8_dir_name(path: &Path) -> Option<String> {
+    let name = path.file_name().and_then(OsStr::to_str);
+    if name.is_none() {
+        warn!(
+            path = %path.display(),
+            "left out a domain crate whose directory name is not UTF-8, so `--domain` cannot name it"
+        );
+    }
+    name.map(str::to_string)
 }
 
 #[cfg(test)]
@@ -274,47 +350,185 @@ mod tests {
         assert_eq!(project.app_dir("billing"), tmp.path().join("apps/billing"));
     }
 
-    #[test]
-    fn domain_crates_reads_the_single_crate_shape() {
+    /// A project whose `domain/` holds one crate for each name.
+    fn project_with_domains(names: &[&str]) -> (TempDir, Project) {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
+        for name in names {
+            let dir = tmp.path().join("domain").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        }
         let project = Project::discover_from(tmp.path()).unwrap();
-        assert_eq!(project.domain_crates().len(), 0);
+        (tmp, project)
+    }
 
+    #[test]
+    fn domain_crates_is_empty_without_a_domain_directory() {
+        let (_tmp, project) = project_with_domains(&[]);
+        assert_eq!(project.domain_crates().len(), 0);
+    }
+
+    #[test]
+    fn domain_crates_logs_a_missing_domain_directory_without_a_warning() {
+        let (_tmp, project) = project_with_domains(&[]);
+        let ((), text) = logged(|| {
+            project.domain_crates();
+        });
+        assert!(text.contains("no domain directory"), "{text}");
+        assert!(!text.contains("WARN"), "{text}");
+    }
+
+    #[test]
+    fn domain_crates_reads_the_single_crate_shape() {
+        let (tmp, project) = project_with_domains(&[]);
         fs::create_dir_all(tmp.path().join("domain")).unwrap();
         fs::write(tmp.path().join("domain/Cargo.toml"), "[package]\n").unwrap();
         let crates = project.domain_crates();
-        assert_eq!(crates.len(), 1);
         assert_eq!(
-            crates.get(0),
-            Some(&DomainEntry::new("domain", tmp.path().join("domain")))
+            crates.pick(None).unwrap(),
+            &DomainEntry::new("domain", tmp.path().join("domain"))
         );
     }
 
     #[test]
     fn domain_crates_reads_the_many_crate_shape_sorted_by_name() {
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
-        for name in ["shared", "layer1", "layer0"] {
-            fs::create_dir_all(tmp.path().join("domain").join(name)).unwrap();
-            fs::write(
-                tmp.path().join("domain").join(name).join("Cargo.toml"),
-                "[package]\n",
-            )
-            .unwrap();
-        }
-        fs::create_dir_all(tmp.path().join("domain/not_a_crate")).unwrap();
-
+        let (_tmp, project) = project_with_domains(&["shared", "layer1", "layer0"]);
         let crates = project.domain_crates();
         assert_eq!(
             crates.names().collect::<Vec<_>>(),
             ["layer0", "layer1", "shared"]
         );
+    }
+
+    #[test]
+    fn domain_crates_gives_each_crate_its_directory() {
+        let (tmp, project) = project_with_domains(&["layer0", "layer1"]);
+        let crates = project.domain_crates();
         assert_eq!(
             crates.pick(Some("layer1")).unwrap().dir(),
             tmp.path().join("domain/layer1")
         );
+    }
+
+    #[test]
+    fn domain_crates_leaves_out_a_directory_without_a_cargo_toml() {
+        let (tmp, project) = project_with_domains(&["shared"]);
+        fs::create_dir_all(tmp.path().join("domain/not_a_crate")).unwrap();
+        let crates = project.domain_crates();
+        assert_eq!(crates.names().collect::<Vec<_>>(), ["shared"]);
+    }
+
+    #[test]
+    fn domain_crates_logs_the_directory_it_leaves_out_for_having_no_cargo_toml() {
+        let (tmp, project) = project_with_domains(&["shared"]);
+        let left_out = tmp.path().join("domain/not_a_crate");
+        fs::create_dir_all(&left_out).unwrap();
+        let ((), text) = logged(|| {
+            project.domain_crates();
+        });
+        assert!(text.contains("left out: no Cargo.toml"), "{text}");
+        assert!(
+            text.contains(&format!("path={}", left_out.display())),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn domain_crates_lists_no_domain_when_the_directory_cannot_be_read() {
+        let (tmp, project) = project_with_domains(&[]);
+        fs::write(tmp.path().join("domain"), "a file, not a directory").unwrap();
+        assert_eq!(project.domain_crates().len(), 0);
+    }
+
+    #[test]
+    fn domain_crates_warns_with_the_cause_when_the_directory_cannot_be_read() {
+        let (tmp, project) = project_with_domains(&[]);
+        let domain = tmp.path().join("domain");
+        fs::write(&domain, "a file, not a directory").unwrap();
+        let ((), text) = logged(|| {
+            project.domain_crates();
+        });
+        assert!(text.contains("WARN"), "{text}");
+        assert!(
+            text.contains("the domain directory cannot be read"),
+            "{text}"
+        );
+        assert!(text.contains("cause="), "{text}");
+        assert!(
+            text.contains(&format!("domain={}", domain.display())),
+            "{text}"
+        );
+        assert!(!text.contains("no domain directory"), "{text}");
+    }
+
+    #[test]
+    fn domain_crates_spans_the_project_root() {
+        let (tmp, project) = project_with_domains(&["shared"]);
+        let ((), text) = logged(|| {
+            project.domain_crates();
+        });
+        assert!(text.contains("domain_crates{"), "{text}");
+        assert!(
+            text.contains(&format!("root={}", tmp.path().display())),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_entry_of_the_domain_directory_is_left_out() {
+        let failed = Err(IoError::other("entry went away"));
+        assert_eq!(listed_domain(Path::new("/p/domain"), failed), None);
+    }
+
+    #[test]
+    fn an_unreadable_entry_of_the_domain_directory_is_warned_with_its_cause() {
+        let ((), text) = logged(|| {
+            listed_domain(
+                Path::new("/p/domain"),
+                Err(IoError::other("entry went away")),
+            );
+        });
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("cannot be read"), "{text}");
+        assert!(text.contains("cause=entry went away"), "{text}");
+        assert!(text.contains("domain=/p/domain"), "{text}");
+    }
+
+    /// A project with the domain `shared` and one whose directory name is not UTF-8.
+    #[cfg(target_os = "linux")]
+    fn project_with_a_non_utf8_domain() -> (TempDir, Project) {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let (tmp, project) = project_with_domains(&["shared"]);
+        let dir = tmp
+            .path()
+            .join("domain")
+            .join(OsString::from_vec(vec![b'b', 0xff, b'd']));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        (tmp, project)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn domain_crates_leaves_out_a_crate_whose_directory_name_is_not_utf8() {
+        let (_tmp, project) = project_with_a_non_utf8_domain();
+        let crates = project.domain_crates();
+        assert_eq!(crates.names().collect::<Vec<_>>(), ["shared"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn domain_crates_warns_of_a_crate_whose_directory_name_is_not_utf8() {
+        let (_tmp, project) = project_with_a_non_utf8_domain();
+        let ((), text) = logged(|| {
+            project.domain_crates();
+        });
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("directory name is not UTF-8"), "{text}");
+        assert!(text.contains("path="), "{text}");
     }
 
     #[test]

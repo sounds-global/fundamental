@@ -1,4 +1,4 @@
-//! [`DomainCrates`]: the domain crates of one project, and the choice of one among them.
+//! [`DomainListing`]: the domain crates of one project by name, and the choice of one among them.
 
 use std::path::PathBuf;
 
@@ -12,13 +12,13 @@ use crate::CliError;
 /// It keeps the project's `domain/` directory beside its entries, so [`Self::pick`] can only ever
 /// answer for the project the listing was read from.
 #[derive(Debug, Clone)]
-pub(crate) struct DomainCrates {
+pub(crate) struct DomainListing {
     /// The project's `domain/` directory, whether or not it exists.
     root: PathBuf,
     entries: Vec<DomainEntry>,
 }
 
-impl DomainCrates {
+impl DomainListing {
     /// The listing of the crates found under `root`, sorted here by name.
     pub(super) fn new(root: PathBuf, mut entries: Vec<DomainEntry>) -> Self {
         entries.sort_by(|a, b| a.name().cmp(b.name()));
@@ -53,12 +53,12 @@ impl DomainCrates {
     pub(crate) fn pick(&self, wanted: Option<&str>) -> Result<&DomainEntry, CliError> {
         match (wanted, self.entries.as_slice()) {
             (_, []) => Err(self.none()),
-            (None, [only]) => Ok(picked(only, "only")),
+            (None, [only]) => Ok(picked(only, PickedBy::Only)),
             (None, _) => Err(self.several_unnamed()),
             (Some(name), entries) => entries
                 .iter()
                 .find(|entry| entry.name() == name)
-                .map(|found| picked(found, "named"))
+                .map(|found| picked(found, PickedBy::Name))
                 .ok_or_else(|| self.unknown(name)),
         }
     }
@@ -90,53 +90,77 @@ impl DomainCrates {
     }
 }
 
-/// `entry`, logged with the `branch` that picked it: `named` by `--domain`, or the `only` one.
-fn picked<'e>(entry: &'e DomainEntry, branch: &'static str) -> &'e DomainEntry {
+/// `entry`, logged with the branch that picked it.
+fn picked(entry: &DomainEntry, by: PickedBy) -> &DomainEntry {
     debug!(
         domain = entry.name(),
         dir = %entry.dir().display(),
-        branch,
+        branch = by.as_str(),
         "domain picked"
     );
     entry
 }
 
+/// The branch of [`DomainListing::pick`] that answered with a domain.
+#[derive(Debug, Clone, Copy)]
+enum PickedBy {
+    /// `--domain` named it.
+    Name,
+    /// No name was given and the project has only this one.
+    Only,
+}
+
+impl PickedBy {
+    /// The value of the `branch` field on the `domain picked` event.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "named",
+            Self::Only => "only",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fundamental::core::Error as _;
-    use fundamental_observability::testing::CapturedLogs;
-    use tracing::subscriber::with_default;
-    use tracing_subscriber::filter::LevelFilter;
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+    use crate::helpers::logged;
 
-    fn listing(names: &[&str]) -> DomainCrates {
+    fn listing(names: &[&str]) -> DomainListing {
         let root = PathBuf::from("/p/domain");
         let entries = names
             .iter()
             .map(|name| DomainEntry::new(*name, root.join(name)))
             .collect();
-        DomainCrates::new(root, entries)
-    }
-
-    /// Everything `run` logs, spans and events at every level.
-    fn logs_of(run: impl FnOnce()) -> String {
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::registry()
-            .with(captured.layer())
-            .with(LevelFilter::TRACE);
-        with_default(subscriber, run);
-        captured.text()
+        DomainListing::new(root, entries)
     }
 
     #[test]
     fn a_listing_is_sorted_by_name() {
         let crates = listing(&["shared", "billing"]);
         assert_eq!(crates.names().collect::<Vec<_>>(), ["billing", "shared"]);
-        assert_eq!(crates.len(), 2);
+    }
+
+    #[test]
+    fn len_counts_the_domains() {
+        assert_eq!(listing(&["shared", "billing"]).len(), 2);
+    }
+
+    #[test]
+    fn len_of_a_project_without_a_domain_is_zero() {
+        assert_eq!(listing(&[]).len(), 0);
+    }
+
+    #[test]
+    fn get_answers_the_entry_at_a_position_in_name_order() {
+        let crates = listing(&["shared", "billing"]);
         assert_eq!(crates.get(1).map(DomainEntry::name), Some("shared"));
-        assert!(crates.get(2).is_none());
+    }
+
+    #[test]
+    fn get_past_the_last_entry_is_none() {
+        assert!(listing(&["shared", "billing"]).get(2).is_none());
     }
 
     #[test]
@@ -183,7 +207,7 @@ mod tests {
     #[test]
     fn pick_spans_its_inputs_and_logs_the_by_name_branch() {
         let crates = listing(&["billing", "shared"]);
-        let text = logs_of(|| {
+        let ((), text) = logged(|| {
             crates.pick(Some("shared")).unwrap();
         });
         assert!(text.contains("pick{"), "{text}");
@@ -198,7 +222,7 @@ mod tests {
     #[test]
     fn pick_logs_the_fallback_to_the_only_domain() {
         let crates = listing(&["shared"]);
-        let text = logs_of(|| {
+        let ((), text) = logged(|| {
             crates.pick(None).unwrap();
         });
         assert!(text.contains("wanted=None"), "{text}");
@@ -207,26 +231,29 @@ mod tests {
     }
 
     #[test]
-    fn pick_logs_each_refusal_with_the_values_that_chose_it() {
-        let none = logs_of(|| {
+    fn pick_logs_the_refusal_of_a_project_without_a_domain() {
+        let ((), text) = logged(|| {
             listing(&[]).pick(None).unwrap_err();
         });
-        assert!(none.contains("the project has no domain crate"), "{none}");
-        assert!(none.contains("root=/p/domain"), "{none}");
+        assert!(text.contains("the project has no domain crate"), "{text}");
+        assert!(text.contains("root=/p/domain"), "{text}");
+    }
 
-        let several = logs_of(|| {
+    #[test]
+    fn pick_logs_the_refusal_of_several_domains_unnamed() {
+        let ((), text) = logged(|| {
             listing(&["billing", "shared"]).pick(None).unwrap_err();
         });
-        assert!(
-            several.contains("several domains and none named"),
-            "{several}"
-        );
-        assert!(several.contains("domains=\"billing, shared\""), "{several}");
+        assert!(text.contains("several domains and none named"), "{text}");
+        assert!(text.contains("domains=\"billing, shared\""), "{text}");
+    }
 
-        let unknown = logs_of(|| {
+    #[test]
+    fn pick_logs_the_refusal_of_a_name_that_is_no_domain() {
+        let ((), text) = logged(|| {
             listing(&["billing"]).pick(Some("typo")).unwrap_err();
         });
-        assert!(unknown.contains("no domain has that name"), "{unknown}");
-        assert!(unknown.contains("name=\"typo\""), "{unknown}");
+        assert!(text.contains("no domain has that name"), "{text}");
+        assert!(text.contains("name=\"typo\""), "{text}");
     }
 }

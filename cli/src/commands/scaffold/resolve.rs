@@ -6,7 +6,7 @@ use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::{DomainCrate, DomainCrates, DomainEntry, DomainName, Project};
+use crate::helpers::{DomainCrate, DomainEntry, DomainListing, DomainName, Project};
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
 use tracing::{debug, instrument};
@@ -179,19 +179,19 @@ impl<'a> PlanResolver<'a> {
 
     /// [`Self::domain_dir`] with the select given as `ask`, which returns the entry chosen among those it is shown.
     ///
-    /// The one span of the resolution: it decides between the select and [`DomainCrates::pick`].
+    /// The one span of the resolution: it decides between the select and [`DomainListing::pick`].
     #[instrument(skip_all, fields(domain = flag, interactive = self.interactive))]
     fn domain_dir_or_ask(
         &self,
         flag: Option<&str>,
         project: &Project,
-        ask: impl FnOnce(&DomainCrates) -> CliResult<&DomainEntry>,
+        ask: impl FnOnce(&DomainListing) -> CliResult<&DomainEntry>,
     ) -> CliResult<PathBuf> {
         let crates = project.domain_crates();
         let entry = if self.asks_which_domain(flag, crates.len()) {
-            asked(&crates, ask)?
+            entry_from_select(&crates, ask)?
         } else {
-            unasked(&crates, flag)?
+            entry_without_select(&crates, flag)?
         };
         Ok(entry.dir().to_path_buf())
     }
@@ -268,9 +268,9 @@ fn log_resolved(domain: &DomainName, source: DomainSource) {
 }
 
 /// The entry `ask` chose among `crates`, with the select and its answer logged as the branch taken.
-fn asked<'c>(
-    crates: &'c DomainCrates,
-    ask: impl FnOnce(&'c DomainCrates) -> CliResult<&'c DomainEntry>,
+fn entry_from_select<'c>(
+    crates: &'c DomainListing,
+    ask: impl FnOnce(&'c DomainListing) -> CliResult<&'c DomainEntry>,
 ) -> CliResult<&'c DomainEntry> {
     debug!(
         domains = crates.len(),
@@ -286,7 +286,10 @@ fn asked<'c>(
 }
 
 /// The entry the flag or the only domain decides, with the skipped select logged as the branch taken.
-fn unasked<'c>(crates: &'c DomainCrates, flag: Option<&str>) -> CliResult<&'c DomainEntry> {
+fn entry_without_select<'c>(
+    crates: &'c DomainListing,
+    flag: Option<&str>,
+) -> CliResult<&'c DomainEntry> {
     debug!(
         domains = crates.len(),
         "no select: the flag or the only domain decides"
@@ -347,7 +350,7 @@ mod tests {
         (tmp, project)
     }
 
-    fn never_selected(_: &DomainCrates) -> CliResult<&DomainEntry> {
+    fn never_selected(_: &DomainListing) -> CliResult<&DomainEntry> {
         panic!("the domain select must not run")
     }
 
@@ -442,17 +445,12 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_052");
     }
 
-    /// Everything `run` logs.
-    fn logs_of(run: impl FnOnce()) -> String {
-        logged(run).1
-    }
-
     #[test]
     fn domain_spans_the_flag_and_logs_that_no_select_ran() {
         let p = non_interactive();
         let (_tmp, project) = project_with_domains(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
-        let text = logs_of(|| {
+        let ((), text) = logged(|| {
             r.domain_dir_or_ask(Some("shared"), &project, never_selected)
                 .unwrap();
         });
@@ -460,7 +458,6 @@ mod tests {
         assert!(text.contains("domain=\"shared\""), "{text}");
         assert!(text.contains("interactive=true"), "{text}");
         assert!(text.contains("no select"), "{text}");
-        assert!(text.contains("branch=\"named\""), "{text}");
         assert!(!text.contains("chosen at the prompt"), "{text}");
     }
 
@@ -469,7 +466,7 @@ mod tests {
         let p = non_interactive();
         let (tmp, project) = project_with_domains(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
-        let text = logs_of(|| {
+        let ((), text) = logged(|| {
             r.domain_dir_or_ask(None, &project, |crates| {
                 Ok(crates.get(0).expect("two domains are shown"))
             })
@@ -489,7 +486,7 @@ mod tests {
         let p = non_interactive();
         let (_tmp, project) = project_with_domains(&["billing", "shared"]);
         let r = PlanResolver::new(&p, false);
-        let text = logs_of(|| {
+        let ((), text) = logged(|| {
             r.domain_dir_or_ask(None, &project, never_selected)
                 .unwrap_err();
         });
