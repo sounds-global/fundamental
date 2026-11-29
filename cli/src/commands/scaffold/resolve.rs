@@ -1,5 +1,8 @@
 //! [`PlanResolver`]: each scaffold choice from its flag, else a prompt when attended, else a default.
 
+use std::convert::Infallible;
+use std::fmt::Debug;
+
 use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
@@ -10,7 +13,8 @@ use crate::helpers::{
 };
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
-use tracing::{debug, instrument};
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 pub(crate) struct PlanResolver<'a> {
     prompts: &'a ScaffoldPrompts,
@@ -31,49 +35,47 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::Validation`], [`CliError::MissingProjectName`] when non-interactive, or
     /// [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn name(&self, flag: Option<&str>) -> CliResult<String> {
-        if let Some(name) = flag {
-            ProjectName::new(name).validate()?;
-            return Ok(name.to_string());
-        }
-        if self.interactive {
-            return self.prompts.project_name();
-        }
-        Err(CliError::MissingProjectName)
+        self.resolve(
+            "the project name",
+            flag.map(validated_name),
+            Some(|| self.prompts.project_name()),
+            || Err(CliError::MissingProjectName),
+        )
     }
 
-    /// The domain's name from the flag, else what [`Self::unflagged_domain`] answers, with its
+    /// The domain's name from the flag, else what [`Self::domain_or_ask`] answers, with its
     /// source logged.
     ///
     /// # Errors
     /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
     #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
-        let (domain, source) = match flag {
-            Some(name) => (DomainName::parse(name)?, ValueSource::Flag),
-            None => self.unflagged_domain(project, |default| self.prompts.domain_name(default))?,
-        };
-        log_resolved(&domain, source);
-        Ok(domain)
+        self.domain_or_ask(flag, project, |default| self.prompts.domain_name(default))
     }
 
-    /// The domain's name when no flag gives it, with its source: what `ask` answers when offered
-    /// the default in an attended run, else the default itself, the project's name.
+    /// The domain's name [`Self::domain`] resolves, with the prompt given as `ask`: the flag,
+    /// else what `ask` answers when offered the default in an attended run, else the default
+    /// itself, the project's name.
     ///
     /// # Errors
-    /// [`CliError::Validation`] when the project's name cannot name a domain, or what `ask` returns.
+    /// [`CliError::Validation`] for a flag, or a project's name, that cannot name a domain (the
+    /// project's name is refused before asking), or what `ask` returns.
     #[instrument(skip(self, ask), fields(interactive = self.interactive))]
-    fn unflagged_domain(
+    fn domain_or_ask(
         &self,
+        flag: Option<&str>,
         project: &str,
         ask: impl FnOnce(&DomainName) -> CliResult<DomainName>,
-    ) -> CliResult<(DomainName, ValueSource)> {
-        let default = DomainName::parse(project)?;
-        if self.interactive {
-            Ok((ask(&default)?, ValueSource::Prompt))
-        } else {
-            Ok((default, ValueSource::Default))
-        }
+    ) -> CliResult<DomainName> {
+        let default = || DomainName::parse(project);
+        self.resolve(
+            "the domain name",
+            flag.map(DomainName::parse),
+            Some(|| ask(&default()?)),
+            default,
+        )
     }
 
     /// What the domain is set up for: the flag, else a multi-select when attended, else none.
@@ -97,82 +99,95 @@ impl<'a> PlanResolver<'a> {
         flag: Option<&[String]>,
         ask: impl FnOnce() -> CliResult<Vec<DomainContent>>,
     ) -> CliResult<Vec<DomainContent>> {
-        let (contents, source) = match flag {
-            Some(values) => (DomainContent::parse_list(values)?, ValueSource::Flag),
-            None if self.interactive => (ask()?, ValueSource::Prompt),
-            None => (Vec::new(), ValueSource::Default),
-        };
-        debug!(
-            ?contents,
-            source = source.as_str(),
-            "resolved the domain's contents"
-        );
-        Ok(contents)
+        self.resolve(
+            "the domain's contents",
+            flag.map(DomainContent::parse_list),
+            Some(ask),
+            || Ok(Vec::new()),
+        )
     }
 
     /// The surfaces from the flag, a prompt, or none.
     ///
     /// # Errors
     /// [`CliError::PromptFailed`] if the prompt cannot run.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn surfaces(&self, flag: Option<&[Surface]>) -> CliResult<Vec<Surface>> {
-        if let Some(surfaces) = flag {
-            return Ok(surfaces.to_vec());
-        }
-        if self.interactive {
-            return self.prompts.surfaces();
-        }
-        Ok(Vec::new())
+        self.resolve(
+            "the surfaces",
+            flag.map(|surfaces| Ok(surfaces.to_vec())),
+            Some(|| self.prompts.surfaces()),
+            || Ok(Vec::new()),
+        )
     }
 
     /// The app name, once a surface is selected.
     ///
     /// # Errors
     /// [`CliError::Validation`] or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn app(&self, flag: Option<&str>, surfaces: &[Surface]) -> CliResult<String> {
         if surfaces.is_empty() {
+            debug!(
+                app = DEFAULT_APP,
+                "no surface: the app takes the default name"
+            );
             return Ok(DEFAULT_APP.to_string());
         }
-        if let Some(app) = flag {
-            ProjectName::new(app).validate()?;
-            return Ok(app.to_string());
-        }
-        if self.interactive {
-            return self.prompts.app_name();
-        }
-        Ok(DEFAULT_APP.to_string())
+        self.resolve(
+            "the app name",
+            flag.map(validated_name),
+            Some(|| self.prompts.app_name()),
+            || Ok(DEFAULT_APP.to_string()),
+        )
     }
 
     /// The socket port from the flag or `default`; unprompted, and inert without a socket.
     pub(crate) fn port(&self, flag: Option<u16>, surfaces: &[Surface], default: u16) -> u16 {
         if !surfaces.contains(&Surface::Socket) {
+            debug!(port = default, "no socket surface: the port is inert");
             return default;
         }
-        flag.unwrap_or(default)
+        // The port has no prompt and cannot fail, so the shared step runs with no `ask` and an
+        // `Infallible` error, which the irrefutable `Ok` pattern unwraps.
+        let Ok(port) = self.resolve::<_, Infallible>(
+            "the socket port",
+            flag.map(Ok),
+            None::<fn() -> Result<u16, Infallible>>,
+            || Ok(default),
+        );
+        port
     }
 
     /// The database engines; a `sync` surface with none gets YSQL for its slice store.
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn databases(
         &self,
         flag: Option<&[String]>,
         surfaces: &[Surface],
     ) -> CliResult<Vec<Engine>> {
         if surfaces.is_empty() {
+            debug!(surfaces = ?surfaces, "no surface: no database");
             return Ok(Vec::new());
         }
-        let mut engines = if let Some(values) = flag {
-            parse_dbs(values)?
-        } else if self.interactive {
-            self.prompts.databases()?
-        } else {
-            Vec::new()
-        };
-        if surfaces.contains(&Surface::Sync) && engines.is_empty() {
-            engines.push(Engine::SqlDb);
-        }
-        Ok(engines)
+        let engines = self.resolve(
+            "the databases",
+            flag.map(parse_dbs),
+            Some(|| self.prompts.databases()),
+            || Ok(Vec::new()),
+        )?;
+        Ok(with_sync_store(engines, surfaces))
     }
 
     /// The backend a slice model targets: `--db`, read by [`Engine::parse_flag`], else the one
@@ -261,22 +276,12 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<&'c DomainEntry>,
     ) -> CliResult<&'c DomainEntry> {
-        match self.domain_choice(flag, crates.len()) {
-            DomainChoice::Named(name) => entry_without_select(crates, Some(name)),
-            DomainChoice::Asked => entry_from_select(crates, ask),
-            DomainChoice::Only => entry_without_select(crates, None),
-        }
-    }
-
-    /// The one place the precedence of a choice among `domains` domains is decided, for one
-    /// domain or several: the flag, else a prompt when attended with more than one domain to
-    /// choose from, else the only domain.
-    fn domain_choice<F>(&self, flag: Option<F>, domains: usize) -> DomainChoice<F> {
-        match flag {
-            Some(named) => DomainChoice::Named(named),
-            None if self.interactive && domains > 1 => DomainChoice::Asked,
-            None => DomainChoice::Only,
-        }
+        self.resolve(
+            "the domain crate",
+            flag.map(|name| entry_without_select(crates, Some(name))),
+            (crates.len() > 1).then_some(|| entry_from_select(crates, ask)),
+            || entry_without_select(crates, None),
+        )
     }
 
     /// The domain crates an app depends on, each read: the flag's list, else the only domain,
@@ -315,11 +320,12 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<Vec<&'c DomainEntry>>,
     ) -> CliResult<Vec<&'c DomainEntry>> {
-        match self.domain_choice(flag, crates.len()) {
-            DomainChoice::Named(names) => entries_named(crates, names),
-            DomainChoice::Asked => entries_from_select(crates, ask),
-            DomainChoice::Only => entry_without_select(crates, None).map(|only| vec![only]),
-        }
+        self.resolve(
+            "the domain crates of the app",
+            flag.map(|names| entries_named(crates, names)),
+            (crates.len() > 1).then_some(|| entries_from_select(crates, ask)),
+            || entry_without_select(crates, None).map(|only| vec![only]),
+        )
     }
 
     /// The apps a new domain is added to, among the project's `apps`: the flag's list, else a
@@ -352,17 +358,12 @@ impl<'a> PlanResolver<'a> {
         apps: &[String],
         ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
     ) -> CliResult<Vec<String>> {
-        let (chosen, source) = match flag {
-            Some(names) => (apps_named(names, apps)?, ValueSource::Flag),
-            None if self.interactive && !apps.is_empty() => (ask(apps)?, ValueSource::Prompt),
-            None => (Vec::new(), ValueSource::Default),
-        };
-        debug!(
-            ?chosen,
-            source = source.as_str(),
-            "resolved the apps that use the domain"
-        );
-        Ok(chosen)
+        self.resolve(
+            "the apps that use the domain",
+            flag.map(|names| apps_named(names, apps)),
+            (!apps.is_empty()).then_some(|| ask(apps)),
+            || Ok(Vec::new()),
+        )
     }
 
     /// The apps whose mount lists gain a new `item` (`action`, `slice`): the flag's list, each
@@ -394,6 +395,7 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// What [`Self::serving_apps`] refuses for the flag, or what `ask` returns.
+    #[instrument(skip_all, fields(offered = Empty))]
     fn serving_apps_or_ask(
         &self,
         flag: Option<&[String]>,
@@ -401,23 +403,16 @@ impl<'a> PlanResolver<'a> {
         ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
     ) -> CliResult<Vec<String>> {
         let offered = apps.offered();
-        let (chosen, source) = match flag {
-            Some(names) => {
+        Span::current().record("offered", offered.join(", "));
+        self.resolve(
+            "the apps that serve the new item",
+            flag.map(|names| {
                 let named = apps_named(names, &apps.names())?;
-                (apps.require_depending(named)?, ValueSource::Flag)
-            }
-            None if self.interactive && !offered.is_empty() => {
-                (ask(&offered)?, ValueSource::Prompt)
-            }
-            None => (Vec::new(), ValueSource::Default),
-        };
-        debug!(
-            ?chosen,
-            offered = offered.join(", "),
-            source = source.as_str(),
-            "resolved the apps that serve the new item"
-        );
-        Ok(chosen)
+                apps.require_depending(named)
+            }),
+            (!offered.is_empty()).then_some(|| ask(&offered)),
+            || Ok(Vec::new()),
+        )
     }
 
     /// The existing domains a new domain depends on, each read: the flag's list, in the order
@@ -447,51 +442,90 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] for any other value.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn sync_store(&self, flag: Option<&str>) -> CliResult<Option<Engine>> {
-        match flag {
-            None => Ok(None),
-            Some(value) => Engine::parse_flag(value).map(Some),
-        }
+        self.resolve(
+            "the slice store's backend",
+            flag.map(|value| Engine::parse_flag(value).map(Some)),
+            None::<fn() -> CliResult<Option<Engine>>>,
+            || Ok(None),
+        )
     }
 
     /// Whether to wire up Tailwind, with the web surface only, from `--tailwind` or a prompt.
     ///
     /// # Errors
     /// [`CliError::PromptFailed`] if the prompt cannot run.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn tailwind(&self, flag: bool, surfaces: &[Surface]) -> CliResult<bool> {
         if !surfaces.contains(&Surface::Web) {
+            debug!(surfaces = ?surfaces, "no web surface: no Tailwind");
             return Ok(false);
         }
-        if flag {
-            return Ok(true);
-        }
-        if self.interactive {
-            return self.prompts.tailwind();
-        }
-        Ok(false)
+        self.resolve(
+            "Tailwind",
+            flag.then_some(Ok(true)),
+            Some(|| self.prompts.tailwind()),
+            || Ok(false),
+        )
+    }
+
+    /// The one place a choice's precedence is decided: the parsed `flag`, else what `ask`
+    /// answers in an attended run when the caller offers a prompt, else `default`. The value
+    /// is logged under its `choice` name with its [`ValueSource`], once it resolves.
+    ///
+    /// A caller passes no `ask` for a choice with no prompt, or when its own condition (an app
+    /// list that is not empty, an app that serves the item) rules the prompt out.
+    ///
+    /// # Errors
+    /// What the parsed `flag`, `ask` or `default` returns, under the span naming the `choice`.
+    #[instrument(skip(self, flag, ask, default), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
+    fn resolve<T: Debug, E>(
+        &self,
+        choice: &'static str,
+        flag: Option<Result<T, E>>,
+        ask: Option<impl FnOnce() -> Result<T, E>>,
+        default: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let (value, source) = match (flag, ask) {
+            (Some(parsed), _) => (parsed?, ValueSource::Flag),
+            (None, Some(ask)) if self.interactive => (ask()?, ValueSource::Prompt),
+            (None, _) => (default()?, ValueSource::Default),
+        };
+        debug!(
+            choice,
+            ?value,
+            source = source.as_str(),
+            "resolved a choice"
+        );
+        Ok(value)
     }
 }
 
-/// What decides which of a project's domains a command uses, in the order of precedence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DomainChoice<F> {
-    /// What `--domain` named.
-    Named(F),
-    /// A prompt: an attended run with no flag and more than one domain to choose from.
-    Asked,
-    /// The project's only domain, or the refusal of none or several unnamed.
-    Only,
-}
-
-/// Where a value the run resolved came from: a flag, a prompt, or the default. The domain's
-/// name and its contents are each resolved this way.
+/// Where a choice [`PlanResolver::resolve`] made came from: a flag, a prompt, or the default.
+///
+/// The project, domain and app names, the domain's contents, the surfaces, the databases,
+/// Tailwind, the socket port, the apps a new domain or item is added to, the domain crate a
+/// generator writes into, the domains an app depends on and the slice store's backend are
+/// resolved and logged this way. The slice model's engine, whose select depends on `fun.toml`,
+/// read only without `--db`, and the domains a new domain depends on, which have no prompt, are
+/// decided by steps of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueSource {
-    /// A flag: `--domain <name>` for the name, `--with <contents>` for the contents.
+    /// The choice's flag, such as `--domain <name>` or `--with <contents>`.
     Flag,
     /// The answer to the prompt of an attended run.
     Prompt,
-    /// The default of an unattended run: the project's name, or no contents.
+    /// The default, taken in an unattended run or where the choice offers no prompt: the
+    /// project's name for the domain, no contents, the `main` app.
     Default,
 }
 
@@ -506,13 +540,26 @@ impl ValueSource {
     }
 }
 
-/// Logs the domain name a run resolved, with where it came from.
-fn log_resolved(domain: &DomainName, source: ValueSource) {
-    debug!(
-        domain = domain.as_str(),
-        source = source.as_str(),
-        "resolved the domain name"
-    );
+/// `engines`, with YSQL added for the slice store when `surfaces` hold `sync` and `engines`
+/// none, which is logged.
+fn with_sync_store(mut engines: Vec<Engine>, surfaces: &[Surface]) -> Vec<Engine> {
+    if surfaces.contains(&Surface::Sync) && engines.is_empty() {
+        debug!(
+            engine = Engine::SqlDb.dir_name(),
+            "a sync surface and no database: the slice store gets one"
+        );
+        engines.push(Engine::SqlDb);
+    }
+    engines
+}
+
+/// `name` as given, once it is valid as a project or app name.
+///
+/// # Errors
+/// [`CliError::Validation`] for a name that breaks a rule of [`ProjectName`].
+fn validated_name(name: &str) -> CliResult<String> {
+    ProjectName::new(name).validate()?;
+    Ok(name.to_owned())
 }
 
 /// The entry `ask` chose among `crates`, with the select and its answer logged as the branch taken.
@@ -1104,10 +1151,14 @@ mod tests {
         let (chosen, logs) =
             logged(|| r.serving_apps_or_ask(None, serving(), never_asked_for_apps));
         assert!(chosen.unwrap().is_empty());
+        let resolved = logs
+            .lines()
+            .find(|line| {
+                line.contains("resolved a choice choice=\"the apps that serve the new item\"")
+            })
+            .unwrap_or_else(|| panic!("no resolved event: {logs}"));
         assert!(
-            logs.contains("resolved the apps that serve the new item")
-                && logs.contains("source=\"default\"")
-                && logs.contains("offered=\"main\""),
+            resolved.contains("source=\"default\"") && resolved.contains("offered=\"main\""),
             "{logs}"
         );
     }
@@ -1242,35 +1293,117 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_087");
     }
 
+    /// Whether `logs` hold the domain-crate choice `choice` resolving from `source`.
+    fn logs_domain_source(logs: &str, choice: &str, source: &str) -> bool {
+        logs.lines().any(|line| {
+            line.contains(&format!("resolved a choice choice=\"{choice}\""))
+                && line.contains(&format!("source=\"{source}\""))
+        })
+    }
+
     #[test]
-    fn a_flag_decides_the_domains_even_when_attended_among_several() {
+    fn a_flag_decides_the_domain_even_when_attended_among_several() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["billing", "shared", "stock"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(
-            r.domain_choice(Some("shop"), 3),
-            DomainChoice::Named("shop")
+        let (entry, logs) =
+            logged(|| r.domain_entry_or_ask(Some("shared"), &crates, never_selected));
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/shared"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "flag"),
+            "{logs}"
         );
     }
 
     #[test]
     fn an_attended_run_among_several_domains_and_no_flag_asks() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Asked);
+        let (entry, logs) = logged(|| {
+            r.domain_entry_or_ask(None, &crates, |shown| {
+                Ok(shown.get(0).expect("two domains are shown"))
+            })
+        });
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/billing"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "prompt"),
+            "{logs}"
+        );
     }
 
     #[test]
     fn an_attended_run_with_one_domain_and_no_flag_does_not_ask() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["shared"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(r.domain_choice(None::<&str>, 1), DomainChoice::Only);
+        let (entry, logs) = logged(|| r.domain_entry_or_ask(None, &crates, never_selected));
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/shared"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
     fn an_unattended_run_among_several_domains_and_no_flag_does_not_ask() {
         let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, false);
-        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Only);
+        let (entry, logs) = logged(|| r.domain_entry_or_ask(None, &crates, never_selected));
+        let err = entry.unwrap_err();
+        assert!(
+            matches!(&err, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shared"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_053");
+        assert!(!logs.contains("resolved a choice"), "{logs}");
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_flag_named_them() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let flag = strings(&["shared"]);
+        let (entries, logs) =
+            logged(|| r.domain_entries_or_ask(Some(&flag), &crates, never_multi_selected));
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_multi_select_chose_them() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let (entries, logs) = logged(|| {
+            r.domain_entries_or_ask(None, &crates, |shown| {
+                Ok(vec![shown.get(1).expect("shared")])
+            })
+        });
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "prompt"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_only_domain_is_the_default() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["shared"]);
+        let r = PlanResolver::new(&p, true);
+        let (entries, logs) =
+            logged(|| r.domain_entries_or_ask(None, &crates, never_multi_selected));
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -1472,15 +1605,16 @@ mod tests {
     }
 
     #[test]
-    fn resolving_the_domain_is_one_span_naming_the_flag_and_the_project() {
+    fn resolving_the_domain_is_logged_under_the_span_naming_the_flag_and_the_project() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        let resolved = logs
+            .lines()
+            .find(|line| line.contains("resolved a choice choice=\"the domain name\""))
+            .unwrap_or_else(|| panic!("no resolved event: {logs}"));
         assert!(
-            logs.contains(
-                "domain{flag=Some(\"shop\") project=\"acme\" interactive=false}: \
-                 fun::commands::scaffold::resolve: resolved the domain name"
-            ),
+            resolved.contains("domain{flag=Some(\"shop\") project=\"acme\" interactive=false}:"),
             "{logs}"
         );
     }
@@ -1592,7 +1726,7 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
         assert!(
-            logs.contains("domain=\"shop\"") && logs.contains("source=\"flag\""),
+            logs.contains("value=DomainName(\"shop\")") && logs.contains("source=\"flag\""),
             "{logs}"
         );
     }
@@ -1603,7 +1737,7 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(None, "acme"));
         assert!(
-            logs.contains("domain=\"acme\"") && logs.contains("source=\"default\""),
+            logs.contains("value=DomainName(\"acme\")") && logs.contains("source=\"default\""),
             "{logs}"
         );
     }
@@ -1617,8 +1751,9 @@ mod tests {
     fn an_unattended_run_takes_the_project_name_without_asking() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        let (domain, source) = r.unflagged_domain("my-app", never_asked).unwrap();
-        assert_eq!((domain.as_str(), source), ("my_app", ValueSource::Default));
+        let (domain, logs) = logged(|| r.domain_or_ask(None, "my-app", never_asked));
+        assert_eq!(domain.unwrap().as_str(), "my_app");
+        assert!(logs.contains("source=\"default\""), "{logs}");
     }
 
     #[test]
@@ -1626,7 +1761,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
         let mut offered = None;
-        r.unflagged_domain("my-app", |default| {
+        r.domain_or_ask(None, "my-app", |default| {
             offered = Some(default.clone());
             Ok(default.clone())
         })
@@ -1638,10 +1773,10 @@ mod tests {
     fn an_attended_run_takes_the_answer_to_the_prompt() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
-        let (domain, source) = r
-            .unflagged_domain("acme", |_default| DomainName::parse("shop"))
-            .unwrap();
-        assert_eq!((domain.as_str(), source), ("shop", ValueSource::Prompt));
+        let (domain, logs) =
+            logged(|| r.domain_or_ask(None, "acme", |_default| DomainName::parse("shop")));
+        assert_eq!(domain.unwrap().as_str(), "shop");
+        assert!(logs.contains("source=\"prompt\""), "{logs}");
     }
 
     #[test]
@@ -1649,7 +1784,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
         let err = r
-            .unflagged_domain("acme", |_default| {
+            .domain_or_ask(None, "acme", |_default| {
                 Err(CliError::PromptFailed {
                     reason: "not a terminal".to_owned(),
                 })
@@ -1660,20 +1795,300 @@ mod tests {
     }
 
     #[test]
-    fn a_project_name_that_cannot_name_a_domain_is_refused_before_asking() {
-        let p = non_interactive();
-        let r = PlanResolver::new(&p, true);
-        let err = r.unflagged_domain("core", never_asked).unwrap_err();
-        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
-    }
-
-    #[test]
     fn resolving_an_unflagged_domain_is_a_span_naming_the_project_and_attendance() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        let (_domain, logs) = logged(|| r.unflagged_domain("acme", never_asked));
+        let (_domain, logs) = logged(|| r.domain_or_ask(None, "acme", never_asked));
         assert!(
-            logs.contains("unflagged_domain{project=\"acme\" interactive=false}"),
+            logs.contains("domain_or_ask{flag=None project=\"acme\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_project_name_that_cannot_name_a_domain_is_refused_before_asking() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r.domain_or_ask(None, "core", never_asked).unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
+    }
+
+    fn never_prompted() -> CliResult<u8> {
+        panic!("the prompt must not run")
+    }
+
+    fn no_default() -> CliResult<u8> {
+        panic!("the default must not be taken")
+    }
+
+    #[test]
+    fn a_choice_takes_the_flag_over_the_prompt_and_logs_that_source() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (value, logs) =
+            logged(|| r.resolve("the count", Some(Ok(3)), Some(never_prompted), no_default));
+        assert_eq!(value.unwrap(), 3);
+        assert!(
+            logs.contains("resolved a choice")
+                && logs.contains("choice=\"the count\"")
+                && logs.contains("value=3")
+                && logs.contains("source=\"flag\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_choice_without_a_flag_is_asked_for_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (value, logs) = logged(|| r.resolve("the count", None, Some(|| Ok(5)), no_default));
+        assert_eq!(value.unwrap(), 5);
+        assert!(
+            logs.contains("value=5") && logs.contains("source=\"prompt\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_choice_without_a_flag_takes_the_default_when_unattended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (value, logs) = logged(|| r.resolve("the count", None, Some(never_prompted), || Ok(7)));
+        assert_eq!(value.unwrap(), 7);
+        assert!(
+            logs.contains("value=7") && logs.contains("source=\"default\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_choice_the_caller_offers_no_prompt_for_takes_the_default_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (value, logs) =
+            logged(|| r.resolve("the count", None, None::<fn() -> CliResult<u8>>, || Ok(7)));
+        assert_eq!(value.unwrap(), 7);
+        assert!(logs.contains("source=\"default\""), "{logs}");
+    }
+
+    #[test]
+    fn a_choice_whose_default_fails_resolves_nothing() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (value, logs) = logged(|| {
+            r.resolve("the count", None, Some(never_prompted), || {
+                Err(CliError::MissingProjectName)
+            })
+        });
+        let err = value.unwrap_err();
+        assert!(matches!(err, CliError::MissingProjectName), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_015");
+        assert!(!logs.contains("resolved a choice"), "{logs}");
+    }
+
+    #[test]
+    fn a_choice_whose_flag_fails_to_parse_resolves_nothing() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (value, logs) = logged(|| {
+            r.resolve(
+                "the count",
+                Some(Err(CliError::MissingProjectName)),
+                Some(never_prompted),
+                no_default,
+            )
+        });
+        let err = value.unwrap_err();
+        assert!(matches!(err, CliError::MissingProjectName), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_015");
+        assert!(!logs.contains("resolved a choice"), "{logs}");
+    }
+
+    #[test]
+    fn a_choice_that_fails_is_logged_under_a_span_naming_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_value, logs) = logged(|| {
+            r.resolve("the count", None, Some(never_prompted), || {
+                Err(CliError::MissingProjectName)
+            })
+        });
+        assert!(
+            logs.contains("resolve{choice=\"the count\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    /// The project name, the surfaces, the app, the databases, Tailwind and the slice store's
+    /// backend each open a span recording the flag given, the surfaces where the choice
+    /// depends on them, and whether the run is attended.
+    #[test]
+    fn each_flag_choice_is_a_span_carrying_its_flag_surfaces_and_attendance() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_logged, logs) = logged(|| {
+            let _ = r.name(Some("acme"));
+            let _ = r.surfaces(None);
+            let _ = r.app(None, &[Surface::Web]);
+            let _ = r.databases(None, &[Surface::Api]);
+            let _ = r.tailwind(false, &[Surface::Web]);
+            let _ = r.sync_store(Some("cql"));
+        });
+        for span in [
+            "name{flag=Some(\"acme\") interactive=false}",
+            "surfaces{flag=None interactive=false}",
+            "app{flag=None surfaces=[Web] interactive=false}",
+            "databases{flag=None surfaces=[Api] interactive=false}",
+            "tailwind{flag=false surfaces=[Web] interactive=false}",
+            "sync_store{flag=Some(\"cql\") interactive=false}",
+        ] {
+            assert!(logs.contains(span), "{span} missing: {logs}");
+        }
+    }
+
+    #[test]
+    fn no_surface_logs_the_surfaces_that_left_no_database() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_dbs, logs) = logged(|| r.databases(None, &[]));
+        assert!(
+            logs.contains("no surface: no database surfaces=[]"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn no_web_surface_logs_the_surfaces_that_left_no_tailwind() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_tailwind, logs) = logged(|| r.tailwind(true, &[Surface::Api]));
+        assert!(
+            logs.contains("no web surface: no Tailwind surfaces=[Api]"),
+            "{logs}"
+        );
+    }
+
+    /// Whether `logs` hold the one event of `choice` resolving to `value` from `source`.
+    fn logs_choice(logs: &str, choice: &str, value: &str, source: &str) -> bool {
+        logs.contains(&format!(
+            "resolved a choice choice=\"{choice}\" value={value} source=\"{source}\""
+        ))
+    }
+
+    #[test]
+    fn the_project_name_logs_that_the_flag_gave_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_name, logs) = logged(|| r.name(Some("acme")));
+        assert!(
+            logs_choice(&logs, "the project name", "\"acme\"", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_surfaces_log_that_they_are_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_surfaces, logs) = logged(|| r.surfaces(None));
+        assert!(
+            logs_choice(&logs, "the surfaces", "[]", "default"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_surfaces_log_that_the_flag_gave_them() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_surfaces, logs) = logged(|| r.surfaces(Some(&[Surface::Web])));
+        assert!(
+            logs_choice(&logs, "the surfaces", "[Web]", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_app_name_logs_that_it_is_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_app, logs) = logged(|| r.app(None, &[Surface::Web]));
+        assert!(
+            logs_choice(&logs, "the app name", "\"main\"", "default"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_app_name_logs_that_no_surface_leaves_it_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_app, logs) = logged(|| r.app(Some("billing"), &[]));
+        assert!(
+            logs.contains("no surface") && logs.contains("app=\"main\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_databases_log_that_the_flag_gave_them() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_dbs, logs) = logged(|| r.databases(Some(&strings(&["cql"])), &[Surface::Api]));
+        assert!(
+            logs_choice(&logs, "the databases", "[CqlDb]", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_databases_log_the_sql_store_a_sync_surface_gets() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_dbs, logs) = logged(|| r.databases(None, &[Surface::Sync]));
+        assert!(
+            logs_choice(&logs, "the databases", "[]", "default")
+                && logs.contains("a sync surface and no database")
+                && logs.contains("engine=\"sql\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn tailwind_logs_that_the_flag_chose_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_tailwind, logs) = logged(|| r.tailwind(true, &[Surface::Web]));
+        assert!(logs_choice(&logs, "Tailwind", "true", "flag"), "{logs}");
+    }
+
+    #[test]
+    fn tailwind_logs_that_it_is_off_by_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_tailwind, logs) = logged(|| r.tailwind(false, &[Surface::Web]));
+        assert!(logs_choice(&logs, "Tailwind", "false", "default"), "{logs}");
+    }
+
+    #[test]
+    fn the_port_logs_that_the_flag_gave_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (_port, logs) = logged(|| r.port(Some(8080), &[Surface::Socket], 9000));
+        assert!(
+            logs_choice(&logs, "the socket port", "8080", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_port_is_the_default_even_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (port, logs) = logged(|| r.port(None, &[Surface::Socket], 9000));
+        assert_eq!(port, 9000);
+        assert!(
+            logs_choice(&logs, "the socket port", "9000", "default"),
             "{logs}"
         );
     }
@@ -1820,11 +2235,44 @@ mod tests {
     }
 
     #[test]
+    fn sync_store_logs_that_the_flag_named_the_backend() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_store, logs) = logged(|| r.sync_store(Some("cql")));
+        assert!(
+            logs_choice(&logs, "the slice store's backend", "Some(CqlDb)", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn sync_store_logs_that_it_is_left_to_the_generator_by_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (_store, logs) = logged(|| r.sync_store(None));
+        assert!(
+            logs_choice(&logs, "the slice store's backend", "None", "default"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn sync_store_rejects_an_unknown_backend() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let err = r.sync_store(Some("duckdb")).unwrap_err();
         assert!(matches!(err, CliError::InvalidDatabase { .. }));
+    }
+
+    #[test]
+    fn a_refused_sync_store_backend_is_logged_under_a_span_naming_the_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_store, logs) = logged(|| r.sync_store(Some("duckdb")));
+        assert!(
+            logs.contains("sync_store{flag=Some(\"duckdb\") interactive=false}"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -1921,7 +2369,10 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_contents, logs) = logged(|| r.domain_contents(Some(&with(&["actions"]))));
-        assert!(logs.contains("resolved the domain's contents"), "{logs}");
+        assert!(
+            logs.contains("choice=\"the domain's contents\"") && logs.contains("value=[Actions]"),
+            "{logs}"
+        );
         assert!(logs.contains("source=\"flag\""), "{logs}");
     }
 
