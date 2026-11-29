@@ -44,6 +44,9 @@ pub(crate) struct ProjectPlan {
     pub domains: AppDomains,
     /// What the domain `fun new` scaffolds is set up for, each once, in module order.
     pub contents: Vec<DomainContent>,
+    /// The features apps outside the plan ask of the scaffolded domain: those of the apps
+    /// `fun add domain --app` adds it to. The domain is written with them, as with the plan's own.
+    pub asked_features: Vec<DomainCargoFeature>,
 }
 
 impl ProjectPlan {
@@ -75,6 +78,7 @@ impl ProjectPlan {
             sync_store: None,
             domains,
             contents: Vec::new(),
+            asked_features: Vec::new(),
         }
     }
 
@@ -106,6 +110,13 @@ impl ProjectPlan {
             .into_iter()
             .map(DomainCargoFeature::name)
             .collect()
+    }
+
+    /// Set the features apps outside the plan ask of the scaffolded domain.
+    #[must_use]
+    pub(crate) fn with_asked_features(mut self, features: Vec<DomainCargoFeature>) -> Self {
+        self.asked_features = features;
+        self
     }
 
     /// Set what the scaffolded domain is set up for.

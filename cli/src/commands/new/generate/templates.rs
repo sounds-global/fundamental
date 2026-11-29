@@ -220,10 +220,12 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
 }
 
 /// The domain crate's `Cargo.toml`: the dependencies and features of each chosen content, the
-/// features the app asks of it, and, with models, each engine as a feature `server` implies.
+/// features the app and the plan's other apps ask of it, and, with models, each engine as a
+/// feature `server` implies.
 pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
     let engines = domain_engines(plan);
     let mut requested = plan.domain_features();
+    requested.extend(plan.asked_features.iter().copied());
     if !engines.is_empty() {
         requested.push(DomainCargoFeature::Server);
     }
@@ -1247,6 +1249,18 @@ mod tests {
             domain.contains("server = [\"fundamental/server\"]"),
             "{domain}"
         );
+    }
+
+    #[test]
+    fn a_feature_another_app_asks_is_written_as_the_plan_app_would_ask_it() {
+        let contents = vec![DomainContent::Models, DomainContent::Actions];
+        let asked = domain_cargo_toml(
+            &plan(&[])
+                .with_contents(contents.clone())
+                .with_asked_features(vec![DomainCargoFeature::Server]),
+        );
+        let own = domain_cargo_toml(&plan(&[Surface::Worker]).with_contents(contents));
+        assert_eq!(asked, own);
     }
 
     #[test]

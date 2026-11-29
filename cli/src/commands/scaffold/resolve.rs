@@ -496,6 +496,10 @@ fn entries_from_select<'c>(
 ///
 /// # Errors
 /// [`CliError::AppNotFound`] for the first name that is none of `apps`.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "each tracing event's expansion is counted"
+)]
 fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
     let mut chosen: Vec<String> = Vec::new();
     for name in names.iter().map(|name| name.trim()) {
@@ -509,9 +513,11 @@ fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
                 app: name.to_owned(),
             });
         }
-        if !chosen.iter().any(|held| held == name) {
-            chosen.push(name.to_owned());
+        if chosen.iter().any(|held| held == name) {
+            debug!(app = name, "the app is named again; taken once");
+            continue;
         }
+        chosen.push(name.to_owned());
     }
     Ok(chosen)
 }
@@ -849,6 +855,42 @@ mod tests {
         let fixture = DomainsProject::new(&["shared"]);
         let r = PlanResolver::new(&p, true);
         assert!(r.domain_bases(None, fixture.project()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn domain_bases_are_the_domains_the_flag_names() {
+        let p = non_interactive();
+        let shop = ShopProject::beside_a_bare_billing();
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["billing", "shop"]);
+        let bases = r.domain_bases(Some(&flag), shop.project()).unwrap();
+        let packages: Vec<&str> = bases.iter().map(DomainCrate::package).collect();
+        assert_eq!(packages, ["domain_billing", "domain_shop"]);
+    }
+
+    #[test]
+    fn domain_bases_reject_a_domain_the_workspace_does_not_declare() {
+        let p = non_interactive();
+        let shop = ShopProject::beside_an_undeclared_billing();
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["billing"]);
+        let err = r.domain_bases(Some(&flag), shop.project()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::UndeclaredDomain { package, .. } if package == "domain_billing"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_089");
+    }
+
+    #[test]
+    fn domain_apps_log_an_app_named_twice() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let apps = strings(&["main"]);
+        let flag = strings(&["main", "main"]);
+        let (chosen, logs) = logged(|| r.apps_or_ask(Some(&flag), &apps, never_asked_for_apps));
+        assert_eq!(chosen.unwrap(), ["main"]);
+        assert!(logs.contains("named again"), "{logs}");
     }
 
     #[test]

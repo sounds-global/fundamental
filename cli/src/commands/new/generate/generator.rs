@@ -5,6 +5,7 @@ use std::process::Command;
 
 use super::ProjectPlan;
 use super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
+use super::generate_domain_crate;
 use super::native_templates::{
     ICON_FILES, android_build_gradle, android_hooks_plugin_kt, android_manifest, hooks_build_rs,
     hooks_cargo_toml, hooks_lib_rs, ios_hooks_plugin_swift, ios_package_swift, native_build_rs,
@@ -12,9 +13,9 @@ use super::native_templates::{
     native_main_rs, native_platform_hooks_rs, native_platforms_readme, native_tauri_conf_json,
 };
 use super::templates::{
-    clippy_toml, domain_cargo_toml, domain_lib_rs, fun_toml, gitignore, nextest_toml, readme,
-    tailwind_input_css, web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs,
-    web_live_boot_rs, web_page_index_rs, workspace_cargo_toml,
+    clippy_toml, fun_toml, gitignore, nextest_toml, readme, tailwind_input_css, web_app_cargo_toml,
+    web_build_rs, web_document_rs, web_lib_rs, web_live_boot_rs, web_page_index_rs,
+    workspace_cargo_toml,
 };
 
 use super::islands_templates::{islands_cargo_toml, islands_lib_rs};
@@ -43,26 +44,6 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
 
     init_git(root);
 
-    Ok(())
-}
-
-/// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
-/// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
-/// same choices.
-///
-/// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
-pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
-    let domain = root.join(plan.scaffolded_domain().dir());
-    write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
-    write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
-    for content in &plan.contents {
-        let module = content.module();
-        write_file(
-            &domain.join("src").join(module.name()).join("mod.rs"),
-            module.stub(),
-        )?;
-    }
     Ok(())
 }
 

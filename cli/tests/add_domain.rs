@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use toml::Table;
 
 mod common;
-use common::single_domain_project;
+use common::{rewrite, single_domain_project};
 
 /// `fun <args>` run in the project at `root`; piped, so it is unattended.
 fn fun_in(root: &Path, args: &[&str]) -> Output {
@@ -169,6 +169,32 @@ fn an_added_domain_is_the_crate_fun_new_writes_for_the_same_choice() {
 }
 
 #[test]
+fn an_added_domain_an_app_asks_for_server_is_the_crate_fun_new_writes_for_that_app() {
+    let tmp = TempDir::new().expect("a temporary directory");
+    let created = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["new", "acme"])
+        .arg(&created)
+        .args(["--surfaces", "worker", "--domain", "billing"])
+        .args(["--with", "models,actions"])
+        .output()
+        .expect("spawn fun");
+    assert!(out.status.success(), "`fun new` failed: {out:?}");
+
+    let (_added_tmp, root) = worker_acme();
+    add_domain(
+        &root,
+        &["billing", "--with", "models,actions", "--app", "main"],
+    );
+
+    assert_eq!(
+        tree(&root.join("domain/billing")),
+        tree(&created.join("domain/billing"))
+    );
+}
+
+#[test]
 fn an_added_domain_holds_only_what_with_chose() {
     let (_tmp, root) = worker_acme();
     add_domain(&root, &["billing", "--with", "models"]);
@@ -319,6 +345,24 @@ fn a_domain_named_with_on_that_does_not_exist_is_refused_and_writes_nothing() {
 
     assert!(
         stderr.contains("error[CLI_087]") && stderr.contains("nope"),
+        "{stderr}"
+    );
+    assert!(!root.join("domain/billing").exists());
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+}
+
+#[test]
+fn a_domain_named_with_on_that_the_workspace_does_not_declare_is_refused_and_writes_nothing() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["ledger"]);
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen("domain_ledger = { path = \"domain/ledger\" }\n", "", 1)
+    });
+    let before = read(&root.join("Cargo.toml"));
+    let stderr = refused(&root, &["billing", "--on", "ledger"]);
+
+    assert!(
+        stderr.contains("error[CLI_089]") && stderr.contains("domain_ledger"),
         "{stderr}"
     );
     assert!(!root.join("domain/billing").exists());

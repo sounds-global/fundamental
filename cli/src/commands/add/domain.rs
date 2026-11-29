@@ -2,21 +2,22 @@
 
 use std::path::Path;
 
+use console::user_attended;
 use tracing::{debug, info, instrument, warn};
 
 use super::AddDomainArgs;
 use crate::commands::new::generate_domain_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::helpers::{
-    AppDomains, CrateManifest, DomainCargoFeature, DomainContent, DomainCrate, DomainName,
-    DomainProvision, Manifest, Project, add_workspace_member,
+    AppDomains, CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
+    DomainName, ExistingDomain, Manifest, Project, add_workspace_member,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Scaffold `domain/<name>/` as `fun new` scaffolds its domain for the same `--with`, register it
 /// as a workspace member and a workspace dependency, make it depend on each `--on` domain, and
-/// add it to each `--app` app, asking it for the features the app asks of its other domains.
+/// add it to each `--app` app, asking it for the features the app asks of its first domain.
 ///
 /// Every refusal comes before anything is written.
 ///
@@ -44,7 +45,14 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     refuse_existing(&project, &name, &domain)?;
     let manifest = Manifest::load(&project.manifest_path())?;
 
-    let interactive = !args.yes && console::user_attended();
+    let attended = user_attended();
+    let interactive = !args.yes && attended;
+    debug!(
+        interactive,
+        attended,
+        yes = args.yes,
+        "resolved whether to prompt and confirm"
+    );
     let prompts = ScaffoldPrompts::new(ctx);
     let resolver = PlanResolver::new(&prompts, interactive);
     let contents = resolver.domain_contents(args.with.as_deref())?;
@@ -62,22 +70,24 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         &[],
         AppDomains::one(domain.clone()),
     )
-    .with_contents(contents);
+    .with_contents(contents)
+    .with_asked_features(features_asked(&wired));
     let ui = prompts.ui();
     print_plan(ui, &plan, &bases, &apps);
     if interactive && !prompts.confirm("domain")? {
+        info!("cancelled at the review; nothing was written");
         ui.status("cancelled — nothing was written");
         return Ok(());
     }
     if !interactive {
+        debug!("not interactive: creating without confirmation");
         ui.note("non-interactive: creating without confirmation");
     }
 
     generate_domain_crate(&plan, project.root())?;
+    report_given_for_apps(ui, &plan);
     depend_on_bases(&project, &domain, &bases)?;
     register_in_workspace(&project, &domain)?;
-    let asked = features_asked(&wired);
-    DomainProvision::plan(project.root(), &domain, &[], &asked)?.apply(ui)?;
     for (app, app_manifest, _) in &wired {
         app_manifest.save()?;
         info!(
@@ -87,7 +97,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         );
     }
 
-    print_success(ui, &plan, &bases, &apps);
+    print_success(ui, &name, &plan, &bases, &apps);
     Ok(())
 }
 
@@ -127,22 +137,21 @@ fn refuse_single_layout(project: &Project) -> CliResult<()> {
 fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -> CliResult<()> {
     let dir = domain.dir_under(project.root());
     let found = if dir.exists() {
-        Some(format!("{}/ is there", domain.dir()))
+        Some(ExistingDomain::Directory {
+            dir: domain.dir().to_owned(),
+        })
     } else {
         let workspace = CrateManifest::load(&project.workspace_manifest_path())?;
         workspace
             .declares_workspace_dependency(domain.package())
-            .then(|| {
-                format!(
-                    "the root [workspace.dependencies] declares `{}`",
-                    domain.package()
-                )
+            .then(|| ExistingDomain::WorkspaceDependency {
+                package: domain.package().to_owned(),
             })
     };
     match found {
         None => Ok(()),
         Some(found) => {
-            debug!(domain = name.as_str(), found, "refused: the domain exists");
+            debug!(domain = name.as_str(), %found, "refused: the domain exists");
             Err(CliError::DomainExists {
                 name: name.as_str().to_owned(),
                 found,
@@ -151,68 +160,14 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
     }
 }
 
-/// The app `app`'s manifest, staged to depend on `domain` as it depends on its first domain,
-/// with the features that asks of `domain`; nothing is written.
-///
-/// An app that depends on none of the project's domains gets a plain workspace dependency,
-/// which is logged.
-///
-/// # Errors
-/// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an entry
-/// to gain the dependency is not a table.
-#[instrument(skip(project, domain), fields(package = domain.package()), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
-fn stage_app(
-    project: &Project,
-    app: &str,
-    domain: &DomainCrate,
-) -> CliResult<(String, CrateManifest, Vec<DomainCargoFeature>)> {
-    let mut manifest = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
-    let domains = project.app_domains(app);
-    let beside = domains.first().dependency_key();
-    let known = |feature: &str| DomainCargoFeature::named(feature).is_some();
-    let asked = match manifest.depend_as_on(beside, domain.dependency_key(), known)? {
-        Some(asked) => asked,
-        None => {
-            warn!(
-                app,
-                beside, "the app takes no dependency on a domain; the new one is asked for nothing"
-            );
-            manifest.ensure_workspace_dependency(domain.dependency_key())?;
-            Vec::new()
-        }
-    };
-    let asked = asked
-        .iter()
-        .filter_map(|feature| DomainCargoFeature::named(feature))
-        .collect();
-    debug!(
-        app,
-        beside,
-        ?asked,
-        "staged the app's dependency on the domain"
-    );
-    Ok((app.to_owned(), manifest, asked))
-}
-
-/// Every feature the staged apps ask of the new domain, each once, in manifest order.
-fn features_asked(
-    wired: &[(String, CrateManifest, Vec<DomainCargoFeature>)],
-) -> Vec<DomainCargoFeature> {
-    DomainCargoFeature::closure(wired.iter().flat_map(|(_, _, asked)| asked.iter().copied()))
-}
-
 /// Makes `domain` depend on each of `bases` through the workspace.
 ///
 /// # Errors
 /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read or written.
-#[instrument(skip_all, fields(package = domain.package(), bases = bases.len()), err(Debug))]
+#[instrument(skip_all, fields(package = domain.package(), bases = bases.len()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "each tracing event's expansion is counted"
 )]
 fn depend_on_bases(
     project: &Project,
@@ -236,10 +191,10 @@ fn depend_on_bases(
 /// # Errors
 /// [`CliError::Io`] or [`CliError::TomlParse`] when the root `Cargo.toml` cannot be read,
 /// edited or written.
-#[instrument(skip_all, fields(package = domain.package()), err(Debug))]
+#[instrument(skip_all, fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "each tracing event's expansion is counted"
 )]
 fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<()> {
     let path = project.workspace_manifest_path();
@@ -249,6 +204,85 @@ fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<(
     workspace.save()?;
     info!(dir = domain.dir(), "registered the domain in the workspace");
     Ok(())
+}
+
+/// Tells the developer, and logs, what the domain was given only because an app asks it of it:
+/// each feature, and each dependency those features need, that the same crate holding the same
+/// contents for no app would lack.
+fn report_given_for_apps(ui: &Ui, plan: &ProjectPlan) {
+    let package = plan.scaffolded_domain().package();
+    for addition in given_for_apps(&plan.contents, &plan.asked_features) {
+        info!(package, %addition, "added to the domain crate");
+        ui.status(format!("added {addition} to {package}"));
+    }
+}
+
+/// What a domain crate holding `contents` takes only because `asked` is asked of it: the
+/// dependencies, then the features, each in manifest order.
+fn given_for_apps(contents: &[DomainContent], asked: &[DomainCargoFeature]) -> Vec<DomainAddition> {
+    let bare = DomainContent::features_of(contents, []);
+    let given = DomainContent::features_of(contents, asked.iter().copied());
+    let bare_dependencies = DomainContent::dependencies_of(contents, !bare.is_empty());
+    let dependencies = DomainContent::dependencies_of(contents, !given.is_empty())
+        .into_iter()
+        .filter(|dependency| !bare_dependencies.contains(dependency))
+        .map(DomainAddition::Dependency);
+    let features = given
+        .into_iter()
+        .filter(|feature| !bare.contains(feature))
+        .map(DomainAddition::Feature);
+    dependencies.chain(features).collect()
+}
+
+/// The app `app`'s manifest, staged to depend on `domain` as it depends on its first domain,
+/// with the features that asks of `domain`; nothing is written.
+///
+/// An app that depends on none of the project's domains gets a plain workspace dependency,
+/// which is logged. Only a domain feature is asked of `domain`; any other is logged as left out.
+///
+/// # Errors
+/// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an entry
+/// to gain the dependency is not a table.
+#[instrument(skip(project, domain), fields(package = domain.package()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "each tracing event's expansion is counted"
+)]
+fn stage_app(
+    project: &Project,
+    app: &str,
+    domain: &DomainCrate,
+) -> CliResult<(String, CrateManifest, Vec<DomainCargoFeature>)> {
+    let mut manifest = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
+    let domains = project.app_domains(app);
+    let beside = domains.first().dependency_key();
+    let asked =
+        match manifest.depend_as_on(beside, domain.dependency_key(), DomainCargoFeature::named)? {
+            Some(asked) => asked,
+            None => {
+                warn!(
+                    app,
+                    beside,
+                    "the app takes no dependency on a domain; the new one is asked for nothing"
+                );
+                manifest.ensure_workspace_dependency(domain.dependency_key())?;
+                Vec::new()
+            }
+        };
+    debug!(
+        app,
+        beside,
+        ?asked,
+        "staged the app's dependency on the domain"
+    );
+    Ok((app.to_owned(), manifest, asked))
+}
+
+/// Every feature the staged apps ask of the new domain, each once, in manifest order.
+fn features_asked(
+    wired: &[(String, CrateManifest, Vec<DomainCargoFeature>)],
+) -> Vec<DomainCargoFeature> {
+    DomainCargoFeature::closure(wired.iter().flat_map(|(_, _, asked)| asked.iter().copied()))
 }
 
 /// The project's name from `fun.toml`, or the name of its directory when it names none.
@@ -281,7 +315,13 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan, bases: &[DomainCrate], apps: &[String
     ui.blank();
 }
 
-fn print_success(ui: &Ui, plan: &ProjectPlan, bases: &[DomainCrate], apps: &[String]) {
+fn print_success(
+    ui: &Ui,
+    name: &DomainName,
+    plan: &ProjectPlan,
+    bases: &[DomainCrate],
+    apps: &[String],
+) {
     let domain = plan.scaffolded_domain();
     ui.blank();
     ui.section(format!("Added domain {}", domain.package()));
@@ -294,8 +334,10 @@ fn print_success(ui: &Ui, plan: &ProjectPlan, bases: &[DomainCrate], apps: &[Str
     }
     ui.blank();
     ui.section("Next steps");
-    let name = domain.dir().trim_start_matches("domain/");
-    ui.command(format!("fun generate model <Name> --domain {name}"));
+    ui.command(format!(
+        "fun generate model <Name> --domain {}",
+        name.as_str()
+    ));
     ui.command("cargo build");
     ui.blank();
 }
@@ -328,4 +370,48 @@ fn apps_label(apps: &[String]) -> String {
         return "none (add it to an app's Cargo.toml later)".to_owned();
     }
     apps.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::helpers::logged;
+    use fundamental_manifest::Manifest as ProjectManifest;
+
+    #[test]
+    fn a_single_domain_crate_that_cannot_be_read_is_refused_as_the_package_domain() {
+        let root = TempDir::new().expect("a temporary directory");
+        fs::write(root.path().join(ProjectManifest::FILE), "[project]\n").expect("the marker");
+        fs::create_dir_all(root.path().join("domain")).expect("domain/");
+        fs::write(root.path().join("domain/Cargo.toml"), "not = [toml").expect("its manifest");
+        let project = Project::discover_from(root.path()).expect("the project");
+
+        let (refused, logs) = logged(|| refuse_single_layout(&project));
+        let err = refused.unwrap_err();
+        assert!(
+            matches!(&err, CliError::SingleDomainLayout { package } if package == "domain"),
+            "{err:?}"
+        );
+        assert!(logs.contains("cannot be read"), "{logs}");
+    }
+
+    #[test]
+    fn a_domain_asked_for_server_takes_fundamental_and_the_feature() {
+        assert_eq!(
+            given_for_apps(&[], &[DomainCargoFeature::Server]),
+            [
+                DomainAddition::Dependency(crate::helpers::DomainDependency::Fundamental),
+                DomainAddition::Feature(DomainCargoFeature::Server),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_domain_asked_for_nothing_is_given_nothing() {
+        assert!(given_for_apps(&[DomainContent::Models], &[]).is_empty());
+    }
 }

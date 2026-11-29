@@ -1,17 +1,15 @@
 //! What the integration tests that build a *generated* project share.
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each test binary uses its own subset")]
 #[expect(
     clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
-    reason = "each test binary uses its own subset"
+    reason = "an `expect` would fail in the binaries that use all of it"
 )]
 mod cargo_in_generated;
-#[allow(dead_code)]
+#[allow(dead_code, reason = "each test binary uses its own subset")]
 #[expect(
     clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
-    reason = "each test binary uses its own subset"
+    reason = "an `expect` would fail in the binaries that use all of it"
 )]
 mod generated_build_dir;
 mod manifest_text;

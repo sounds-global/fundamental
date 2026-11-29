@@ -6,6 +6,8 @@ use fundamental::core::validate::ValidationErrors;
 use fundamental::nats::NatsError;
 use fundamental::seed::SeedError;
 
+use crate::helpers::ExistingDomain;
+
 /// Errors returned by `fun` command handlers, each with a stable `CLI_0xx` code.
 #[derive(Debug, Error)]
 pub(crate) enum CliError {
@@ -421,7 +423,7 @@ pub(crate) enum CliError {
         message = "the domain `{name}` already exists ({found}); `fun add domain` never writes over a domain, so pick another name",
         status = 409
     )]
-    DomainExists { name: String, found: String },
+    DomainExists { name: String, found: ExistingDomain },
 
     /// `fun add domain` ran in a project whose `domain/` is itself the one domain crate.
     #[error(
@@ -735,7 +737,9 @@ mod tests {
     fn an_existing_domain_is_a_conflict_naming_what_was_found() {
         let err = CliError::DomainExists {
             name: "shared".to_owned(),
-            found: "domain/shared/ is there".to_owned(),
+            found: ExistingDomain::Directory {
+                dir: "domain/shared".to_owned(),
+            },
         };
         assert_eq!(err.error_code(), "CLI_092");
         assert_eq!(err.http_status_code(), 409);

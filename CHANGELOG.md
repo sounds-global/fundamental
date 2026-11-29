@@ -33,10 +33,11 @@ The first public release.
   (prompted for at a terminal, none unattended), lists it in the root `[workspace] members` and
   declares it in `[workspace.dependencies]` after the domains already there. `--app main,web`
   adds it to each of those apps' `Cargo.toml`, asking it for the features the app asks of its
-  other domain: on the dependency line of a worker or API app
+  first domain: on the dependency line of a worker or API app
   (`domain_billing = { workspace = true, features = ["server"] }`), and beside each
   `domain_<other>/<feature>` entry of a web app's `ssr` and `hydrate` lists. The new domain is
-  given each such feature, and the output says so. A run at a terminal offers the project's apps,
+  given each such feature, written as `fun new` writes it for an app that asks it, and the
+  output says so. A run at a terminal offers the project's apps,
   none ticked; unattended, no app is changed without `--app`. `--on shared` makes the new domain
   depend on `domain_shared = { workspace = true }`; it is never prompted for. There is no
   database option: engine features arrive with the first model generated into the domain. Every
@@ -45,7 +46,9 @@ The first public release.
   whose `domain/` is itself its one domain crate with `CLI_093` (`SingleDomainLayout`), which
   spells out the manual move to `domain/<name>/`; an `--app` naming no app with `CLI_009`; an
   `--on` naming no domain with `CLI_087`, or one the workspace does not declare with `CLI_089`;
-  an invalid name with `CLI_086`; and an unknown `--with` name with `CLI_090`.
+  an invalid name with `CLI_086`; an unknown `--with` name with `CLI_090`; and an `--app`
+  whose `Cargo.toml` has a `dependencies` or `features` entry that is not a table with
+  `CLI_011`.
 - `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
   domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
 - An app can depend on several domains. `fun add app` and `fun add surface web` take a list,

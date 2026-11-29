@@ -88,22 +88,12 @@ impl CrateManifest {
         version: &str,
         features: &[&str],
     ) -> Result<(), CliError> {
-        let deps = self.dependencies_mut()?;
-        if deps.contains_key(name) {
-            debug!(dep = name, "dependency already present; no change");
-            return Ok(());
-        }
         let mut inline = InlineTable::new();
         inline.insert("version", Value::from(version));
         if !features.is_empty() {
-            let mut arr = Array::new();
-            for f in features {
-                arr.push(*f);
-            }
-            inline.insert("features", Value::Array(arr));
+            inline.insert("features", Value::Array(features.iter().copied().collect()));
         }
-        deps.insert(name, value(Value::InlineTable(inline)));
-        debug!(dep = name, "added dependency");
+        self.insert_dependency_unless_taken(name, inline)?;
         Ok(())
     }
 
@@ -294,10 +284,10 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when `workspace` or its `dependencies` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "each tracing event's expansion is counted"
     )]
     pub(crate) fn declare_workspace_path_dependency(
         &mut self,
@@ -344,44 +334,36 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn ensure_workspace_dependency(&mut self, name: &str) -> Result<bool, CliError> {
-        let dependencies = self.dependencies_mut()?;
-        if dependencies.contains_key(name) {
-            debug!(dep = name, "the crate already takes the dependency; kept");
-            return Ok(false);
-        }
-        dependencies.insert(name, value(Value::InlineTable(workspace_dependency(&[]))));
-        debug!(dep = name, "added a workspace dependency");
-        Ok(true)
+        self.insert_dependency_unless_taken(name, workspace_dependency(&[]))
     }
 
     /// Depends on `added` through the workspace as the crate depends on `beside`: with the
     /// features its `[dependencies]` line asks of `beside`, and with a `"<added>/<feature>"`
     /// after each `"<beside>/<feature>"` entry of a `[features]` list. Only a feature `mirrored`
-    /// keeps is asked of `added`; one it does not keep is left out, which is logged.
+    /// reads as one of its own is asked of `added`; one it does not is left out, which is logged.
     ///
-    /// The features now asked of `added`, each once, in the order first met; `None`, with
-    /// nothing changed, when the crate takes no dependency `beside`. A crate that already takes
-    /// `added` is left as it is, which is logged, and answers the features it asks of it.
+    /// The features now asked of `added`, as `mirrored` reads them, each once, in the order
+    /// first met; `None`, with nothing changed, when the crate takes no dependency `beside`. A
+    /// crate that already takes `added` is left as it is, which is logged, and answers the
+    /// features it asks of it that `mirrored` reads; any other is logged as left out. A
+    /// `[features]` entry that is not a list is skipped, which is logged.
     ///
     /// # Errors
-    /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
-    #[instrument(skip(self, mirrored), fields(path = %self.path.display()), err(Debug))]
+    /// [`CliError::TomlParse`] when the crate's `dependencies` or `features` entry is not a
+    /// table.
+    #[instrument(skip(self, mirrored), fields(path = %self.path.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "each tracing event's expansion is counted"
     )]
-    pub(crate) fn depend_as_on(
+    pub(crate) fn depend_as_on<F: PartialEq>(
         &mut self,
         beside: &str,
         added: &str,
-        mirrored: impl Fn(&str) -> bool,
-    ) -> Result<Option<Vec<String>>, CliError> {
+        mirrored: impl Fn(&str) -> Option<F>,
+    ) -> Result<Option<Vec<F>>, CliError> {
         let Some(line) = self
             .doc
             .get("dependencies")
@@ -396,53 +378,137 @@ impl CrateManifest {
         let on_line = line_features(line, beside);
         if self.dependency_names().iter().any(|name| name == added) {
             debug!(added, "the crate already takes the dependency; kept");
-            return Ok(Some(self.features_asked_of(added)));
+            return Ok(Some(self.features_already_asked_of(added, &mirrored)));
         }
-        let kept = keep_mirrored(on_line, &mirrored, beside);
-        let kept_refs: Vec<&str> = kept.iter().map(String::as_str).collect();
-        self.dependencies_mut()?.insert(
-            added,
-            value(Value::InlineTable(workspace_dependency(&kept_refs))),
-        );
+        let kept: Vec<(String, F)> = on_line
+            .into_iter()
+            .filter_map(|feature| {
+                let read = mirrored_as(&feature, &mirrored, beside)?;
+                Some((feature, read))
+            })
+            .collect();
+        let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
+        let inline = workspace_dependency(&names);
+        self.dependencies_mut()?
+            .insert(added, value(Value::InlineTable(inline)));
         let mut asked = Vec::new();
-        push_new(&mut asked, kept);
-        if let Some(features) = self
-            .doc
-            .get_mut("features")
-            .and_then(Item::as_table_like_mut)
-        {
-            for (_, list) in features.iter_mut() {
-                if let Some(list) = list.as_array_mut() {
-                    push_new(&mut asked, mirror_entries(list, beside, added, &mirrored));
-                }
-            }
-        }
-        debug!(beside, added, ?asked, "depended on a crate as on another");
+        push_new(&mut asked, kept.into_iter().map(|(_, read)| read));
+        push_new(
+            &mut asked,
+            self.mirror_in_feature_lists(beside, added, &mirrored)?,
+        );
+        debug!(
+            beside,
+            added,
+            asked = asked.len(),
+            "depended on a crate as on another"
+        );
         Ok(Some(asked))
     }
 
-    /// The features the crate asks of its dependency `name`, each once: on its line, then as
-    /// `"<name>/<feature>"` entries of its `[features]` lists.
-    fn features_asked_of(&self, name: &str) -> Vec<String> {
-        let mut asked = self
+    /// Mirrors each `"<beside>/<feature>"` entry of the crate's `[features]` lists for `added`,
+    /// as [`mirror_entries`] does; the features of the entries inserted. An entry that is not a
+    /// list is skipped, which is logged.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    fn mirror_in_feature_lists<F: PartialEq>(
+        &mut self,
+        beside: &str,
+        added: &str,
+        mirrored: &impl Fn(&str) -> Option<F>,
+    ) -> Result<Vec<F>, CliError> {
+        let path = self.path.clone();
+        let Some(features) = self.doc.get_mut("features") else {
+            return Ok(Vec::new());
+        };
+        let features = features
+            .as_table_like_mut()
+            .ok_or_else(|| not_a_table("features", &path))?;
+        let mut inserted = Vec::new();
+        for (name, list) in features.iter_mut() {
+            let Some(list) = list.as_array_mut() else {
+                warn!(
+                    feature = name.get(),
+                    added,
+                    "a [features] entry is not a list; the new dependency is not added to it"
+                );
+                continue;
+            };
+            push_new(&mut inserted, mirror_entries(list, beside, added, mirrored));
+        }
+        Ok(inserted)
+    }
+
+    /// The features the crate asks of its dependency `name` that `mirrored` reads, each once: on
+    /// its line, then as `"<name>/<feature>"` entries of its `[features]` lists. Each one
+    /// `mirrored` does not read, and each `[features]` entry that is not a list, is logged.
+    fn features_already_asked_of<F: PartialEq>(
+        &self,
+        name: &str,
+        mirrored: &impl Fn(&str) -> Option<F>,
+    ) -> Vec<F> {
+        let mut names = self
             .doc
             .get("dependencies")
             .and_then(|deps| deps.get(name))
             .map(|line| line_features(line, name))
             .unwrap_or_default();
         let prefix = format!("{name}/");
-        let listed: Vec<String> = self
+        let lists = self
             .doc
             .get("features")
             .and_then(Item::as_table_like)
             .into_iter()
             .flat_map(TableLike::iter)
-            .filter_map(|(_, list)| list.as_array())
+            .filter_map(|(feature, list)| {
+                let listed = list.as_array();
+                if listed.is_none() {
+                    warn!(feature, "a [features] entry is not a list; not read");
+                }
+                listed
+            });
+        let listed: Vec<String> = lists
             .flat_map(|list| strings_of(list, name))
             .filter_map(|entry| entry.strip_prefix(&prefix).map(str::to_owned))
             .collect();
-        push_new(&mut asked, listed);
+        push_new(&mut names, listed);
+        let mut asked = Vec::new();
+        push_new(
+            &mut asked,
+            names.into_iter().filter_map(|feature| {
+                let read = mirrored(&feature);
+                if read.is_none() {
+                    warn!(
+                        dep = name,
+                        feature,
+                        "a feature asked of the dependency is none the new domain is given"
+                    );
+                }
+                read
+            }),
+        );
         asked
+    }
+
+    /// Adds `name` to `[dependencies]` as `line`, unless the crate already takes it in any
+    /// shape; either way is logged. Whether it was added.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
+    fn insert_dependency_unless_taken(
+        &mut self,
+        name: &str,
+        line: InlineTable,
+    ) -> Result<bool, CliError> {
+        let dependencies = self.dependencies_mut()?;
+        if dependencies.contains_key(name) {
+            debug!(dep = name, "the crate already takes the dependency; kept");
+            return Ok(false);
+        }
+        dependencies.insert(name, value(Value::InlineTable(line)));
+        debug!(dep = name, "added a dependency");
+        Ok(true)
     }
 
     /// Write the document back to disk.
@@ -539,35 +605,28 @@ fn line_features(line: &Item, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `features` `mirrored` keeps; each one it does not is logged as left out.
-fn keep_mirrored(
-    features: Vec<String>,
-    mirrored: &impl Fn(&str) -> bool,
-    beside: &str,
-) -> Vec<String> {
-    features
-        .into_iter()
-        .filter(|feature| {
-            let kept = mirrored(feature);
-            if !kept {
-                warn!(
-                    beside,
-                    feature, "a feature asked of the other dependency is not asked of the new one"
-                );
-            }
-            kept
-        })
-        .collect()
+/// `feature`, asked of `beside`, as `mirrored` reads it; one it does not read is logged as left
+/// out.
+fn mirrored_as<F>(feature: &str, mirrored: &impl Fn(&str) -> Option<F>, beside: &str) -> Option<F> {
+    let read = mirrored(feature);
+    if read.is_none() {
+        warn!(
+            beside,
+            feature, "a feature asked of the other dependency is not asked of the new one"
+        );
+    }
+    read
 }
 
 /// Inserts `"<added>/<feature>"` after each `"<beside>/<feature>"` entry of `list` whose feature
-/// `mirrored` keeps and that `list` does not already hold; the features of the entries inserted.
-fn mirror_entries(
+/// `mirrored` reads and that `list` does not already hold; the features of the entries
+/// inserted, as `mirrored` reads them.
+fn mirror_entries<F>(
     list: &mut Array,
     beside: &str,
     added: &str,
-    mirrored: &impl Fn(&str) -> bool,
-) -> Vec<String> {
+    mirrored: &impl Fn(&str) -> Option<F>,
+) -> Vec<F> {
     let prefix = format!("{beside}/");
     let found: Vec<(usize, String)> = list
         .iter()
@@ -581,21 +640,25 @@ fn mirror_entries(
     // From the last, so each earlier position still holds.
     for (at, feature) in found.into_iter().rev() {
         let entry = format!("{added}/{feature}");
-        let held = list
+        if list
             .iter()
-            .any(|value| value.as_str() == Some(entry.as_str()));
-        if held || keep_mirrored(vec![feature.clone()], mirrored, beside).is_empty() {
+            .any(|value| value.as_str() == Some(entry.as_str()))
+        {
+            debug!(entry, "the list already holds the entry; kept");
             continue;
         }
+        let Some(read) = mirrored_as(&feature, mirrored, beside) else {
+            continue;
+        };
         list.insert(at + 1, entry);
-        inserted.push(feature);
+        inserted.push(read);
     }
     inserted.reverse();
     inserted
 }
 
 /// Appends each of `more` that `into` does not hold yet.
-fn push_new(into: &mut Vec<String>, more: Vec<String>) {
+fn push_new<T: PartialEq>(into: &mut Vec<T>, more: impl IntoIterator<Item = T>) {
     for item in more {
         if !into.contains(&item) {
             into.push(item);
@@ -694,19 +757,18 @@ fn insert_dependency(dependencies: &mut Table, dependency: DomainDependency, fro
 
 /// The inline table `dependency` is written as: from the workspace, or from its source.
 fn dependency_value(dependency: DomainDependency, from_workspace: bool) -> InlineTable {
+    if from_workspace {
+        return workspace_dependency(dependency.features());
+    }
     let mut inline = InlineTable::new();
     let mut features: Vec<&str> = Vec::new();
-    if from_workspace {
-        inline.insert("workspace", Value::from(true));
-    } else {
-        match dependency.source() {
-            DependencySource::Version(version, needed) => {
-                inline.insert("version", Value::from(version));
-                features.extend(needed);
-            }
-            DependencySource::Git(url) => {
-                inline.insert("git", Value::from(url));
-            }
+    match dependency.source() {
+        DependencySource::Version(version, needed) => {
+            inline.insert("version", Value::from(version));
+            features.extend(needed);
+        }
+        DependencySource::Git(url) => {
+            inline.insert("git", Value::from(url));
         }
     }
     features.extend(dependency.features());
@@ -1175,8 +1237,84 @@ mod tests {
         );
     }
 
-    fn any_feature(_: &str) -> bool {
-        true
+    fn any_feature(feature: &str) -> Option<String> {
+        Some(feature.to_owned())
+    }
+
+    #[test]
+    fn a_workspace_path_dependency_is_refused_when_workspace_dependencies_is_not_a_table() {
+        let (_t, mut m) = manifest_with(
+            "[workspace]
+dependencies = 1
+",
+        );
+        let error = m
+            .declare_workspace_path_dependency("domain_b", "domain/b")
+            .expect_err("not a table");
+        assert_not_a_table(&error, "workspace.dependencies");
+    }
+
+    #[test]
+    fn a_workspace_dependency_is_refused_when_dependencies_is_not_a_table() {
+        let (_t, mut m) = manifest_with(
+            "dependencies = 1
+",
+        );
+        let error = m
+            .ensure_workspace_dependency("domain_a")
+            .expect_err("not a table");
+        assert_not_a_table(&error, "dependencies");
+    }
+
+    #[test]
+    fn a_crate_whose_features_entry_is_not_a_table_is_refused() {
+        let (_t, mut m) = manifest_with(
+            "features = 1
+
+[dependencies]
+domain_a = { workspace = true }
+",
+        );
+        let error = m
+            .depend_as_on("domain_a", "domain_b", any_feature)
+            .expect_err("not a table");
+        assert_not_a_table(&error, "features");
+    }
+
+    #[test]
+    fn a_feature_entry_that_is_not_a_list_is_skipped_and_logged() {
+        let (_t, mut m) = manifest_with(
+            "[dependencies]
+domain_a = { workspace = true }
+
+[features]
+ssr = \"x\"
+hydrate = [\"domain_a/device\"]
+",
+        );
+        let (asked, logs) = logged(|| m.depend_as_on("domain_a", "domain_b", any_feature));
+        assert_eq!(asked.unwrap(), Some(vec!["device".to_owned()]));
+        assert!(text_of(&m).contains("ssr = \"x\""), "{}", text_of(&m));
+        assert!(logs.contains("is not a list"), "{logs}");
+        assert!(logs.contains("feature=\"ssr\""), "{logs}");
+    }
+
+    #[test]
+    fn a_feature_asked_of_a_crate_already_taken_that_is_not_mirrored_is_logged() {
+        let (_t, mut m) = manifest_with(
+            "[dependencies]
+domain_a = { workspace = true }
+domain_b = { workspace = true, features = [\"server\", \"own\"] }
+",
+        );
+        let (asked, logs) = logged(|| {
+            m.depend_as_on("domain_a", "domain_b", |feature| {
+                (feature == "server").then(|| feature.to_owned())
+            })
+        });
+        assert_eq!(asked.unwrap(), Some(vec!["server".to_owned()]));
+        assert!(logs.contains("none the new domain is given"), "{logs}");
+        assert!(logs.contains("feature=\"own\""), "{logs}");
     }
 
     #[test]
@@ -1216,8 +1354,11 @@ mod tests {
         let (_t, mut m) = manifest_with(
             "[dependencies]\ndomain_a = { workspace = true, features = [\"server\", \"own\"] }\n",
         );
-        let (asked, logs) =
-            logged(|| m.depend_as_on("domain_a", "domain_b", |feature| feature == "server"));
+        let (asked, logs) = logged(|| {
+            m.depend_as_on("domain_a", "domain_b", |feature| {
+                (feature == "server").then(|| feature.to_owned())
+            })
+        });
         assert_eq!(asked.unwrap(), Some(vec!["server".to_owned()]));
         assert!(
             text_of(&m).contains("domain_b = { workspace = true, features = [\"server\"] }"),
