@@ -35,6 +35,24 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     write_file(&root.join(".config").join("nextest.toml"), &nextest_toml())?;
     write_file(&root.join("README.md"), &readme(plan))?;
 
+    generate_domain_crate(plan, root)?;
+
+    if plan.has_app() {
+        generate_app_crate(plan, &root.join("apps").join(&plan.app_name))?;
+    }
+
+    init_git(root);
+
+    Ok(())
+}
+
+/// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
+/// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
+/// same choices.
+///
+/// # Errors
+/// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
+pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
     let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
@@ -45,13 +63,6 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
             module.stub(),
         )?;
     }
-
-    if plan.has_app() {
-        generate_app_crate(plan, &root.join("apps").join(&plan.app_name))?;
-    }
-
-    init_git(root);
-
     Ok(())
 }
 

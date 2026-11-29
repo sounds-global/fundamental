@@ -28,6 +28,24 @@ The first public release.
   or the framework's git repository otherwise. A domain manifest edited so that its `features`,
   `dependencies` or `target` entry is not a table is refused with `CLI_011` (`TomlParse`),
   which names the entry, where a generator stopped with a panic.
+- `fun add domain <name>` adds another domain to a project: it scaffolds `domain/<name>/` as
+  the package `domain_<name>`, the same crate `fun new` writes for the same `--with` choice
+  (prompted for at a terminal, none unattended), lists it in the root `[workspace] members` and
+  declares it in `[workspace.dependencies]` after the domains already there. `--app main,web`
+  adds it to each of those apps' `Cargo.toml`, asking it for the features the app asks of its
+  other domain: on the dependency line of a worker or API app
+  (`domain_billing = { workspace = true, features = ["server"] }`), and beside each
+  `domain_<other>/<feature>` entry of a web app's `ssr` and `hydrate` lists. The new domain is
+  given each such feature, and the output says so. A run at a terminal offers the project's apps,
+  none ticked; unattended, no app is changed without `--app`. `--on shared` makes the new domain
+  depend on `domain_shared = { workspace = true }`; it is never prompted for. There is no
+  database option: engine features arrive with the first model generated into the domain. Every
+  refusal comes before anything is written: a name that already exists, as a directory under
+  `domain/` or a package the workspace declares, with `CLI_092` (`DomainExists`); a project
+  whose `domain/` is itself its one domain crate with `CLI_093` (`SingleDomainLayout`), which
+  spells out the manual move to `domain/<name>/`; an `--app` naming no app with `CLI_009`; an
+  `--on` naming no domain with `CLI_087`, or one the workspace does not declare with `CLI_089`;
+  an invalid name with `CLI_086`; and an unknown `--with` name with `CLI_090`.
 - `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
   domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
 - An app can depend on several domains. `fun add app` and `fun add surface web` take a list,

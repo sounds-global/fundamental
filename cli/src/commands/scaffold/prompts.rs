@@ -197,6 +197,36 @@ impl ScaffoldPrompts {
             .collect()
     }
 
+    /// Multi-select of `apps` that use a new domain, none ticked, returning those ticked.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside `apps`.
+    #[instrument(skip_all, fields(apps = apps.len()))]
+    pub(crate) fn apps(&self, apps: &[String]) -> CliResult<Vec<String>> {
+        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+            .with_prompt(
+                "Which apps use the domain? (space to toggle, enter to confirm — none is fine)",
+            )
+            .items(apps)
+            .defaults(&vec![false; apps.len()])
+            .interact()
+            .map_err(prompt_failed)?;
+        ticked
+            .into_iter()
+            .map(|index| {
+                apps.get(index)
+                    .cloned()
+                    .ok_or_else(|| CliError::PromptFailed {
+                        reason: format!(
+                            "the apps multi-select answered {index}, outside its {} choices",
+                            apps.len()
+                        ),
+                    })
+            })
+            .collect()
+    }
+
     /// Ask whether to set up Tailwind CSS for the web surface.
     ///
     /// # Errors

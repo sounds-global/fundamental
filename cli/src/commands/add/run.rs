@@ -1,6 +1,8 @@
 //! Dispatch for the `fun add` subcommand family.
 
-use super::{AddArgs, AddCommand, app, authz, command, commands, migrations, seeds, surface};
+use super::{
+    AddArgs, AddCommand, app, authz, command, commands, domain, migrations, seeds, surface,
+};
 use crate::{CliResult, CommandContext};
 
 /// Dispatch to the handler for the selected thing to add.
@@ -10,6 +12,7 @@ use crate::{CliResult, CommandContext};
 pub(crate) fn run(args: AddArgs, ctx: CommandContext) -> CliResult<()> {
     match args.command {
         AddCommand::App(a) => app::run(a, ctx),
+        AddCommand::Domain(a) => domain::run(a, ctx),
         AddCommand::Surface(a) => surface::run(a, ctx),
         AddCommand::Migrations(a) => migrations::run(a, ctx),
         AddCommand::Seeds(a) => seeds::run(a, ctx),

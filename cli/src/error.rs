@@ -414,6 +414,23 @@ pub(crate) enum CliError {
         expected: String,
     },
 
+    /// `fun add domain` named a domain the project already has, as a directory under `domain/`
+    /// or a package the root `[workspace.dependencies]` declares.
+    #[error(
+        code = "CLI_092",
+        message = "the domain `{name}` already exists ({found}); `fun add domain` never writes over a domain, so pick another name",
+        status = 409
+    )]
+    DomainExists { name: String, found: String },
+
+    /// `fun add domain` ran in a project whose `domain/` is itself the one domain crate.
+    #[error(
+        code = "CLI_093",
+        message = "this project's `domain/` is itself its one domain crate (the package `{package}`), so no second domain can sit beside it. Move it by hand first: move `domain/` to `domain/<name>/` and rename its package to `domain_<name>`; in the root Cargo.toml, list `\"domain/<name>\"` in `[workspace] members` in its place and add `domain_<name> = {{ path = \"domain/<name>\" }}` to `[workspace.dependencies]`; in each app, replace `domain = {{ path = … }}` with `domain_<name> = {{ workspace = true }}` keeping its features, rename its `domain/…` feature entries to `domain_<name>/…` and its `domain::` paths to `domain_<name>::`. Then run `fun add domain` again",
+        status = 409
+    )]
+    SingleDomainLayout { package: String },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",
@@ -712,5 +729,34 @@ mod tests {
         assert_eq!(err.http_status_code(), 400);
         assert!(err.to_string().contains("gate"));
         assert!(err.to_string().contains("docs"));
+    }
+
+    #[test]
+    fn an_existing_domain_is_a_conflict_naming_what_was_found() {
+        let err = CliError::DomainExists {
+            name: "shared".to_owned(),
+            found: "domain/shared/ is there".to_owned(),
+        };
+        assert_eq!(err.error_code(), "CLI_092");
+        assert_eq!(err.http_status_code(), 409);
+        assert!(err.to_string().contains("domain/shared/ is there"));
+    }
+
+    #[test]
+    fn a_single_domain_layout_is_a_conflict_that_explains_the_manual_move() {
+        let err = CliError::SingleDomainLayout {
+            package: "domain".to_owned(),
+        };
+        assert_eq!(err.error_code(), "CLI_093");
+        assert_eq!(err.http_status_code(), 409);
+        let message = err.to_string();
+        assert!(
+            message.contains("move `domain/` to `domain/<name>/`"),
+            "{message}"
+        );
+        assert!(
+            message.contains("domain_<name> = { workspace = true }"),
+            "{message}"
+        );
     }
 }

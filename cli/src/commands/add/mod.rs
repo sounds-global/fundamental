@@ -5,6 +5,7 @@ mod app_lib;
 mod authz;
 mod command;
 mod commands;
+mod domain;
 mod domain_feature;
 mod input;
 mod migrations;
@@ -20,6 +21,6 @@ use domain_feature::DomainFeature;
 use surface_addition::SurfaceAddition;
 
 use input::{
-    AddAppArgs, AddAuthzArgs, AddCommand, AddCommandArgs, AddCommandsArgs, AddMigrationsArgs,
-    AddSeedsArgs, AddSurfaceArgs,
+    AddAppArgs, AddAuthzArgs, AddCommand, AddCommandArgs, AddCommandsArgs, AddDomainArgs,
+    AddMigrationsArgs, AddSeedsArgs, AddSurfaceArgs,
 };

@@ -280,6 +280,71 @@ impl<'a> PlanResolver<'a> {
         }
     }
 
+    /// The apps a new domain is added to, among the project's `apps`: the flag's list, else a
+    /// multi-select with none ticked when attended and the project has an app, else none.
+    ///
+    /// Each name is taken without the whitespace around it, and a name given again is taken
+    /// once.
+    ///
+    /// # Errors
+    /// [`CliError::AppNotFound`] for a name in the flag that is none of `apps`, or
+    /// [`CliError::PromptFailed`].
+    #[instrument(skip(self, apps), fields(apps = ?flag, listed = apps.len(), interactive = self.interactive))]
+    pub(crate) fn domain_apps(
+        &self,
+        flag: Option<&[String]>,
+        apps: &[String],
+    ) -> CliResult<Vec<String>> {
+        self.apps_or_ask(flag, apps, |shown| self.prompts.apps(shown))
+    }
+
+    /// The apps [`Self::domain_apps`] resolves, with the multi-select given as `ask`; where they
+    /// came from is logged.
+    ///
+    /// # Errors
+    /// [`CliError::AppNotFound`] for a name in the flag that is none of `apps`, or what `ask`
+    /// returns.
+    fn apps_or_ask(
+        &self,
+        flag: Option<&[String]>,
+        apps: &[String],
+        ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
+    ) -> CliResult<Vec<String>> {
+        let (chosen, source) = match flag {
+            Some(names) => (apps_named(names, apps)?, ValueSource::Flag),
+            None if self.interactive && !apps.is_empty() => (ask(apps)?, ValueSource::Prompt),
+            None => (Vec::new(), ValueSource::Default),
+        };
+        debug!(
+            ?chosen,
+            source = source.as_str(),
+            "resolved the apps that use the domain"
+        );
+        Ok(chosen)
+    }
+
+    /// The existing domains a new domain depends on, each read: the flag's list, in the order
+    /// named, or none. There is no prompt.
+    ///
+    /// # Errors
+    /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
+    /// not a domain, [`CliError::UndeclaredDomain`] for one at `domain/<name>/` that is not a
+    /// workspace dependency, and [`CliError::Io`] or [`CliError::TomlParse`] when a crate's
+    /// `Cargo.toml` cannot be read or names no package.
+    #[instrument(skip_all, fields(on = ?flag))]
+    pub(crate) fn domain_bases(
+        &self,
+        flag: Option<&[String]>,
+        project: &Project,
+    ) -> CliResult<Vec<DomainCrate>> {
+        let Some(names) = flag else {
+            debug!("no --on: the domain depends on no other");
+            return Ok(Vec::new());
+        };
+        let domains = project.domains_chosen(|crates| entries_named(crates, names))?;
+        Ok(domains.iter().cloned().collect())
+    }
+
     /// The slice store's backend from the flag (`sql`/`cql`); absent leaves it to the generator.
     ///
     /// # Errors
@@ -424,6 +489,30 @@ fn entries_from_select<'c>(
     let chosen = ask(crates)?;
     let names: Vec<&str> = chosen.iter().map(|entry| entry.name()).collect();
     debug!(chosen = names.join(", "), "domains chosen at the prompt");
+    Ok(chosen)
+}
+
+/// Each of `names` among `apps`, trimmed, each once, in the order named.
+///
+/// # Errors
+/// [`CliError::AppNotFound`] for the first name that is none of `apps`.
+fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
+    let mut chosen: Vec<String> = Vec::new();
+    for name in names.iter().map(|name| name.trim()) {
+        if !apps.iter().any(|app| app == name) {
+            debug!(
+                app = name,
+                apps = apps.join(", "),
+                "refused: no app has that name"
+            );
+            return Err(CliError::AppNotFound {
+                app: name.to_owned(),
+            });
+        }
+        if !chosen.iter().any(|held| held == name) {
+            chosen.push(name.to_owned());
+        }
+    }
     Ok(chosen)
 }
 
@@ -660,6 +749,120 @@ mod tests {
 
     fn names<'c>(entries: &[&'c DomainEntry]) -> Vec<&'c str> {
         entries.iter().map(|entry| entry.name()).collect()
+    }
+
+    fn never_asked_for_apps(_: &[String]) -> CliResult<Vec<String>> {
+        panic!("the apps multi-select must not run")
+    }
+
+    #[test]
+    fn domain_apps_take_the_flag_over_the_multi_select_in_the_order_named() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let apps = strings(&["main", "web", "worker"]);
+        let flag = strings(&["web", " main"]);
+        let chosen = r
+            .apps_or_ask(Some(&flag), &apps, never_asked_for_apps)
+            .unwrap();
+        assert_eq!(chosen, ["web", "main"]);
+    }
+
+    #[test]
+    fn domain_apps_take_an_app_named_twice_once() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let apps = strings(&["main"]);
+        let flag = strings(&["main", "main"]);
+        let chosen = r
+            .apps_or_ask(Some(&flag), &apps, never_asked_for_apps)
+            .unwrap();
+        assert_eq!(chosen, ["main"]);
+    }
+
+    #[test]
+    fn domain_apps_reject_a_flag_naming_no_app() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let apps = strings(&["main"]);
+        let flag = strings(&["main", "nope"]);
+        let err = r
+            .apps_or_ask(Some(&flag), &apps, never_asked_for_apps)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::AppNotFound { app } if app == "nope"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_009");
+        assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn domain_apps_are_multi_selected_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let apps = strings(&["main", "web"]);
+        let chosen = r
+            .apps_or_ask(None, &apps, |shown| {
+                assert_eq!(shown, ["main", "web"]);
+                Ok(vec!["web".to_owned()])
+            })
+            .unwrap();
+        assert_eq!(chosen, ["web"]);
+    }
+
+    #[test]
+    fn domain_apps_are_none_when_unattended_without_the_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let apps = strings(&["main", "web"]);
+        let chosen = r.apps_or_ask(None, &apps, never_asked_for_apps).unwrap();
+        assert!(chosen.is_empty(), "{chosen:?}");
+    }
+
+    #[test]
+    fn domain_apps_are_not_asked_for_in_a_project_with_no_app() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let chosen = r.apps_or_ask(None, &[], never_asked_for_apps).unwrap();
+        assert!(chosen.is_empty(), "{chosen:?}");
+    }
+
+    #[test]
+    fn domain_apps_multi_select_failing_is_a_prompt_failure() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let apps = strings(&["main"]);
+        let err = r
+            .apps_or_ask(None, &apps, |_| {
+                Err(CliError::PromptFailed {
+                    reason: "no terminal".to_owned(),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn domain_bases_are_none_without_the_flag() {
+        let p = non_interactive();
+        let fixture = DomainsProject::new(&["shared"]);
+        let r = PlanResolver::new(&p, true);
+        assert!(r.domain_bases(None, fixture.project()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn domain_bases_reject_a_flag_naming_no_domain() {
+        let p = non_interactive();
+        let fixture = DomainsProject::new(&["shared"]);
+        let r = PlanResolver::new(&p, true);
+        let flag = strings(&["nope"]);
+        let err = r.domain_bases(Some(&flag), fixture.project()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::UnknownDomain { name, domains } if name == "nope" && domains == "shared"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_087");
     }
 
     #[test]

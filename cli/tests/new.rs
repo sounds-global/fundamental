@@ -1017,6 +1017,52 @@ fn generated_every_surface_project_builds() {
 }
 
 #[test]
+fn a_project_with_an_added_domain_builds() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("domainproof");
+    run_new(
+        "domainproof",
+        &root,
+        &[
+            "--surfaces",
+            "worker",
+            "--domain",
+            "shared",
+            "--with",
+            "models",
+        ],
+    );
+    let added = fun_in(
+        &root,
+        &[
+            "add",
+            "domain",
+            "billing",
+            "--with",
+            "models,actions",
+            "--app",
+            "main",
+            "--on",
+            "shared",
+        ],
+    );
+    assert!(
+        added.status.success(),
+        "fun add domain failed:\n{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    build_against_this_checkout(&root);
+
+    let output = cargo_in_generated(&root, &["build"]);
+
+    assert!(
+        output.status.success(),
+        "the project with an added domain does not build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn add_surface_then_builds() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("shapeproof");

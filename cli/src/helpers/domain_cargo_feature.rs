@@ -17,6 +17,14 @@ pub(crate) enum DomainCargoFeature {
 }
 
 impl DomainCargoFeature {
+    /// Every feature, in the order `[features]` lists them.
+    pub(crate) const ALL: [Self; 4] = [Self::Server, Self::Sync, Self::Device, Self::SyncServer];
+
+    /// The feature named `name` in `[features]`; `None` for any other name.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|feature| feature.name() == name)
+    }
+
     /// The feature's name in `[features]`.
     pub(crate) const fn name(self) -> &'static str {
         match self {
@@ -113,6 +121,19 @@ mod tests {
             DomainCargoFeature::closure([SyncServer, Device, Server, Sync]),
             [Server, Sync, Device, SyncServer]
         );
+    }
+
+    #[test]
+    fn a_feature_is_found_by_its_name() {
+        assert_eq!(
+            DomainCargoFeature::named("sync-server"),
+            Some(DomainCargoFeature::SyncServer)
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_no_domain_feature_finds_none() {
+        assert_eq!(DomainCargoFeature::named("sql"), None);
     }
 
     #[test]
