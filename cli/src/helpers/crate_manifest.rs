@@ -346,6 +346,66 @@ impl CrateManifest {
         Ok(())
     }
 
+    /// Lists each of `members` in the workspace root `Cargo.toml` at `path`, reading it once and
+    /// writing it once, so a failed edit leaves it as it was; see
+    /// [`Self::ensure_workspace_member`] for how each is listed.
+    ///
+    /// # Errors
+    /// [`CliError::FileIo`] if it cannot be read or written, [`CliError::TomlSyntax`] if it is not
+    /// valid TOML, or [`CliError::TomlParse`] when `workspace` is not a table or its `members` is
+    /// not an array.
+    #[instrument(skip_all, fields(path = %path.display(), members = members.len()))]
+    pub(crate) fn list_workspace_members(
+        path: &Path,
+        members: &[impl AsRef<str>],
+    ) -> Result<(), CliError> {
+        let mut workspace = Self::load(path)?;
+        for member in members {
+            workspace.ensure_workspace_member(member.as_ref())?;
+        }
+        workspace.save()
+    }
+
+    /// Lists `member` in this workspace root's `[workspace] members`, keeping the layout; the
+    /// table and the array are created when absent. A member an entry already covers, by its
+    /// path or as cargo reads a glob, segment by segment with `*` and `?`, is not listed again,
+    /// which is logged.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when `workspace` is not a table or its `members` is not an array.
+    #[instrument(skip(self), fields(path = %self.path.display()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
+    pub(crate) fn ensure_workspace_member(&mut self, member: &str) -> Result<(), CliError> {
+        let path = self.path.clone();
+        let members = self
+            .doc
+            .entry("workspace")
+            .or_insert_with(table)
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("workspace", &path))?
+            .entry("members")
+            .or_insert_with(|| Item::Value(Value::Array(Array::new())))
+            .as_array_mut()
+            .ok_or_else(|| CliError::TomlParse {
+                path: path.display().to_string(),
+                reason: "`workspace.members` is not an array".to_owned(),
+            })?;
+        if let Some(entry) = members
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|entry| covers(entry, member))
+        {
+            debug!(member, entry, "workspace member already covered; no change");
+            return Ok(());
+        }
+        members.push(member);
+        debug!(member, "listed a workspace member");
+        Ok(())
+    }
+
     /// Adds `name = { workspace = true }` to `[dependencies]`; one the crate already takes, in
     /// any shape, is kept, which is logged. Whether it was added.
     ///
@@ -634,6 +694,32 @@ fn not_a_table(what: &str, path: &Path) -> CliError {
     CliError::TomlParse {
         path: path.display().to_string(),
         reason: format!("`{what}` is not a table"),
+    }
+}
+
+/// Whether the workspace `members` entry `pattern` names `member`, segment by segment with
+/// cargo's `*` and `?`.
+fn covers(pattern: &str, member: &str) -> bool {
+    let pattern: Vec<&str> = pattern.trim_end_matches('/').split('/').collect();
+    let member: Vec<&str> = member.trim_end_matches('/').split('/').collect();
+    pattern.len() == member.len()
+        && pattern
+            .iter()
+            .zip(&member)
+            .all(|(glob, segment)| segment_matches(glob.as_bytes(), segment.as_bytes()))
+}
+
+/// Whether the one path segment `text` matches `glob`, with `*` for any run and `?` for one byte.
+fn segment_matches(glob: &[u8], text: &[u8]) -> bool {
+    match (glob.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => {
+            segment_matches(&glob[1..], text)
+                || (!text.is_empty() && segment_matches(glob, &text[1..]))
+        }
+        (Some(b'?'), Some(_)) => segment_matches(&glob[1..], &text[1..]),
+        (Some(wanted), Some(got)) if wanted == got => segment_matches(&glob[1..], &text[1..]),
+        _ => false,
     }
 }
 
@@ -1868,5 +1954,164 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
             .ensure_domain_dependency(&DomainCrate::scaffolded_as("shop"), 3, &[])
             .expect_err("dependencies is a list");
         assert_not_a_table(&error, "dependencies");
+    }
+
+    #[test]
+    fn a_new_workspace_member_is_appended_to_the_members() {
+        let (_t, mut m) =
+            manifest_with("[workspace]\nresolver = \"2\"\nmembers = [\"apps/main\"]\n");
+        m.ensure_workspace_member("apps/billing").unwrap();
+        assert_eq!(
+            m.text(),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"apps/main\", \"apps/billing\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_workspace_member_already_listed_is_not_listed_again() {
+        let (_t, mut m) = manifest_with("[workspace]\nmembers = [\"apps/main\"]\n");
+        let (listed, logs) = logged(|| m.ensure_workspace_member("apps/main"));
+        listed.unwrap();
+        assert_eq!(m.text(), "[workspace]\nmembers = [\"apps/main\"]\n");
+        assert!(logs.contains("already covered"), "{logs}");
+    }
+
+    #[test]
+    fn a_workspace_member_a_glob_covers_is_not_listed() {
+        let body = "[workspace]\nmembers = [\"domain/*\", \"apps/*\", \"crates/*\"]\n";
+        let (_t, mut m) = manifest_with(body);
+        m.ensure_workspace_member("apps/billing").unwrap();
+        assert_eq!(m.text(), body);
+    }
+
+    #[test]
+    fn a_glob_covers_one_segment_not_the_tree_below_it() {
+        let (_t, mut m) = manifest_with("[workspace]\nmembers = [\"apps/*\"]\n");
+        m.ensure_workspace_member("apps/billing/native").unwrap();
+        assert_eq!(
+            m.text(),
+            "[workspace]\nmembers = [\"apps/*\", \"apps/billing/native\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_workspace_with_no_members_array_gains_one_listing_the_member() {
+        let (_t, mut m) = manifest_with("[workspace]\nresolver = \"2\"\n");
+        m.ensure_workspace_member("domain/billing").unwrap();
+        let parsed: toml::Table = m.text().parse().expect("valid TOML");
+        assert_eq!(
+            parsed["workspace"]["resolver"].as_str(),
+            Some("2"),
+            "{parsed}"
+        );
+        assert_eq!(
+            parsed["workspace"]["members"],
+            toml::Value::Array(vec!["domain/billing".into()]),
+            "{parsed}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_with_no_workspace_table_gains_one_listing_the_member() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.ensure_workspace_member("domain/billing").unwrap();
+        let parsed: toml::Table = m.text().parse().expect("valid TOML");
+        assert_eq!(
+            parsed["workspace"]["members"],
+            toml::Value::Array(vec!["domain/billing".into()]),
+            "{parsed}"
+        );
+    }
+
+    #[test]
+    fn members_that_are_not_an_array_are_refused() {
+        use fundamental::core::Error as _;
+
+        let (_t, mut m) = manifest_with("[workspace]\nmembers = \"apps/*\"\n");
+        let error = m
+            .ensure_workspace_member("apps/billing")
+            .expect_err("members is a string");
+        assert!(
+            matches!(&error, CliError::TomlParse { reason, .. }
+                if reason.contains("`workspace.members` is not an array")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_011");
+    }
+
+    #[test]
+    fn a_workspace_entry_that_is_not_a_table_is_refused_as_the_members_home() {
+        let (_t, mut m) = manifest_with("workspace = 1\n");
+        let error = m
+            .ensure_workspace_member("apps/billing")
+            .expect_err("workspace is a number");
+        assert_not_a_table(&error, "workspace");
+    }
+
+    #[test]
+    fn listing_workspace_members_writes_each_to_the_root_manifest() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        fs::write(&path, "[workspace]\nmembers = [\"apps/main\"]\n").unwrap();
+        CrateManifest::list_workspace_members(
+            &path,
+            &["apps/main/native", "apps/main/native/hooks"],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[workspace]\nmembers = [\"apps/main\", \"apps/main/native\", \"apps/main/native/hooks\"]\n"
+        );
+    }
+
+    #[test]
+    fn listing_workspace_members_in_a_root_manifest_that_is_not_toml_is_refused() {
+        use fundamental::core::Error as _;
+
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        fs::write(&path, "[workspace\n").unwrap();
+        let error = CrateManifest::list_workspace_members(&path, &["apps/main"])
+            .expect_err("not valid TOML");
+        assert!(matches!(&error, CliError::TomlSyntax { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_103");
+    }
+
+    #[test]
+    fn listing_workspace_members_leaves_the_root_manifest_as_it_was_when_one_is_refused() {
+        use fundamental::core::Error as _;
+
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let body = "[workspace]\nmembers = \"apps/*\"\n";
+        fs::write(&path, body).unwrap();
+        let error = CrateManifest::list_workspace_members(&path, &["apps/main"])
+            .expect_err("members is a string");
+        assert!(matches!(&error, CliError::TomlParse { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_011");
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
+    #[test]
+    fn listing_workspace_members_in_a_missing_root_manifest_is_a_file_error() {
+        use fundamental::core::Error as _;
+
+        let tmp = TempDir::new().unwrap();
+        let error =
+            CrateManifest::list_workspace_members(&tmp.path().join("Cargo.toml"), &["apps/main"])
+                .expect_err("no file");
+        assert!(matches!(&error, CliError::FileIo { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_102");
+    }
+
+    #[test]
+    fn globs_match_within_a_segment_as_cargo_reads_them() {
+        assert!(covers("apps/*", "apps/billing"));
+        assert!(covers("apps/*/", "apps/billing"));
+        assert!(covers("apps/bill?ng", "apps/billing"));
+        assert!(covers("apps/b*g", "apps/billing"));
+        assert!(!covers("apps/*", "apps/billing/native"));
+        assert!(!covers("apps/*", "crates/billing"));
+        assert!(!covers("apps/b*x", "apps/billing"));
     }
 }

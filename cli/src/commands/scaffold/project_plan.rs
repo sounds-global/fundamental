@@ -48,6 +48,9 @@ pub(crate) struct ProjectPlan {
     /// The features apps outside the plan ask of the scaffolded domain: those of the apps
     /// `fun add domain --app` adds it to. The domain is written with them, as with the plan's own.
     pub asked_features: Vec<DomainCargoFeature>,
+    /// The domains the scaffolded domain depends on: those `fun add domain --on` names, each
+    /// once. Its `Cargo.toml` is written taking each through the workspace.
+    pub bases: Vec<DomainCrate>,
 }
 
 impl ProjectPlan {
@@ -80,6 +83,7 @@ impl ProjectPlan {
             domains,
             contents: Vec::new(),
             asked_features: Vec::new(),
+            bases: Vec::new(),
         }
     }
 
@@ -131,6 +135,16 @@ impl ProjectPlan {
     #[must_use]
     pub(crate) fn with_asked_features(mut self, features: Vec<DomainCargoFeature>) -> Self {
         self.asked_features = features;
+        self
+    }
+
+    /// Set the domains the scaffolded domain depends on, as given: [`PlanResolver::domain_bases`]
+    /// already names each once.
+    ///
+    /// [`PlanResolver::domain_bases`]: super::PlanResolver::domain_bases
+    #[must_use]
+    pub(crate) fn with_bases(mut self, bases: Vec<DomainCrate>) -> Self {
+        self.bases = bases;
         self
     }
 
@@ -312,6 +326,19 @@ mod tests {
         assert_eq!(plan.app_crate_name, "main");
         assert_eq!(plan.socket_port, DEFAULT_SOCKET_PORT);
         assert!(plan.databases.is_empty());
+    }
+
+    #[test]
+    fn a_plan_carries_the_bases_it_is_given_in_their_order() {
+        let shared = DomainCrate::scaffolded_as("shared");
+        let ledger = DomainCrate::scaffolded_as("ledger");
+        let plan = plan("acme", &[]).with_bases(vec![shared.clone(), ledger.clone()]);
+        assert_eq!(plan.bases, [shared, ledger]);
+    }
+
+    #[test]
+    fn a_plan_has_no_bases_until_given_some() {
+        assert!(plan("acme", &[]).bases.is_empty());
     }
 
     #[test]
