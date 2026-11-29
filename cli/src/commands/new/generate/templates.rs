@@ -319,6 +319,16 @@ fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> St
         out.push_str(&DomainCargoFeature::Events.line());
         out.push('\n');
     }
+    if features.contains(&DomainCargoFeature::Authz) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Authorization: an app that assembles the `authz` namespaces into its schema enables it.\n",
+        );
+        out.push_str(&DomainCargoFeature::Authz.line());
+        out.push('\n');
+    }
     out
 }
 
@@ -1321,8 +1331,12 @@ mod tests {
         assert!(lib.contains("pub mod models;"), "{lib}");
         assert!(lib.contains("pub mod actions;"), "{lib}");
         assert!(!lib.contains("target_arch"), "{lib}");
-        // The only gates are those of the slices, projections and events modules.
-        assert_eq!(lib.matches("#[cfg(feature").count(), 3, "{lib}");
+        // The only gates are those of the slices, projections, events and authz modules.
+        assert_eq!(lib.matches("#[cfg(feature").count(), 4, "{lib}");
+        assert!(
+            lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;"),
+            "{lib}"
+        );
         assert!(
             lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
             "{lib}"

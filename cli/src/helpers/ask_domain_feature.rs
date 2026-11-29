@@ -28,16 +28,12 @@ pub(crate) fn ask_domain_feature(
 /// Where the entries of the list that asks the domain `key` for features start and end: the
 /// `ssr` feature of a web app, the `features` of the dependency line otherwise.
 fn domain_feature_list(manifest: &str, key: &str, web: bool) -> Option<(usize, usize)> {
-    let (start, list) = if web {
-        (0, "ssr = [")
+    let (line_start, list) = if web {
+        ("ssr = [".to_owned(), "ssr = [")
     } else {
-        let dependency = format!("{key} = {{");
-        let line = manifest
-            .find(&format!("\n{dependency}"))
-            .map(|at| at + 1)
-            .or_else(|| manifest.starts_with(&dependency).then_some(0))?;
-        (line, "features = [")
+        (format!("{key} = {{"), "features = [")
     };
+    let start = line_starting_with(manifest, &line_start)?;
     let line_end = start
         + manifest[start..]
             .find('\n')
@@ -45,6 +41,14 @@ fn domain_feature_list(manifest: &str, key: &str, web: bool) -> Option<(usize, u
     let at = start + manifest[start..line_end].find(list)? + list.len();
     let end = at + manifest[at..line_end].find(']')?;
     Some((at, end))
+}
+
+/// Where the first line of `manifest` that starts with `prefix` starts.
+fn line_starting_with(manifest: &str, prefix: &str) -> Option<usize> {
+    manifest
+        .find(&format!("\n{prefix}"))
+        .map(|at| at + 1)
+        .or_else(|| manifest.starts_with(prefix).then_some(0))
 }
 
 #[cfg(test)]
@@ -73,6 +77,20 @@ mod tests {
             ask_domain_feature(web, "domain_shop", true, DomainCargoFeature::Events),
             DomainFeature::Added(
                 "ssr = [\"domain_shop/events\", \"fundamental/web\"]\n".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_web_app_s_server_build_is_found_below_the_rest_of_its_manifest() {
+        let web = "[package]\nname = \"www\"\n\n[features]\ndefault = [\"ssr\"]\n\
+                   ssr = [\"fundamental/web\"]\nhydrate = []\n";
+        assert_eq!(
+            ask_domain_feature(web, "domain_shop", true, DomainCargoFeature::Authz),
+            DomainFeature::Added(
+                "[package]\nname = \"www\"\n\n[features]\ndefault = [\"ssr\"]\n\
+                 ssr = [\"domain_shop/authz\", \"fundamental/web\"]\nhydrate = []\n"
+                    .to_owned()
             )
         );
     }

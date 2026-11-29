@@ -163,6 +163,41 @@ fn with_projections_declares_the_sync_features_and_the_server_side_one() {
 }
 
 #[test]
+fn with_authz_gates_the_authz_module_on_the_authz_feature() {
+    let (_tmp, root) = acme_with("authz");
+
+    assert!(root.join("domain/acme/src/authz/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_authz_declares_the_feature_that_forwards_the_authorization_schema() {
+    let (_tmp, root) = acme_with("authz");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    assert_eq!(
+        features["authz"],
+        toml::Value::Array(vec![toml::Value::String(
+            "fundamental/authz-schema".to_owned()
+        )]),
+        "{features:?}"
+    );
+}
+
+#[test]
+fn a_new_domain_has_no_authz_module_while_none_is_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices,projections,events");
+
+    assert!(!root.join("domain/acme/src/authz").exists());
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    assert!(!features.contains_key("authz"), "{features:?}");
+}
+
+#[test]
 fn with_projections_writes_no_slices_module() {
     let (_tmp, root) = acme_with("projections");
 
@@ -2287,7 +2322,8 @@ fn each_with_choice_alone_and_all_together_builds() {
         "actions",
         "slices",
         "events",
-        "models,actions,slices,events",
+        "authz",
+        "models,actions,slices,events,authz",
     ] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("withproof");
@@ -2387,6 +2423,33 @@ fn a_worker_project_with_its_sample_message_in_the_domain_builds_clean() {
         browser.status.success(),
         "the domain with events must still compile for the browser:\n{}",
         String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+/// A domain made `--with authz` builds clean under clippy with its authorization schema on.
+#[test]
+fn a_domain_made_with_authz_builds_with_its_schema_on() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--with", "authz"]);
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(
+        &root,
+        &[
+            "clippy",
+            "--all-targets",
+            "--features",
+            "authz",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(
+        clippy.status.success(),
+        "the domain with authz is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
     );
 }
 

@@ -9,7 +9,7 @@ use crate::CliError;
 /// Refuse when `path` already exists, so a generator stops before it prompts or writes.
 ///
 /// This is the early check only. The write itself goes through
-/// [`write_new_file`](super::write_new_file), which refuses again in the same step as it creates
+/// [`write_new_file`](super::write_new_file()), which refuses again in the same step as it creates
 /// the file, so a generator that skips this check still never replaces a file.
 ///
 /// # Errors

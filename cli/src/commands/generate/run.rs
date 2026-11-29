@@ -1,6 +1,6 @@
 //! Dispatch for the `fun generate` subcommand family.
 
-use super::{GenerateArgs, GenerateCommand, action, event, model, projection, slice};
+use super::{GenerateArgs, GenerateCommand, action, event, model, namespace, projection, slice};
 use crate::{CliResult, CommandContext};
 
 /// Dispatch to the handler for the selected generator.
@@ -14,5 +14,6 @@ pub(crate) fn run(args: GenerateArgs, ctx: CommandContext) -> CliResult<()> {
         GenerateCommand::Slice(a) => slice::run(a, ctx),
         GenerateCommand::Projection(a) => projection::run(a, ctx),
         GenerateCommand::Event(a) => event::run(a, ctx),
+        GenerateCommand::Namespace(a) => namespace::run(a, ctx),
     }
 }

@@ -169,6 +169,9 @@ impl MountWiring {
                 }
             }
             MountInsert::AlreadyListed => self.report_listed(ui, list, &shown),
+            MountInsert::Absent if list == MountList::Namespaces && !path.exists() => {
+                self.note_no_schema(ui, app, &shown);
+            }
             MountInsert::Absent => self.warn_unedited(ui, list, &shown, NO_SUCH_LIST),
             MountInsert::Unplain { why } => self.warn_unedited(ui, list, &shown, why),
         }
@@ -214,6 +217,20 @@ impl MountWiring {
             list.macro_name()
         ));
         ui.code(list.line(self.item.path()));
+    }
+
+    /// Says that the app `app` assembles no authorization schema yet, since it has no file
+    /// `shown`, and that `fun add authz` writes one naming the new namespace; prints the line.
+    fn note_no_schema(&self, ui: &Ui, app: &str, shown: &str) {
+        info!(
+            app,
+            file = shown,
+            "the app assembles no authorization schema yet; left to `fun add authz`"
+        );
+        ui.status(format!(
+            "the app {app} assembles no authorization schema yet: run `fun add authz --app {app}`, which writes {shown} assembling every namespace of its domains, this one among them:"
+        ));
+        ui.code(MountList::Namespaces.line(self.item.path()));
     }
 
     /// Makes the native crate of the app at `dir` depend on the domain, asking for the feature
@@ -391,6 +408,39 @@ mod tests {
             logs.contains("WARN")
                 && logs.contains("the app has no surface that serves the item")
                 && logs.contains("app=\"www\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_namespace_for_an_app_without_a_schema_writes_nothing_and_leaves_it_to_add_authz() {
+        let project = ShopProject::new();
+        let (result, logs) = applied(
+            &wiring(MountKind::Namespace, &[MountList::Namespaces]),
+            &project,
+        );
+        result.unwrap();
+        assert!(!project.path("apps/www/src/authz.rs").exists());
+        assert!(
+            logs.contains("the app assembles no authorization schema yet")
+                && logs.contains("app=\"www\"")
+                && !logs.contains("WARN"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_schema_whose_list_was_restructured_is_a_warning() {
+        let project = ShopProject::new();
+        project.put("apps/www/src/authz.rs", "fn assembled() {}\n");
+        let (result, logs) = applied(
+            &wiring(MountKind::Namespace, &[MountList::Namespaces]),
+            &project,
+        );
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/authz.rs"), "fn assembled() {}\n");
+        assert!(
+            logs.contains("WARN") && logs.contains("why=\"it declares no such list\""),
             "{logs}"
         );
     }

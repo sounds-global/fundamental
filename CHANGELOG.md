@@ -19,8 +19,8 @@ The first public release.
   bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
   the project's app asks of it. A name that is no choice is refused with `CLI_090`
   (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
-  reviews what the domain holds before it writes. The later choices (`jobs`, `authz`,
-  `messages`) arrive with their generators.
+  reviews what the domain holds before it writes. The later choices (`jobs` and `messages`)
+  arrive with their generators.
 - A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
   that lacks their module, add the module, its dependencies and its Cargo features, and print
   each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
@@ -128,6 +128,21 @@ The first public release.
   existing file (`CLI_085`), `--app` refusals and the edit of the mount list match the other
   generators. The prompt for `--with` lists `events`, and the error for an unknown name lists
   it among the valid ones.
+- `fun generate namespace <name>` scaffolds an authorization object type beside the domain
+  objects it protects: one file, `src/authz/<name>.rs` in the domain crate, holding the public
+  `<Name>` enum with `#[derive(Namespace)]` and no relation yet, with how one is written in a
+  comment. `--with authz` on `fun new` and `fun add domain` sets a domain up for it: the `authz`
+  module, compiled under the new `authz = ["fundamental/authz-schema"]` feature, so a build that
+  checks no permission, the browser's among them, does not compile the authorization crate.
+  Run against a domain without the choice, the generator adds the module and the feature, and
+  prints each addition. `--app main` adds the namespace to the schema the app assembles, the
+  `assemble_schema! { domain_acme::authz::Document }` list in the `src/authz.rs` that
+  `fun add authz` writes, and makes the app's dependency on the domain ask for `authz` when it
+  does not yet; for an app without that file nothing is edited, and the line is printed with a
+  note to run `fun add authz --app main`, which assembles it. Without the flag the line is
+  printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing file
+  (`CLI_085`), `--app` refusals and the edit of the list match the other generators. The prompt
+  for `--with` lists `authz`, and the error for an unknown name lists it among the valid ones.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against
@@ -827,6 +842,21 @@ The first public release.
   `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
   `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
   change.
+- **Breaking:** `fun add authz` keeps the engine wiring and the schema assembly in the app and
+  no longer declares sample namespaces there; namespaces belong to the domain's `authz` module.
+  The `src/authz.rs` it writes assembles every namespace the app's domains declare (a `pub enum`
+  deriving `Namespace` in a domain's `src/authz/mod.rs`, or in a child module it re-exports with
+  `pub use <name>::*;`) in one `assemble_schema! { … }` list, which an empty project leaves
+  empty and `fun generate namespace --app` adds to, beside the `NativeEngine` builder, the
+  `AppState` and its `HasAuthorizer`. It now also wires the module in: the app's `src/lib.rs`
+  declares `pub mod authz;`, its `fundamental` asks for `authz`, and its dependency on each
+  domain that declares a namespace asks for that domain's `authz`, each reported; a web app does
+  all three in its server build (`ssr`). An app `fun.toml` does not declare is refused with
+  `CLI_009`, and an existing `src/authz.rs` with the new `CLI_097` (`AuthzModuleExists`), where
+  it was overwritten. A project whose app declares its own `User` and `Document` from an
+  earlier `fun add authz` keeps working; to follow the convention, run
+  `fun generate namespace user` and `fun generate namespace document`, move their relations
+  there, and list them in the app's schema.
 - **Breaking:** the worker template keeps its sample message in the domain and its handler in
   the app. `fun new --surfaces worker` adds the `events` choice to the domain and writes the
   `Hello` message to `src/events/hello.rs` there; the app's `mount_messages!` and

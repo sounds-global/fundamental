@@ -3,6 +3,7 @@
 mod app;
 mod app_lib;
 mod authz;
+mod authz_module_source;
 mod command;
 mod commands;
 mod domain;

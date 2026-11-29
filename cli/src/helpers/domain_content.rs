@@ -23,16 +23,20 @@ pub(crate) enum DomainContent {
     /// `events`: the `events` module of `#[derive(Message)]` payloads a publisher and a
     /// subscriber share, with the messaging feature it is compiled under.
     Events,
+    /// `authz`: the `authz` module of `#[derive(Namespace)]` authorization object types, with
+    /// the schema feature it is compiled under.
+    Authz,
 }
 
 impl DomainContent {
     /// Every choice, in the order a prompt offers them and a domain crate declares their modules.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Models,
         Self::Actions,
         Self::Slices,
         Self::Projections,
         Self::Events,
+        Self::Authz,
     ];
 
     /// The choice's name, as `--with` takes it.
@@ -48,6 +52,7 @@ impl DomainContent {
             Self::Slices => DomainModule::Slices,
             Self::Projections => DomainModule::Projections,
             Self::Events => DomainModule::Events,
+            Self::Authz => DomainModule::Authz,
         }
     }
 
@@ -57,6 +62,7 @@ impl DomainContent {
             Self::Models | Self::Slices | Self::Projections | Self::Events => {
                 &[DomainDependency::Fundamental, DomainDependency::Serde]
             }
+            Self::Authz => &[DomainDependency::Fundamental],
             Self::Actions => &[
                 DomainDependency::Fundamental,
                 DomainDependency::Serde,
@@ -65,7 +71,8 @@ impl DomainContent {
         }
     }
 
-    /// The Cargo features its module is built under: none, the features of sync, or `events`.
+    /// The Cargo features its module is built under: none, the features of sync, `events` or
+    /// `authz`.
     pub(crate) const fn features(self) -> &'static [DomainCargoFeature] {
         match self {
             Self::Models | Self::Actions => &[],
@@ -79,6 +86,9 @@ impl DomainContent {
             // Messaging links NATS, which no browser build can, so the module is behind a feature
             // only a server build asks for.
             Self::Events => &[DomainCargoFeature::Events],
+            // The schema types sit behind a feature, so a build that checks no permission, the
+            // browser's among them, does not compile the authorization crate.
+            Self::Authz => &[DomainCargoFeature::Authz],
         }
     }
 
@@ -139,6 +149,7 @@ impl DomainContent {
             Self::Events => {
                 "events       ·  Messages a publisher and a subscriber share (#[derive(Message)])"
             }
+            Self::Authz => "authz        ·  Authorization object types (#[derive(Namespace)])",
         }
     }
 
@@ -198,7 +209,15 @@ mod tests {
     #[test]
     fn each_name_is_its_choice() {
         assert_eq!(
-            parsed(&["models", "actions", "slices", "projections", "events"]).unwrap(),
+            parsed(&[
+                "models",
+                "actions",
+                "slices",
+                "projections",
+                "events",
+                "authz"
+            ])
+            .unwrap(),
             DomainContent::ALL
         );
     }
@@ -229,7 +248,7 @@ mod tests {
         let error = parsed(&["models", "modles"]).expect_err("a typo");
         assert!(
             matches!(&error, CliError::UnknownDomainContent { value, valid }
-                if value == "modles" && valid == "none, models, actions, slices, projections, events"),
+                if value == "modles" && valid == "none, models, actions, slices, projections, events, authz"),
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_090");
@@ -302,12 +321,22 @@ mod tests {
     }
 
     #[test]
-    fn only_slices_projections_and_events_bring_cargo_features() {
+    fn only_slices_projections_events_and_authz_bring_cargo_features() {
         assert!(DomainContent::Models.features().is_empty());
         assert!(DomainContent::Actions.features().is_empty());
         assert!(!DomainContent::Slices.features().is_empty());
         assert!(!DomainContent::Projections.features().is_empty());
         assert!(!DomainContent::Events.features().is_empty());
+        assert!(!DomainContent::Authz.features().is_empty());
+    }
+
+    #[test]
+    fn the_features_of_authz_are_the_one_their_module_is_built_under() {
+        assert_eq!(
+            DomainContent::features_of(&[DomainContent::Authz], []),
+            [DomainCargoFeature::Authz]
+        );
+        assert_eq!(DomainModule::Authz.gate(), Some(DomainCargoFeature::Authz));
     }
 
     #[test]

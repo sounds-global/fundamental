@@ -1,6 +1,7 @@
 //! Shared helpers for command handlers.
 
 mod app_bin;
+mod app_domain_feature_edit;
 mod app_domains;
 mod ask_domain_feature;
 mod cargo_target_dir;
@@ -20,6 +21,7 @@ mod domain_feature;
 mod domain_listing;
 mod domain_module;
 mod domain_name;
+mod domain_namespaces;
 mod domain_provision;
 #[cfg(test)]
 mod domains_project;
@@ -46,6 +48,7 @@ mod write_file;
 mod write_new_file;
 
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
+pub(crate) use app_domain_feature_edit::AppDomainFeatureEdit;
 pub(crate) use app_domains::AppDomains;
 pub(crate) use ask_domain_feature::ask_domain_feature;
 pub(crate) use cargo_target_dir::cargo_target_dir;
@@ -65,6 +68,7 @@ pub(crate) use domain_feature::DomainFeature;
 pub(crate) use domain_listing::DomainListing;
 pub(crate) use domain_module::DomainModule;
 pub(crate) use domain_name::DomainName;
+pub(crate) use domain_namespaces::domain_namespaces;
 pub(crate) use domain_provision::DomainProvision;
 #[cfg(test)]
 pub(crate) use domains_project::DomainsProject;

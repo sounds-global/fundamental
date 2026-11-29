@@ -25,6 +25,24 @@ pub(crate) enum GenerateCommand {
 
     /// Scaffold a domain event: a message type bound to its subject, which a worker subscribes to.
     Event(GenerateEventArgs),
+
+    /// Scaffold a domain namespace: an authorization object type an app's schema assembles.
+    Namespace(GenerateNamespaceArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GenerateNamespaceArgs {
+    /// The namespace name, a Rust identifier such as `document`; its PascalCase names the type
+    pub name: String,
+
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
+
+    /// The apps whose assembled schema gains the new namespace, e.g. `--app main,web` (prompted
+    /// for when omitted, among the apps that depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]

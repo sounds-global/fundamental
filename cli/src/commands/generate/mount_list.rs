@@ -2,8 +2,9 @@
 
 use super::{MountInsert, is_rust_identifier};
 
-/// A mount list an app declares in its source, as `fun new` and `fun add app` write it: one
-/// `fundamental::<macro>! { … }` line that names each item the app serves.
+/// A mount list an app declares in its source, as `fun new`, `fun add app` and `fun add authz`
+/// write it: one `fundamental::<macro>! { … }` line (`assemble_schema! { … }` for the
+/// namespaces) that names each item the app serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MountList {
     /// `mount_actions!` in the app crate's `src/lib.rs`: the actions an API or web app serves.
@@ -17,6 +18,9 @@ pub(crate) enum MountList {
     Projections,
     /// `mount_messages!` in the app crate's `src/lib.rs`: the messages a worker subscribes to.
     Messages,
+    /// `assemble_schema!` in the app crate's `src/authz.rs`, which `fun add authz` writes: the
+    /// namespaces the app's authorization schema assembles.
+    Namespaces,
 }
 
 impl MountList {
@@ -28,6 +32,16 @@ impl MountList {
             Self::DeviceSlices => "mount_device_slices",
             Self::Projections => "mount_projections",
             Self::Messages => "mount_messages",
+            Self::Namespaces => "assemble_schema",
+        }
+    }
+
+    /// The macro as the list invokes it: by its path in `fundamental`, or by its bare name for
+    /// the macro `src/authz.rs` defines itself.
+    fn invocation(self) -> String {
+        match self {
+            Self::Namespaces => format!("{}!", self.macro_name()),
+            _ => format!("fundamental::{}!", self.macro_name()),
         }
     }
 
@@ -36,21 +50,22 @@ impl MountList {
         match self {
             Self::Actions | Self::Slices | Self::Projections | Self::Messages => "src/lib.rs",
             Self::DeviceSlices => "native/src/lib.rs",
+            Self::Namespaces => "src/authz.rs",
         }
     }
 
     /// The list naming `item` alone, as a developer pastes it.
     pub(crate) fn line(self, item: &str) -> String {
-        format!("fundamental::{}! {{ {item} }}", self.macro_name())
+        format!("{} {{ {item} }}", self.invocation())
     }
 
     /// `source` with `item` added to the end of the list, or why it is not.
     ///
     /// Only a plain braced list is edited: one line, the only one in `source` that starts with
-    /// `fundamental::<macro>!`, holding nothing but the braces around paths separated by commas.
+    /// the macro's invocation, holding nothing but the braces around paths separated by commas.
     /// Every other shape is left to the developer.
     pub(crate) fn insert(self, source: &str, item: &str) -> MountInsert {
-        let invocation = format!("fundamental::{}!", self.macro_name());
+        let invocation = self.invocation();
         let mut lines = source
             .lines()
             .enumerate()
@@ -202,6 +217,35 @@ mod tests {
             )
         );
         assert_eq!(MountList::Projections.file(), "src/lib.rs");
+    }
+
+    #[test]
+    fn a_namespace_is_added_to_the_schema_the_app_assembles_by_its_own_macro() {
+        let source = "fn assembled() -> R {\n    assemble_schema! {}\n}\n";
+        assert_eq!(
+            MountList::Namespaces.insert(source, "d::authz::User"),
+            MountInsert::Added(
+                "fn assembled() -> R {\n    assemble_schema! { d::authz::User }\n}\n".to_owned()
+            )
+        );
+        assert_eq!(MountList::Namespaces.file(), "src/authz.rs");
+    }
+
+    #[test]
+    fn the_macro_that_assembles_the_schema_is_not_taken_for_its_list() {
+        let source = "macro_rules! assemble_schema {\n    () => {};\n}\n";
+        assert_eq!(
+            MountList::Namespaces.insert(source, "d::authz::User"),
+            MountInsert::Absent
+        );
+    }
+
+    #[test]
+    fn the_namespaces_line_names_the_macro_bare() {
+        assert_eq!(
+            MountList::Namespaces.line("d::authz::User"),
+            "assemble_schema! { d::authz::User }"
+        );
     }
 
     #[test]

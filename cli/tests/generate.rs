@@ -2264,3 +2264,391 @@ fn an_event_wired_into_a_worker_app_builds() {
         String::from_utf8_lossy(&browser.stderr)
     );
 }
+
+const NAMESPACE: [&str; 2] = ["namespace", "document"];
+
+/// `fun add authz` run in the project at `root` for the app `app`; what it printed.
+///
+/// # Panics
+/// If the run fails.
+fn added_authz(root: &Path, app: &str) -> String {
+    let out = run_in(root, &["add", "authz", "--app", app]);
+    assert!(
+        out.status.success(),
+        "add authz --app {app} failed: {out:?}"
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn generate_namespace_writes_one_file_with_a_namespace() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &NAMESPACE);
+
+    let namespace = read(&root.join("domain/acme/src/authz/document.rs"));
+    assert!(
+        namespace.contains("#[derive(Namespace)]\npub enum Document {"),
+        "{namespace}"
+    );
+    let authz_mod = read(&root.join("domain/acme/src/authz/mod.rs"));
+    assert!(
+        authz_mod.contains("mod document;") && authz_mod.contains("pub use document::*;"),
+        "{authz_mod}"
+    );
+}
+
+#[test]
+fn a_namespace_generated_into_a_domain_without_the_choice_adds_the_module_and_feature_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"authz\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("authz = [\"fundamental/authz-schema\"]"),
+        "{manifest}"
+    );
+    assert!(
+        stdout.contains("added the `authz` module to domain_acme")
+            && stdout.contains("added the `authz` feature to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "authz"]);
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn generate_namespace_refuses_to_overwrite_an_existing_namespace() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "namespace", "document"],
+        "domain/acme/src/authz/document.rs",
+    );
+}
+
+#[test]
+fn generate_namespace_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "namespace", "document", "--force"]);
+}
+
+#[test]
+fn generate_namespace_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["namespace", "document", "--domain", "billing"]);
+
+    assert!(root.join("domain/billing/src/authz/document.rs").is_file());
+    assert!(!root.join("domain/acme/src/authz").exists());
+}
+
+#[test]
+fn an_unattended_generate_namespace_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "namespace", "document"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_namespace_with_an_invalid_name_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "namespace", "Not A Name"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_namespace_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert!(root.join("domain/src/authz/document.rs").is_file());
+    assert!(stdout.contains("domain::authz::Document"), "{stdout}");
+}
+
+#[test]
+fn a_namespace_for_an_app_with_an_assembled_schema_is_added_to_it() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+
+    let stdout = generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains("    assemble_schema! { domain_acme::authz::Document }\n"),
+        "{authz}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::authz::Document to `assemble_schema!` in apps/main/src/authz.rs"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_wired_into_an_app_makes_it_ask_the_domain_for_authz() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+
+    generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"authz\", \"server\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn a_namespace_for_an_app_without_an_assembled_schema_prints_the_line_and_says_to_add_authz() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root.join("apps"));
+
+    let stdout = generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+
+    assert_eq!(snapshot(&root.join("apps")), before);
+    assert!(
+        stdout.contains("assemble_schema! { domain_acme::authz::Document }")
+            && stdout.contains("fun add authz --app main"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_namespace_without_an_app_edits_no_app_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+    let before = snapshot(&root.join("apps"));
+
+    let stdout = generated_stdout(&root, &NAMESPACE);
+
+    assert_eq!(snapshot(&root.join("apps")), before);
+    assert!(
+        stdout.contains("assemble_schema! { domain_acme::authz::Document }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_namespace_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "namespace", "document", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn add_authz_assembles_the_namespaces_of_the_apps_domain() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["namespace", "user"]);
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains(
+            "    assemble_schema! { domain_acme::authz::Document, domain_acme::authz::User }\n"
+        ),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_declares_no_namespace_type_in_the_app() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        !authz.contains("derive(Namespace)") && !authz.contains("enum "),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_writes_the_engine_wiring() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(
+        authz.contains("pub fn authorizer<S: TupleStore + 'static>(store: S)")
+            && authz.contains("impl HasAuthorizer for AppState"),
+        "{authz}"
+    );
+}
+
+#[test]
+fn add_authz_without_namespaces_assembles_an_empty_list() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let authz = read(&root.join("apps/main/src/authz.rs"));
+    assert!(authz.contains("    assemble_schema! {}\n"), "{authz}");
+}
+
+#[test]
+fn add_authz_declares_the_module_in_the_app() {
+    let (_tmp, root) = api_project();
+
+    added_authz(&root, "main");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(lib.contains("\npub mod authz;\n"), "{lib}");
+}
+
+#[test]
+fn add_authz_turns_on_the_frameworks_authorization_and_asks_the_domain_for_its_namespaces() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &NAMESPACE);
+
+    let stdout = added_authz(&root, "main");
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains(
+            "fundamental = { workspace = true, features = [\"app\", \"api\", \"authz\"] }"
+        ) && app.contains("domain_acme = { workspace = true, features = [\"authz\", \"server\"] }"),
+        "{app}"
+    );
+    assert!(
+        stdout.contains("asked for `domain_acme/authz` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_authz_gates_the_module_on_the_server_build_of_a_web_app() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "web", "--yes"]);
+    generated_stdout(&root, &NAMESPACE);
+
+    added_authz(&root, "main");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"ssr\")]\npub mod authz;\n"),
+        "{lib}"
+    );
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    let ssr = app
+        .lines()
+        .find(|line| line.starts_with("ssr = "))
+        .unwrap_or_else(|| panic!("no ssr feature: {app}"));
+    assert!(
+        ssr.contains("\"fundamental/authz\"") && ssr.contains("\"domain_acme/authz\""),
+        "{ssr}"
+    );
+}
+
+#[test]
+fn add_authz_refuses_to_overwrite_the_apps_authz_module() {
+    let (_tmp, root) = api_project();
+    added_authz(&root, "main");
+    let authz = root.join("apps/main/src/authz.rs");
+    fs::write(&authz, "// edited by hand\n").unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["add", "authz", "--app", "main"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_097") && stderr.contains("apps/main/src/authz.rs"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn add_authz_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["add", "authz", "--app", "nope"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_namespace_assembled_by_add_authz_builds() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["namespace", "user"]);
+    added_authz(&root, "main");
+    generated_stdout(&root, &["namespace", "document", "--app", "main"]);
+    let document = root.join("domain/acme/src/authz/document.rs");
+    let related = read(&document)
+        .replace(
+            "use fundamental::Namespace;\n",
+            "use fundamental::Namespace;\n\nuse super::User;\n",
+        )
+        .replace(
+            "pub enum Document {\n",
+            "pub enum Document {\n    /// Direct owners of the document.\n    #[relation(direct(User))]\n    Owner,\n",
+        );
+    fs::write(&document, related).unwrap();
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["clippy", "-p", "main", "--", "-D", "warnings"]);
+    assert!(
+        server.status.success(),
+        "the app assembling the generated namespaces must compile clean:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with namespaces must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}

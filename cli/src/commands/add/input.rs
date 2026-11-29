@@ -26,7 +26,8 @@ pub(crate) enum AddCommand {
     Commands(AddCommandsArgs),
     /// Add a `[commands]` shell script to `fun.toml` for `fun run`.
     Command(AddCommandArgs),
-    /// Scaffold an authorization schema (`#[derive(Namespace)]`) and its wiring.
+    /// Wire authorization into an app: the engine and the schema assembled from its domains'
+    /// namespaces.
     Authz(AddAuthzArgs),
 }
 

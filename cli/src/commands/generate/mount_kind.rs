@@ -15,6 +15,8 @@ pub(crate) enum MountKind {
     Projection,
     /// An event, a message a worker subscribes to.
     Event,
+    /// A namespace, an authorization object type the schema of any app can assemble.
+    Namespace,
 }
 
 impl MountKind {
@@ -25,6 +27,7 @@ impl MountKind {
             Self::Slice => "slice",
             Self::Projection => "projection",
             Self::Event => "event",
+            Self::Namespace => "namespace",
         }
     }
 
@@ -35,7 +38,8 @@ impl MountKind {
     /// slice is listed in the `mount_slices!` of a sync app that runs a server, which a native
     /// app without a web surface does not, and in the `mount_device_slices!` of a native sync
     /// app. A projection is listed in the `mount_projections!` of a sync app that runs a server.
-    /// An event is listed in the `mount_messages!` of a worker app.
+    /// An event is listed in the `mount_messages!` of a worker app. A namespace is listed in the
+    /// `assemble_schema!` of any app the manifest declares, whatever its surfaces.
     pub(crate) fn lists(self, manifest: &Manifest, app: &str) -> Vec<MountList> {
         let has = |surface| manifest.has_surface(app, surface);
         // A sync app runs a server unless it is native without a web surface.
@@ -60,6 +64,8 @@ impl MountKind {
             Self::Projection => Vec::new(),
             Self::Event if has(Surface::Worker) => vec![MountList::Messages],
             Self::Event => Vec::new(),
+            Self::Namespace if manifest.has_app(app) => vec![MountList::Namespaces],
+            Self::Namespace => Vec::new(),
         }
     }
 
@@ -70,6 +76,7 @@ impl MountKind {
             Self::Slice => MountList::Slices,
             Self::Projection => MountList::Projections,
             Self::Event => MountList::Messages,
+            Self::Namespace => MountList::Namespaces,
         }
     }
 }
@@ -219,11 +226,29 @@ mod tests {
     }
 
     #[test]
+    fn a_namespace_is_listed_in_the_assembled_schema_of_an_app_of_any_surface() {
+        for surfaces in [&["api"][..], &["worker"], &["web", "sync"], &[]] {
+            assert_eq!(
+                lists_of(MountKind::Namespace, surfaces),
+                [MountList::Namespaces],
+                "{surfaces:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_namespace_is_listed_nowhere_in_an_app_the_manifest_does_not_declare() {
+        let (_tmp, manifest) = manifest_of(&[("main", &["api"])]);
+        assert!(MountKind::Namespace.lists(&manifest, "other").is_empty());
+    }
+
+    #[test]
     fn each_kind_is_named_by_its_noun() {
         assert_eq!(MountKind::Action.noun(), "action");
         assert_eq!(MountKind::Slice.noun(), "slice");
         assert_eq!(MountKind::Projection.noun(), "projection");
         assert_eq!(MountKind::Event.noun(), "event");
+        assert_eq!(MountKind::Namespace.noun(), "namespace");
     }
 
     #[test]
@@ -232,5 +257,6 @@ mod tests {
         assert_eq!(MountKind::Slice.server_list(), MountList::Slices);
         assert_eq!(MountKind::Projection.server_list(), MountList::Projections);
         assert_eq!(MountKind::Event.server_list(), MountList::Messages);
+        assert_eq!(MountKind::Namespace.server_list(), MountList::Namespaces);
     }
 }

@@ -461,6 +461,15 @@ pub(crate) enum CliError {
         source: NatsError,
     },
 
+    /// `fun add authz` found the app's authorization module already written; it never
+    /// overwrites one.
+    #[error(
+        code = "CLI_097",
+        message = "{path} already exists; `fun add authz` never overwrites it, since that would discard the schema it assembles. Add a namespace to its `assemble_schema!` list with `fun generate namespace <name> --app <app>`, or move the file away first",
+        status = 409
+    )]
+    AuthzModuleExists { path: String },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",

@@ -1,7 +1,8 @@
 //! [`DomainFeature`]: what asking an app's dependencies on its domains for a feature came to.
 
 /// What became of the feature a command asks of an app's dependencies on its domain crates: an
-/// added surface of each of them, a generated event of the domain it is written into.
+/// added surface of each of them, a generated event or namespace of the domain it is written
+/// into.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DomainFeature {
     /// The surface serves nothing a domain keeps behind a feature.

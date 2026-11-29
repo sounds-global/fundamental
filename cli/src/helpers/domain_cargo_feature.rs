@@ -17,16 +17,20 @@ pub(crate) enum DomainCargoFeature {
     /// `events`: the messaging the `events` module's `#[derive(Message)]` types need, which an
     /// app that publishes or subscribes to them asks for; the browser build never does.
     Events,
+    /// `authz`: the authorization schema the `authz` module's `#[derive(Namespace)]` types need,
+    /// which an app that assembles their schema asks for.
+    Authz,
 }
 
 impl DomainCargoFeature {
     /// Every feature, in the order `[features]` lists them.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Server,
         Self::Sync,
         Self::Device,
         Self::SyncServer,
         Self::Events,
+        Self::Authz,
     ];
 
     /// The feature named `name` in `[features]`; `None` for any other name.
@@ -42,6 +46,7 @@ impl DomainCargoFeature {
             Self::Device => "device",
             Self::SyncServer => "sync-server",
             Self::Events => "events",
+            Self::Authz => "authz",
         }
     }
 
@@ -54,23 +59,24 @@ impl DomainCargoFeature {
             Self::Device => &["sync", "fundamental/ws_client"],
             Self::SyncServer => &["sync", "fundamental/sync_server"],
             Self::Events => &["fundamental/nats"],
+            Self::Authz => &["fundamental/authz-schema"],
         }
     }
 
     /// The other features its entries name, which a domain must declare beside it.
     pub(crate) const fn implies(self) -> &'static [Self] {
         match self {
-            Self::Server | Self::Sync | Self::Events => &[],
+            Self::Server | Self::Sync | Self::Events | Self::Authz => &[],
             Self::Device | Self::SyncServer => &[Self::Sync],
         }
     }
 
     /// Whether it belongs to slice sync, which `[features]` lists in a group of its own:
-    /// `sync`, `device` and `sync-server`, never `server` or `events`.
+    /// `sync`, `device` and `sync-server`, never `server`, `events` or `authz`.
     pub(crate) const fn is_slice_sync(self) -> bool {
         match self {
             Self::Sync | Self::Device | Self::SyncServer => true,
-            Self::Server | Self::Events => false,
+            Self::Server | Self::Events | Self::Authz => false,
         }
     }
 
@@ -169,6 +175,22 @@ mod tests {
         assert_eq!(
             DomainCargoFeature::closure([DomainCargoFeature::Events]),
             [DomainCargoFeature::Events]
+        );
+    }
+
+    #[test]
+    fn authz_forwards_the_authorization_schema_of_fundamental() {
+        assert_eq!(
+            DomainCargoFeature::Authz.line(),
+            "authz = [\"fundamental/authz-schema\"]"
+        );
+    }
+
+    #[test]
+    fn authz_implies_no_other_feature() {
+        assert_eq!(
+            DomainCargoFeature::closure([DomainCargoFeature::Authz]),
+            [DomainCargoFeature::Authz]
         );
     }
 

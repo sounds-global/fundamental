@@ -18,6 +18,8 @@ mod mount_kind;
 mod mount_list;
 mod mount_wiring;
 mod mounted_item;
+mod namespace;
+mod namespace_template;
 mod pascalize;
 mod projection;
 mod projection_source;
@@ -28,8 +30,8 @@ mod slice_template;
 mod target_domain;
 
 pub(crate) use input::{
-    GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateModelArgs, GenerateProjectionArgs,
-    GenerateSliceArgs,
+    GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateModelArgs, GenerateNamespaceArgs,
+    GenerateProjectionArgs, GenerateSliceArgs,
 };
 pub(crate) use run::run;
 

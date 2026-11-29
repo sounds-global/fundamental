@@ -12,15 +12,16 @@ pub(crate) struct MountedItem {
 
 impl MountedItem {
     /// The item `pascal` of `kind` generated into `domain`: an action by its re-export at the
-    /// crate root (`domain_acme::CreateInvoice`), a slice, a projection or an event by its module
-    /// (`domain_acme::slices::Mine`, `domain_acme::projections::Summary`,
-    /// `domain_acme::events::OrderPlaced`).
+    /// crate root (`domain_acme::CreateInvoice`), a slice, a projection, an event or a namespace
+    /// by its module (`domain_acme::slices::Mine`, `domain_acme::projections::Summary`,
+    /// `domain_acme::events::OrderPlaced`, `domain_acme::authz::Document`).
     pub(crate) fn new(kind: MountKind, domain: &DomainCrate, pascal: &str) -> Self {
         let path = match kind {
             MountKind::Action => format!("{}::{pascal}", domain.crate_name()),
             MountKind::Slice => module_path(domain, DomainModule::Slices, pascal),
             MountKind::Projection => module_path(domain, DomainModule::Projections, pascal),
             MountKind::Event => module_path(domain, DomainModule::Events, pascal),
+            MountKind::Namespace => module_path(domain, DomainModule::Authz, pascal),
         };
         Self { kind, path }
     }
@@ -63,5 +64,15 @@ mod tests {
             "OrderPlaced",
         );
         assert_eq!(item.path(), "domain_shop::events::OrderPlaced");
+    }
+
+    #[test]
+    fn a_namespace_is_named_by_its_path_in_the_authz_module() {
+        let item = MountedItem::new(
+            MountKind::Namespace,
+            &DomainCrate::scaffolded_as("shop"),
+            "Document",
+        );
+        assert_eq!(item.path(), "domain_shop::authz::Document");
     }
 }

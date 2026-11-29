@@ -17,6 +17,9 @@ pub(crate) enum DomainModule {
     /// `events`: the `#[derive(Message)]` payloads a publisher and a subscriber share, under the
     /// `events` feature.
     Events,
+    /// `authz`: the `#[derive(Namespace)]` authorization object types an app assembles into its
+    /// schema, under the `authz` feature.
+    Authz,
 }
 
 impl DomainModule {
@@ -28,6 +31,7 @@ impl DomainModule {
             Self::Slices => "slices",
             Self::Projections => "projections",
             Self::Events => "events",
+            Self::Authz => "authz",
         }
     }
 
@@ -38,6 +42,7 @@ impl DomainModule {
             Self::Slices => Some(DomainCargoFeature::Sync),
             Self::Projections => Some(DomainCargoFeature::SyncServer),
             Self::Events => Some(DomainCargoFeature::Events),
+            Self::Authz => Some(DomainCargoFeature::Authz),
         }
     }
 
@@ -69,6 +74,9 @@ impl DomainModule {
             Self::Events => {
                 "//! Message payloads (`#[derive(Message)]`) the domain's publishers and subscribers share.\n"
             }
+            Self::Authz => {
+                "//! Authorization namespaces (`#[derive(Namespace)]`): the object types the domain's permissions are checked on.\n"
+            }
         }
     }
 
@@ -80,6 +88,7 @@ impl DomainModule {
             Self::Slices => "Slice",
             Self::Projections => "Projection",
             Self::Events => "Message",
+            Self::Authz => "Namespace",
         };
         format!("{}::<{item}>", self.name())
     }
@@ -119,6 +128,14 @@ mod tests {
         assert_eq!(
             DomainModule::Events.root_lines(),
             "#[cfg(feature = \"events\")]\npub mod events;\n"
+        );
+    }
+
+    #[test]
+    fn authz_is_gated_on_the_authz_feature() {
+        assert_eq!(
+            DomainModule::Authz.root_lines(),
+            "#[cfg(feature = \"authz\")]\npub mod authz;\n"
         );
     }
 
