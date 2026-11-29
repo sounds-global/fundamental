@@ -13,7 +13,8 @@ use crate::CliError;
 ///
 /// # Errors
 /// [`CliError::Io`] if the file cannot be read or written.
-#[instrument(skip_all, fields(path = %path.display(), decl))]
+#[instrument(skip_all, fields(path = %path.display(), decl), err(Debug))]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn ensure_module_decl(path: &Path, decl: &str) -> Result<(), CliError> {
     ensure_lines(path, decl, decl)?;
     Ok(())
@@ -25,7 +26,8 @@ pub(crate) fn ensure_module_decl(path: &Path, decl: &str) -> Result<(), CliError
 ///
 /// # Errors
 /// [`CliError::Io`] if the file cannot be read or written.
-#[instrument(skip_all, fields(path = %path.display(), gate, decl))]
+#[instrument(skip_all, fields(path = %path.display(), gate, decl), err(Debug))]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn ensure_gated_module_decl(
     path: &Path,
     gate: &str,
@@ -218,5 +220,25 @@ mod tests {
                 .unwrap()
                 .contains("\npub mod slices;\n")
         );
+    }
+
+    #[test]
+    fn a_failure_is_logged_with_its_error() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("models"), "a file, not a directory").unwrap();
+        let path = tmp.path().join("models").join("mod.rs");
+        let (result, logs) = logged(|| ensure_module_decl(&path, "pub mod post;"));
+        assert!(matches!(result, Err(CliError::Io { .. })), "{result:?}");
+        assert!(logs.contains("error=") && logs.contains("Io"), "{logs}");
+    }
+
+    #[test]
+    fn gated_a_failure_is_logged_with_its_error() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("src"), "a file, not a directory").unwrap();
+        let path = tmp.path().join("src").join("lib.rs");
+        let (result, logs) = logged(|| ensure_gated_module_decl(&path, "sync", "pub mod slices;"));
+        assert!(matches!(result, Err(CliError::Io { .. })), "{result:?}");
+        assert!(logs.contains("error=") && logs.contains("Io"), "{logs}");
     }
 }
