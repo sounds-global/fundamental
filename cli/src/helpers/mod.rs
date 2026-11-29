@@ -30,6 +30,7 @@ mod manifest_command;
 mod migration_stub;
 mod module_decl;
 mod project;
+mod quoted_list;
 mod refuse_existing_file;
 mod sanitize_crate_name;
 #[cfg(test)]
@@ -69,6 +70,7 @@ pub(crate) use manifest_command::ManifestCommand;
 pub(crate) use migration_stub::{down_stub, up_stub};
 pub(crate) use module_decl::{ensure_gated_module_decl, ensure_module_decl};
 pub(crate) use project::Project;
+pub(crate) use quoted_list::quoted_list;
 pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use sanitize_crate_name::sanitize_crate_name;
 #[cfg(test)]

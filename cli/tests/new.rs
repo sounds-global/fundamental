@@ -2213,6 +2213,37 @@ fn each_with_choice_alone_and_all_together_builds() {
     }
 }
 
+/// The workspace under `root`, holding the bare domain `acme` and no app, builds clean under
+/// clippy.
+fn assert_bare_domain_builds(root: &Path) {
+    assert_bare(root);
+    build_against_this_checkout(root);
+
+    let output = cargo_in_generated(root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+
+    assert!(
+        output.status.success(),
+        "the bare domain is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A domain made unattended with no app and no `--with` is bare, and builds.
+#[test]
+fn a_domain_made_unattended_without_with_builds() {
+    let (_tmp, root) = bare_acme(&[]);
+
+    assert_bare_domain_builds(&root);
+}
+
+/// A domain made with `--with none` and no app is bare, and builds.
+#[test]
+fn a_domain_made_with_none_builds() {
+    let (_tmp, root) = bare_acme(&["--with", "none"]);
+
+    assert_bare_domain_builds(&root);
+}
+
 /// A bare domain, then an app added beside it, which gives the domain the features it asks for.
 #[test]
 fn an_app_added_beside_a_bare_domain_builds() {

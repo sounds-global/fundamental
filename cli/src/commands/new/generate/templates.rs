@@ -4,7 +4,7 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use crate::helpers::{
-    DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT, OFF_WASM,
+    DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT, OFF_WASM, quoted_list,
 };
 
 /// The generated `main`'s tracing setup: `RUST_LOG`, else `info`; the caller imports `EnvFilter`.
@@ -308,14 +308,9 @@ fn domain_dependencies(plan: &ProjectPlan, declares_features: bool) -> Vec<Domai
 fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> String {
     let mut out = String::new();
     if features.contains(&DomainCargoFeature::Server) {
-        let entries: Vec<String> = DomainCargoFeature::Server
-            .entries()
-            .iter()
-            .chain(engines)
-            .map(|entry| format!("\"{entry}\""))
-            .collect();
+        let entries = quoted_list(DomainCargoFeature::Server.entries().iter().chain(engines));
         out.push_str("# \"This build is a server\": it implies the engines its handlers call.\n");
-        out.push_str(&format!("server = [{}]\n", entries.join(", ")));
+        out.push_str(&format!("server = [{entries}]\n"));
         for engine in engines {
             out.push_str(&format!("{engine} = [\"fundamental/{engine}\"]\n"));
         }

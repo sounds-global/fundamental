@@ -60,9 +60,9 @@ impl<'a> PlanResolver<'a> {
         &self,
         flag: Option<&str>,
         project: &str,
-    ) -> CliResult<(DomainName, DomainSource)> {
+    ) -> CliResult<(DomainName, ValueSource)> {
         let sourced = match flag {
-            Some(name) => (DomainName::parse(name)?, DomainSource::Flag),
+            Some(name) => (DomainName::parse(name)?, ValueSource::Flag),
             None => self.unflagged_domain(project, |default| self.prompts.domain_name(default))?,
         };
         log_resolved(&sourced.0, sourced.1);
@@ -79,12 +79,12 @@ impl<'a> PlanResolver<'a> {
         &self,
         project: &str,
         ask: impl FnOnce(&DomainName) -> CliResult<DomainName>,
-    ) -> CliResult<(DomainName, DomainSource)> {
+    ) -> CliResult<(DomainName, ValueSource)> {
         let default = DomainName::parse(project)?;
         if self.interactive {
-            Ok((ask(&default)?, DomainSource::Prompt))
+            Ok((ask(&default)?, ValueSource::Prompt))
         } else {
-            Ok((default, DomainSource::Default))
+            Ok((default, ValueSource::Default))
         }
     }
 
@@ -110,9 +110,9 @@ impl<'a> PlanResolver<'a> {
         ask: impl FnOnce() -> CliResult<Vec<DomainContent>>,
     ) -> CliResult<Vec<DomainContent>> {
         let (contents, source) = match flag {
-            Some(values) => (DomainContent::parse_list(values)?, DomainSource::Flag),
-            None if self.interactive => (ask()?, DomainSource::Prompt),
-            None => (Vec::new(), DomainSource::Default),
+            Some(values) => (DomainContent::parse_list(values)?, ValueSource::Flag),
+            None if self.interactive => (ask()?, ValueSource::Prompt),
+            None => (Vec::new(), ValueSource::Default),
         };
         debug!(
             ?contents,
@@ -326,18 +326,19 @@ enum DomainChoice<F> {
     Only,
 }
 
-/// Where a domain's name, or what it is set up for, came from.
+/// Where a value the run resolved came from: a flag, a prompt, or the default. The domain's
+/// name and its contents are each resolved this way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DomainSource {
-    /// `--domain <name>` or `--with <contents>`.
+enum ValueSource {
+    /// A flag: `--domain <name>` for the name, `--with <contents>` for the contents.
     Flag,
     /// The answer to the prompt of an attended run.
     Prompt,
-    /// The project's name, or no contents, unattended.
+    /// The default of an unattended run: the project's name, or no contents.
     Default,
 }
 
-impl DomainSource {
+impl ValueSource {
     /// The source as a log field spells it.
     fn as_str(self) -> &'static str {
         match self {
@@ -349,7 +350,7 @@ impl DomainSource {
 }
 
 /// Logs the domain name a run resolved, with where it came from.
-fn log_resolved(domain: &DomainName, source: DomainSource) {
+fn log_resolved(domain: &DomainName, source: ValueSource) {
     debug!(
         domain = domain.as_str(),
         source = source.as_str(),
@@ -1106,7 +1107,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (domain, source) = r.unflagged_domain("my-app", never_asked).unwrap();
-        assert_eq!((domain.as_str(), source), ("my_app", DomainSource::Default));
+        assert_eq!((domain.as_str(), source), ("my_app", ValueSource::Default));
     }
 
     #[test]
@@ -1129,7 +1130,7 @@ mod tests {
         let (domain, source) = r
             .unflagged_domain("acme", |_default| DomainName::parse("shop"))
             .unwrap();
-        assert_eq!((domain.as_str(), source), ("shop", DomainSource::Prompt));
+        assert_eq!((domain.as_str(), source), ("shop", ValueSource::Prompt));
     }
 
     #[test]
@@ -1167,13 +1168,9 @@ mod tests {
     }
 
     #[test]
-    fn each_source_of_a_domain_name_has_its_own_spelling() {
-        let spelled = [
-            DomainSource::Flag,
-            DomainSource::Prompt,
-            DomainSource::Default,
-        ]
-        .map(DomainSource::as_str);
+    fn each_source_of_a_value_has_its_own_spelling() {
+        let spelled =
+            [ValueSource::Flag, ValueSource::Prompt, ValueSource::Default].map(ValueSource::as_str);
         assert_eq!(spelled, ["flag", "prompt", "default"]);
     }
 

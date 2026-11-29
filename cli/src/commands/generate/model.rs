@@ -126,6 +126,15 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 ///
 /// # Errors
 /// What [`DomainProvision::plan`] refuses.
+#[instrument(
+    skip_all,
+    fields(root = %project.root().display(), dir = %model_crate.dir().display()),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn models_provision(
     project: &Project,
     model_crate: &ModelCrate,
@@ -205,11 +214,11 @@ fn amend_cargo_toml(model_crate: &ModelCrate, engine: &Engine) -> CliResult<()> 
     let cargo_path = model_crate.dir().join("Cargo.toml");
     let mut manifest = CrateManifest::load(&cargo_path)?;
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.
-    manifest.ensure_dependency("uuid", "1", &["v4", "js"]);
-    manifest.ensure_dependency("serde", "1", &["derive"]);
+    manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
+    manifest.ensure_dependency("serde", "1", &["derive"])?;
     match model_crate {
         ModelCrate::Domain { .. } => {
-            manifest.ensure_engine_capability(engine.feature());
+            manifest.ensure_engine_capability(engine.feature())?;
         }
         ModelCrate::App { .. } => {
             manifest.ensure_fundamental_feature(engine.feature())?;

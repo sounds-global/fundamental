@@ -25,7 +25,9 @@ The first public release.
   that lacks their module, add the module, its dependencies and its Cargo features, and print
   each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
   workspace when the workspace declares it (`serde = { workspace = true }`), and from a version
-  or the framework's git repository otherwise.
+  or the framework's git repository otherwise. A domain manifest edited so that its `features`,
+  `dependencies` or `target` entry is not a table is refused with `CLI_011` (`TomlParse`),
+  which names the entry, where a generator stopped with a panic.
 - `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
   domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
 - An app can depend on several domains. `fun add app` and `fun add surface web` take a list,

@@ -50,7 +50,6 @@ impl DomainCrate {
     }
 
     /// The single crate at `domain/`, as a project created before `domain/<name>/` has it.
-    ///
     pub(crate) fn single() -> Self {
         Self {
             package: SINGLE_PACKAGE.to_owned(),
@@ -60,7 +59,6 @@ impl DomainCrate {
     }
 
     /// The crate at `domain/<name>/` whose manifest could not be read, named as `fun new` would name it.
-    ///
     pub(crate) fn unread(name: &str) -> Self {
         Self {
             package: format!("{PACKAGE_PREFIX}{name}"),

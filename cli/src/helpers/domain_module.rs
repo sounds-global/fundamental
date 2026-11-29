@@ -1,5 +1,7 @@
 //! [`DomainModule`]: the modules a domain crate declares in its root.
 
+use crate::helpers::DomainCargoFeature;
+
 /// A module of a domain crate, and the one place its name, its gate and its stub are spelled, so
 /// `fun new` and the generators that write into it cannot drift apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,11 +28,11 @@ impl DomainModule {
     }
 
     /// The crate feature the module is compiled under, `None` for one that is always compiled.
-    pub(crate) const fn gate(self) -> Option<&'static str> {
+    pub(crate) const fn gate(self) -> Option<DomainCargoFeature> {
         match self {
             Self::Models | Self::Actions => None,
-            Self::Slices => Some("sync"),
-            Self::Projections => Some("sync-server"),
+            Self::Slices => Some(DomainCargoFeature::Sync),
+            Self::Projections => Some(DomainCargoFeature::SyncServer),
         }
     }
 
@@ -43,7 +45,11 @@ impl DomainModule {
     /// ends in a newline.
     pub(crate) fn root_lines(self) -> String {
         match self.gate() {
-            Some(gate) => format!("#[cfg(feature = \"{gate}\")]\n{}\n", self.declaration()),
+            Some(gate) => format!(
+                "#[cfg(feature = \"{}\")]\n{}\n",
+                gate.name(),
+                self.declaration()
+            ),
             None => format!("{}\n", self.declaration()),
         }
     }
@@ -87,6 +93,15 @@ mod tests {
         assert_eq!(
             DomainModule::Projections.root_lines(),
             "#[cfg(feature = \"sync-server\")]\npub mod projections;\n"
+        );
+    }
+
+    #[test]
+    fn each_gate_is_a_feature_a_domain_crate_declares() {
+        assert_eq!(DomainModule::Slices.gate(), Some(DomainCargoFeature::Sync));
+        assert_eq!(
+            DomainModule::Projections.gate(),
+            Some(DomainCargoFeature::SyncServer)
         );
     }
 

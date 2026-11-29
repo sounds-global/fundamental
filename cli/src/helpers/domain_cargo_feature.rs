@@ -1,5 +1,7 @@
 //! [`DomainCargoFeature`]: a Cargo feature a domain crate declares for its apps to ask for.
 
+use crate::helpers::quoted_list;
+
 /// A Cargo feature of a domain crate, and the one place its name and definition are spelled, so
 /// `fun new` and every command that adds one to an existing domain write it alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -46,12 +48,7 @@ impl DomainCargoFeature {
 
     /// The definition as a `[features]` line: `server = ["fundamental/server"]`.
     pub(crate) fn line(self) -> String {
-        let entries: Vec<String> = self
-            .entries()
-            .iter()
-            .map(|entry| format!("\"{entry}\""))
-            .collect();
-        format!("{} = [{}]", self.name(), entries.join(", "))
+        format!("{} = [{}]", self.name(), quoted_list(self.entries()))
     }
 
     /// Whether the definition `listed` holds every entry the feature needs.

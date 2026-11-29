@@ -1,6 +1,8 @@
 //! [`DomainContent`]: a kind of domain code a domain crate is set up for, chosen with `--with`.
 
-use tracing::debug;
+use std::iter::once;
+
+use tracing::{debug, instrument};
 
 use crate::CliError;
 use crate::helpers::{DomainCargoFeature, DomainDependency, DomainModule};
@@ -76,6 +78,11 @@ impl DomainContent {
     ///
     /// # Errors
     /// [`CliError::UnknownDomainContent`] for a name that is no choice, with the valid names.
+    #[instrument(err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     pub(crate) fn parse_list(values: &[String]) -> Result<Vec<Self>, CliError> {
         let mut chosen = Vec::new();
         for value in values {
@@ -100,7 +107,7 @@ impl DomainContent {
 
     /// The names `--with` takes, as an error lists them: `none, models, actions, slices`.
     fn valid_names() -> String {
-        std::iter::once("none")
+        once("none")
             .chain(Self::ALL.iter().map(|c| c.name()))
             .collect::<Vec<_>>()
             .join(", ")
@@ -112,6 +119,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
+    use crate::helpers::logged;
 
     fn parsed(values: &[&str]) -> Result<Vec<DomainContent>, CliError> {
         let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
@@ -167,6 +175,16 @@ mod tests {
                 .contains(&DomainDependency::FundamentalServerOffWasm);
             assert_eq!(off_wasm, content == DomainContent::Actions, "{content:?}");
         }
+    }
+
+    #[test]
+    fn parsing_is_logged_in_a_span_with_the_values() {
+        let (_parsed, logs) = logged(|| parsed(&["none"]));
+        assert!(logs.contains("parse_list{"), "{logs}");
+        assert!(
+            logs.contains("a --with item that names no choice"),
+            "{logs}"
+        );
     }
 
     #[test]

@@ -140,6 +140,11 @@ fn surface_route(
 /// # Errors
 /// [`CliError::DomainFeatureConflict`] for a domain that defines the feature differently, or a
 /// manifest that cannot be read.
+#[instrument(skip(project), fields(root = %project.root().display()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn sync_server_provisions(project: &Project, app: &str) -> CliResult<Vec<DomainProvision>> {
     let root = project.root();
     project
@@ -885,6 +890,7 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_091");
+        assert_eq!(error.http_status_code(), 409);
     }
 
     #[test]

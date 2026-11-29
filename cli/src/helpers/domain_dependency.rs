@@ -1,6 +1,6 @@
 //! [`DomainDependency`]: a dependency a domain crate takes for the code it holds.
 
-use crate::helpers::DependencySource;
+use crate::helpers::{DependencySource, quoted_list};
 
 /// Where `fun` points a project's `fundamental` when its workspace does not declare one.
 pub(crate) const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
@@ -58,11 +58,10 @@ impl DomainDependency {
         if features.is_empty() {
             return format!("{} = {{ workspace = true }}", self.name());
         }
-        let quoted: Vec<String> = features.iter().map(|f| format!("\"{f}\"")).collect();
         format!(
             "{} = {{ workspace = true, features = [{}] }}",
             self.name(),
-            quoted.join(", ")
+            quoted_list(features)
         )
     }
 }

@@ -139,8 +139,8 @@ fn engine_list(engines: &[Engine]) -> String {
 /// The slice model's `uuid` and its engine capability; the sync features come with the module.
 fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
     let mut manifest = CrateManifest::load(cargo_path)?;
-    manifest.ensure_dependency("uuid", "1", &["v4", "js"]);
-    manifest.ensure_engine_capability(engine.feature());
+    manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
+    manifest.ensure_engine_capability(engine.feature())?;
     manifest.save()
 }
 

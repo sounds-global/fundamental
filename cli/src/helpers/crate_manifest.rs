@@ -3,7 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Key, Table, Value, value};
+use toml_edit::{
+    Array, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value, table, value,
+};
 use tracing::{debug, instrument};
 
 use crate::CliError;
@@ -72,14 +74,26 @@ impl CrateManifest {
     }
 
     /// Add `dep = { version, features }` unless a dependency of that name exists in any shape.
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-    pub(crate) fn ensure_dependency(&mut self, name: &str, version: &str, features: &[&str]) {
-        let deps = self.dependencies_mut();
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn ensure_dependency(
+        &mut self,
+        name: &str,
+        version: &str,
+        features: &[&str],
+    ) -> Result<(), CliError> {
+        let deps = self.dependencies_mut()?;
         if deps.contains_key(name) {
             debug!(dep = name, "dependency already present; no change");
-            return;
+            return Ok(());
         }
-        let mut inline = toml_edit::InlineTable::new();
+        let mut inline = InlineTable::new();
         inline.insert("version", Value::from(version));
         if !features.is_empty() {
             let mut arr = Array::new();
@@ -90,6 +104,7 @@ impl CrateManifest {
         }
         deps.insert(name, value(Value::InlineTable(inline)));
         debug!(dep = name, "added dependency");
+        Ok(())
     }
 
     /// Ensure the crate's `fundamental` dependency enables `feature`, promoting a bare version string.
@@ -97,17 +112,18 @@ impl CrateManifest {
     /// # Errors
     /// [`CliError::TomlParse`] if the crate has no `fundamental` dependency.
     pub(crate) fn ensure_fundamental_feature(&mut self, feature: &str) -> Result<(), CliError> {
-        let deps = self.dependencies_mut();
+        let path = self.path.clone();
+        let deps = self.dependencies_mut()?;
         let Some(item) = deps.get_mut("fundamental") else {
             return Err(CliError::TomlParse {
-                path: self.path.display().to_string(),
+                path: path.display().to_string(),
                 reason: "no `fundamental` dependency to attach a feature to".to_string(),
             });
         };
 
         let Some(features) = dependency_features_mut(item) else {
             return Err(CliError::TomlParse {
-                path: self.path.display().to_string(),
+                path: path.display().to_string(),
                 reason: "`fundamental` dependency is not a table or string".to_string(),
             });
         };
@@ -125,50 +141,63 @@ impl CrateManifest {
     /// written as [`DomainCargoFeature::Server`] defines it when the crate has none.
     ///
     /// `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]` of this crate.
-    pub(crate) fn ensure_engine_capability(&mut self, engine: &str) {
-        self.ensure_crate_feature(engine, &format!("fundamental/{engine}"));
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn ensure_engine_capability(&mut self, engine: &str) -> Result<(), CliError> {
+        self.ensure_crate_feature(engine, &format!("fundamental/{engine}"))?;
         let server = DomainCargoFeature::Server;
         if self.feature_entries(server.name()).is_none() {
-            self.insert_feature(server);
+            self.insert_feature(server)?;
         }
-        self.ensure_crate_feature(server.name(), engine);
+        self.ensure_crate_feature(server.name(), engine)
     }
 
     /// The entries the `[features]` table lists under `name`: `None` when it declares no such
-    /// feature, and none when its definition is not a list.
+    /// feature, and none when its definition is not a list. An entry that is not a string is
+    /// not read; either case is logged.
     pub(crate) fn feature_entries(&self, name: &str) -> Option<Vec<String>> {
         let definition = self.doc.get("features")?.get(name)?;
-        let entries = definition.as_array().map_or_else(Vec::new, |array| {
-            array
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_owned))
-                .collect()
-        });
-        Some(entries)
+        let Some(array) = definition.as_array() else {
+            debug!(
+                feature = name,
+                "the feature's definition is not a list; read as listing nothing"
+            );
+            return Some(Vec::new());
+        };
+        let entries = strings_of(array, name);
+        Some(entries.into_iter().map(str::to_owned).collect())
     }
 
     /// Writes `feature` into `[features]` as it is defined, creating the table when absent.
     ///
-    /// # Panics
-    /// If the crate has a `features` key that is not a table, which [`CrateManifest::load`] of a
-    /// manifest cargo accepts never yields.
-    pub(crate) fn insert_feature(&mut self, feature: DomainCargoFeature) {
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn insert_feature(&mut self, feature: DomainCargoFeature) -> Result<(), CliError> {
         let mut entries = Array::new();
         for entry in feature.entries() {
             entries.push(*entry);
         }
-        self.doc
-            .entry("features")
-            .or_insert_with(toml_edit::table)
-            .as_table_like_mut()
-            .expect("the features entry is always a table")
+        self.features_mut()?
             .insert(feature.name(), value(Value::Array(entries)));
         debug!(feature = feature.name(), "added crate feature");
+        Ok(())
     }
 
-    /// Whether the crate takes `dependency` in its table, with every feature it enables.
+    /// Whether the crate takes `dependency` in its table, with every feature it enables. A
+    /// feature entry that is not a string is not read, which is logged.
     pub(crate) fn has_domain_dependency(&self, dependency: DomainDependency) -> bool {
-        let table = if dependency.is_off_wasm() {
+        let dependencies = if dependency.is_off_wasm() {
             self.doc
                 .get("target")
                 .and_then(|target| target.get(OFF_WASM))
@@ -176,18 +205,14 @@ impl CrateManifest {
         } else {
             self.doc.get("dependencies")
         };
-        let Some(item) = table.and_then(|table| table.get(dependency.name())) else {
+        let Some(item) = dependencies.and_then(|dependencies| dependencies.get(dependency.name()))
+        else {
             return false;
         };
         let enabled = item
             .get("features")
             .and_then(Item::as_array)
-            .map(|features| {
-                features
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-            })
+            .map(|features| strings_of(features, dependency.name()))
             .unwrap_or_default();
         dependency
             .features()
@@ -201,18 +226,23 @@ impl CrateManifest {
     /// # Errors
     /// [`CliError::TomlParse`] when the table it belongs in, or the dependency already there, is
     /// not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     pub(crate) fn insert_domain_dependency(
         &mut self,
         dependency: DomainDependency,
         from_workspace: bool,
     ) -> Result<(), CliError> {
         let path = self.path.display().to_string();
-        let table = if dependency.is_off_wasm() {
+        let dependencies = if dependency.is_off_wasm() {
             self.off_wasm_dependencies_mut()?
         } else {
-            self.dependencies_mut()
+            self.dependencies_mut()?
         };
-        match table.get_mut(dependency.name()) {
+        match dependencies.get_mut(dependency.name()) {
             Some(item) => enable_features(item, dependency).ok_or_else(|| CliError::TomlParse {
                 path,
                 reason: format!(
@@ -221,38 +251,41 @@ impl CrateManifest {
                 ),
             }),
             None => {
-                insert_dependency(table, dependency, from_workspace);
+                insert_dependency(dependencies, dependency, from_workspace);
                 Ok(())
             }
         }
     }
 
     /// Ensure the `[features]` table has a feature `name` whose array contains `entry`.
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-    pub(crate) fn ensure_crate_feature(&mut self, name: &str, entry: &str) {
-        let features = self
-            .doc
-            .entry("features")
-            .or_insert_with(toml_edit::table)
-            .as_table_mut()
-            .expect("the features entry is always a table");
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn ensure_crate_feature(&mut self, name: &str, entry: &str) -> Result<(), CliError> {
+        let features = self.features_mut()?;
         let Some(array) = features
             .entry(name)
             .or_insert_with(|| Item::Value(Value::Array(Array::new())))
             .as_array_mut()
         else {
             debug!(feature = name, "crate feature is not an array; no change");
-            return;
+            return Ok(());
         };
         if array.iter().any(|v| v.as_str() == Some(entry)) {
             debug!(
                 feature = name,
                 entry, "crate feature already lists entry; no change"
             );
-            return;
+            return Ok(());
         }
         array.push(entry);
         debug!(feature = name, entry, "added entry to crate feature");
+        Ok(())
     }
 
     /// Write the document back to disk.
@@ -266,23 +299,39 @@ impl CrateManifest {
         })
     }
 
-    fn dependencies_mut(&mut self) -> &mut Table {
+    /// The `[dependencies]` table, created when absent.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
+    fn dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
+        let path = self.path.clone();
         self.doc
             .entry("dependencies")
-            .or_insert_with(toml_edit::table)
+            .or_insert_with(table)
             .as_table_mut()
-            .expect("the dependencies entry is always a table")
+            .ok_or_else(|| not_a_table("dependencies", &path))
+    }
+
+    /// The `[features]` table, created when absent.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    fn features_mut(&mut self) -> Result<&mut dyn TableLike, CliError> {
+        let path = self.path.clone();
+        self.doc
+            .entry("features")
+            .or_insert_with(table)
+            .as_table_like_mut()
+            .ok_or_else(|| not_a_table("features", &path))
     }
 
     /// The dependency table of the [`OFF_WASM`] target, created when absent.
     ///
     /// # Errors
-    /// [`CliError::TomlParse`] when `target`, or its table for that `cfg`, is not a table.
+    /// [`CliError::TomlParse`] when `target`, or its table for that `cfg`, is not a table; the
+    /// caller's span logs it, since a span that logs its error cannot lend out the table.
+    #[instrument(skip_all, fields(path = %self.path.display()))]
     fn off_wasm_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
-        let not_a_table = |what: &str, path: &Path| CliError::TomlParse {
-            path: path.display().to_string(),
-            reason: format!("`{what}` is not a table"),
-        };
         let path = self.path.clone();
         let target = self
             .doc
@@ -298,10 +347,29 @@ impl CrateManifest {
             .and_then(Item::as_table_mut)
             .ok_or_else(|| not_a_table(OFF_WASM, &path))?
             .entry("dependencies")
-            .or_insert_with(toml_edit::table)
+            .or_insert_with(table)
             .as_table_mut()
             .ok_or_else(|| not_a_table("dependencies", &path))
     }
+}
+
+/// The refusal of a manifest at `path` whose `what` entry is not a table.
+fn not_a_table(what: &str, path: &Path) -> CliError {
+    CliError::TomlParse {
+        path: path.display().to_string(),
+        reason: format!("`{what}` is not a table"),
+    }
+}
+
+/// The string entries of `array`, a list `owner` holds; the count of any other entries, which
+/// are not read, is logged.
+fn strings_of<'a>(array: &'a Array, owner: &str) -> Vec<&'a str> {
+    let strings: Vec<&str> = array.iter().filter_map(Value::as_str).collect();
+    let skipped = array.len() - strings.len();
+    if skipped > 0 {
+        debug!(owner, skipped, "entries that are not strings are not read");
+    }
+    strings
 }
 
 /// A table written only through the tables below it, as `[target.'cfg(..)'.dependencies]` is.
@@ -314,7 +382,8 @@ fn implicit_table() -> Item {
 /// The key of the [`OFF_WASM`] target, spelled as a literal string as cargo's own docs spell it.
 ///
 /// # Panics
-/// Never: the literal is a valid key, which the tests parse.
+/// Never: the literal is a valid key, which
+/// `tests::the_off_wasm_key_is_the_cfg_as_a_literal_string` parses.
 fn off_wasm_key() -> Key {
     Key::parse(&format!("'{OFF_WASM}'"))
         .ok()
@@ -364,9 +433,9 @@ fn enable_features(item: &mut Item, dependency: DomainDependency) -> Option<()> 
     Some(())
 }
 
-/// Writes `dependency` into `table`, which lacks it.
-fn insert_dependency(table: &mut Table, dependency: DomainDependency, from_workspace: bool) {
-    table.insert(
+/// Writes `dependency` into `dependencies`, which lacks it.
+fn insert_dependency(dependencies: &mut Table, dependency: DomainDependency, from_workspace: bool) {
+    dependencies.insert(
         dependency.name(),
         value(Value::InlineTable(dependency_value(
             dependency,
@@ -407,8 +476,10 @@ fn dependency_value(dependency: DomainDependency, from_workspace: bool) -> Inlin
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use tempfile::TempDir;
+
+    use super::*;
+    use crate::helpers::{FUNDAMENTAL_GIT, logged};
 
     fn manifest_with(body: &str) -> (TempDir, CrateManifest) {
         let tmp = TempDir::new().unwrap();
@@ -454,7 +525,7 @@ mod tests {
     #[test]
     fn adds_uuid_with_features() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n\n[dependencies]\n");
-        m.ensure_dependency("uuid", "1", &["v4"]);
+        m.ensure_dependency("uuid", "1", &["v4"]).unwrap();
         let out = m.doc.to_string();
         assert!(
             out.contains("uuid = { version = \"1\", features = [\"v4\"] }"),
@@ -466,7 +537,7 @@ mod tests {
     fn an_existing_dependency_is_left_untouched() {
         let (_t, mut m) =
             manifest_with("[dependencies]\nuuid = { version = \"0.8\", features = [\"serde\"] }\n");
-        m.ensure_dependency("uuid", "1", &["v4"]);
+        m.ensure_dependency("uuid", "1", &["v4"]).unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("version = \"0.8\""), "{out}");
         assert!(!out.contains("\"v4\""), "{out}");
@@ -514,7 +585,7 @@ mod tests {
     #[test]
     fn an_engine_capability_declares_its_own_feature_and_joins_server() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/server\"]\n");
-        m.ensure_engine_capability("sql");
+        m.ensure_engine_capability("sql").unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("sql = [\"fundamental/sql\"]"), "{out}");
         assert!(out.contains("\"fundamental/server\""), "{out}");
@@ -524,7 +595,7 @@ mod tests {
     #[test]
     fn an_engine_capability_creates_the_features_table_when_absent() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_engine_capability("cql");
+        m.ensure_engine_capability("cql").unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("[features]"), "{out}");
         assert!(out.contains("cql = [\"fundamental/cql\"]"), "{out}");
@@ -538,8 +609,8 @@ mod tests {
     #[test]
     fn declaring_the_same_engine_twice_is_a_noop() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_engine_capability("sql");
-        m.ensure_engine_capability("sql");
+        m.ensure_engine_capability("sql").unwrap();
+        m.ensure_engine_capability("sql").unwrap();
         let out = m.doc.to_string();
         assert_eq!(out.matches("fundamental/sql").count(), 1, "{out}");
         assert_eq!(out.matches("server = ").count(), 1, "{out}");
@@ -548,7 +619,7 @@ mod tests {
     #[test]
     fn adds_an_entry_to_an_existing_crate_feature() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/server\"]\n");
-        m.ensure_crate_feature("server", "fundamental/sql");
+        m.ensure_crate_feature("server", "fundamental/sql").unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("\"fundamental/server\""), "{out}");
         assert!(out.contains("\"fundamental/sql\""), "{out}");
@@ -557,7 +628,7 @@ mod tests {
     #[test]
     fn creates_the_features_table_and_key_when_absent() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_crate_feature("server", "fundamental/cql");
+        m.ensure_crate_feature("server", "fundamental/cql").unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("[features]"), "{out}");
         assert!(out.contains("fundamental/cql"), "{out}");
@@ -566,8 +637,246 @@ mod tests {
     #[test]
     fn adding_an_existing_crate_feature_entry_is_a_noop() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/sql\"]\n");
-        m.ensure_crate_feature("server", "fundamental/sql");
+        m.ensure_crate_feature("server", "fundamental/sql").unwrap();
         let out = m.doc.to_string();
         assert_eq!(out.matches("fundamental/sql").count(), 1, "{out}");
+    }
+
+    /// The specific refusal of a manifest entry that is not a table, with its code and status.
+    fn assert_not_a_table(error: &CliError, what: &str) {
+        use fundamental::core::Error as _;
+
+        assert!(
+            matches!(error, CliError::TomlParse { reason, .. } if reason.contains(what)),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_011");
+        assert_eq!(error.http_status_code(), 500);
+    }
+
+    #[test]
+    fn the_off_wasm_key_is_the_cfg_as_a_literal_string() {
+        let key = off_wasm_key();
+        assert_eq!(key.get(), OFF_WASM);
+        assert_eq!(key.display_repr(), "'cfg(not(target_arch = \"wasm32\"))'");
+    }
+
+    #[test]
+    fn a_feature_is_written_as_it_is_defined_into_a_new_features_table() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_feature(DomainCargoFeature::SyncServer).unwrap();
+        let out = m.doc.to_string();
+        assert!(out.contains("[features]"), "{out}");
+        assert!(
+            out.contains("sync-server = [\"sync\", \"fundamental/sync_server\"]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_feature_is_refused_when_features_is_not_a_table() {
+        let (_t, mut m) = manifest_with("features = []\n");
+        let error = m
+            .insert_feature(DomainCargoFeature::Server)
+            .expect_err("features is a list");
+        assert_not_a_table(&error, "features");
+    }
+
+    #[test]
+    fn an_engine_capability_is_refused_when_features_is_not_a_table() {
+        let (_t, mut m) = manifest_with("features = \"x\"\n");
+        let error = m
+            .ensure_engine_capability("sql")
+            .expect_err("features is a string");
+        assert_not_a_table(&error, "features");
+    }
+
+    #[test]
+    fn a_dependency_is_refused_when_dependencies_is_not_a_table() {
+        let (_t, mut m) = manifest_with("dependencies = []\n");
+        let error = m
+            .ensure_dependency("uuid", "1", &[])
+            .expect_err("dependencies is a list");
+        assert_not_a_table(&error, "dependencies");
+    }
+
+    #[test]
+    fn an_undeclared_feature_has_no_entries() {
+        let (_t, m) = manifest_with("[features]\nsync = [\"fundamental/sync\"]\n");
+        assert_eq!(m.feature_entries("server"), None);
+    }
+
+    #[test]
+    fn a_declared_feature_lists_its_entries() {
+        let (_t, m) = manifest_with("[features]\nserver = [\"fundamental/server\", \"sql\"]\n");
+        assert_eq!(
+            m.feature_entries("server"),
+            Some(vec!["fundamental/server".to_owned(), "sql".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_feature_defined_as_no_list_is_read_as_listing_nothing_and_logged() {
+        let (_t, m) = manifest_with("[features]\nserver = \"fundamental/server\"\n");
+        let (entries, logs) = logged(|| m.feature_entries("server"));
+        assert_eq!(entries, Some(Vec::new()));
+        assert!(
+            logs.contains("the feature's definition is not a list"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_feature_entry_that_is_no_string_is_not_read_and_logged() {
+        let (_t, m) = manifest_with("[features]\nserver = [\"fundamental/server\", 7]\n");
+        let (entries, logs) = logged(|| m.feature_entries("server"));
+        assert_eq!(entries, Some(vec!["fundamental/server".to_owned()]));
+        assert!(
+            logs.contains("entries that are not strings are not read")
+                && logs.contains("skipped=1"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_crate_without_the_dependency_does_not_take_it() {
+        let (_t, m) = manifest_with("[package]\nname = \"x\"\n");
+        assert!(!m.has_domain_dependency(DomainDependency::Serde));
+    }
+
+    #[test]
+    fn a_crate_with_the_dependency_takes_it() {
+        let (_t, m) = manifest_with("[dependencies]\nserde = \"1\"\n");
+        assert!(m.has_domain_dependency(DomainDependency::Serde));
+    }
+
+    #[test]
+    fn a_dependency_off_wasm_without_its_feature_is_not_taken() {
+        let (_t, m) = manifest_with(&format!(
+            "[target.'{OFF_WASM}'.dependencies]\nfundamental = {{ workspace = true }}\n"
+        ));
+        assert!(!m.has_domain_dependency(DomainDependency::FundamentalServerOffWasm));
+    }
+
+    #[test]
+    fn a_dependency_off_wasm_with_its_feature_is_taken() {
+        let (_t, m) = manifest_with(&format!(
+            "[target.'{OFF_WASM}'.dependencies]\n\
+             fundamental = {{ workspace = true, features = [\"server\"] }}\n"
+        ));
+        assert!(m.has_domain_dependency(DomainDependency::FundamentalServerOffWasm));
+    }
+
+    #[test]
+    fn a_dependency_the_workspace_declares_is_taken_from_it() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_domain_dependency(DomainDependency::Serde, true)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(out.contains("serde = { workspace = true }"), "{out}");
+    }
+
+    #[test]
+    fn serde_outside_the_workspace_is_version_1_with_derive() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_domain_dependency(DomainDependency::Serde, false)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains("serde = { version = \"1\", features = [\"derive\"] }"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn fundamental_outside_the_workspace_is_taken_from_its_git_repository() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_domain_dependency(DomainDependency::Fundamental, false)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains(&format!("fundamental = {{ git = \"{FUNDAMENTAL_GIT}\" }}")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_server_dependency_is_written_under_the_off_wasm_target() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_domain_dependency(DomainDependency::FundamentalServerOffWasm, true)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains(&format!(
+                "[target.'{OFF_WASM}'.dependencies]\n\
+                 fundamental = {{ workspace = true, features = [\"server\"] }}"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_version_string_dependency_becomes_a_table_that_enables_the_features() {
+        let (_t, mut m) = manifest_with(&format!(
+            "[target.'{OFF_WASM}'.dependencies]\nfundamental = \"0.1\"\n"
+        ));
+        m.insert_domain_dependency(DomainDependency::FundamentalServerOffWasm, true)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains("fundamental = { version = \"0.1\", features = [\"server\"] }"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_dependency_already_there_gains_only_the_features_it_lacks() {
+        let (_t, mut m) = manifest_with(&format!(
+            "[target.'{OFF_WASM}'.dependencies]\n\
+             fundamental = {{ workspace = true, features = [\"server\"] }}\n"
+        ));
+        m.insert_domain_dependency(DomainDependency::FundamentalServerOffWasm, true)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert_eq!(out.matches("\"server\"").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_dependency_already_there_that_is_no_table_is_refused() {
+        let (_t, mut m) = manifest_with("[dependencies]\nfundamental = 1\n");
+        let error = m
+            .insert_domain_dependency(DomainDependency::Fundamental, true)
+            .expect_err("the dependency is a number");
+        assert_not_a_table(&error, "`fundamental` dependency is not a table or string");
+    }
+
+    #[test]
+    fn an_off_wasm_dependency_is_refused_when_target_is_not_a_table() {
+        let (_t, mut m) = manifest_with("target = 1\n");
+        let error = m
+            .insert_domain_dependency(DomainDependency::FundamentalServerOffWasm, true)
+            .expect_err("target is a number");
+        assert_not_a_table(&error, "`target`");
+    }
+
+    #[test]
+    fn an_off_wasm_dependency_is_refused_when_its_cfg_is_not_a_table() {
+        let (_t, mut m) = manifest_with(&format!("[target]\n'{OFF_WASM}' = 1\n"));
+        let error = m
+            .insert_domain_dependency(DomainDependency::FundamentalServerOffWasm, true)
+            .expect_err("the cfg is a number");
+        assert_not_a_table(&error, OFF_WASM);
+    }
+
+    #[test]
+    fn a_refused_dependency_is_logged_in_a_span_naming_it() {
+        let (_t, mut m) = manifest_with("[dependencies]\nfundamental = 1\n");
+        let (result, logs) =
+            logged(|| m.insert_domain_dependency(DomainDependency::Fundamental, true));
+        assert!(result.is_err());
+        assert!(
+            logs.contains("insert_domain_dependency{") && logs.contains("dependency=Fundamental"),
+            "{logs}"
+        );
     }
 }

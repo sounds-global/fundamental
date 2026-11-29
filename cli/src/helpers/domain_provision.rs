@@ -9,7 +9,8 @@ use tracing::{debug, info, instrument};
 use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainDependency, DomainModule, ensure_gated_module_decl, ensure_module_decl, write_file,
+    DomainDependency, DomainModule, ensure_gated_module_decl, ensure_module_decl, quoted_list,
+    write_file,
 };
 use crate::ui::Ui;
 
@@ -34,7 +35,8 @@ impl DomainProvision {
     /// # Errors
     /// [`CliError::DomainFeatureConflict`] for a feature the crate defines without an entry the
     /// feature needs; [`CliError::Io`] or [`CliError::TomlParse`] when the crate's or the
-    /// workspace's `Cargo.toml`, or the crate root, cannot be read.
+    /// workspace's `Cargo.toml`, or the crate root, cannot be read, or an entry of the crate's
+    /// manifest that is to gain something is not a table.
     #[instrument(
         skip_all,
         fields(package = domain.package(), contents = ?contents, features = ?features),
@@ -115,6 +117,11 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::Io`] when the crate root exists but cannot be read.
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
         let root = read_or_empty(&self.src.join("lib.rs"))?;
         for content in contents {
@@ -134,10 +141,16 @@ impl DomainProvision {
     }
 
     /// Stages each dependency of `contents` the crate lacks, and `fundamental` when it is to
-    /// declare a feature, each from the workspace when the workspace declares it.
+    /// declare a feature, each from the workspace when the workspace declares it; one the crate
+    /// already takes is kept, which is logged.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the table a dependency belongs in is not a table.
+    #[instrument(skip(self, workspace), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     fn plan_dependencies(
         &mut self,
         workspace: &CrateManifest,
@@ -155,6 +168,11 @@ impl DomainProvision {
         needed.dedup();
         for dependency in needed {
             if self.manifest.has_domain_dependency(dependency) {
+                debug!(
+                    dep = dependency.name(),
+                    off_wasm = dependency.is_off_wasm(),
+                    "the domain crate already takes the dependency; kept"
+                );
                 continue;
             }
             let from_workspace = workspace.declares_workspace_dependency(dependency.name());
@@ -172,12 +190,22 @@ impl DomainProvision {
     /// Stages each of `features` the crate does not declare.
     ///
     /// # Errors
-    /// [`CliError::DomainFeatureConflict`] for one it defines without an entry it needs.
+    /// [`CliError::DomainFeatureConflict`] for one it defines without an entry it needs;
+    /// [`CliError::TomlParse`] when its `features` entry is not a table.
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     fn plan_features(&mut self, features: &[DomainCargoFeature]) -> Result<(), CliError> {
         for feature in features {
             match self.manifest.feature_entries(feature.name()) {
                 None => {
-                    self.manifest.insert_feature(*feature);
+                    debug!(
+                        feature = feature.name(),
+                        "the domain crate lacks the feature"
+                    );
+                    self.manifest.insert_feature(*feature)?;
                     self.additions.push(DomainAddition::Feature(*feature));
                 }
                 Some(listed) => self.keep_or_refuse(*feature, &listed)?,
@@ -191,6 +219,11 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::DomainFeatureConflict`] when `listed` lacks an entry the feature needs.
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     fn keep_or_refuse(
         &self,
         feature: DomainCargoFeature,
@@ -209,7 +242,7 @@ impl DomainProvision {
         Err(CliError::DomainFeatureConflict {
             package: self.package.clone(),
             feature: feature.name().to_owned(),
-            expected: quoted(feature.entries()),
+            expected: quoted_list(feature.entries()),
         })
     }
 
@@ -222,15 +255,22 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::Io`] when either cannot be written.
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     fn write_module(&self, module: DomainModule) -> Result<(), CliError> {
         let mod_rs = self.mod_rs(module);
-        if !mod_rs.is_file() {
+        let has_mod_rs = mod_rs.is_file();
+        debug!(has_mod_rs, "writing the module");
+        if !has_mod_rs {
             write_file(&mod_rs, module.stub())?;
         }
         let root = self.src.join("lib.rs");
         match module.gate() {
             Some(gate) => {
-                ensure_gated_module_decl(&root, gate, &module.declaration())?;
+                ensure_gated_module_decl(&root, gate.name(), &module.declaration())?;
             }
             None => ensure_module_decl(&root, &module.declaration())?,
         }
@@ -238,29 +278,204 @@ impl DomainProvision {
     }
 }
 
-/// `entries` as an error lists them: `"sync", "fundamental/sync_server"`.
-fn quoted(entries: &[&str]) -> String {
-    entries
-        .iter()
-        .map(|entry| format!("\"{entry}\""))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The text at `path`, or empty when there is no file yet (which is logged).
 ///
 /// # Errors
 /// [`CliError::Io`] when the file exists but cannot be read.
+#[instrument(skip_all, fields(path = %path.display()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn read_or_empty(path: &Path) -> Result<String, CliError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            debug!(path = %path.display(), "no crate root yet; every module is to declare");
+            debug!("no crate root yet; every module is to declare");
             Ok(String::new())
         }
         Err(e) => Err(CliError::Io {
             path: path.display().to_string(),
             reason: e.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+    use crate::helpers::{ShopProject, logged};
+
+    /// What the shop's domain crate lacks for `contents` and `features`.
+    fn plan_shop(
+        shop: &ShopProject,
+        contents: &[DomainContent],
+        features: &[DomainCargoFeature],
+    ) -> Result<DomainProvision, CliError> {
+        DomainProvision::plan(
+            shop.project().root(),
+            &DomainCrate::scaffolded_as("shop"),
+            contents,
+            features,
+        )
+    }
+
+    #[test]
+    fn a_crate_that_holds_what_is_asked_lacks_nothing() {
+        let shop = ShopProject::new();
+        let provision = plan_shop(&shop, &[], &[DomainCargoFeature::Server]).unwrap();
+        assert!(provision.additions().is_empty(), "{provision:?}");
+    }
+
+    #[test]
+    fn slices_stage_their_module_then_their_dependencies_then_their_features() {
+        use DomainCargoFeature::{Device, Sync, SyncServer};
+
+        let shop = ShopProject::new();
+        let provision = plan_shop(&shop, &[DomainContent::Slices], &[]).unwrap();
+        assert_eq!(
+            provision.additions(),
+            [
+                DomainAddition::Module(DomainModule::Slices),
+                DomainAddition::Dependency(DomainDependency::Serde),
+                DomainAddition::Feature(Sync),
+                DomainAddition::Feature(Device),
+                DomainAddition::Feature(SyncServer),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dependency_the_crate_takes_is_kept_and_logged() {
+        let shop = ShopProject::new();
+        let (provision, logs) = logged(|| plan_shop(&shop, &[DomainContent::Models], &[]));
+        assert!(
+            !provision
+                .unwrap()
+                .additions()
+                .contains(&DomainAddition::Dependency(DomainDependency::Fundamental))
+        );
+        assert!(
+            logs.contains("the domain crate already takes the dependency; kept")
+                && logs.contains("dep=\"fundamental\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn planning_writes_nothing() {
+        let shop = ShopProject::new();
+        let before = shop.read("domain/shop/Cargo.toml");
+        plan_shop(&shop, &[DomainContent::Slices], &[]).unwrap();
+        assert_eq!(shop.read("domain/shop/Cargo.toml"), before);
+        assert!(!shop.path("domain/shop/src").exists());
+    }
+
+    #[test]
+    fn the_plan_is_logged_with_what_the_crate_lacks() {
+        let shop = ShopProject::new();
+        let (_provision, logs) = logged(|| plan_shop(&shop, &[DomainContent::Actions], &[]));
+        assert!(
+            logs.contains("planned what the domain crate lacks")
+                && logs.contains("Module(Actions)"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn applying_writes_the_manifest_and_the_module_behind_its_gate() {
+        let shop = ShopProject::new();
+        let provision = plan_shop(&shop, &[DomainContent::Slices], &[]).unwrap();
+        provision.apply().unwrap();
+        let manifest = shop.read("domain/shop/Cargo.toml");
+        assert!(
+            manifest.contains(&DomainCargoFeature::SyncServer.line()),
+            "{manifest}"
+        );
+        assert_eq!(
+            shop.read("domain/shop/src/slices/mod.rs"),
+            DomainModule::Slices.stub()
+        );
+        let root = shop.read("domain/shop/src/lib.rs");
+        assert!(
+            root.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
+            "{root}"
+        );
+    }
+
+    #[test]
+    fn each_addition_is_logged_once_it_is_applied() {
+        let shop = ShopProject::new();
+        let provision = plan_shop(&shop, &[DomainContent::Models], &[]).unwrap();
+        let (result, logs) = logged(|| provision.apply());
+        result.unwrap();
+        assert!(
+            logs.contains("added to the domain crate")
+                && logs.contains("addition=the `models` module")
+                && logs.contains("addition=the `serde` dependency"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_feature_defined_without_an_entry_it_needs_is_refused() {
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/shop/Cargo.toml",
+            "[package]\nname = \"domain_shop\"\n\n[features]\nserver = []\n",
+        );
+        let error = plan_shop(&shop, &[], &[DomainCargoFeature::Server]).expect_err("server = []");
+        assert!(
+            matches!(&error, CliError::DomainFeatureConflict { package, feature, expected }
+                if package == "domain_shop" && feature == "server"
+                    && expected == "\"fundamental/server\""),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_091");
+        assert_eq!(error.http_status_code(), 409);
+    }
+
+    #[test]
+    fn a_features_entry_that_is_no_table_is_refused_not_a_panic() {
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/shop/Cargo.toml",
+            "features = []\n\n[package]\nname = \"domain_shop\"\n",
+        );
+        let error = plan_shop(&shop, &[], &[DomainCargoFeature::Server]).expect_err("a list");
+        assert!(
+            matches!(&error, CliError::TomlParse { reason, .. } if reason.contains("features")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_011");
+    }
+
+    #[test]
+    fn a_crate_root_that_cannot_be_read_is_refused() {
+        let shop = ShopProject::new();
+        fs::create_dir_all(shop.path("domain/shop/src/lib.rs")).unwrap();
+        let error = plan_shop(&shop, &[DomainContent::Models], &[]).expect_err("a directory");
+        assert!(
+            matches!(&error, CliError::Io { path, .. } if path.ends_with("lib.rs")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_crate_with_no_root_yet_is_to_declare_every_module_and_logged() {
+        let shop = ShopProject::new();
+        let (provision, logs) = logged(|| plan_shop(&shop, &[DomainContent::Models], &[]));
+        assert!(
+            provision
+                .unwrap()
+                .additions()
+                .contains(&DomainAddition::Module(DomainModule::Models))
+        );
+        assert!(
+            logs.contains("no crate root yet; every module is to declare"),
+            "{logs}"
+        );
     }
 }
