@@ -4,7 +4,7 @@ use std::fmt;
 
 use tracing::info;
 
-use crate::helpers::{DomainCargoFeature, DomainDependency, DomainMessages, DomainModule};
+use crate::helpers::{DomainCargoFeature, DomainDependency, DomainModule, MessagesPart};
 use crate::ui::Ui;
 
 /// One thing a command adds to a domain crate so the crate holds what the command needs.
@@ -16,12 +16,9 @@ pub(crate) enum DomainAddition {
     Dependency(DomainDependency),
     /// A Cargo feature, as it is defined.
     Feature(DomainCargoFeature),
-    /// The messages directory, `locales/en/` with the source language's file.
-    MessagesDirectory,
-    /// The `build.rs` that builds the messages.
-    MessagesBuildScript,
-    /// The `messages!()` line in the crate root that declares the typed messages module `m`.
-    MessagesModule,
+    /// A part of the crate's messages, which [`DomainMessages`](crate::helpers::DomainMessages)
+    /// writes.
+    Messages(MessagesPart),
 }
 
 impl DomainAddition {
@@ -48,14 +45,7 @@ impl fmt::Display for DomainAddition {
             }
             Self::Dependency(dependency) => write!(f, "the `{}` dependency", dependency.name()),
             Self::Feature(feature) => write!(f, "the `{}` feature", feature.name()),
-            Self::MessagesDirectory => write!(
-                f,
-                "the messages directory `locales/{}/{}`",
-                DomainMessages::SOURCE_LANGUAGE,
-                DomainMessages::SOURCE_FILE
-            ),
-            Self::MessagesBuildScript => write!(f, "the `build.rs` that builds its messages"),
-            Self::MessagesModule => write!(f, "the messages module `m`"),
+            Self::Messages(part) => part.fmt(f),
         }
     }
 }
@@ -105,7 +95,7 @@ mod tests {
     #[test]
     fn the_messages_directory_is_named_by_its_source_file() {
         assert_eq!(
-            DomainAddition::MessagesDirectory.to_string(),
+            DomainAddition::Messages(MessagesPart::Directory).to_string(),
             "the messages directory `locales/en/messages.mf2`"
         );
     }

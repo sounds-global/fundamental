@@ -30,6 +30,7 @@ mod projection_template;
 mod run;
 mod slice;
 mod slice_template;
+mod source_language;
 mod target_domain;
 
 pub(crate) use input::{
@@ -54,4 +55,5 @@ use mount_wiring::MountWiring;
 use mounted_item::MountedItem;
 use pascalize::pascalize;
 use projection_source::ProjectionSource;
+use source_language::SourceLanguage;
 use target_domain::target_domain;

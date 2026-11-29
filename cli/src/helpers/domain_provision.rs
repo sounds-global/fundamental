@@ -100,9 +100,7 @@ impl DomainProvision {
         for addition in &self.additions {
             match addition {
                 DomainAddition::Module(module) => self.write_module(*module)?,
-                DomainAddition::MessagesDirectory
-                | DomainAddition::MessagesBuildScript
-                | DomainAddition::MessagesModule => DomainMessages::add(*addition, &self.dir)?,
+                DomainAddition::Messages(part) => DomainMessages::add(*part, &self.dir)?,
                 DomainAddition::Dependency(_) | DomainAddition::Feature(_) => {}
             }
             addition.report(ui, &self.package);
@@ -129,7 +127,8 @@ impl DomainProvision {
                 DomainContentHome::Module(module) => module,
                 DomainContentHome::Messages => {
                     let lacking = DomainMessages::lacking(&self.dir, &root)?;
-                    self.additions.extend(lacking);
+                    self.additions
+                        .extend(lacking.into_iter().map(DomainAddition::Messages));
                     continue;
                 }
             };
@@ -304,7 +303,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{MessagesPart, ShopProject, logged};
 
     /// What the shop's domain crate lacks for `contents` and `features`.
     fn plan_shop(
@@ -352,9 +351,9 @@ mod tests {
         assert_eq!(
             provision.additions(),
             [
-                DomainAddition::MessagesDirectory,
-                DomainAddition::MessagesBuildScript,
-                DomainAddition::MessagesModule,
+                DomainAddition::Messages(MessagesPart::Directory),
+                DomainAddition::Messages(MessagesPart::BuildScript),
+                DomainAddition::Messages(MessagesPart::Module),
                 DomainAddition::Dependency(DomainDependency::FundamentalMessages),
                 DomainAddition::Dependency(DomainDependency::MessagesBuild),
             ]

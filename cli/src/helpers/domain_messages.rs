@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{DomainAddition, ensure_module_decl, write_file};
+use crate::helpers::{MessagesPart, ensure_module_decl, write_file};
 
 /// The parts of a domain crate that hold and build its MessageFormat 2 messages, and the one
 /// place each is spelled, so `fun new`, `fun add domain` and `fun generate message` write them
@@ -67,10 +67,7 @@ impl DomainMessages {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn write_new(dir: &Path) -> Result<(), CliError> {
-        for part in [
-            DomainAddition::MessagesDirectory,
-            DomainAddition::MessagesBuildScript,
-        ] {
+        for part in [MessagesPart::Directory, MessagesPart::BuildScript] {
             Self::add(part, dir)?;
         }
         Ok(())
@@ -87,7 +84,7 @@ impl DomainMessages {
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    pub(crate) fn lacking(dir: &Path, root: &str) -> Result<Vec<DomainAddition>, CliError> {
+    pub(crate) fn lacking(dir: &Path, root: &str) -> Result<Vec<MessagesPart>, CliError> {
         let has_directory = Self::source_dir(dir).is_dir();
         let build_script = dir.join("build.rs");
         let has_build_script = build_script.is_file();
@@ -109,19 +106,18 @@ impl DomainMessages {
         );
         let mut lacking = Vec::new();
         if !has_directory {
-            lacking.push(DomainAddition::MessagesDirectory);
+            lacking.push(MessagesPart::Directory);
         }
         if !has_build_script {
-            lacking.push(DomainAddition::MessagesBuildScript);
+            lacking.push(MessagesPart::BuildScript);
         }
         if !declared {
-            lacking.push(DomainAddition::MessagesModule);
+            lacking.push(MessagesPart::Module);
         }
         Ok(lacking)
     }
 
-    /// Writes `addition`, one of what [`Self::lacking`] stages, into the crate at `dir`; any
-    /// other addition is not a messages part and is left to its writer.
+    /// Writes `part`, one of what [`Self::lacking`] finds missing, into the crate at `dir`.
     ///
     /// # Errors
     /// [`CliError::Io`] when a file cannot be read or written.
@@ -130,20 +126,16 @@ impl DomainMessages {
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    pub(crate) fn add(addition: DomainAddition, dir: &Path) -> Result<(), CliError> {
-        match addition {
-            DomainAddition::MessagesDirectory => {
-                write_file(&Self::source_file(dir), Self::STARTING_SOURCE)?;
+    pub(crate) fn add(part: MessagesPart, dir: &Path) -> Result<(), CliError> {
+        match part {
+            MessagesPart::Directory => write_file(&Self::source_file(dir), Self::STARTING_SOURCE),
+            MessagesPart::BuildScript => write_file(&dir.join("build.rs"), Self::BUILD_SCRIPT),
+            MessagesPart::Module => {
+                let added = ensure_module_decl(&dir.join("src").join("lib.rs"), Self::ROOT_LINE)?;
+                debug!(added, "declared the messages module in the crate root");
+                Ok(())
             }
-            DomainAddition::MessagesBuildScript => {
-                write_file(&dir.join("build.rs"), Self::BUILD_SCRIPT)?;
-            }
-            DomainAddition::MessagesModule => {
-                ensure_module_decl(&dir.join("src").join("lib.rs"), Self::ROOT_LINE)?;
-            }
-            other => debug!(?other, "not a messages part; left to its writer"),
         }
-        Ok(())
     }
 }
 
@@ -164,9 +156,9 @@ mod tests {
         assert_eq!(
             DomainMessages::lacking(dir.path(), "").unwrap(),
             [
-                DomainAddition::MessagesDirectory,
-                DomainAddition::MessagesBuildScript,
-                DomainAddition::MessagesModule,
+                MessagesPart::Directory,
+                MessagesPart::BuildScript,
+                MessagesPart::Module,
             ]
         );
     }
@@ -201,8 +193,8 @@ mod tests {
         let dir = crate_dir();
         fs::create_dir_all(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("src/lib.rs"), "//! A domain.\n").unwrap();
-        for addition in DomainMessages::lacking(dir.path(), "").unwrap() {
-            DomainMessages::add(addition, dir.path()).unwrap();
+        for part in DomainMessages::lacking(dir.path(), "").unwrap() {
+            DomainMessages::add(part, dir.path()).unwrap();
         }
         dir
     }
