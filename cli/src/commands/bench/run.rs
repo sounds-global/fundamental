@@ -13,7 +13,7 @@ use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
 
 use crate::commands::test::metadata;
-use crate::helpers::Project;
+use crate::helpers::{Project, WorkspaceManifest};
 use crate::{CliError, CliResult, CommandContext};
 
 /// The profile the live layers build with: `release` with debug assertions on.
@@ -259,15 +259,7 @@ fn clear(summaries: &Path) -> CliResult<()> {
 }
 
 fn declares_live_profile(root: &Path) -> bool {
-    fs::read_to_string(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| {
-            manifest
-                .get("profile")
-                .and_then(|profiles| profiles.get(LIVE_PROFILE))
-                .is_some()
-        })
+    WorkspaceManifest::declares_profile(root, LIVE_PROFILE)
 }
 
 fn rustc_version() -> Option<String> {

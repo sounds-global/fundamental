@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Value, table, value};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::not_a_table;
@@ -36,12 +36,29 @@ impl WorkspaceManifest {
     #[instrument(skip_all, fields(path = %Self::path_in(root).display()), err(Debug))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn load(root: &Path) -> Result<Self, CliError> {
-        let path = Self::path_in(root);
-        let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
-        let doc = text
-            .parse::<DocumentMut>()
-            .map_err(|e| CliError::toml_syntax(&path, e))?;
-        Ok(Self { path, doc })
+        Self::read(root)
+    }
+
+    /// Whether the `Cargo.toml` of the workspace rooted at `root` declares `[profile.<profile>]`.
+    ///
+    /// A root manifest that cannot be read or parsed declares no profile; that is logged as a
+    /// warning naming the manifest and the error, and the caller refuses on the missing profile.
+    #[instrument(skip_all, fields(path = %Self::path_in(root).display(), profile = profile))]
+    pub(crate) fn declares_profile(root: &Path, profile: &str) -> bool {
+        Self::read(root)
+            .inspect_err(|error| {
+                warn!(
+                    ?error,
+                    "workspace manifest unreadable; it declares no profile"
+                );
+            })
+            .is_ok_and(|manifest| {
+                manifest
+                    .doc
+                    .get("profile")
+                    .and_then(|profiles| profiles.get(profile))
+                    .is_some()
+            })
     }
 
     /// Whether `[workspace.dependencies]` declares `name`.
@@ -173,8 +190,24 @@ impl WorkspaceManifest {
     ///
     /// # Errors
     /// [`CliError::FileIo`] if the file cannot be written.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's error event expansion is counted"
+    )]
     pub(crate) fn save(&self) -> Result<(), CliError> {
         fs::write(&self.path, self.doc.to_string()).map_err(|e| CliError::file_io(&self.path, e))
+    }
+
+    /// Read and parse the root manifest under `root`, with no span of its own: [`Self::load`]
+    /// gives it one that logs the error, [`Self::declares_profile`] one that logs it as a warning.
+    fn read(root: &Path) -> Result<Self, CliError> {
+        let path = Self::path_in(root);
+        let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
+        let doc = text
+            .parse::<DocumentMut>()
+            .map_err(|e| CliError::toml_syntax(&path, e))?;
+        Ok(Self { path, doc })
     }
 }
 
@@ -255,6 +288,58 @@ mod tests {
             fs::read_to_string(tmp.path().join("Cargo.toml")).unwrap(),
             "[workspace]\nmembers = [\"apps/main\"]\n"
         );
+    }
+
+    #[test]
+    fn saving_to_a_root_manifest_that_cannot_be_written_is_a_file_error_naming_it() {
+        let (tmp, m) = root_with("[workspace]\n");
+        let path = tmp.path().join("Cargo.toml");
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let (saved, logs) = logged(|| m.save());
+        assert_file_io(&saved.expect_err("the manifest is a directory"), &path);
+        assert!(
+            logs.contains(&format!("save{{path={}}}", path.display())),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_profile_the_root_declares_is_declared() {
+        let (tmp, _m) = root_with("[workspace]\n\n[profile.bench-live]\ninherits = \"release\"\n");
+        assert!(WorkspaceManifest::declares_profile(
+            tmp.path(),
+            "bench-live"
+        ));
+    }
+
+    #[test]
+    fn a_profile_the_root_does_not_declare_is_not_declared() {
+        let (tmp, _m) = root_with("[workspace]\n\n[profile.release]\ndebug = true\n");
+        assert!(!WorkspaceManifest::declares_profile(
+            tmp.path(),
+            "bench-live"
+        ));
+    }
+
+    #[test]
+    fn a_root_with_no_manifest_declares_no_profile_and_says_so() {
+        let tmp = TempDir::new().unwrap();
+        let (declared, logs) =
+            logged(|| WorkspaceManifest::declares_profile(tmp.path(), "bench-live"));
+        assert!(!declared);
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(logs.contains("it declares no profile"), "{logs}");
+    }
+
+    #[test]
+    fn a_root_manifest_that_is_not_toml_declares_no_profile() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("Cargo.toml"), "[profile.bench-live\n").unwrap();
+        assert!(!WorkspaceManifest::declares_profile(
+            tmp.path(),
+            "bench-live"
+        ));
     }
 
     #[test]
@@ -415,6 +500,7 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_011");
+        assert_eq!(error.http_status_code(), 500);
     }
 
     #[test]
