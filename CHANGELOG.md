@@ -1221,6 +1221,12 @@ The first public release.
 
 ### Fixed
 
+- `fun add domain` writes the root `Cargo.toml` once, listing the domain in `[workspace] members`
+  and declaring it in `[workspace.dependencies]` together, so a failure between the two can no
+  longer leave a member listed with no workspace dependency. The new domain's `Cargo.toml` holds
+  each `--on` dependency from the start. `fun add app` and `fun add surface` list their members
+  the same way, and a root `Cargo.toml` that is not valid TOML now fails them with `CLI_103`
+  (`TomlSyntax`), which keeps the parser's error as its cause, where it failed with `CLI_011`.
 - `fun add surface`, `fun add authz`, `fun generate event` and `fun generate namespace` now edit
   an app's `Cargo.toml` whatever way it writes the feature list they add to: a dependency
   written as its own `[dependencies.domain_shop]` table, an inline table without spaces

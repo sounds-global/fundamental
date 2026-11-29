@@ -259,7 +259,8 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
             .iter()
             .filter(|dependency| dependency.table() == table)
             .collect();
-        if listed.is_empty() {
+        let on_bases = table == DependencyTable::Everywhere && !plan.bases.is_empty();
+        if listed.is_empty() && !on_bases {
             continue;
         }
         out.push_str(&format!("\n{comment}{}\n", table.header()));
@@ -267,12 +268,24 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
             out.push_str(&dependency.line());
             out.push('\n');
         }
+        if table == DependencyTable::Everywhere {
+            out.push_str(&bases_lines(plan));
+        }
     }
     if !features.is_empty() {
         out.push_str("\n[features]\n");
         out.push_str(&domain_features_toml(&features, &engines));
     }
     out
+}
+
+/// The domain crate's `[dependencies]` lines on the domains it depends on, each through the
+/// workspace, which declares every one of them.
+fn bases_lines(plan: &ProjectPlan) -> String {
+    plan.bases
+        .iter()
+        .map(|base| format!("{} = {{ workspace = true }}\n", base.dependency_key()))
+        .collect()
 }
 
 /// The engine features of the domain crate: one per database, when it holds models.
@@ -1283,6 +1296,79 @@ mod tests {
             domain.contains("server = [\"fundamental/server\"]"),
             "{domain}"
         );
+    }
+
+    #[test]
+    fn a_bare_domain_on_another_takes_it_through_the_workspace() {
+        let shared = DomainCrate::scaffolded_as("shared");
+        let domain = domain_cargo_toml(&plan(&[]).with_bases(vec![shared]));
+        assert_eq!(
+            domain,
+            "[package]\n\
+             name = \"domain_demo\"\n\
+             version = \"0.1.0\"\n\
+             edition = \"2024\"\n\n\
+             [lints]\n\
+             workspace = true\n\n\
+             [dependencies]\n\
+             domain_shared = { workspace = true }\n"
+        );
+    }
+
+    #[test]
+    fn a_domain_lists_the_domains_it_is_on_after_its_own_dependencies() {
+        let bases = vec![
+            DomainCrate::scaffolded_as("shared"),
+            DomainCrate::scaffolded_as("ledger"),
+        ];
+        let domain = domain_cargo_toml(
+            &plan(&[])
+                .with_contents(vec![DomainContent::Models])
+                .with_bases(bases),
+        );
+        let dependencies = domain
+            .split("[dependencies]\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .expect("a [dependencies] table");
+        let last: Vec<&str> = dependencies.lines().rev().take(2).collect();
+        assert_eq!(
+            last,
+            [
+                "domain_ledger = { workspace = true }",
+                "domain_shared = { workspace = true }"
+            ],
+            "{domain}"
+        );
+        assert!(
+            dependencies.contains("fundamental = { workspace = true"),
+            "{domain}"
+        );
+    }
+
+    #[test]
+    fn a_domain_on_another_is_written_as_the_manifest_editor_would_add_it() {
+        let path = std::path::Path::new("domain/demo/Cargo.toml");
+        for surfaces in [&[][..], &[Surface::Api][..]] {
+            for content in DomainContent::ALL {
+                let alone = plan(surfaces).with_contents(vec![content]);
+                let mut edited =
+                    crate::helpers::CrateManifest::parse(path, &domain_cargo_toml(&alone))
+                        .expect("valid TOML");
+                edited
+                    .ensure_workspace_dependency("domain_shared")
+                    .expect("a dependencies table");
+                let on = plan(surfaces)
+                    .with_contents(vec![content])
+                    .with_bases(vec![DomainCrate::scaffolded_as("shared")]);
+                assert_eq!(
+                    domain_cargo_toml(&on),
+                    edited.text(),
+                    "{} with {surfaces:?}",
+                    content.name()
+                );
+            }
+        }
     }
 
     #[test]

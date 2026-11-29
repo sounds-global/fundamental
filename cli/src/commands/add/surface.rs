@@ -454,11 +454,12 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
 ///
 /// # Errors
 /// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
-/// [`CliError::TomlParse`] if the workspace manifest is not TOML.
+/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
+/// its `workspace` is not a table or its `members` not an array.
 #[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
 fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
-    use crate::helpers::{add_workspace_member, sanitize_crate_name};
+    use crate::helpers::sanitize_crate_name;
 
     let islands = root.join("apps").join(app).join("islands");
     if islands.join("Cargo.toml").exists() {
@@ -473,7 +474,9 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
         &islands.join("src").join("lib.rs"),
         &islands_lib_rs(app, &app_crate, domains),
     )?;
-    add_workspace_member(&root.join("Cargo.toml"), &format!("apps/{app}/islands"))?;
+    let mut workspace = CrateManifest::load(&root.join("Cargo.toml"))?;
+    workspace.ensure_workspace_member(&format!("apps/{app}/islands"))?;
+    workspace.save()?;
     Ok(true)
 }
 
@@ -481,7 +484,8 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
 ///
 /// # Errors
 /// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
-/// [`CliError::TomlParse`] if the workspace manifest is not TOML.
+/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
+/// its `workspace` is not a table or its `members` not an array.
 #[instrument(skip_all, fields(app = app, domains = %domains.packages()))]
 fn generate_native_tree(
     project: &Project,
@@ -491,7 +495,6 @@ fn generate_native_tree(
 ) -> CliResult<()> {
     use crate::commands::new::generate_native_crate;
     use crate::commands::scaffold::ProjectPlan;
-    use crate::helpers::add_workspace_member;
 
     // The native templates read the project's name, which the bundle identifier and the
     // Android package derive from, besides the app's, so they still take a plan.
@@ -501,9 +504,10 @@ fn generate_native_tree(
         .unwrap_or_else(|| fallback_project_name(&root));
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
-    let workspace = project.workspace_manifest_path();
-    add_workspace_member(&workspace, &format!("apps/{app}/native"))?;
-    add_workspace_member(&workspace, &format!("apps/{app}/native/hooks"))?;
+    let mut workspace = CrateManifest::load(&project.workspace_manifest_path())?;
+    workspace.ensure_workspace_member(&format!("apps/{app}/native"))?;
+    workspace.ensure_workspace_member(&format!("apps/{app}/native/hooks"))?;
+    workspace.save()?;
     Ok(())
 }
 

@@ -10,7 +10,7 @@ use crate::commands::new::generate_domain_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainName, ExistingDomain, Manifest, Project, add_workspace_member,
+    DomainName, ExistingDomain, Manifest, Project,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -72,8 +72,8 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
             AppDomains::one(domain.clone()),
         )
         .with_contents(contents)
-        .with_asked_features(features_asked(&wired)),
-        bases,
+        .with_asked_features(features_asked(&wired))
+        .with_bases(bases),
         apps,
     };
     let ui = prompts.ui();
@@ -90,7 +90,9 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
 
     generate_domain_crate(&addition.plan, project.root())?;
     report_given_for_apps(ui, &addition.plan);
-    depend_on_bases(&project, &domain, &addition.bases)?;
+    for base in &addition.plan.bases {
+        info!(on = base.package(), "the domain now depends on another");
+    }
     register_in_workspace(&project, &domain)?;
     for wiring in &wired {
         wiring.save(&domain)?;
@@ -182,50 +184,23 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
     }
 }
 
-/// Makes `domain` depend on each of `bases` through the workspace.
-///
-/// # Errors
-/// [`CliError::FileIo`] when its `Cargo.toml` cannot be read or written,
-/// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
-/// `dependencies` entry is not a table.
-#[instrument(skip_all, fields(package = domain.package(), bases = bases.len()))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "each tracing event's expansion is counted"
-)]
-fn depend_on_bases(
-    project: &Project,
-    domain: &DomainCrate,
-    bases: &[DomainCrate],
-) -> CliResult<()> {
-    if bases.is_empty() {
-        return Ok(());
-    }
-    let path = domain.dir_under(project.root()).join("Cargo.toml");
-    let mut manifest = CrateManifest::load(&path)?;
-    for base in bases {
-        manifest.ensure_workspace_dependency(base.dependency_key())?;
-        info!(on = base.package(), "the domain now depends on another");
-    }
-    manifest.save()
-}
-
 /// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
 ///
+/// The root `Cargo.toml` is read once, takes both edits and is written once, so a failed edit
+/// leaves it as it was.
+///
 /// # Errors
-/// [`CliError::FileIo`] or [`CliError::TomlParse`] when the member cannot be listed in the root
-/// `Cargo.toml`; [`CliError::FileIo`] or [`CliError::TomlSyntax`] when it cannot then be read,
-/// written or parsed, or [`CliError::TomlParse`] when its `workspace` or `dependencies` entry is
-/// not a table.
+/// [`CliError::FileIo`] when the root `Cargo.toml` cannot be read or written,
+/// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
+/// `workspace` or `dependencies` entry is not a table or its `members` not an array.
 #[instrument(skip_all, fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
 fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<()> {
-    let path = project.workspace_manifest_path();
-    add_workspace_member(&path, domain.dir())?;
-    let mut workspace = CrateManifest::load(&path)?;
+    let mut workspace = CrateManifest::load(&project.workspace_manifest_path())?;
+    workspace.ensure_workspace_member(domain.dir())?;
     workspace.declare_workspace_path_dependency(domain.package(), domain.dir())?;
     workspace.save()?;
     info!(dir = domain.dir(), "registered the domain in the workspace");
@@ -378,10 +353,9 @@ fn project_name(manifest: &Manifest, root: &Path) -> String {
 }
 
 /// What `fun add domain` writes, as its review and its summary show it: the new domain crate's
-/// plan, the domains it depends on and the apps it is added to.
+/// plan, which names the domains it depends on, and the apps it is added to.
 struct DomainAdditionPlan {
     plan: ProjectPlan,
-    bases: Vec<DomainCrate>,
     apps: Vec<String>,
 }
 
@@ -397,7 +371,7 @@ impl DomainAdditionPlan {
             domain.package()
         ));
         ui.detail(format!("holds     {}", contents_label(&self.plan.contents)));
-        ui.detail(format!("on        {}", bases_label(&self.bases)));
+        ui.detail(format!("on        {}", bases_label(&self.plan.bases)));
         ui.detail(format!("apps      {}", apps_label(&self.apps)));
         ui.blank();
     }
@@ -408,8 +382,8 @@ impl DomainAdditionPlan {
         ui.blank();
         ui.section(format!("Added domain {}", domain.package()));
         ui.detail(format!("{}/", domain.dir()));
-        if !self.bases.is_empty() {
-            ui.detail(format!("depends on {}", bases_label(&self.bases)));
+        if !self.plan.bases.is_empty() {
+            ui.detail(format!("depends on {}", bases_label(&self.plan.bases)));
         }
         if !self.apps.is_empty() {
             ui.detail(format!("used by {}", apps_label(&self.apps)));
