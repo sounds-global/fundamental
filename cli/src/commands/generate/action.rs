@@ -1,5 +1,7 @@
 //! `fun generate action <NAME>`: a domain action and its request/response types.
 
+use std::path::Path;
+
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
@@ -48,7 +50,6 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 ///
 /// # Errors
 /// What [`run`] refuses after those two steps.
-#[instrument(skip_all, fields(root = %project.root().display()))]
 fn generate(
     name: &ItemName,
     args: &GenerateActionArgs,
@@ -70,14 +71,7 @@ fn generate(
     )?;
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
-    // The glob re-export in `actions/mod.rs` lets a browser stub name the DTOs as
-    // `<domain>::{Pascal}Request`, through the crate root's re-export of the module.
-    let actions_declared = file.write(&action_source(name), &provision, prompts.ui())?;
-    ensure_module_decl(
-        &src.join("lib.rs"),
-        None,
-        &format!("pub use {}::*;", ACTIONS.name()),
-    )?;
+    let actions_declared = write_action(&file, &src, name, &provision, prompts.ui())?;
 
     wiring.apply(project, prompts.ui())?;
 
@@ -85,6 +79,31 @@ fn generate(
     info!(action = %snake, path = %format!("/api/{snake}"), actions_declared, "generated action");
     print_success(prompts.ui(), snake, &domain, &wiring);
     Ok(())
+}
+
+/// Writes the claimed action `file` with `provision`, and re-exports the `actions` module from
+/// the crate root `src/lib.rs` under `src`. Returns whether `provision` added the module.
+///
+/// The glob re-export in `actions/mod.rs` and this one at the root let a browser stub name the
+/// DTOs as `<domain>::{Pascal}Request`.
+///
+/// # Errors
+/// What [`DomainModuleFile::write`] refuses, or [`CliError::FileIo`](crate::CliError::FileIo)
+/// when `src/lib.rs` cannot be read or written.
+fn write_action(
+    file: &DomainModuleFile,
+    src: &Path,
+    name: &ItemName,
+    provision: &DomainProvision,
+    ui: &Ui,
+) -> CliResult<bool> {
+    let declared = file.write(&action_source(name), provision, ui)?;
+    ensure_module_decl(
+        &src.join("lib.rs"),
+        None,
+        &format!("pub use {}::*;", ACTIONS.name()),
+    )?;
+    Ok(declared)
 }
 
 /// The summary; when `wiring` wires no app, the line to serve the action is printed.
