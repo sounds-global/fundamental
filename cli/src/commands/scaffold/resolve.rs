@@ -42,32 +42,19 @@ impl<'a> PlanResolver<'a> {
         Err(CliError::MissingProjectName)
     }
 
-    /// The domain's name from the flag, a prompt, or the project's name.
+    /// The domain's name from the flag, else what [`Self::unflagged_domain`] answers, with its
+    /// source logged.
     ///
     /// # Errors
     /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
     #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
-        self.sourced_domain(flag, project)
-            .map(|(domain, _source)| domain)
-    }
-
-    /// The domain's name with its source, logged: the flag, else what [`Self::unflagged_domain`] answers.
-    ///
-    /// # Errors
-    /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
-    #[instrument(skip(self), fields(interactive = self.interactive))]
-    fn sourced_domain(
-        &self,
-        flag: Option<&str>,
-        project: &str,
-    ) -> CliResult<(DomainName, ValueSource)> {
-        let sourced = match flag {
+        let (domain, source) = match flag {
             Some(name) => (DomainName::parse(name)?, ValueSource::Flag),
             None => self.unflagged_domain(project, |default| self.prompts.domain_name(default))?,
         };
-        log_resolved(&sourced.0, sourced.1);
-        Ok(sourced)
+        log_resolved(&domain, source);
+        Ok(domain)
     }
 
     /// The domain's name when no flag gives it, with its source: what `ask` answers when offered
@@ -1388,12 +1375,15 @@ mod tests {
     }
 
     #[test]
-    fn sourcing_the_domain_is_a_span_naming_the_flag_and_the_project() {
+    fn resolving_the_domain_is_one_span_naming_the_flag_and_the_project() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
         assert!(
-            logs.contains("sourced_domain{flag=Some(\"shop\") project=\"acme\" interactive=false}"),
+            logs.contains(
+                "domain{flag=Some(\"shop\") project=\"acme\" interactive=false}: \
+                 fun::commands::scaffold::resolve: resolved the domain name"
+            ),
             "{logs}"
         );
     }
