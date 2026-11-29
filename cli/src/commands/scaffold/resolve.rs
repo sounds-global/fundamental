@@ -197,7 +197,6 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// What [`Self::slice_engine`] refuses, or what `wired` or `ask` returns.
-    #[instrument(skip_all, fields(db = flag, interactive = self.interactive))]
     fn engine_or_ask(
         &self,
         flag: Option<&str>,
@@ -670,7 +669,7 @@ fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
     Ok(chosen)
 }
 
-/// Each value read by [`Engine::parse_flag`], except that `none` (or empty) yields no engine;
+/// Each value read by [`Engine::parse_flag_or_none`], so `none` (or empty) yields no engine;
 /// duplicates collapse.
 ///
 /// # Errors
@@ -678,10 +677,9 @@ fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
 fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
     let mut engines = Vec::new();
     for value in values {
-        if matches!(value.trim().to_ascii_lowercase().as_str(), "none" | "") {
+        let Some(engine) = Engine::parse_flag_or_none(value)? else {
             continue;
-        }
-        let engine = Engine::parse_flag(value)?;
+        };
         if !engines.contains(&engine) {
             engines.push(engine);
         }
@@ -1947,9 +1945,6 @@ mod tests {
         let (engine, logs) =
             logged(|| r.engine_or_ask(Some(" CQL "), never_read, never_asked_for_an_engine));
         assert_eq!(engine.unwrap(), Engine::CqlDb);
-        assert!(logs.contains("engine_or_ask{"), "{logs}");
-        assert!(logs.contains("db=\" CQL \""), "{logs}");
-        assert!(logs.contains("interactive=true"), "{logs}");
         assert!(
             logs.contains("--db names the slice model's backend"),
             "{logs}"
@@ -2045,7 +2040,6 @@ mod tests {
         );
         assert_eq!(err.error_code(), "CLI_028");
         assert_eq!(err.http_status_code(), 400);
-        assert!(logs.contains("interactive=false"), "{logs}");
         assert!(logs.contains("refused: several databases"), "{logs}");
     }
 
@@ -2057,6 +2051,19 @@ mod tests {
         let r = PlanResolver::new(&p, true);
         let err = r.slice_engine(None, shop.project()).unwrap_err();
         assert!(matches!(err, CliError::Manifest(_)), "{err:?}");
+    }
+
+    #[test]
+    fn the_engine_choice_is_one_span_carrying_the_flag_and_whether_the_run_is_attended() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        let r = PlanResolver::new(&p, false);
+        let (engine, logs) = logged(|| r.slice_engine(Some(" CQL "), shop.project()));
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert!(logs.contains("slice_engine{"), "{logs}");
+        assert!(!logs.contains("engine_or_ask{"), "{logs}");
+        assert!(logs.contains("db=\" CQL \""), "{logs}");
+        assert!(logs.contains("interactive=false"), "{logs}");
     }
 
     #[test]
