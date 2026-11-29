@@ -1035,7 +1035,7 @@ fn the_comments_of_a_sync_surface_added_to_a_single_domain_project_name_domain()
 }
 
 #[test]
-fn a_sync_surface_added_to_an_app_that_names_no_domain_says_which_feature_is_left_to_enable() {
+fn a_sync_surface_added_to_an_app_that_names_no_domain_names_the_projects_only_domain() {
     let (_tmp, root) = worker_project();
     rewrite(&root.join("apps/main/Cargo.toml"), |text| {
         text.lines()
@@ -1046,7 +1046,7 @@ fn a_sync_surface_added_to_an_app_that_names_no_domain_says_which_feature_is_lef
 
     let stdout = add_sync_surface(&root);
     assert!(
-        stdout.contains("enable `domain/sync-server` on the app's domain dependency"),
+        stdout.contains("enable `domain_app/sync-server` on the app's domain dependency"),
         "{stdout}"
     );
 }

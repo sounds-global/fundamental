@@ -133,24 +133,55 @@ impl Project {
 
     /// The project's domain crate that the app's `Cargo.toml` depends on.
     ///
-    /// The single `domain`, never read, when the manifest cannot be read or names none of the
-    /// project's domain crates, so a hint still reads as a path; that fallback is a warning
-    /// carrying what chose it.
+    /// When the manifest cannot be read or names none of the project's domain crates, the
+    /// project's only domain crate stands in, so a hint names a crate that exists; a project
+    /// with none or several falls back to the single `domain`, never read. Each fallback is a
+    /// warning carrying what chose it.
     #[instrument(skip(self), fields(root = %self.root.display()))]
     pub(crate) fn app_domain(&self, app: &str) -> DomainCrate {
         let named = self.app_dependency_names(app);
-        let found = self
-            .domain_crates()
-            .into_iter()
-            .filter_map(|(name, dir)| self.read_domain(&name, &dir))
+        let crates = self.domain_crates();
+        let found = crates
+            .iter()
+            .filter_map(|(name, dir)| self.read_domain(name, dir))
             .find(|domain| named.contains(domain.dependency_key()));
-        found.unwrap_or_else(|| {
+        found.unwrap_or_else(|| self.unnamed_domain(&crates, named.len()))
+    }
+
+    /// The domain crate that stands in for an app whose manifest names none of `crates`.
+    ///
+    /// The only crate of the project when it has exactly one: read, or named after its directory
+    /// when it cannot be read. The single `domain`, never read, otherwise.
+    #[instrument(skip(self, crates), fields(domains = crates.len()))]
+    fn unnamed_domain(&self, crates: &[(String, PathBuf)], dependencies: usize) -> DomainCrate {
+        let [(name, dir)] = crates else {
             warn!(
-                dependencies = named.len(),
+                dependencies,
                 "the app names none of the project's domain crates; falling back to the single `domain`"
             );
+            return DomainCrate::single();
+        };
+        warn!(
+            dependencies,
+            domain = name,
+            "the app names none of the project's domain crates; falling back to the project's only one"
+        );
+        self.read_domain(name, dir)
+            .unwrap_or_else(|| self.unread_domain(name, dir))
+    }
+
+    /// The crate at `dir` that could not be read: named after its directory, or the single `domain`.
+    fn unread_domain(&self, name: &str, dir: &Path) -> DomainCrate {
+        if dir == self.domain_dir() {
+            debug!("the unread crate is the single `domain`");
             DomainCrate::single()
-        })
+        } else {
+            debug!(
+                domain = name,
+                "the unread crate is named after its directory"
+            );
+            DomainCrate::unread(name)
+        }
     }
 
     /// The names the app's `Cargo.toml` gives its dependencies; none, with a warning, when it cannot be read.
@@ -434,31 +465,47 @@ mod tests {
     }
 
     #[test]
-    fn an_app_manifest_that_cannot_be_read_is_logged_and_names_domain() {
+    fn an_app_manifest_that_cannot_be_read_names_the_projects_only_domain() {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.remove("apps/www/Cargo.toml");
-        let (domain, logs) = logged(|| project.app_domain("www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("WARN") && logs.contains("app manifest unreadable"),
-            "{logs}"
-        );
-        assert!(logs.contains("Io {"), "{logs}");
+        assert_eq!(project.app_domain("www").dependency_key(), "domain_shop");
     }
 
     #[test]
-    fn an_app_manifest_that_is_not_toml_is_logged_and_names_domain() {
+    fn an_app_manifest_that_cannot_be_read_is_a_warning_carrying_the_io_error() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.remove("apps/www/Cargo.toml");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("app manifest unreadable")
+                && logs.contains("Io {"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_app_manifest_that_is_not_toml_names_the_projects_only_domain() {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies\n");
-        let (domain, logs) = logged(|| project.app_domain("www"));
-        assert_eq!(domain, DomainCrate::single());
+        assert_eq!(project.app_domain("www").dependency_key(), "domain_shop");
+    }
+
+    #[test]
+    fn an_app_manifest_that_is_not_toml_is_a_warning_carrying_the_parse_error() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
-            logs.contains("WARN") && logs.contains("app manifest unreadable"),
+            logs.contains("WARN")
+                && logs.contains("app manifest unreadable")
+                && logs.contains("TomlParse {"),
             "{logs}"
         );
-        assert!(logs.contains("TomlParse {"), "{logs}");
     }
 
     #[test]
@@ -472,44 +519,96 @@ mod tests {
     }
 
     #[test]
-    fn an_app_manifest_with_no_dependencies_falls_back_to_domain_with_a_warning() {
-        let shop = ShopProject::new();
-        let project = shop.project();
-        shop.put("apps/www/Cargo.toml", "[package]\nname = \"www\"\n");
-        let (domain, logs) = logged(|| project.app_domain("www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("WARN") && logs.contains("dependencies=0"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn an_app_that_names_none_of_the_projects_domains_falls_back_with_a_warning() {
+    fn an_app_that_names_no_domain_gets_the_projects_only_domain_as_it_was_read() {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
-        let (domain, logs) = logged(|| project.app_domain("www"));
-        assert_eq!(domain, DomainCrate::single());
+        let only = project.domain(None).expect("the only crate");
+        assert_eq!(project.app_domain("www"), only);
+    }
+
+    #[test]
+    fn falling_back_to_the_only_domain_is_a_warning_naming_it_and_the_dependencies_seen() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
             logs.contains("WARN")
-                && logs.contains("the app names none of the project's domain crates")
+                && logs.contains("falling back to the project's only one")
+                && logs.contains("domain=\"shop\"")
                 && logs.contains("dependencies=1"),
             "{logs}"
         );
     }
 
     #[test]
-    fn a_domain_crate_that_cannot_be_read_is_logged_and_skipped() {
+    fn an_app_in_a_project_with_several_domains_and_none_named_falls_back_to_domain() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n",
+        );
+        assert_eq!(project.app_domain("www"), DomainCrate::single());
+    }
+
+    #[test]
+    fn falling_back_to_domain_is_a_warning_carrying_the_dependencies_seen() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n",
+        );
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("falling back to the single `domain`")
+                && logs.contains("dependencies=1"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_app_in_a_project_with_no_domain_crate_falls_back_to_domain() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        assert_eq!(project.app_domain("www"), DomainCrate::single());
+    }
+
+    #[test]
+    fn an_only_domain_that_cannot_be_read_is_named_after_its_directory() {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("domain/shop/Cargo.toml", "[package\n");
-        let (domain, logs) = logged(|| project.app_domain("www"));
-        assert_eq!(domain, DomainCrate::single());
+        assert_eq!(project.app_domain("www"), DomainCrate::unread("shop"));
+    }
+
+    #[test]
+    fn a_domain_crate_that_cannot_be_read_is_a_warning_naming_it() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("domain/shop/Cargo.toml", "[package\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
-            logs.contains("WARN") && logs.contains("unreadable domain crate; skipped"),
+            logs.contains("WARN")
+                && logs.contains("unreadable domain crate; skipped")
+                && logs.contains("domain=\"shop\""),
             "{logs}"
         );
-        assert!(logs.contains("domain=\"shop\""), "{logs}");
+    }
+
+    #[test]
+    fn a_single_domain_crate_that_cannot_be_read_stays_the_single_domain() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
+        fs::create_dir_all(tmp.path().join("domain")).unwrap();
+        fs::write(tmp.path().join("domain/Cargo.toml"), "[package\n").unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        assert_eq!(project.app_domain("www"), DomainCrate::single());
     }
 }

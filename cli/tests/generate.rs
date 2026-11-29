@@ -881,7 +881,7 @@ fn generate_action_refuses_to_overwrite_an_existing_action() {
     assert_refuses_to_overwrite(
         &root,
         &["generate", "action", "greet"],
-        "domain/src/actions/greet.rs",
+        "domain/acme/src/actions/greet.rs",
     );
 }
 
@@ -891,7 +891,7 @@ fn generate_slice_refuses_to_overwrite_an_existing_slice() {
     assert_refuses_to_overwrite(
         &root,
         &["generate", "slice", "mine"],
-        "domain/src/sync/mine.rs",
+        "domain/acme/src/sync/mine.rs",
     );
 }
 
@@ -901,7 +901,7 @@ fn generate_model_refuses_to_overwrite_an_existing_model() {
     assert_refuses_to_overwrite(
         &root,
         &["generate", "model", "Post"],
-        "domain/src/models/post.rs",
+        "domain/acme/src/models/post.rs",
     );
 }
 

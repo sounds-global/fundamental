@@ -68,6 +68,19 @@ impl DomainCrate {
         }
     }
 
+    /// The crate at `domain/<name>/` whose manifest could not be read, named as `fun new` would name it.
+    ///
+    /// It stands in for a crate that was never read, so it claims no feature: [`Self::require`]
+    /// refuses every one.
+    pub(crate) fn unread(name: &str) -> Self {
+        Self {
+            package: format!("{PACKAGE_PREFIX}{name}"),
+            dir: format!("{DIR}/{name}"),
+            features: BTreeSet::new(),
+            form: DependencyForm::Workspace,
+        }
+    }
+
     /// Reads the crate at `dir`, a directory under the workspace `root`.
     ///
     /// It is a workspace dependency when the root manifest declares its package under
@@ -323,6 +336,27 @@ mod tests {
     #[test]
     fn the_scaffolded_crate_declares_the_features_fun_new_writes() {
         assert!(scaffolded("acme").require(&SCAFFOLDED_FEATURES).is_ok());
+    }
+
+    #[test]
+    fn an_unread_crate_is_called_by_the_package_its_directory_implies() {
+        assert_eq!(DomainCrate::unread("shop").dependency_key(), "domain_shop");
+    }
+
+    #[test]
+    fn an_unread_crate_lives_at_its_directory_under_domain() {
+        assert_eq!(DomainCrate::unread("shop").dir(), "domain/shop");
+    }
+
+    #[test]
+    fn an_unread_crate_claims_no_feature() {
+        let error = DomainCrate::unread("shop")
+            .require(&["server"])
+            .expect_err("never read");
+        assert!(
+            matches!(error, CliError::DomainFeatureMissing { .. }),
+            "{error:?}"
+        );
     }
 
     #[test]
