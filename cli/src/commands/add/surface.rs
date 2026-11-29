@@ -224,7 +224,7 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
 /// which is logged.
 ///
 /// # Errors
-/// [`CliError::Io`] when a file cannot be read or written.
+/// [`CliError::FileIo`] when a file cannot be read or written.
 #[instrument(skip(project, ui), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
@@ -341,7 +341,7 @@ fn print_added(ui: &Ui, args: &AddSurfaceArgs) {
 /// no list to ask a domain's feature in is a warning and [`AppEdit::AddedWithoutDomainFeature`].
 ///
 /// # Errors
-/// [`CliError::Io`] if the manifest cannot be read, or either file cannot be written.
+/// [`CliError::FileIo`] if the manifest cannot be read, or either file cannot be written.
 #[instrument(
     skip_all,
     fields(

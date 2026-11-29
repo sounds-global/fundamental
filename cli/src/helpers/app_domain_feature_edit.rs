@@ -27,7 +27,8 @@ impl AppDomainFeatureEdit {
     /// app, on its dependency line otherwise.
     ///
     /// # Errors
-    /// [`CliError::Io`] when `fun.toml` or an app's `Cargo.toml` cannot be read.
+    /// [`CliError::Manifest`] when `fun.toml` cannot be read or is refused, or
+    /// [`CliError::FileIo`] when an app's `Cargo.toml` cannot be read.
     #[instrument(
         skip_all,
         fields(package = domain.package(), feature = feature.name()),
@@ -101,7 +102,7 @@ impl AppDomainFeatureEdit {
     /// the outcome.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the manifest cannot be written.
+    /// [`CliError::FileIo`] when the manifest cannot be written.
     #[instrument(skip_all, fields(app = %self.app, package = domain.package()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,

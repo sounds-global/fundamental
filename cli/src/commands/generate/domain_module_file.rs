@@ -27,7 +27,7 @@ impl DomainModuleFile {
     /// already exists, so the generator stops before it asks or writes anything.
     ///
     /// # Errors
-    /// [`CliError::GeneratedFileExists`] when the file exists, or [`CliError::Io`] when that
+    /// [`CliError::GeneratedFileExists`] when the file exists, or [`CliError::FileIo`] when that
     /// cannot be told.
     #[instrument(skip(src, name), fields(module = module.name(), name = name.snake()), err(Debug))]
     #[expect(
@@ -55,7 +55,7 @@ impl DomainModuleFile {
     /// `provision` added the module itself.
     ///
     /// # Errors
-    /// [`CliError::Io`] when a file cannot be read or written, or any error of
+    /// [`CliError::FileIo`] when a file cannot be read or written, or any error of
     /// [`DomainProvision::apply`].
     #[instrument(skip_all, fields(path = %self.path.display()), err(Debug))]
     #[expect(

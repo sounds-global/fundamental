@@ -253,7 +253,7 @@ pub(crate) enum CliError {
     FileIo {
         path: String,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 
     /// The command was run outside any Fundamental project.
@@ -302,7 +302,7 @@ pub(crate) enum CliError {
     TomlSyntax {
         path: String,
         #[source]
-        source: toml_edit::TomlError,
+        source: TomlError,
     },
 
     /// A supplied model name was not a valid Rust type identifier.

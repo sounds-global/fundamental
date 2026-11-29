@@ -83,8 +83,9 @@ impl Project {
     /// for.
     ///
     /// # Errors
-    /// What `choose` refuses, and [`CliError::Io`] or [`CliError::TomlParse`] when the chosen
-    /// crate's `Cargo.toml` cannot be read or names no package.
+    /// What `choose` refuses, [`CliError::FileIo`] or [`CliError::TomlSyntax`] when the chosen
+    /// crate's `Cargo.toml` cannot be read or is not valid TOML, and [`CliError::TomlParse`] when
+    /// it names no package.
     pub(crate) fn domain_chosen(
         &self,
         choose: impl for<'c> FnOnce(&'c DomainListing) -> Result<&'c DomainEntry, CliError>,

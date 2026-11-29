@@ -178,8 +178,9 @@ fn models_provision(
 /// `--domain` that names no domain; [`CliError::AmbiguousDomainCrate`](crate::CliError::AmbiguousDomainCrate)
 /// (`CLI_053`) for several domains and none named in an unattended run;
 /// [`CliError::PromptFailed`](crate::CliError::PromptFailed) when the select cannot run; and
-/// [`CliError::Io`](crate::CliError::Io) or [`CliError::TomlParse`](crate::CliError::TomlParse)
-/// for a domain crate whose `Cargo.toml` cannot be read.
+/// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax)
+/// for a domain crate whose `Cargo.toml` cannot be read or is not valid TOML, and
+/// [`CliError::TomlParse`](crate::CliError::TomlParse) for one that names no package.
 #[instrument(skip(project, prompts), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,

@@ -74,7 +74,8 @@ impl DomainCrate {
     /// `[workspace.dependencies]`, and the path dependency `domain` otherwise.
     ///
     /// # Errors
-    /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read or names no package.
+    /// [`CliError::FileIo`] or [`CliError::TomlSyntax`] when its `Cargo.toml` cannot be read or is
+    /// not valid TOML, and [`CliError::TomlParse`] when it names no package.
     #[instrument(fields(root = %root.display(), dir = %dir.display()))]
     pub(crate) fn read(root: &Path, dir: &Path) -> Result<Self, CliError> {
         let path = dir.join("Cargo.toml");

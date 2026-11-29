@@ -87,7 +87,7 @@ struct ContributingDomain {
 /// domains.
 ///
 /// # Errors
-/// [`CliError::Io`] when a file of a domain's `authz` module cannot be read.
+/// [`CliError::FileIo`] when a file of a domain's `authz` module cannot be read.
 #[instrument(skip(project), fields(root = %project.root().display()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
@@ -129,8 +129,9 @@ impl<'a> AppManifestEdit<'a> {
     /// otherwise.
     ///
     /// # Errors
-    /// [`CliError::Io`] or [`CliError::TomlParse`] when the manifest cannot be read or edited,
-    /// as when it has no `fundamental` dependency.
+    /// [`CliError::FileIo`] when the manifest cannot be read, [`CliError::TomlSyntax`] when it
+    /// is not valid TOML, or [`CliError::TomlParse`] when it cannot be edited, as when it has no
+    /// `fundamental` dependency.
     #[instrument(skip(cargo_path, contributing), fields(path = %cargo_path.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -182,7 +183,7 @@ impl<'a> AppManifestEdit<'a> {
     /// Writes the manifest when the edit changed it, and reports each ask it made.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the manifest cannot be written.
+    /// [`CliError::FileIo`] when the manifest cannot be written.
     #[instrument(skip(self, ui), fields(edited = self.edited), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -219,7 +220,7 @@ impl<'a> AppManifestEdit<'a> {
 /// reported when it is added.
 ///
 /// # Errors
-/// [`CliError::Io`] when the library cannot be read or written.
+/// [`CliError::FileIo`] when the library cannot be read or written.
 #[instrument(skip(lib, ui), fields(lib = %lib.display()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,

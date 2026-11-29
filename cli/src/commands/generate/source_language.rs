@@ -29,7 +29,7 @@ impl SourceLanguage {
     /// domain starts with when there is none yet.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the directory or a file exists but cannot be listed or read;
+    /// [`CliError::FileIo`] when the directory or a file exists but cannot be listed or read;
     /// [`CliError::MessagesUnreadable`] when a file is not MessageFormat 2, with each problem.
     #[instrument(skip(dir), fields(dir = %dir.display()), err(Debug))]
     #[expect(
@@ -99,7 +99,7 @@ impl SourceLanguage {
 /// not exist yet, which is logged.
 ///
 /// # Errors
-/// [`CliError::Io`] when the directory exists but cannot be listed.
+/// [`CliError::FileIo`] when the directory exists but cannot be listed.
 #[instrument(fields(dir = %dir.display()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,

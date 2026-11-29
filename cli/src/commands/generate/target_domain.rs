@@ -19,8 +19,9 @@ use crate::helpers::{DomainCrate, Project};
 /// `--domain` that names none, [`CliError::AmbiguousDomainCrate`](crate::CliError::AmbiguousDomainCrate)
 /// (`CLI_053`) for several domains and no flag in an unattended run,
 /// [`CliError::PromptFailed`](crate::CliError::PromptFailed) when the select cannot run, and
-/// [`CliError::Io`](crate::CliError::Io) or [`CliError::TomlParse`](crate::CliError::TomlParse)
-/// when the crate's `Cargo.toml` cannot be read or names no package.
+/// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax)
+/// when the crate's `Cargo.toml` cannot be read or is not valid TOML, and
+/// [`CliError::TomlParse`](crate::CliError::TomlParse) when it names no package.
 pub(super) fn target_domain(
     prompts: &ScaffoldPrompts,
     project: &Project,

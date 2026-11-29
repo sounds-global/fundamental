@@ -140,8 +140,8 @@ fn refuse_single_layout(project: &Project) -> CliResult<()> {
 /// already declared in the root `[workspace.dependencies]`.
 ///
 /// # Errors
-/// [`CliError::DomainExists`] saying which was found, or [`CliError::Io`] or
-/// [`CliError::TomlParse`] when the root `Cargo.toml` cannot be read.
+/// [`CliError::DomainExists`] saying which was found, or [`CliError::FileIo`] or
+/// [`CliError::TomlSyntax`] when the root `Cargo.toml` cannot be read or is not valid TOML.
 #[instrument(
     skip(project, name, domain),
     fields(
@@ -185,7 +185,9 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
 /// Makes `domain` depend on each of `bases` through the workspace.
 ///
 /// # Errors
-/// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read or written.
+/// [`CliError::FileIo`] when its `Cargo.toml` cannot be read or written,
+/// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
+/// `dependencies` entry is not a table.
 #[instrument(skip_all, fields(package = domain.package(), bases = bases.len()))]
 #[expect(
     clippy::cognitive_complexity,
@@ -211,8 +213,10 @@ fn depend_on_bases(
 /// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
 ///
 /// # Errors
-/// [`CliError::Io`] or [`CliError::TomlParse`] when the root `Cargo.toml` cannot be read,
-/// edited or written.
+/// [`CliError::Io`] or [`CliError::TomlParse`] when the member cannot be listed in the root
+/// `Cargo.toml`; [`CliError::FileIo`] or [`CliError::TomlSyntax`] when it cannot then be read,
+/// written or parsed, or [`CliError::TomlParse`] when its `workspace` or `dependencies` entry is
+/// not a table.
 #[instrument(skip_all, fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
@@ -272,8 +276,9 @@ impl AppWiring {
     /// as left out.
     ///
     /// # Errors
-    /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an
-    /// entry to gain the dependency is not a table.
+    /// [`CliError::FileIo`] or [`CliError::TomlSyntax`] when its `Cargo.toml` cannot be read or
+    /// is not valid TOML, or [`CliError::TomlParse`] when an entry to gain the dependency is not
+    /// a table.
     #[instrument(skip(project, domain), fields(package = domain.package()))]
     #[expect(
         clippy::cognitive_complexity,
@@ -318,7 +323,7 @@ impl AppWiring {
     /// Writes the staged manifest, so the app depends on `domain`.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the manifest cannot be written.
+    /// [`CliError::FileIo`] when the manifest cannot be written.
     fn save(&self, domain: &DomainCrate) -> CliResult<()> {
         self.manifest.save()?;
         info!(

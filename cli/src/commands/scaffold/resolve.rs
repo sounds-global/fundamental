@@ -193,8 +193,9 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
     /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
-    /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when the
-    /// crate's `Cargo.toml` cannot be read or names no package.
+    /// [`CliError::PromptFailed`], [`CliError::FileIo`] or [`CliError::TomlSyntax`] when the
+    /// crate's `Cargo.toml` cannot be read or is not valid TOML, and [`CliError::TomlParse`] when
+    /// it names no package.
     #[instrument(skip_all, fields(domain = flag, interactive = self.interactive))]
     pub(crate) fn domain_crate(
         &self,
