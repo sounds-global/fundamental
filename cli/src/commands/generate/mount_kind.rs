@@ -2,7 +2,7 @@
 
 use super::MountList;
 use crate::Surface;
-use crate::helpers::Manifest;
+use crate::helpers::{DomainCargoFeature, Manifest};
 
 /// What a generator made that an app serves by naming it in a mount list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,16 @@ impl MountKind {
         }
     }
 
+    /// The feature of its domain an app that serves the item asks for, since the item's module
+    /// is built under it: `events` for an event, `authz` for a namespace, none for the others.
+    pub(crate) fn domain_feature(self) -> Option<DomainCargoFeature> {
+        match self {
+            Self::Event => Some(DomainCargoFeature::Events),
+            Self::Namespace => Some(DomainCargoFeature::Authz),
+            Self::Action | Self::Slice | Self::Projection => None,
+        }
+    }
+
     /// The list a server names the item in, as the line printed for an app with no list shows it.
     pub(crate) fn server_list(self) -> MountList {
         match self {
@@ -108,6 +118,29 @@ mod tests {
     fn lists_of(kind: MountKind, surfaces: &[&str]) -> Vec<MountList> {
         let (_tmp, manifest) = manifest_of(&[("main", surfaces)]);
         kind.lists(&manifest, "main")
+    }
+
+    #[test]
+    fn an_event_asks_its_domain_for_events() {
+        assert_eq!(
+            MountKind::Event.domain_feature(),
+            Some(DomainCargoFeature::Events)
+        );
+    }
+
+    #[test]
+    fn a_namespace_asks_its_domain_for_authz() {
+        assert_eq!(
+            MountKind::Namespace.domain_feature(),
+            Some(DomainCargoFeature::Authz)
+        );
+    }
+
+    #[test]
+    fn an_action_a_slice_and_a_projection_ask_their_domain_for_no_feature() {
+        for kind in [MountKind::Action, MountKind::Slice, MountKind::Projection] {
+            assert_eq!(kind.domain_feature(), None, "{kind:?}");
+        }
     }
 
     #[test]

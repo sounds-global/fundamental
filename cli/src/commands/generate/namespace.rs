@@ -4,14 +4,11 @@ use tracing::{info, instrument};
 
 use super::namespace_template::namespace_source;
 use super::{
-    DomainModuleFile, GenerateNamespaceArgs, ItemName, MountKind, MountList, MountWiring,
-    MountedItem, target_domain,
+    DomainModuleFile, GenerateNamespaceArgs, ItemName, MountKind, MountWiring, MountedItem,
+    target_domain,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
-use crate::helpers::{
-    AppDomainFeatureEdit, DomainCargoFeature, DomainContent, DomainCrate, DomainModule,
-    DomainProvision, Project,
-};
+use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -64,22 +61,9 @@ pub(crate) fn run(args: GenerateNamespaceArgs, ctx: CommandContext) -> CliResult
     // Planned before the namespace is written, so a conflicting feature leaves the domain
     // untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Authz], &[])?;
-    // Only an app that assembles a schema names the namespace; `fun add authz` asks for the
-    // feature of one that does not yet.
-    let assembling = wiring.serving_apps().filter(|app| {
-        project
-            .app_dir(app)
-            .join(MountList::Namespaces.file())
-            .is_file()
-    });
-    let asks =
-        AppDomainFeatureEdit::plan(&project, &domain, assembling, DomainCargoFeature::Authz)?;
     let authz_declared = file.write(&namespace_source(&name), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
-    for ask in &asks {
-        ask.apply(&domain, prompts.ui())?;
-    }
 
     info!(
         namespace = name.snake(),

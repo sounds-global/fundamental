@@ -8,10 +8,7 @@ use super::{
     MountedItem, target_domain,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
-use crate::helpers::{
-    AppDomainFeatureEdit, DomainCargoFeature, DomainContent, DomainCrate, DomainModule,
-    DomainProvision, Project,
-};
+use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -67,18 +64,9 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
     )?;
     // Planned before the event is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Events], &[])?;
-    let asks = AppDomainFeatureEdit::plan(
-        &project,
-        &domain,
-        wiring.serving_apps(),
-        DomainCargoFeature::Events,
-    )?;
     let events_declared = file.write(&event_source(&name, &subject), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
-    for ask in &asks {
-        ask.apply(&domain, prompts.ui())?;
-    }
 
     info!(
         event = name.snake(),

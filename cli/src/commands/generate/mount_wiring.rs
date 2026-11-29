@@ -10,8 +10,8 @@ use tracing::{debug, info, instrument, warn};
 use super::{MountInsert, MountList, MountedItem};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
-    CrateManifest, DomainCargoFeature, DomainCrate, DomainModule, Manifest, Project, ServingApps,
-    write_file,
+    AppDomainFeatureEdit, CrateManifest, DomainCargoFeature, DomainCrate, DomainModule, Manifest,
+    Project, ServingApps, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult};
@@ -22,7 +22,8 @@ const NATIVE_DEPTH: usize = 3;
 /// Why a file that declares no such mount list, or does not exist, is left as it is.
 const NO_SUCH_LIST: &str = "it declares no such list";
 
-/// The apps chosen to serve a generated item, each with the mount lists it names it in.
+/// The apps chosen to serve a generated item, each with the mount lists it names it in, and the
+/// edit of each manifest that asks the domain for the feature the item is built under.
 ///
 /// Resolved before the generator writes anything, so a refused `--app` leaves the project as it
 /// was; applied once the item exists.
@@ -31,12 +32,19 @@ pub(crate) struct MountWiring {
     item: MountedItem,
     domain: DomainCrate,
     apps: Vec<(String, Vec<MountList>)>,
+    /// One per chosen app whose mount lists name the item, for an item whose module its domain
+    /// builds under a feature ([`MountKind::domain_feature`](super::MountKind::domain_feature)).
+    asks: Vec<AppDomainFeatureEdit>,
 }
 
 impl MountWiring {
     /// The apps that serve `item`, generated into `domain`: `flag`, else a multi-select at a
     /// terminal of the apps that depend on the domain and have a surface that serves the item,
     /// else none.
+    ///
+    /// For an item its domain builds under a feature, each chosen app that serves it is planned
+    /// to ask its dependency on the domain for that feature; an app whose list lies in a file
+    /// not written yet is left to the command that writes it, as [`Self::apply`] says.
     ///
     /// # Errors
     /// [`CliError::AppNotFound`] for an app in `flag` that `fun.toml` does not declare,
@@ -66,27 +74,29 @@ impl MountWiring {
         });
         let chosen =
             PlanResolver::new(prompts, user_attended()).serving_apps(kind.noun(), flag, serving)?;
-        let apps = chosen
+        let apps: Vec<(String, Vec<MountList>)> = chosen
             .into_iter()
             .map(|app| {
                 let lists = kind.lists(&manifest, &app);
                 (app, lists)
             })
             .collect();
+        let asks = match kind.domain_feature() {
+            Some(feature) => {
+                let asking = apps
+                    .iter()
+                    .filter(|(app, lists)| names_the_item(&project.app_dir(app), lists))
+                    .map(|(app, _)| app.as_str());
+                AppDomainFeatureEdit::plan(project, domain, asking, feature)?
+            }
+            None => Vec::new(),
+        };
         Ok(Self {
             item,
             domain: domain.clone(),
             apps,
+            asks,
         })
-    }
-
-    /// The chosen apps that have a surface serving the item, so that a mount list of theirs
-    /// names it, in the order chosen.
-    pub(crate) fn serving_apps(&self) -> impl Iterator<Item = &str> {
-        self.apps
-            .iter()
-            .filter(|(_, lists)| !lists.is_empty())
-            .map(|(app, _)| app.as_str())
     }
 
     /// Whether no app was chosen, so the developer is left to list the item by hand.
@@ -113,6 +123,7 @@ impl MountWiring {
     /// beside a warning that says why. So is an app with no surface that serves the item.
     ///
     /// The first edit of a native crate's device list also makes that crate depend on the domain.
+    /// Then each app planned to ask the domain for the item's feature is made to ask for it.
     ///
     /// # Errors
     /// [`CliError::Io`] when a file cannot be read or written, or [`CliError::TomlParse`] when a
@@ -133,6 +144,9 @@ impl MountWiring {
             for list in lists {
                 self.settle(&project.app_dir(app), app, *list, ui)?;
             }
+        }
+        for ask in &self.asks {
+            ask.apply(&self.domain, ui)?;
         }
         Ok(())
     }
@@ -272,6 +286,16 @@ impl MountWiring {
     }
 }
 
+/// Whether the app at `dir` names the item in `lists` once wired: it has a list that serves it,
+/// and every list that lies in a file written later ([`MountList::file_written_later`]) has that
+/// file, as [`MountWiring::apply`] finds it.
+fn names_the_item(dir: &Path, lists: &[MountList]) -> bool {
+    !lists.is_empty()
+        && lists
+            .iter()
+            .all(|list| !list.file_written_later() || dir.join(list.file()).is_file())
+}
+
 /// What adding `item` to `list` in the file at `path` comes to; a file that does not exist
 /// declares no list, which is logged.
 ///
@@ -316,6 +340,7 @@ mod tests {
             item: MountedItem::new(kind, &shop(), "Mine"),
             domain: shop(),
             apps: vec![("www".to_owned(), lists.to_vec())],
+            asks: Vec::new(),
         }
     }
 
@@ -443,6 +468,80 @@ mod tests {
             logs.contains("WARN") && logs.contains("why=\"it declares no such list\""),
             "{logs}"
         );
+    }
+
+    /// The wiring of the event `Mine` into `www`'s `mount_messages!`, planned to ask the domain
+    /// for `events` in `www`'s manifest.
+    fn event_wiring_with_its_ask(project: &ShopProject) -> MountWiring {
+        let path = project.path("apps/www/Cargo.toml");
+        let text = project.read("apps/www/Cargo.toml");
+        MountWiring {
+            asks: vec![AppDomainFeatureEdit::plan_in(
+                "www",
+                path,
+                &text,
+                false,
+                &shop(),
+                DomainCargoFeature::Events,
+            )],
+            ..wiring(MountKind::Event, &[MountList::Messages])
+        }
+    }
+
+    #[test]
+    fn applying_makes_the_app_ask_the_domain_for_the_items_feature() {
+        let project = ShopProject::new();
+        project.put("apps/www/src/lib.rs", "fundamental::mount_messages! {}\n");
+        let (result, logs) = applied(&event_wiring_with_its_ask(&project), &project);
+        result.unwrap();
+        let manifest = project.read("apps/www/Cargo.toml");
+        assert!(
+            manifest.contains(
+                "domain_shop = { workspace = true, features = [\"events\", \"server\"] }"
+            ),
+            "{manifest}"
+        );
+        let listed = logs
+            .find("added the item to the mount list")
+            .expect("the list is edited");
+        let asked = logs
+            .find("the app now asks the domain for the feature")
+            .expect("the feature is asked for");
+        assert!(listed < asked, "the list is edited first: {logs}");
+    }
+
+    #[test]
+    fn an_app_whose_list_lies_in_a_file_not_written_yet_does_not_name_the_item() {
+        let project = ShopProject::new();
+        assert!(!names_the_item(
+            &project.path("apps/www"),
+            &[MountList::Namespaces]
+        ));
+    }
+
+    #[test]
+    fn an_app_whose_list_lies_in_a_file_written_later_names_the_item_once_it_exists() {
+        let project = ShopProject::new();
+        project.put("apps/www/src/authz.rs", "    assemble_schema! {}\n");
+        assert!(names_the_item(
+            &project.path("apps/www"),
+            &[MountList::Namespaces]
+        ));
+    }
+
+    #[test]
+    fn an_app_with_no_list_that_serves_the_item_does_not_name_it() {
+        let project = ShopProject::new();
+        assert!(!names_the_item(&project.path("apps/www"), &[]));
+    }
+
+    #[test]
+    fn an_app_with_a_list_in_its_library_names_the_item() {
+        let project = ShopProject::new();
+        assert!(names_the_item(
+            &project.path("apps/www"),
+            &[MountList::Messages]
+        ));
     }
 
     #[test]
