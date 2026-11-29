@@ -73,7 +73,7 @@ fn database_stub(app: &str, db: &str, engine: &crate::engine::Engine) -> String 
 
 /// The root workspace `Cargo.toml`, declaring the shared dependencies once.
 pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
-    let mut members = vec![format!("\"{}\"", plan.domain.dir())];
+    let mut members = vec![format!("\"{}\"", plan.scaffolded_domain().dir())];
     members.extend(
         plan.workspace_members()
             .into_iter()
@@ -94,7 +94,7 @@ pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
          # The project's domain crates; a member names one with `{{ workspace = true }}`.\n\
          {domain}\n",
         git = FUNDAMENTAL_GIT,
-        domain = plan.domain.workspace_dependency(),
+        domain = plan.scaffolded_domain().workspace_dependency(),
     );
     if plan.native {
         out.push_str(
@@ -215,8 +215,8 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
          once in the workspace `Cargo.toml` under `[workspace.dependencies]`. To build \
          against a local checkout instead, change that `git` line to a `path`.\n",
         name = plan.name,
-        domain = plan.domain.dir(),
-        package = plan.domain.package(),
+        domain = plan.scaffolded_domain().dir(),
+        package = plan.scaffolded_domain().package(),
     )
 }
 
@@ -255,7 +255,7 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
          sync = [\"fundamental/sync\"]\n\
          device = [\"sync\", \"fundamental/ws_client\"]\n\
          sync-server = [\"sync\", \"fundamental/sync_server\"]\n",
-        package = plan.domain.package(),
+        package = plan.scaffolded_domain().package(),
     )
 }
 
@@ -305,9 +305,8 @@ pub(super) fn sync_uses_cql(plan: &ProjectPlan) -> bool {
 /// The web app crate's `Cargo.toml`: an `rlib` beside the server binary, with `ssr` and `hydrate` modes.
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
 pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
-    let domain_key = plan.domain.dependency_key();
-    let domain_sync_server = format!("\"{domain_key}/sync-server\"");
-    let domain_server = format!("\"{domain_key}/server\"");
+    let domain_sync_server = plan.domains.feature_entries("sync-server");
+    let domain_server = plan.domains.feature_entries("server");
     // A native-only crate's ssr build serves the sibling `native/` crate, which needs only `web`.
     let mut ssr = vec!["\"fundamental/web\""];
     if plan.web {
@@ -320,9 +319,9 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
         } else {
             "\"fundamental/sql\""
         });
-        ssr.push(&domain_sync_server);
+        ssr.extend(domain_sync_server.iter().map(String::as_str));
     }
-    ssr.push(&domain_server);
+    ssr.extend(domain_server.iter().map(String::as_str));
     ssr.push("\"leptos/ssr\"");
     if plan.web {
         ssr.extend([
@@ -335,7 +334,8 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     // A sync app's browser build is the device: offline mirror, sync engine and `use_live`.
     let hydrate = if plan.sync {
         format!(
-            "[\"fundamental/web-hydrate\", \"fundamental/web-live\", \"fundamental/sync\", \"fundamental/ws_client\", \"{domain_key}/device\", \"leptos/hydrate\"]"
+            "[\"fundamental/web-hydrate\", \"fundamental/web-live\", \"fundamental/sync\", \"fundamental/ws_client\", {}, \"leptos/hydrate\"]",
+            plan.domains.feature_entries("device").join(", ")
         )
     } else {
         "[\"fundamental/web-hydrate\", \"leptos/hydrate\"]".to_owned()
@@ -352,7 +352,7 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     } else {
         String::new()
     };
-    let domain = plan.domain.dependency(2, &[]);
+    let domain = plan.domains.dependencies(2, &[]);
     let bin_deps = if plan.web {
         "tokio = { workspace = true, optional = true }\n\
          tracing = { workspace = true, optional = true }\n\
@@ -421,10 +421,10 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
         "//! `{app}` app: browser (wasm) entry, built with `--features hydrate`.\n\n\
          #[cfg(feature = \"hydrate\")]\n\
          include!(concat!(env!(\"OUT_DIR\"), \"/hydrate.rs\"));\n\n\
-         // List each `{domain}::<Action>` this app serves; an unlisted one has no stub to call.\n\
+         // List each {actions} this app serves; an unlisted one has no stub to call.\n\
          fundamental::mount_actions! {{}}\n\
          {slices}{server}",
-        domain = plan.domain.crate_name(),
+        actions = plan.domains.paths("<Action>"),
     )
 }
 
@@ -558,7 +558,7 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
-    use crate::helpers::{DomainCrate, DomainName};
+    use crate::helpers::{AppDomains, DomainCrate, DomainName};
     use std::path::PathBuf;
     use toml::Table;
 
@@ -568,7 +568,21 @@ mod tests {
     }
 
     fn plan_beside(surfaces: &[Surface], domain: DomainCrate) -> ProjectPlan {
-        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces, domain)
+        plan_with(surfaces, AppDomains::one(domain))
+    }
+
+    fn plan_with(surfaces: &[Surface], domains: AppDomains) -> ProjectPlan {
+        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces, domains)
+    }
+
+    /// An app that depends on the domains `shared` and `billing`.
+    fn beside_two_domains(surfaces: &[Surface]) -> ProjectPlan {
+        let domains = AppDomains::from_crates([
+            DomainCrate::scaffolded_as("shared"),
+            DomainCrate::scaffolded_as("billing"),
+        ])
+        .expect("two domains");
+        plan_with(surfaces, domains)
     }
 
     fn combinations(web: bool) -> Vec<Vec<Surface>> {
@@ -834,6 +848,75 @@ mod tests {
         );
         assert!(!web_lib_rs(&web).contains("live_boot"));
         assert!(!web_app_cargo_toml(&web).contains("web-live"));
+    }
+
+    #[test]
+    fn an_app_beside_two_domains_depends_on_each_with_the_features_it_needs() {
+        let toml = app_cargo_toml(&beside_two_domains(&[Surface::Api, Surface::Sync]));
+        let manifest: Table = toml.parse().expect("a manifest");
+        for package in ["domain_shared", "domain_billing"] {
+            let features = manifest["dependencies"][package]["features"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{package} asks for features: {toml}"));
+            let features: Vec<_> = features.iter().filter_map(|f| f.as_str()).collect();
+            assert_eq!(features, ["server", "sync-server"], "{package}");
+        }
+    }
+
+    #[test]
+    fn a_web_app_beside_two_domains_asks_each_for_its_server_and_device_builds() {
+        let toml = web_app_cargo_toml(&beside_two_domains(&[Surface::Web, Surface::Sync]));
+        let manifest: Table = toml.parse().expect("a manifest");
+        let listed = |feature: &str| -> Vec<String> {
+            manifest["features"][feature]
+                .as_array()
+                .expect("a feature list")
+                .iter()
+                .filter_map(|entry| entry.as_str())
+                .filter(|entry| entry.starts_with("domain_"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(
+            listed("ssr"),
+            [
+                "domain_shared/sync-server",
+                "domain_billing/sync-server",
+                "domain_shared/server",
+                "domain_billing/server"
+            ]
+        );
+        assert_eq!(
+            listed("hydrate"),
+            ["domain_shared/device", "domain_billing/device"]
+        );
+    }
+
+    #[test]
+    fn a_web_app_beside_two_domains_depends_on_each_without_features() {
+        let toml = web_app_cargo_toml(&beside_two_domains(&[Surface::Web]));
+        assert!(
+            toml.contains(
+                "domain_shared = { workspace = true }\ndomain_billing = { workspace = true }\n"
+            ),
+            "{toml}"
+        );
+    }
+
+    #[test]
+    fn the_comments_of_a_web_app_beside_two_domains_name_each() {
+        let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
+        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+        assert!(
+            lib.contains("// List each `domain_shared::<Action>` or `domain_billing::<Action>` this app serves;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "// List each `domain_shared::sync::<Slice>` or `domain_billing::sync::<Slice>` this surface serves."
+            ),
+            "{lib}"
+        );
     }
 
     /// A web and sync app beside the single crate at `domain/`.

@@ -14,7 +14,8 @@ use tracing::instrument;
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
-/// `--db`, a failed prompt, or an unwritable file.
+/// `--db`, a `--domain` naming no domain, several domains and no `--domain` in an unattended
+/// run, a domain lacking a feature the app needs, a failed prompt, or an unwritable file.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes),
@@ -50,14 +51,14 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
     let app_dir = project.app_dir(&args.name);
-    let domain = project.domain(args.domain.as_deref())?;
-    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces, domain)
+    let domains = resolver.app_domains(args.domain.as_deref(), &project)?;
+    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces, domains)
         .with_app(&args.name)
         .with_socket_port(port)
         .with_databases(databases)
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
-    plan.domain.require(&plan.domain_features())?;
+    plan.domains.require(&plan.domain_features())?;
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");
@@ -107,6 +108,7 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
     ui.section("Review");
     ui.detail(format!("app       {}", plan.app_name));
     ui.detail(format!("path      {}", plan.path.display()));
+    ui.detail(format!("domains   {}", plan.domains.packages()));
     if plan.has_app() {
         ui.detail(format!("surfaces  {}", surfaces_label(plan)));
         if plan.socket {

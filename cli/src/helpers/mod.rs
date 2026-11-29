@@ -1,6 +1,7 @@
 //! Shared helpers for command handlers.
 
 mod app_bin;
+mod app_domains;
 mod cargo_target_dir;
 mod command_entry;
 mod command_index;
@@ -32,6 +33,7 @@ mod write_file;
 mod write_new_file;
 
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
+pub(crate) use app_domains::AppDomains;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
 pub(crate) use command_index::CommandIndex;

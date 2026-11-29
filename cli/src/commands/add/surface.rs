@@ -8,7 +8,7 @@ use tracing::{instrument, warn};
 use super::app_lib;
 use super::{AddSurfaceArgs, DomainFeature, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
-use crate::helpers::{DomainCrate, Manifest, Project, write_file};
+use crate::helpers::{AppDomains, DomainCrate, Manifest, Project, write_file};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -53,7 +53,11 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let ui = prompts.ui();
     match args.kind {
         Surface::Native => add_native(&project, &manifest, &args, ui)?,
-        Surface::Web => add_web(&project, &manifest, &args, tailwind, ui)?,
+        Surface::Web => {
+            let domains = resolver.app_domains(args.domain.as_deref(), &project)?;
+            add_web(&project, &manifest, &args, &domains, ui)?;
+            print_web_guidance(ui, &args.app, tailwind, &domains);
+        }
         Surface::Worker | Surface::Socket | Surface::Api | Surface::Sync => {
             add_builder_line(&project, &manifest, &args, ui)?;
         }
@@ -77,29 +81,27 @@ fn add_native(
     Ok(())
 }
 
-/// The web surface: its islands crate, and the setup to wire by hand.
+/// The web surface: its islands crate; the caller prints the setup to wire by hand.
 ///
-/// It alone asks which domain crate (`--domain`), so the other surfaces need no such flag.
-#[instrument(skip_all, fields(app = %args.app, domain = ?args.domain, tailwind = tailwind))]
+/// It alone asks which domains (`--domain`), so the other surfaces need no such flag.
+#[instrument(skip_all, fields(app = %args.app, domains = %domains.packages()))]
 fn add_web(
     project: &Project,
     manifest: &Manifest,
     args: &AddSurfaceArgs,
-    tailwind: bool,
+    domains: &AppDomains,
     ui: &Ui,
 ) -> CliResult<()> {
-    let domain = project.domain(args.domain.as_deref())?;
-    domain.require(&["server"])?;
+    domains.require(&["server"])?;
     let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
         || manifest.has_surface(&args.app, Surface::Native);
-    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, &domain)? {
+    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, domains)? {
         ui.status(format!(
             "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
             args.app
         ));
     }
     print_added(ui, args);
-    print_web_guidance(ui, &args.app, tailwind, &domain);
     Ok(())
 }
 
@@ -237,8 +239,8 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
 ///
 /// # Errors
 /// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
-#[instrument(skip(domain), fields(root = %root.display(), domain = domain.dependency_key()))]
-fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResult<bool> {
+#[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
+fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
     use crate::helpers::{add_workspace_member, sanitize_crate_name};
 
@@ -249,11 +251,11 @@ fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResul
     let app_crate = sanitize_crate_name(app);
     write_file(
         &islands.join("Cargo.toml"),
-        &islands_cargo_toml(&app_crate, domain),
+        &islands_cargo_toml(&app_crate, domains),
     )?;
     write_file(
         &islands.join("src").join("lib.rs"),
-        &islands_lib_rs(app, &app_crate, domain),
+        &islands_lib_rs(app, &app_crate, domains),
     )?;
     add_workspace_member(&root.join("Cargo.toml"), &format!("apps/{app}/islands"))?;
     Ok(true)
@@ -280,7 +282,13 @@ fn generate_native_tree(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "app".to_owned())
     });
-    let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domain).with_app(app);
+    let plan = ProjectPlan::new(
+        &name,
+        root.clone(),
+        &[Surface::Native],
+        AppDomains::one(domain),
+    )
+    .with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
     let workspace = project.workspace_manifest_path();
     add_workspace_member(&workspace, &format!("apps/{app}/native"))?;
@@ -369,28 +377,32 @@ fn print_native_guidance(ui: &Ui, app: &str) {
 
 /// The web setup to wire by hand: wasm library target, Leptos dependencies, `pages/`, build script.
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
-fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) {
+fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domains: &AppDomains) {
     ui.detail(format!(
         "In apps/{app}/Cargo.toml, build a wasm library alongside the binary:"
     ));
     ui.code("[lib]");
     ui.code("crate-type = [\"cdylib\", \"rlib\"]");
     ui.code("[features]");
-    let key = domain.dependency_key();
+    let server = domains.feature_entries("server");
     ui.code(format!(
-        "# `{key}/server` is the domain crate's server capability (its `#[action]`"
+        "# `{}/server` is a domain crate's server capability (its `#[action]`",
+        domains.first().dependency_key()
     ));
     ui.code("# handlers and the engines they query). The browser build enables neither, and");
     ui.code("# links neither — while using the very same model types.");
     ui.code(format!(
-        "ssr = [\"fundamental/web\", \"{key}/server\"]  # the server build (default)"
+        "ssr = [\"fundamental/web\", {}]  # the server build (default)",
+        server.join(", ")
     ));
     ui.code("hydrate = [\"fundamental/web-hydrate\"]       # the browser build");
     ui.code("[dependencies]");
-    ui.code(format!(
-        "{}  # non-optional: compiled into both builds",
-        domain.dependency(2, &[])
-    ));
+    for domain in domains.iter() {
+        ui.code(format!(
+            "{}  # non-optional: compiled into both builds",
+            domain.dependency(2, &[])
+        ));
+    }
     ui.code("leptos = { version = \"0.8\", default-features = false, features = [\"islands\"] }");
     ui.code("serde = { version = \"1\", features = [\"derive\"] }");
     ui.code("wasm-bindgen = \"0.2\"");
@@ -408,7 +420,7 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) 
     ui.detail("browser stubs, so no build-time source scan is involved:");
     ui.code(format!(
         "fundamental::mount_actions! {{ {}::actions::create_thing }}",
-        domain.crate_name()
+        domains.first().crate_name()
     ));
     ui.blank();
     ui.detail(format!(
@@ -450,6 +462,10 @@ mod tests {
 
     use super::*;
     use crate::helpers::{ShopProject, logged};
+
+    fn single() -> AppDomains {
+        AppDomains::one(DomainCrate::single())
+    }
 
     fn workspace() -> TempDir {
         let root = TempDir::new().expect("a project");
@@ -652,21 +668,53 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_web_surface_is_a_span_naming_the_app_the_domain_asked_for_and_tailwind() {
+    fn adding_a_web_surface_is_a_span_naming_the_app_and_its_domains() {
         let shop = ShopProject::new();
         let manifest = manifest_of(&shop);
         let ctx = CommandContext::new(true);
         let args = AddSurfaceArgs {
             kind: Surface::Web,
-            domain: Some("shop".to_owned()),
+            domain: Some(vec!["shop".to_owned()]),
             ..sync_args()
         };
-        let (added, logs) = logged(|| add_web(shop.project(), &manifest, &args, false, ctx.ui()));
+        let domains = AppDomains::from_crates([
+            DomainCrate::scaffolded_as("shop"),
+            DomainCrate::scaffolded_as("billing"),
+        ])
+        .expect("two domains");
+        let (added, logs) =
+            logged(|| add_web(shop.project(), &manifest, &args, &domains, ctx.ui()));
         added.expect("added");
         assert!(
-            logs.contains("add_web{app=www domain=Some(\"shop\") tailwind=false}"),
+            logs.contains("add_web{app=www domains=domain_shop, domain_billing}"),
             "{logs}"
         );
+    }
+
+    #[test]
+    fn a_web_surface_is_refused_when_one_of_its_domains_lacks_the_server_feature() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::new();
+        let manifest = manifest_of(&shop);
+        let ctx = CommandContext::new(true);
+        let args = AddSurfaceArgs {
+            kind: Surface::Web,
+            ..sync_args()
+        };
+        let domains = AppDomains::from_crates([
+            DomainCrate::scaffolded_as("shop"),
+            DomainCrate::unread("billing"),
+        ])
+        .expect("two domains");
+        let error = add_web(shop.project(), &manifest, &args, &domains, ctx.ui())
+            .expect_err("billing declares no server feature");
+        assert!(
+            matches!(&error, CliError::DomainFeatureMissing { package, .. } if package == "domain_billing"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_054");
+        assert!(!shop.path("apps/www/islands").exists());
     }
 
     #[test]
@@ -686,8 +734,7 @@ mod tests {
     #[test]
     fn a_web_surface_brings_its_islands_crate() {
         let root = workspace();
-        let wrote =
-            write_islands_crate(root.path(), "www", &DomainCrate::single()).expect("written");
+        let wrote = write_islands_crate(root.path(), "www", &single()).expect("written");
         assert!(wrote);
         let toml = fs::read_to_string(root.path().join("apps/www/islands/Cargo.toml"))
             .expect("the manifest");
@@ -703,8 +750,7 @@ mod tests {
         let islands = root.path().join("apps/www/islands");
         fs::create_dir_all(&islands).expect("the islands");
         fs::write(islands.join("Cargo.toml"), "# mine").expect("the developer's");
-        let wrote = write_islands_crate(root.path(), "www", &DomainCrate::single())
-            .expect("nothing to write");
+        let wrote = write_islands_crate(root.path(), "www", &single()).expect("nothing to write");
         assert!(!wrote);
         assert_eq!(
             fs::read_to_string(islands.join("Cargo.toml")).expect("kept"),
@@ -715,10 +761,9 @@ mod tests {
     #[test]
     fn writing_the_islands_crate_is_a_span_naming_the_app_and_the_domain() {
         let root = workspace();
-        let (_wrote, logs) =
-            logged(|| write_islands_crate(root.path(), "www", &DomainCrate::single()));
+        let (_wrote, logs) = logged(|| write_islands_crate(root.path(), "www", &single()));
         assert!(
-            logs.contains("app=\"www\"") && logs.contains("domain=\"domain\""),
+            logs.contains("app=\"www\"") && logs.contains("domains=domain"),
             "{logs}"
         );
     }

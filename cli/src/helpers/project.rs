@@ -9,7 +9,7 @@ use tracing::{debug, instrument, warn};
 
 use super::{DomainEntry, DomainListing};
 use crate::CliError;
-use crate::helpers::{CrateManifest, DomainCrate};
+use crate::helpers::{AppDomains, CrateManifest, DomainCrate};
 
 const MARKER: &str = fundamental_manifest::Manifest::FILE;
 
@@ -80,20 +80,11 @@ impl Project {
         DomainListing::read(self.domain_dir())
     }
 
-    /// The domain crate a command works on, read: `wanted`, or the only one the project has.
-    ///
-    /// # Errors
-    /// What [`DomainListing::pick`] refuses, and what [`Self::domain_chosen`] cannot read.
-    #[instrument(skip(self), fields(root = %self.root.display()))]
-    pub(crate) fn domain(&self, wanted: Option<&str>) -> Result<DomainCrate, CliError> {
-        self.domain_chosen(|crates| crates.pick(wanted))
-    }
-
     /// The domain crate `choose` answers among the project's, read.
     ///
-    /// The one place a command's domain is listed, chosen and read: [`Self::domain`] chooses by
-    /// name, a generator by name or a select. It opens no span of its own; each caller's span
-    /// carries what was asked for.
+    /// The one place a command's one domain is listed, chosen and read: a generator chooses by
+    /// name or a select. It opens no span of its own; each caller's span carries what was asked
+    /// for.
     ///
     /// # Errors
     /// What `choose` refuses, and [`CliError::Io`] or [`CliError::TomlParse`] when the chosen
@@ -105,6 +96,28 @@ impl Project {
         let crates = self.domain_crates();
         let entry = choose(&crates)?;
         DomainCrate::read(&self.root, entry.dir())
+    }
+
+    /// The domain crates `choose` answers among the project's, each read, in the order chosen.
+    ///
+    /// The one place an app's domains are listed, chosen and read: `fun add app` and
+    /// `fun add surface web` choose by name or a multi-select. It opens no span of its own; each
+    /// caller's span carries what was asked for.
+    ///
+    /// # Errors
+    /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none, and
+    /// [`CliError::Io`] or [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be
+    /// read or names no package.
+    pub(crate) fn domains_chosen(
+        &self,
+        choose: impl for<'c> FnOnce(&'c DomainListing) -> Result<Vec<&'c DomainEntry>, CliError>,
+    ) -> Result<AppDomains, CliError> {
+        let crates = self.domain_crates();
+        let read = choose(&crates)?
+            .into_iter()
+            .map(|entry| DomainCrate::read(&self.root, entry.dir()))
+            .collect::<Result<Vec<_>, _>>()?;
+        AppDomains::from_crates(read).ok_or_else(|| none_chosen(&crates))
     }
 
     /// The project's domain crate that the app's `Cargo.toml` depends on.
@@ -232,6 +245,13 @@ impl Project {
         apps.sort();
         apps
     }
+}
+
+/// The refusal of a choice of domains that answered with none of `crates`, logged.
+fn none_chosen(crates: &DomainListing) -> CliError {
+    let domains = crates.names().collect::<Vec<_>>().join(", ");
+    debug!(domains, "refused: no domain was chosen for the app");
+    CliError::NoDomainChosen { domains }
 }
 
 /// The one item of `crates`; none when there are no crates or several.
@@ -399,7 +419,9 @@ mod tests {
     fn the_only_domain_crate_is_read_when_none_is_named() {
         let shop = ShopProject::new();
         let project = shop.project();
-        let domain = project.domain(None).expect("the only crate");
+        let domain = project
+            .domain_chosen(|crates| crates.pick(None))
+            .expect("the only crate");
         assert_eq!(
             (domain.package(), domain.dir()),
             ("domain_shop", "domain/shop")
@@ -413,7 +435,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        let error = project.domain(None).expect_err("no domain crate");
+        let error = project
+            .domain_chosen(|crates| crates.pick(None))
+            .expect_err("no domain crate");
         assert!(matches!(error, CliError::NoDomainCrate { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_052");
     }
@@ -425,17 +449,89 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("domain/shop/Cargo.toml", "[features]\n");
-        let error = project.domain(None).expect_err("no package name");
+        let error = project
+            .domain_chosen(|crates| crates.pick(None))
+            .expect_err("no package name");
         assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_011");
     }
 
-    #[test]
-    fn reading_the_domain_crate_is_a_span_naming_what_was_asked_for() {
+    /// A project with the readable domain crates `shared` and `billing`.
+    fn shared_and_billing() -> ShopProject {
         let shop = ShopProject::new();
-        let project = shop.project();
-        let (_domain, logs) = logged(|| project.domain(Some("shop")));
-        assert!(logs.contains("domain{wanted=Some(\"shop\")"), "{logs}");
+        shop.remove("domain/shop/Cargo.toml");
+        for name in ["shared", "billing"] {
+            shop.put(
+                &format!("domain/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"domain_{name}\"\n"),
+            );
+        }
+        shop
+    }
+
+    #[test]
+    fn the_domains_chosen_are_read_in_the_order_chosen() {
+        let shop = shared_and_billing();
+        let domains = shop
+            .project()
+            .domains_chosen(|crates| {
+                assert_eq!(crates.names().collect::<Vec<_>>(), ["billing", "shared"]);
+                Ok(vec![
+                    crates.get(1).expect("shared"),
+                    crates.get(0).expect("billing"),
+                ])
+            })
+            .expect("both crates");
+        assert_eq!(domains.packages(), "domain_shared, domain_billing");
+    }
+
+    #[test]
+    fn a_choice_of_no_domain_is_refused_listing_the_domains() {
+        use fundamental::core::Error as _;
+
+        let shop = shared_and_billing();
+        let error = shop
+            .project()
+            .domains_chosen(|_crates| Ok(Vec::new()))
+            .expect_err("none chosen");
+        assert!(
+            matches!(&error, CliError::NoDomainChosen { domains } if domains == "billing, shared"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_088");
+        assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn a_choice_of_no_domain_is_logged_as_the_refusal() {
+        let shop = shared_and_billing();
+        let (_error, logs) = logged(|| shop.project().domains_chosen(|_crates| Ok(Vec::new())));
+        assert!(logs.contains("no domain was chosen"), "{logs}");
+        assert!(logs.contains("domains=\"billing, shared\""), "{logs}");
+    }
+
+    #[test]
+    fn a_refused_choice_of_domains_reads_no_crate() {
+        let shop = shared_and_billing();
+        let error = shop
+            .project()
+            .domains_chosen(|crates| crates.pick(None).map(|only| vec![only]))
+            .expect_err("several and none named");
+        assert!(
+            matches!(error, CliError::AmbiguousDomainCrate { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_chosen_domain_that_names_no_package_cannot_be_read() {
+        let shop = shared_and_billing();
+        shop.put("domain/billing/Cargo.toml", "[features]\n");
+        let error = shop
+            .project()
+            .domains_chosen(|crates| Ok(crates.iter().collect()))
+            .expect_err("billing names no package");
+        assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
     }
 
     #[test]
@@ -521,7 +617,9 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
-        let only = project.domain(None).expect("the only crate");
+        let only = project
+            .domain_chosen(|crates| crates.pick(None))
+            .expect("the only crate");
         assert_eq!(project.app_domain("www"), only);
     }
 

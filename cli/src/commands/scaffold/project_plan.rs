@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::Surface;
 use crate::engine::Engine;
-use crate::helpers::{DomainCrate, sanitize_crate_name};
+use crate::helpers::{AppDomains, DomainCrate, sanitize_crate_name};
 
 pub(crate) const DEFAULT_APP: &str = "main";
 pub(crate) const DEFAULT_SOCKET_PORT: u16 = 9000;
@@ -38,17 +38,18 @@ pub(crate) struct ProjectPlan {
     pub databases: Vec<Engine>,
     /// The slice store's backend when several are wired; `None` defaults it (YSQL when present).
     pub sync_store: Option<Engine>,
-    pub domain: DomainCrate,
+    /// The domain crates the app depends on; `fun new` scaffolds the first.
+    pub domains: AppDomains,
 }
 
 impl ProjectPlan {
-    /// A plan for the validated name, path and surfaces, whose app depends on `domain`: app
-    /// [`DEFAULT_APP`] and no database.
+    /// A plan for the validated name, path and surfaces, whose app depends on each of `domains`:
+    /// app [`DEFAULT_APP`] and no database.
     pub(crate) fn new(
         name: &str,
         path: PathBuf,
         surfaces: &[Surface],
-        domain: DomainCrate,
+        domains: AppDomains,
     ) -> Self {
         Self {
             name: name.to_string(),
@@ -68,8 +69,13 @@ impl ProjectPlan {
             tailwind: false,
             databases: Vec::new(),
             sync_store: None,
-            domain,
+            domains,
         }
+    }
+
+    /// The domain crate `fun new` scaffolds: the first of the plan's domains.
+    pub(crate) fn scaffolded_domain(&self) -> &DomainCrate {
+        self.domains.first()
     }
 
     pub(crate) fn domain_features(&self) -> Vec<&'static str> {
@@ -168,7 +174,12 @@ mod tests {
     use super::*;
 
     fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
-        ProjectPlan::new(name, PathBuf::from(name), surfaces, DomainCrate::single())
+        ProjectPlan::new(
+            name,
+            PathBuf::from(name),
+            surfaces,
+            AppDomains::one(DomainCrate::single()),
+        )
     }
 
     #[test]
@@ -181,7 +192,21 @@ mod tests {
     #[test]
     fn the_plan_holds_the_domain_it_was_given() {
         let plan = plan("my-app", &[]);
-        assert_eq!(plan.domain, DomainCrate::single());
+        assert_eq!(plan.domains, AppDomains::one(DomainCrate::single()));
+    }
+
+    #[test]
+    fn the_domain_fun_new_scaffolds_is_the_first_of_the_plans() {
+        let domains = AppDomains::from_crates([
+            DomainCrate::scaffolded_as("shared"),
+            DomainCrate::scaffolded_as("billing"),
+        ])
+        .expect("two domains");
+        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[], domains);
+        assert_eq!(
+            plan.scaffolded_domain(),
+            &DomainCrate::scaffolded_as("shared")
+        );
     }
 
     #[test]

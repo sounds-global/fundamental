@@ -6,6 +6,7 @@ use super::{DomainFeature, SurfaceAddition};
 use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
+use crate::helpers::AppDomains;
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -32,7 +33,8 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
     if web {
         surfaces.push(Surface::Web);
     }
-    let plan = ProjectPlan::new(app, PathBuf::from(app), &surfaces, domain.clone()).with_app(app);
+    let domains = AppDomains::one(domain.clone());
+    let plan = ProjectPlan::new(app, PathBuf::from(app), &surfaces, domains).with_app(app);
     let gate = if web { ssr_gate() } else { "" };
     let items = surface_items(&plan, gate);
     let mut fresh = String::new();

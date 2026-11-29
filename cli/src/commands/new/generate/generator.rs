@@ -36,7 +36,7 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     write_file(&root.join(".config").join("nextest.toml"), &nextest_toml())?;
     write_file(&root.join("README.md"), &readme(plan))?;
 
-    let domain = root.join(plan.domain.dir());
+    let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
     write_file(
@@ -103,11 +103,11 @@ fn generate_web_app_crate(plan: &ProjectPlan, app_dir: &Path) -> CliResult<()> {
         let islands = app_dir.join("islands");
         write_file(
             &islands.join("Cargo.toml"),
-            &islands_cargo_toml(&plan.app_crate_name, &plan.domain),
+            &islands_cargo_toml(&plan.app_crate_name, &plan.domains),
         )?;
         write_file(
             &islands.join("src").join("lib.rs"),
-            &islands_lib_rs(&plan.app_name, &plan.app_crate_name, &plan.domain),
+            &islands_lib_rs(&plan.app_name, &plan.app_crate_name, &plan.domains),
         )?;
     }
     if let Some(document) = web_document_rs(plan) {

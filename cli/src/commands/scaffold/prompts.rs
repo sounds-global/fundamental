@@ -145,6 +145,26 @@ impl ScaffoldPrompts {
         selected_domain(crates, index)
     }
 
+    /// Multi-select of the project's domains by name, none ticked, returning those chosen.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside the listing.
+    #[instrument(skip_all, fields(domains = crates.len()))]
+    pub(crate) fn domains<'c>(&self, crates: &'c DomainListing) -> CliResult<Vec<&'c DomainEntry>> {
+        let names: Vec<&str> = crates.names().collect();
+        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+            .with_prompt("Which domains does the app use? (space to toggle, enter to confirm)")
+            .items(&names)
+            .defaults(&vec![false; names.len()])
+            .interact()
+            .map_err(prompt_failed)?;
+        ticked
+            .into_iter()
+            .map(|index| selected_domain(crates, index))
+            .collect()
+    }
+
     /// Ask whether to set up Tailwind CSS for the web surface.
     ///
     /// # Errors

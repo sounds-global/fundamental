@@ -1,6 +1,7 @@
 //! The app crate's `App`: each surface's handlers and one builder line in `pub fn app()`.
 
 use crate::Surface;
+use crate::helpers::AppDomains;
 
 use super::ProjectPlan;
 use super::templates::sync_uses_cql;
@@ -31,7 +32,7 @@ pub(super) fn app_cargo_toml(plan: &ProjectPlan) -> String {
         });
     }
     let features = features.join(", ");
-    let domain_dep = plan.domain.dependency(2, &plan.domain_features());
+    let domain_dep = plan.domains.dependencies(2, &plan.domain_features());
     format!(
         "[package]\n\
          name = \"{crate_name}\"\n\
@@ -118,7 +119,7 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         imports.push("use serde::{Deserialize, Serialize};".to_owned());
     }
     if plan.sync {
-        defs.push_str(&sync_items(&plan.domain.crate_name(), gate));
+        defs.push_str(&sync_items(&plan.domains, gate));
     }
     let imports: String = imports
         .iter()
@@ -134,9 +135,9 @@ fn api_items(plan: &ProjectPlan, gate: &str) -> String {
     } else {
         (
             format!(
-                "\n// List each `{}::<Action>` this API serves.\n\
+                "\n// List each {} this API serves.\n\
                  fundamental::mount_actions! {{}}\n",
-                plan.domain.crate_name()
+                plan.domains.paths("<Action>")
             ),
             "register_actions(router)?",
         )
@@ -202,12 +203,14 @@ fn socket_items(attr: &str, gate: &str) -> String {
 }
 
 /// The slices and projections the sync server serves, empty until `fun generate slice`.
-fn sync_items(domain: &str, gate: &str) -> String {
+fn sync_items(domains: &AppDomains, gate: &str) -> String {
     format!(
-        "\n// List each `{domain}::sync::<Slice>` this surface serves.\n\
+        "\n// List each {slices} this surface serves.\n\
          {gate}fundamental::mount_slices! {{}}\n\n\
-         // List each `{domain}::sync::<Projection>` this surface keeps fresh.\n\
-         {gate}fundamental::mount_projections! {{}}\n"
+         // List each {projections} this surface keeps fresh.\n\
+         {gate}fundamental::mount_projections! {{}}\n",
+        slices = domains.paths("sync::<Slice>"),
+        projections = domains.paths("sync::<Projection>"),
     )
 }
 

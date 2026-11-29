@@ -8,7 +8,7 @@ use super::NewArgs;
 use super::generate::generate;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::DomainCrate;
+use crate::helpers::{AppDomains, DomainCrate};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
@@ -53,7 +53,8 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     }
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
-    let plan = ProjectPlan::new(&name, path, &surfaces, DomainCrate::scaffolded(&domain))
+    let domains = AppDomains::one(DomainCrate::scaffolded(&domain));
+    let plan = ProjectPlan::new(&name, path, &surfaces, domains)
         .with_app(&app)
         .with_socket_port(port)
         .with_databases(databases)
@@ -89,8 +90,8 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
     ui.detail(format!("path      {}", plan.path.display()));
     ui.detail(format!(
         "domain    {}/ ({})",
-        plan.domain.dir(),
-        plan.domain.package()
+        plan.scaffolded_domain().dir(),
+        plan.scaffolded_domain().package()
     ));
     if plan.has_app() {
         ui.detail(format!(
@@ -150,8 +151,8 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     ui.detail(plan.path.display());
     ui.detail(format!(
         "{} ({}, the domain crate)",
-        plan.domain.dir(),
-        plan.domain.package()
+        plan.scaffolded_domain().dir(),
+        plan.scaffolded_domain().package()
     ));
     if plan.has_app() {
         ui.detail(format!("app {} · {}", plan.app_name, surfaces_label(plan)));

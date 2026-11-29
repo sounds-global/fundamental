@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- An app can depend on several domains. `fun add app` and `fun add surface web` take a list,
+  `--domain shared,billing`, and the app depends on each domain under its own name
+  (`domain_shared = { workspace = true, features = ["server"] }`, one line per domain), asks
+  each for the features its surfaces need, and names each in the comments beside its mount
+  lists, which are left empty. Without the flag, a project with one domain wires that domain
+  without asking; with several, a run at a terminal offers a multi-select of the domains, none
+  ticked, and an unattended run fails with `CLI_053`, which lists them. Confirming the
+  multi-select with none ticked fails with `CLI_088` (`NoDomainChosen`), since an app depends
+  on at least one domain. A name in the list that is no domain of the project is refused with
+  `CLI_087`, and a domain named twice is taken once. `fun add app` prints the chosen domains
+  in its review.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against

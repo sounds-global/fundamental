@@ -377,6 +377,14 @@ pub(crate) enum CliError {
     )]
     UnknownDomain { name: String, domains: String },
 
+    /// The select of an app's domains was confirmed with none ticked.
+    #[error(
+        code = "CLI_088",
+        message = "no domain chosen ({domains}) — an app depends on at least one; tick one, or name them with `--domain <list>`",
+        status = 400
+    )]
+    NoDomainChosen { domains: String },
+
     /// A generated app asks its domain crate for a feature the crate does not declare.
     #[error(
         code = "CLI_054",

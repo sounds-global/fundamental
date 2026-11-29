@@ -47,9 +47,9 @@ pub(crate) struct AddAppArgs {
     /// Set up Tailwind CSS for the web surface
     #[arg(long)]
     pub tailwind: bool,
-    /// The domain crate the app depends on, when the project has several under `domain/`
-    #[arg(long, value_name = "CRATE")]
-    pub domain: Option<String>,
+    /// The domains the app depends on, e.g. `--domain shared,billing`, when the project has several
+    #[arg(long, value_name = "DOMAINS", value_delimiter = ',')]
+    pub domain: Option<Vec<String>>,
     /// Skip all interactive prompts, taking defaults
     #[arg(long)]
     pub yes: bool,
@@ -65,9 +65,10 @@ pub(crate) struct AddSurfaceArgs {
     /// For the `web` surface: wire up Tailwind CSS
     #[arg(long)]
     pub tailwind: bool,
-    /// For the `web` surface: the domain crate it depends on, when the project has several
-    #[arg(long, value_name = "CRATE")]
-    pub domain: Option<String>,
+    /// For the `web` surface: the domains it depends on, e.g. `--domain shared,billing`, when
+    /// the project has several
+    #[arg(long, value_name = "DOMAINS", value_delimiter = ',')]
+    pub domain: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
