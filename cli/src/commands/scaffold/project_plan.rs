@@ -1,10 +1,10 @@
 //! The [`ProjectPlan`] describing exactly what to scaffold.
 
-use crate::helpers::DomainCrate;
 use std::path::PathBuf;
 
 use crate::Surface;
 use crate::engine::Engine;
+use crate::helpers::{DomainCrate, sanitize_crate_name};
 
 pub(crate) const DEFAULT_APP: &str = "main";
 pub(crate) const DEFAULT_SOCKET_PORT: u16 = 9000;
@@ -42,9 +42,14 @@ pub(crate) struct ProjectPlan {
 }
 
 impl ProjectPlan {
-    /// A plan for the validated name, path and surfaces: app [`DEFAULT_APP`], no database, and a
-    /// domain named after the project.
-    pub(crate) fn new(name: &str, path: PathBuf, surfaces: &[Surface]) -> Self {
+    /// A plan for the validated name, path and surfaces, whose app depends on `domain`: app
+    /// [`DEFAULT_APP`] and no database.
+    pub(crate) fn new(
+        name: &str,
+        path: PathBuf,
+        surfaces: &[Surface],
+        domain: DomainCrate,
+    ) -> Self {
         Self {
             name: name.to_string(),
             app_name: DEFAULT_APP.to_string(),
@@ -63,15 +68,8 @@ impl ProjectPlan {
             tailwind: false,
             databases: Vec::new(),
             sync_store: None,
-            domain: DomainCrate::scaffolded(&sanitize_crate_name(name)),
+            domain,
         }
-    }
-
-    /// Use `domain` rather than the one named after the project.
-    #[must_use]
-    pub(crate) fn with_domain(mut self, domain: DomainCrate) -> Self {
-        self.domain = domain;
-        self
     }
 
     pub(crate) fn domain_features(&self) -> Vec<&'static str> {
@@ -165,33 +163,30 @@ impl ProjectPlan {
     }
 }
 
-/// Hyphens, legal in a package name but not a Rust path, become underscores.
-pub(crate) fn sanitize_crate_name(name: &str) -> String {
-    name.replace('-', "_")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
+        ProjectPlan::new(name, PathBuf::from(name), surfaces, DomainCrate::single())
+    }
+
     #[test]
     fn hyphens_become_underscores_in_the_app_crate_name() {
-        let plan = ProjectPlan::new("my-app", PathBuf::from("my-app"), &[Surface::Worker])
-            .with_app("my-svc");
+        let plan = plan("my-app", &[Surface::Worker]).with_app("my-svc");
         assert_eq!(plan.app_crate_name, "my_svc");
         assert_eq!(plan.name, "my-app");
     }
 
     #[test]
-    fn the_domain_is_named_after_the_project_with_underscores() {
-        let plan = ProjectPlan::new("my-app", PathBuf::from("my-app"), &[]);
-        assert_eq!(plan.domain.dir(), "domain/my_app");
-        assert_eq!(plan.domain.package(), "domain_my_app");
+    fn the_plan_holds_the_domain_it_was_given() {
+        let plan = plan("my-app", &[]);
+        assert_eq!(plan.domain, DomainCrate::single());
     }
 
     #[test]
     fn no_surfaces_is_domain_only() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[]);
+        let plan = plan("acme", &[]);
         assert!(!plan.has_app());
         assert!(!plan.worker);
         assert!(!plan.socket);
@@ -199,7 +194,7 @@ mod tests {
 
     #[test]
     fn surface_flags_track_the_selection() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket]);
+        let plan = plan("acme", &[Surface::Socket]);
         assert!(plan.has_app());
         assert!(plan.socket);
         assert!(!plan.worker);
@@ -207,7 +202,7 @@ mod tests {
 
     #[test]
     fn defaults_are_the_main_app_on_the_default_port_with_no_database() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket]);
+        let plan = plan("acme", &[Surface::Socket]);
         assert_eq!(plan.app_name, "main");
         assert_eq!(plan.app_crate_name, "main");
         assert_eq!(plan.socket_port, DEFAULT_SOCKET_PORT);
@@ -216,7 +211,7 @@ mod tests {
 
     #[test]
     fn builders_override_app_port_and_databases() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Socket])
+        let plan = plan("acme", &[Surface::Socket])
             .with_app("billing-svc")
             .with_socket_port(8080)
             .with_databases(vec![Engine::SqlDb, Engine::CqlDb]);
@@ -228,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_web_app_registers_its_islands_crate() {
-        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Web]).with_app("www");
+        let plan = plan("acme", &[Surface::Web]).with_app("www");
         assert_eq!(
             plan.workspace_members(),
             vec!["apps/www".to_string(), "apps/www/islands".to_string()]
@@ -241,15 +236,14 @@ mod tests {
             vec![Surface::Web, Surface::Sync],
             vec![Surface::Web, Surface::Native],
         ] {
-            let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &surfaces).with_app("www");
+            let plan = plan("acme", &surfaces).with_app("www");
             assert!(!plan.has_islands_crate(), "{surfaces:?}");
         }
     }
 
     #[test]
     fn workspace_members_registers_native_and_its_hooks() {
-        let plan =
-            ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Native]).with_app("desk");
+        let plan = plan("acme", &[Surface::Native]).with_app("desk");
         assert_eq!(
             plan.workspace_members(),
             vec![

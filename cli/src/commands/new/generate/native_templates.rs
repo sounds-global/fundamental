@@ -557,13 +557,21 @@ pub(super) fn android_hooks_plugin_kt(plan: &ProjectPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Surface;
+    use crate::helpers::{DomainCrate, DomainName};
     use std::path::PathBuf;
 
     fn plan() -> ProjectPlan {
+        plan_of(&[Surface::Native])
+    }
+
+    fn plan_of(surfaces: &[Surface]) -> ProjectPlan {
+        let domain = DomainName::parse("acme-shop").expect("a valid domain name");
         ProjectPlan::new(
             "acme-shop",
             PathBuf::from("acme-shop"),
-            &[crate::Surface::Native],
+            surfaces,
+            DomainCrate::scaffolded(&domain),
         )
     }
 
@@ -673,11 +681,7 @@ mod tests {
     }
 
     fn sync_plan() -> ProjectPlan {
-        ProjectPlan::new(
-            "acme-shop",
-            PathBuf::from("acme-shop"),
-            &[crate::Surface::Native, crate::Surface::Sync],
-        )
+        plan_of(&[Surface::Native, Surface::Sync])
     }
 
     #[test]

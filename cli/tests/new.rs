@@ -134,11 +134,17 @@ fn a_hyphenated_project_names_its_domain_with_underscores() {
     assert!(common::manifest_text(&root).contains("name = \"my-app\""));
 }
 
-#[test]
-fn the_domain_flag_names_the_domain() {
+/// `fun new acme --surfaces <surfaces> --domain shop`, with what it printed.
+fn shop_project(surfaces: &str) -> (TempDir, PathBuf, String) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
-    let stdout = run_new_capture("acme", &root, &["--surfaces", "worker", "--domain", "shop"]);
+    let stdout = run_new_capture("acme", &root, &["--surfaces", surfaces, "--domain", "shop"]);
+    (tmp, root, stdout)
+}
+
+#[test]
+fn the_domain_flag_names_the_domain_crate() {
+    let (_tmp, root, _stdout) = shop_project("worker");
 
     let domain_toml = read(&root.join("domain/shop/Cargo.toml"));
     assert!(
@@ -146,22 +152,40 @@ fn the_domain_flag_names_the_domain() {
         "{domain_toml}"
     );
     assert!(!root.join("domain/acme").exists());
+}
+
+#[test]
+fn the_app_depends_on_the_domain_the_flag_names() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
         app_toml.contains("domain_shop = { workspace = true, features = [\"server\"] }"),
         "{app_toml}"
     );
+}
+
+#[test]
+fn the_workspace_declares_the_domain_the_flag_names() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
     let workspace = read(&root.join("Cargo.toml"));
     assert!(
         workspace.contains("domain_shop = { path = \"domain/shop\" }"),
         "{workspace}"
     );
+}
+
+#[test]
+fn fun_new_prints_the_domain_by_its_path_and_its_package() {
+    let (_tmp, _root, stdout) = shop_project("worker");
+
     assert!(stdout.contains("domain/shop"), "{stdout}");
     assert!(stdout.contains("domain_shop"), "{stdout}");
 }
 
 #[test]
-fn an_invalid_domain_name_is_refused_as_a_project_name_is() {
+fn an_invalid_domain_name_is_refused_by_the_rules_of_a_project_name() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
     let out = Command::new(env!("CARGO_BIN_EXE_fun"))
@@ -175,6 +199,7 @@ fn an_invalid_domain_name_is_refused_as_a_project_name_is() {
     assert!(!out.status.success(), "an invalid --domain must fail");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("CLI_004"), "{stderr}");
+    assert!(stderr.contains("Invalid domain name"), "{stderr}");
     assert!(
         stderr.contains("name must start with a letter or underscore"),
         "{stderr}"
@@ -183,14 +208,8 @@ fn an_invalid_domain_name_is_refused_as_a_project_name_is() {
 }
 
 #[test]
-fn generated_comments_and_features_name_the_domain_by_its_package() {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path().join("acme");
-    run_new(
-        "acme",
-        &root,
-        &["--surfaces", "web,api", "--domain", "shop"],
-    );
+fn generated_comments_name_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
@@ -198,6 +217,11 @@ fn generated_comments_and_features_name_the_domain_by_its_package() {
         "{lib}"
     );
     assert!(!lib.contains("`domain::"), "{lib}");
+}
+
+#[test]
+fn a_web_apps_features_name_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
@@ -206,14 +230,30 @@ fn generated_comments_and_features_name_the_domain_by_its_package() {
     );
     assert!(app_toml.contains("\"domain_shop/server\""), "{app_toml}");
     assert!(!app_toml.contains("\"domain/"), "{app_toml}");
+}
+
+#[test]
+fn the_islands_crate_depends_on_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
 
     let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
     assert!(
         islands_toml.contains("domain_shop = { workspace = true }"),
         "{islands_toml}"
     );
+}
+
+#[test]
+fn the_islands_entry_links_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
     let islands = read(&root.join("apps/main/islands/src/lib.rs"));
     assert!(islands.contains("use domain_shop as _;"), "{islands}");
+}
+
+#[test]
+fn the_readme_names_the_domain_by_its_path() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
 
     let readme = read(&root.join("README.md"));
     assert!(readme.contains("`domain/shop/`"), "{readme}");
@@ -855,6 +895,36 @@ fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() 
     assert!(
         lib.contains("// List each `domain::sync::<Slice>` this surface serves."),
         "{lib}"
+    );
+}
+
+/// What `fun add surface sync` prints for an app whose library has no `app()` to edit.
+fn sync_hint_without_an_app_fn(root: &Path) -> String {
+    fs::write(root.join("apps/main/src/lib.rs"), "pub fn nothing() {}\n").unwrap();
+    let out = fun_in(root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn the_hint_for_a_sync_surface_added_by_hand_names_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = sync_hint_without_an_app_fn(&root);
+    assert!(
+        stdout.contains("enable `domain_app/sync-server` on the app's domain dependency"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_hint_for_a_sync_surface_added_by_hand_names_the_single_domain() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = sync_hint_without_an_app_fn(&root);
+    assert!(
+        stdout.contains("enable `domain/sync-server` on the app's domain dependency"),
+        "{stdout}"
     );
 }
 

@@ -35,6 +35,15 @@ pub(crate) enum CliError {
     )]
     InvalidProjectName { name: String, reason: String },
 
+    /// The supplied domain name failed validation.
+    #[error(
+        code = "CLI_085",
+        message = "Invalid domain name: {reason}",
+        developer_message = "Invalid domain name '{name}': {reason}",
+        status = 400
+    )]
+    InvalidDomainName { name: String, reason: String },
+
     /// An interactive prompt could not be completed.
     #[error(code = "CLI_003", message = "Prompt failed: {reason}", status = 400)]
     PromptFailed { reason: String },

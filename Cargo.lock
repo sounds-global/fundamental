@@ -2892,6 +2892,7 @@ dependencies = [
  "fundamental_local",
  "fundamental_manifest",
  "fundamental_messages_build",
+ "fundamental_observability",
  "fundamental_package",
  "roxmltree",
  "serde_json",

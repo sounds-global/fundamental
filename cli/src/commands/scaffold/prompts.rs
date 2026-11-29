@@ -2,10 +2,12 @@
 
 use dialoguer::{Confirm, Input, MultiSelect};
 use fundamental::Validate;
+use tracing::instrument;
 
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
+use crate::helpers::DomainName;
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -47,18 +49,11 @@ impl ScaffoldPrompts {
     /// Prompt for the domain's name, offering `default`, until it is a valid crate name.
     ///
     /// # Errors
-    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
-    pub(crate) fn domain_name(&self, default: &str) -> CliResult<String> {
-        Input::with_theme(&Ui::prompt_theme())
-            .with_prompt("Domain name")
-            .default(default.to_string())
-            .validate_with(|input: &String| -> Result<(), String> {
-                ProjectName::new(input.as_str())
-                    .validate()
-                    .map_err(|e| e.to_string())
-            })
-            .interact_text()
-            .map_err(prompt_failed)
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or [`CliError::Validation`]
+    /// if the answer the prompt accepted is not a domain name after all.
+    #[instrument(skip(self), fields(default = default.as_str()))]
+    pub(crate) fn domain_name(&self, default: &DomainName) -> CliResult<DomainName> {
+        DomainName::parse(&ask_domain_name(default)?)
     }
 
     /// Multi-select of the surfaces; none yields a domain-only library project.
@@ -156,6 +151,20 @@ impl ScaffoldPrompts {
             .interact()
             .map_err(prompt_failed)
     }
+}
+
+/// The answer to the domain-name prompt, which asks again until it is a valid crate name.
+fn ask_domain_name(default: &DomainName) -> CliResult<String> {
+    Input::with_theme(&Ui::prompt_theme())
+        .with_prompt("Domain name")
+        .default(default.as_str().to_owned())
+        .validate_with(|input: &String| -> Result<(), String> {
+            DomainName::parse(input)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .interact_text()
+        .map_err(prompt_failed)
 }
 
 pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {

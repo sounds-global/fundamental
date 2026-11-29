@@ -271,17 +271,17 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
     )
 }
 
-/// The `domain/src/sync/mod.rs` stub, compiled only under the `sync` feature.
+/// The domain crate's `src/sync/mod.rs` stub, compiled only under the `sync` feature.
 pub(super) fn domain_sync_mod_rs() -> String {
     "//! Syncable models and their `#[slice]` resolvers.\n".to_string()
 }
 
-/// The `domain/src/models/mod.rs` stub: the home for `#[derive(Model)]` types.
+/// The domain crate's `src/models/mod.rs` stub: the home for `#[derive(Model)]` types.
 pub(super) fn domain_models_mod_rs() -> String {
     "//! Domain models (`#[derive(Model)]`).\n".to_string()
 }
 
-/// The `domain/src/actions/mod.rs` stub: the home for `#[action]` handlers and their types.
+/// The domain crate's `src/actions/mod.rs` stub: the home for `#[action]` handlers and their types.
 pub(super) fn domain_actions_mod_rs() -> String {
     "//! Domain actions (`#[action]`) and their request/response types.\n".to_string()
 }
@@ -558,10 +558,16 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
+    use crate::helpers::{DomainCrate, DomainName};
     use std::path::PathBuf;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
-        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces)
+        let domain = DomainName::parse("demo").expect("a valid domain name");
+        plan_beside(surfaces, DomainCrate::scaffolded(&domain))
+    }
+
+    fn plan_beside(surfaces: &[Surface], domain: DomainCrate) -> ProjectPlan {
+        ProjectPlan::new("demo", PathBuf::from("demo"), surfaces, domain)
     }
 
     fn combinations(web: bool) -> Vec<Vec<Surface>> {
@@ -831,9 +837,7 @@ mod tests {
 
     #[test]
     fn an_app_beside_the_single_domain_crate_keeps_the_domain_alias() {
-        use crate::helpers::DomainCrate;
-
-        let websync = plan(&[Surface::Web, Surface::Sync]).with_domain(DomainCrate::single());
+        let websync = plan_beside(&[Surface::Web, Surface::Sync], DomainCrate::single());
         let toml = web_app_cargo_toml(&websync);
         assert!(
             toml.contains("domain = { path = \"../../domain\" }"),

@@ -45,13 +45,12 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     }
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
-    let plan = ProjectPlan::new(&name, path, &surfaces)
+    let plan = ProjectPlan::new(&name, path, &surfaces, DomainCrate::scaffolded(&domain))
         .with_app(&app)
         .with_socket_port(port)
         .with_databases(databases)
         .with_sync_store(sync_store)
-        .with_tailwind(tailwind)
-        .with_domain(DomainCrate::scaffolded(&domain));
+        .with_tailwind(tailwind);
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");

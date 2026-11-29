@@ -2,11 +2,12 @@
 
 use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
-use super::project_plan::{DEFAULT_APP, sanitize_crate_name};
+use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
+use crate::helpers::DomainName;
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
-use tracing::debug;
+use tracing::{debug, instrument};
 
 pub(crate) struct PlanResolver<'a> {
     prompts: &'a ScaffoldPrompts,
@@ -38,24 +39,26 @@ impl<'a> PlanResolver<'a> {
         Err(CliError::MissingProjectName)
     }
 
-    /// The domain's name from the validated flag, a prompt, or the project's name.
-    ///
-    /// Hyphens become underscores, so the directory, the package suffix and the Rust path agree.
+    /// The domain's name from the flag, a prompt, or the project's name.
     ///
     /// # Errors
-    /// [`CliError::Validation`] or [`CliError::PromptFailed`].
-    pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<String> {
-        let default = sanitize_crate_name(project);
-        let (name, source) = if let Some(name) = flag {
-            ProjectName::new(name).validate()?;
-            (name.to_string(), "flag")
+    /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
+        self.domain_from(flag, project)
+    }
+
+    /// The domain's name, logged with where it came from: the `flag`, the `prompt` or the `default`.
+    fn domain_from(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
+        let (domain, source) = if let Some(name) = flag {
+            (DomainName::parse(name)?, "flag")
         } else if self.interactive {
+            let default = DomainName::parse(project)?;
             (self.prompts.domain_name(&default)?, "prompt")
         } else {
-            (default, "default")
+            (DomainName::parse(project)?, "default")
         };
-        let domain = sanitize_crate_name(&name);
-        debug!(domain, source, "resolved the domain name");
+        debug!(domain = domain.as_str(), source, "resolved the domain name");
         Ok(domain)
     }
 
@@ -225,31 +228,79 @@ mod tests {
     fn domain_takes_the_flag_over_the_project_name() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        assert_eq!(r.domain(Some("shared"), "acme").unwrap(), "shared");
+        assert_eq!(r.domain(Some("shared"), "acme").unwrap().as_str(), "shared");
     }
 
     #[test]
     fn domain_defaults_to_the_project_name_with_underscores() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        assert_eq!(r.domain(None, "my-app").unwrap(), "my_app");
+        assert_eq!(r.domain(None, "my-app").unwrap().as_str(), "my_app");
     }
 
     #[test]
     fn domain_flag_is_spelled_with_underscores_too() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        assert_eq!(r.domain(Some("my-shop"), "acme").unwrap(), "my_shop");
+        assert_eq!(
+            r.domain(Some("my-shop"), "acme").unwrap().as_str(),
+            "my_shop"
+        );
+    }
+
+    /// The refusal of `--domain <flag>`, checked to be the validation failure of the contract.
+    fn refused_domain(flag: &str) -> String {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r.domain(Some(flag), "acme").unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_004");
+        assert_eq!(err.http_status_code(), 400);
+        format!("{err:?}")
     }
 
     #[test]
-    fn domain_rejects_an_invalid_flag_as_a_project_name_is() {
+    fn domain_rejects_a_flag_that_starts_with_a_digit() {
+        let refusal = refused_domain("1bad");
+        assert!(
+            refusal.contains("name must start with a letter or underscore"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn domain_rejects_a_flag_with_a_space() {
+        let refusal = refused_domain("has space");
+        assert!(refusal.contains("invalid character ' '"), "{refusal}");
+    }
+
+    #[test]
+    fn domain_rejects_a_reserved_flag() {
+        let refusal = refused_domain("core");
+        assert!(refusal.contains("this name is reserved"), "{refusal}");
+    }
+
+    #[test]
+    fn domain_rejects_an_empty_flag() {
+        let refusal = refused_domain("");
+        assert!(refusal.contains("name cannot be empty"), "{refusal}");
+    }
+
+    #[test]
+    fn domain_resolution_is_a_span_naming_the_flag_and_the_project() {
+        use fundamental_observability::testing::CapturedLogs;
+        use tracing::subscriber::with_default;
+        use tracing_subscriber::layer::SubscriberExt;
+
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        for bad in ["1bad", "has space", "core", ""] {
-            let err = r.domain(Some(bad), "acme").unwrap_err();
-            assert!(matches!(err, CliError::Validation(_)), "{bad:?}: {err:?}");
-        }
+        let captured = CapturedLogs::default();
+        let subscriber = tracing_subscriber::registry().with(captured.layer());
+        with_default(subscriber, || r.domain(Some("shop"), "acme")).unwrap();
+        let logs = captured.text();
+        assert!(logs.contains("domain{"), "{logs}");
+        assert!(logs.contains("project=\"acme\""), "{logs}");
+        assert!(logs.contains("source=\"flag\""), "{logs}");
     }
 
     #[test]

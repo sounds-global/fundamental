@@ -14,7 +14,7 @@ use crate::helpers::{
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
-/// Where a generated model lives: a shared `domain/` crate or a single app.
+/// Where a generated model lives: a domain crate under `domain/`, or a single app.
 enum ModelCrate {
     Domain { dir: PathBuf },
     App { dir: PathBuf },

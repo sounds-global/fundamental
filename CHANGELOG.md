@@ -677,7 +677,8 @@ The first public release.
   `domain_<name>`, no longer directly at `domain/` as the package `domain`. The name comes from
   the new `--domain <name>` flag, a prompt in an attended run, or the project name by default,
   always with hyphens written as underscores (`fun new my-app` gives `domain/my_app/` and
-  `domain_my_app`); it is validated as a project name is. The root `Cargo.toml` lists the crate
+  `domain_my_app`); it follows the rules of a project name, and one that breaks them is refused
+  as an invalid domain name (`CLI_085` inside `CLI_004`). The root `Cargo.toml` lists the crate
   as a member and declares it under `[workspace.dependencies]`, and each app depends on it under
   its own name (`domain_acme = { workspace = true, features = ["server"] }`) instead of the
   fixed alias `domain`, so its features read `domain_acme/server` and code names its items

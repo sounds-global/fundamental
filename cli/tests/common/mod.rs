@@ -1,5 +1,6 @@
 //! What the integration tests that build a *generated* project share.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -53,8 +54,7 @@ fn workspace_target() -> PathBuf {
 )]
 pub fn manifest_text(root: &Path) -> String {
     let file = root.join("fun.toml");
-    std::fs::read_to_string(&file)
-        .unwrap_or_else(|error| panic!("read {}: {error}", file.display()))
+    fs::read_to_string(&file).unwrap_or_else(|error| panic!("read {}: {error}", file.display()))
 }
 
 /// Rewrites the freshly generated project at `root` into the single layout older projects have:
@@ -70,23 +70,17 @@ pub fn manifest_text(root: &Path) -> String {
     reason = "readability baseline"
 )]
 pub fn into_single_domain_layout(root: &Path, name: &str) {
-    let rewrite = |file: &Path, edit: &dyn Fn(String) -> String| {
-        let text = std::fs::read_to_string(file)
-            .unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
-        std::fs::write(file, edit(text))
-            .unwrap_or_else(|error| panic!("write {}: {error}", file.display()));
-    };
     let package = format!("domain_{name}");
 
     let moved = root.join("domain_moving");
-    std::fs::rename(root.join("domain").join(name), &moved).expect("move the domain crate out");
-    std::fs::remove_dir(root.join("domain")).expect("remove the emptied domain directory");
-    std::fs::rename(&moved, root.join("domain")).expect("move the domain crate to domain/");
-    rewrite(&root.join("domain/Cargo.toml"), &|text| {
+    fs::rename(root.join("domain").join(name), &moved).expect("move the domain crate out");
+    fs::remove_dir(root.join("domain")).expect("remove the emptied domain directory");
+    fs::rename(&moved, root.join("domain")).expect("move the domain crate to domain/");
+    rewrite(&root.join("domain/Cargo.toml"), |text| {
         text.replacen(&format!("name = \"{package}\""), "name = \"domain\"", 1)
     });
 
-    rewrite(&root.join("Cargo.toml"), &|text| {
+    rewrite(&root.join("Cargo.toml"), |text| {
         text.replace(&format!("\"domain/{name}\""), "\"domain\"")
             .lines()
             .filter(|line| {
@@ -98,7 +92,7 @@ pub fn into_single_domain_layout(root: &Path, name: &str) {
     });
 
     // Each app crate, and the islands crate one level below it.
-    let members: Vec<(PathBuf, &str)> = std::fs::read_dir(root.join("apps"))
+    let members: Vec<(PathBuf, &str)> = fs::read_dir(root.join("apps"))
         .map(|apps| apps.flatten().map(|app| app.path()).collect::<Vec<_>>())
         .unwrap_or_default()
         .into_iter()
@@ -106,7 +100,7 @@ pub fn into_single_domain_layout(root: &Path, name: &str) {
         .filter(|(member, _)| member.join("Cargo.toml").is_file())
         .collect();
     for (member, up) in members {
-        rewrite(&member.join("Cargo.toml"), &|text| {
+        rewrite(&member.join("Cargo.toml"), |text| {
             text.replace(
                 &format!("{package} = {{ workspace = true"),
                 &format!("domain = {{ path = \"{up}/domain\""),
@@ -115,9 +109,16 @@ pub fn into_single_domain_layout(root: &Path, name: &str) {
         });
         let lib = member.join("src/lib.rs");
         if lib.is_file() {
-            rewrite(&lib, &|text| {
+            rewrite(&lib, |text| {
                 text.replace(&format!("use {package} as _;"), "use domain as _;")
             });
         }
     }
+}
+
+/// Replaces the text of `file` with what `edit` makes of it.
+fn rewrite(file: &Path, edit: impl Fn(String) -> String) {
+    let text =
+        fs::read_to_string(file).unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
+    fs::write(file, edit(text)).unwrap_or_else(|error| panic!("write {}: {error}", file.display()));
 }

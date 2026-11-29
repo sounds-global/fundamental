@@ -45,13 +45,12 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     let app_dir = project.app_dir(&args.name);
     let domain_dir = project.resolve_domain_crate(args.domain.as_deref())?;
     let domain = DomainCrate::read(project.root(), &domain_dir)?;
-    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces)
+    let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces, domain)
         .with_app(&args.name)
         .with_socket_port(port)
         .with_databases(databases)
         .with_sync_store(sync_store)
-        .with_tailwind(tailwind)
-        .with_domain(domain);
+        .with_tailwind(tailwind);
     plan.domain.require(&plan.domain_features())?;
 
     if !confirm(&prompts, &plan, interactive)? {
