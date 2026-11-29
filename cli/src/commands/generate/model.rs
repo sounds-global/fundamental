@@ -330,7 +330,8 @@ mod tests {
         let fixture = DomainsProject::new(&[]);
         let project = fixture.project();
         let model_crate =
-            resolve_model_crate(project, &generator_resolver(&prompts()), "main", None).unwrap();
+            resolve_model_crate(project, &PlanResolver::new(&prompts(), false), "main", None)
+                .unwrap();
         assert!(
             matches!(&model_crate, ModelCrate::App { dir } if *dir == fixture.path("apps/main"))
         );
@@ -343,7 +344,7 @@ mod tests {
         let fixture = DomainsProject::new(&[]);
         let refused = resolve_model_crate(
             fixture.project(),
-            &generator_resolver(&prompts()),
+            &PlanResolver::new(&prompts(), false),
             "main",
             Some("billing"),
         );
@@ -357,9 +358,13 @@ mod tests {
     #[test]
     fn a_model_goes_into_the_projects_only_domain() {
         let shop = ShopProject::new();
-        let model_crate =
-            resolve_model_crate(shop.project(), &generator_resolver(&prompts()), "www", None)
-                .unwrap();
+        let model_crate = resolve_model_crate(
+            shop.project(),
+            &PlanResolver::new(&prompts(), false),
+            "www",
+            None,
+        )
+        .unwrap();
         assert!(
             matches!(&model_crate, ModelCrate::Domain { dir, .. } if *dir == shop.path("domain/shop"))
         );
@@ -371,7 +376,7 @@ mod tests {
         let (_crate, logs) = logged(|| {
             resolve_model_crate(
                 fixture.project(),
-                &generator_resolver(&prompts()),
+                &PlanResolver::new(&prompts(), false),
                 "main",
                 None,
             )

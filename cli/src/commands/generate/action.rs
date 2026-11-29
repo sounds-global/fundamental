@@ -9,7 +9,7 @@ use super::{
     DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem,
     generator_resolver,
 };
-use crate::commands::scaffold::ScaffoldPrompts;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     DomainContent, DomainCrate, DomainModule, DomainProvision, Project, ensure_module_decl,
 };
@@ -42,15 +42,23 @@ const ACTIONS: DomainModule = DomainModule::Actions;
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;
     let project = Project::discover()?;
-    generate(&name, &args, &project, &ScaffoldPrompts::new(ctx))
+    let prompts = ScaffoldPrompts::new(ctx);
+    generate(
+        &name,
+        &args,
+        &project,
+        &prompts,
+        &generator_resolver(&prompts),
+    )
 }
 
 /// What [`run`] does once the name is parsed and the project found: claim the action file,
 /// resolve the apps, write the action and wire it.
 ///
-/// It is `run`'s body, split out so the tests can pass a [`Project`] of their own, and it runs
-/// inside `run`'s span, which carries the name, the domain and the apps and records the error;
-/// a span of its own would repeat those fields and log the error twice.
+/// It is `run`'s body, split out so the tests can pass a [`Project`] of their own and a
+/// `resolver` that fixes whether the run may ask, rather than reading it from the terminal. It
+/// runs inside `run`'s span, which carries the name, the domain and the apps and records the
+/// error; a span of its own would repeat those fields and log the error twice.
 ///
 /// # Errors
 /// What [`run`] refuses after those two steps.
@@ -59,8 +67,8 @@ fn generate(
     args: &GenerateActionArgs,
     project: &Project,
     prompts: &ScaffoldPrompts,
+    resolver: &PlanResolver<'_>,
 ) -> CliResult<()> {
-    let resolver = generator_resolver(prompts);
     let domain = resolver.domain_crate(args.domain.as_deref(), project)?;
     let src = domain.dir_under(project.root()).join("src");
 
@@ -68,7 +76,7 @@ fn generate(
 
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
-        &resolver,
+        resolver,
         project,
         &domain,
         MountedItem::new(MountKind::Action, &domain, name.pascal()),
@@ -165,7 +173,13 @@ mod tests {
         };
         let name = ItemName::parse(&args.name)?;
         let prompts = ScaffoldPrompts::new(CommandContext::new(true));
-        generate(&name, &args, shop.project(), &prompts)
+        generate(
+            &name,
+            &args,
+            shop.project(),
+            &prompts,
+            &PlanResolver::new(&prompts, false),
+        )
     }
 
     fn assert_refused_as_existing(result: CliResult<()>) {
