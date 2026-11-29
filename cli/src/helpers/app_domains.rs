@@ -3,7 +3,7 @@
 use std::iter::once;
 use std::path::Path;
 
-use tracing::{debug, warn};
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{DomainCargoFeature, DomainContent, DomainCrate, DomainProvision};
@@ -99,7 +99,15 @@ impl AppDomains {
     /// hand back such a domain, for an app whose manifest names none it could read.
     ///
     /// # Errors
-    /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
+    /// What [`DomainProvision::plan`] refuses for the first domain it refuses, which it logs.
+    #[instrument(
+        skip(self, contents),
+        fields(
+            root = %root.display(),
+            domains = %self.packages(),
+            features = ?features.iter().map(|feature| feature.name()).collect::<Vec<_>>(),
+        )
+    )]
     pub(crate) fn provision_holding<'c>(
         &self,
         root: &Path,

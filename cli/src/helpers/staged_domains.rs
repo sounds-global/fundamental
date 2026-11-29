@@ -54,15 +54,15 @@ impl StagedDomains {
     /// message, whose `events` module the provisions have added; whether there was one is logged.
     ///
     /// # Errors
-    /// [`CliError::FileIo`] when a file cannot be read or written.
+    /// [`CliError::FileIo`] when a file cannot be read or written, which the provision or the
+    /// sample write that failed logs.
     #[instrument(
         skip_all,
-        fields(provisions = self.provisions.len(), sample = ?self.sampled_domain().map(DomainCrate::package)),
-        err(Debug)
+        fields(provisions = self.provisions.len(), sample = ?self.sampled_domain().map(DomainCrate::package))
     )]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the `tracing` span and event expand past the threshold whatever the body holds"
     )]
     pub(crate) fn apply(&self, ui: &Ui) -> Result<(), CliError> {
         for provision in &self.provisions {

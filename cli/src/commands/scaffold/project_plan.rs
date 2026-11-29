@@ -6,7 +6,7 @@ use super::AppSurfaces;
 use crate::Surface;
 use crate::engine::Engine;
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, sanitize_crate_name,
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
 };
 
 pub(crate) const DEFAULT_APP: &str = "main";
@@ -138,10 +138,11 @@ impl ProjectPlan {
         self
     }
 
-    /// Set what the scaffolded domain is set up for.
+    /// Set what the scaffolded domain is set up for: `contents`, with what the plan's worker
+    /// needs of it, as [`WorkerSample::scaffolded_contents`] says.
     #[must_use]
     pub(crate) fn with_contents(mut self, contents: Vec<DomainContent>) -> Self {
-        self.contents = contents;
+        self.contents = WorkerSample::scaffolded_contents(contents, self.worker);
         self
     }
 

@@ -1,5 +1,6 @@
 //! [`WorkerSample`]: the message the worker template subscribes to, kept in a domain's `events`.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
@@ -42,12 +43,14 @@ const SOURCE: &str = "//! The `Hello` event the worker template subscribes to.\n
 /// and mount lists in the app.
 ///
 /// The one owner of the rule "a worker needs the `events` module and feature, and its first
-/// domain holds the sample": [`Self::stage`] serves a command that edits domains on disk
-/// (`fun add app`, `fun add surface worker`), staging each domain's [`DomainProvision`] with
-/// the first's `events` module beside whatever else the command asks of it, so one staged
-/// manifest holds every addition, and the sample write to run after them.
-/// [`Self::scaffolded_contents`] and [`Self::scaffolded_module`] serve `fun new`, which writes its
-/// domain from memory.
+/// domain holds the sample": [`Self::stage`] serves a command that adds a worker to domains on
+/// disk (`fun add app`, `fun add surface worker`), staging each domain's [`DomainProvision`]
+/// with the `events` feature and the first's `events` module beside whatever else the command
+/// asks of it, so one staged manifest holds every addition, and the sample write to run after
+/// them. `fun new` writes its domain from memory, at two moments: what the domain holds is
+/// decided when its plan is made, so the review shows it before anything is written, which
+/// [`Self::scaffolded_contents`] does for the plan; the files are written later, which
+/// [`Self::scaffolded_module`] does for the generator.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WorkerSample;
 
@@ -58,40 +61,40 @@ impl WorkerSample {
     /// The name of the sample's file in the `events` module.
     const FILE_NAME: &str = "hello.rs";
 
-    /// What each of `domains`, crates of the workspace at `root`, lacks to declare `features`,
-    /// staged, and, for a `worker`, the first's `events` module and the sample to write into it
-    /// once the provisions are applied. A domain with no manifest is skipped by
-    /// [`AppDomains::provision_holding`]; when it is the first, no sample is written either.
-    /// Nothing is written until the result is applied.
+    /// What each of `domains`, crates of the workspace at `root`, lacks to declare `features`
+    /// and what a worker asks of every domain, the `events` feature, staged with the first's
+    /// `events` module and the sample to write into it once the provisions are applied. A domain
+    /// with no manifest is skipped by [`AppDomains::provision_holding`]; when it is the first, no
+    /// sample is written either. Nothing is written until the result is applied.
     ///
     /// # Errors
-    /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
-    #[instrument(skip(root, domains), fields(domains = %domains.packages()), err(Debug))]
+    /// What [`DomainProvision::plan`] refuses for the first domain it refuses, which it logs.
+    #[instrument(
+        skip(root, domains),
+        fields(root = %root.display(), domains = %domains.packages())
+    )]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the `tracing` span and event expand past the threshold whatever the body holds"
     )]
     pub(crate) fn stage(
         root: &Path,
         domains: &AppDomains,
         features: &[DomainCargoFeature],
-        worker: bool,
     ) -> Result<StagedDomains, CliError> {
+        let features = Self::with_what_a_worker_asks(features);
         let first = domains.first();
-        let provisions = domains.provision_holding(root, features, |domain| {
-            if worker && domain == first {
+        let provisions = domains.provision_holding(root, &features, |domain| {
+            if domain == first {
                 &Self::CONTENTS
             } else {
                 &[]
             }
         })?;
-        let first_staged = provisions
+        let sampled = provisions
             .first()
             .is_some_and(|provision| provision.package() == first.package());
-        let sampled = worker && first_staged;
         debug!(
-            worker,
-            first_staged,
             sampled,
             package = first.package(),
             "decided whether the first domain receives the worker's sample message"
@@ -103,8 +106,25 @@ impl WorkerSample {
         })
     }
 
-    /// `contents`, what `fun new`'s domain is set up for, with what a `worker`'s sample needs:
-    /// the `events` module, kept in module order. Whether it was added is logged.
+    /// `features`, in their order, followed by each feature the sample's contents bring that
+    /// they lack: what a worker asks of every domain of its app. What was added is logged.
+    fn with_what_a_worker_asks(features: &[DomainCargoFeature]) -> Vec<DomainCargoFeature> {
+        let mut asked = features.to_vec();
+        let added: Vec<_> = DomainContent::features_of(&Self::CONTENTS, [])
+            .into_iter()
+            .filter(|needed| !features.contains(needed))
+            .collect();
+        debug!(
+            added = ?added.iter().map(|feature| feature.name()).collect::<Vec<_>>(),
+            "added what a worker asks of every domain to the features"
+        );
+        asked.extend(added);
+        asked
+    }
+
+    /// `contents`, what the domain `fun new` writes from memory is set up for, with what a
+    /// `worker`'s sample needs: the `events` module, kept in module order. Whether it was added is
+    /// logged.
     pub(crate) fn scaffolded_contents(
         mut contents: Vec<DomainContent>,
         worker: bool,
@@ -128,7 +148,7 @@ impl WorkerSample {
     pub(crate) fn scaffolded_module(
         module: DomainModule,
         worker: bool,
-    ) -> Vec<(&'static str, String)> {
+    ) -> Vec<(&'static str, Cow<'static, str>)> {
         let sampled = worker && module == DomainModule::Events;
         debug!(
             module = module.name(),
@@ -138,11 +158,11 @@ impl WorkerSample {
         );
         if sampled {
             vec![
-                ("mod.rs", Self::module_source()),
-                (Self::FILE_NAME, SOURCE.to_owned()),
+                ("mod.rs", Cow::Owned(Self::module_source())),
+                (Self::FILE_NAME, Cow::Borrowed(SOURCE)),
             ]
         } else {
-            vec![("mod.rs", module.stub().to_owned())]
+            vec![("mod.rs", Cow::Borrowed(module.stub()))]
         }
     }
 
@@ -321,7 +341,23 @@ mod tests {
         features: &[DomainCargoFeature],
     ) -> StagedDomains {
         let domains = project.project().app_domains("www");
-        WorkerSample::stage(project.project().root(), &domains, features, true).expect("staged")
+        WorkerSample::stage(project.project().root(), &domains, features).expect("staged")
+    }
+
+    /// Whether each provision of `staged` adds the `events` feature, by package.
+    fn adds_the_events_feature(staged: &StagedDomains) -> Vec<(&str, bool)> {
+        staged
+            .provisions()
+            .iter()
+            .map(|provision| {
+                (
+                    provision.package(),
+                    provision
+                        .additions()
+                        .contains(&DomainAddition::Feature(DomainCargoFeature::Events)),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -372,42 +408,61 @@ mod tests {
     }
 
     #[test]
-    fn no_worker_stages_no_module_and_no_sample() {
-        let project = ShopProject::new();
-        let domains = project.project().app_domains("www");
-        let staged = WorkerSample::stage(
-            project.project().root(),
-            &domains,
-            &[DomainCargoFeature::Server],
-            false,
-        )
-        .expect("staged");
-        assert_eq!(staged.sampled_domain(), None);
-        assert!(
-            !staged.provisions()[0]
-                .additions()
-                .contains(&DomainAddition::Module(DomainModule::Events))
+    fn a_worker_asked_for_no_feature_stages_the_events_feature_in_every_domain() {
+        let project = ShopProject::beside_a_bare_billing();
+        project.put(
+            "apps/www/Cargo.toml",
+            "[package]\nname = \"www\"\n\n[dependencies]\n\
+             domain_shop = { workspace = true }\ndomain_billing = { workspace = true }\n",
+        );
+        let staged = staged_for_a_worker(&project, &[]);
+        assert_eq!(
+            adds_the_events_feature(&staged),
+            [("domain_shop", true), ("domain_billing", true)]
         );
     }
 
     #[test]
-    fn a_first_domain_with_no_manifest_gets_no_sample_and_one_warning() {
+    fn a_worker_asks_for_the_events_feature_once() {
+        assert_eq!(
+            WorkerSample::with_what_a_worker_asks(&[
+                DomainCargoFeature::Events,
+                DomainCargoFeature::Server,
+            ]),
+            [DomainCargoFeature::Events, DomainCargoFeature::Server]
+        );
+    }
+
+    #[test]
+    fn a_worker_asks_for_the_events_feature_after_the_others() {
+        assert_eq!(
+            WorkerSample::with_what_a_worker_asks(&[DomainCargoFeature::Server]),
+            [DomainCargoFeature::Server, DomainCargoFeature::Events]
+        );
+    }
+
+    #[test]
+    fn a_first_domain_with_no_manifest_is_staged_nothing_and_sampled_nothing() {
+        let project = ShopProject::new();
+        project.remove("domain/shop/Cargo.toml");
+        let staged = staged_for_a_worker(&project, &[]);
+        assert!(staged.provisions().is_empty(), "{staged:?}");
+        assert_eq!(staged.sampled_domain(), None);
+    }
+
+    #[test]
+    fn a_first_domain_with_no_manifest_is_one_warning_naming_it() {
         let project = ShopProject::new();
         project.remove("domain/shop/Cargo.toml");
         let domains = project.project().app_domains("www");
         let root = project.project().root();
-        let (staged, logs) = logged(|| {
-            WorkerSample::stage(root, &domains, &[DomainCargoFeature::Events], true)
-                .expect("staged")
-        });
-        assert!(staged.provisions().is_empty());
-        assert_eq!(staged.sampled_domain(), None);
+        let (_staged, logs) = logged(|| WorkerSample::stage(root, &domains, &[]));
         assert_eq!(logs.matches("WARN").count(), 1, "{logs}");
         assert!(
-            logs.contains("no manifest for the domain; skipped"),
+            logs.contains("no manifest for the domain; skipped")
+                && logs.contains("package=\"domain\""),
             "{logs}"
         );
-        assert!(logs.contains("package=\"domain\""), "{logs}");
     }
 
     #[test]
@@ -419,10 +474,10 @@ mod tests {
         let new_sample = files
             .iter()
             .find(|(name, _)| *name == "hello.rs")
-            .map(|(_, source)| source.clone());
-        // `fun add app` asks its plan's features, `fun add surface worker` the worker's one.
+            .map(|(_, source)| source.to_string());
+        // `fun add app` asks its plan's features, `fun add surface worker` none of its own.
         let app_features = [DomainCargoFeature::Server, DomainCargoFeature::Events];
-        let surface_features = [DomainCargoFeature::Events];
+        let surface_features = [];
         for features in [&app_features[..], &surface_features[..]] {
             let project = ShopProject::new();
             let staged = staged_for_a_worker(&project, features);
@@ -462,7 +517,7 @@ mod tests {
     fn fun_new_without_a_worker_writes_the_events_stub() {
         assert_eq!(
             WorkerSample::scaffolded_module(DomainModule::Events, false),
-            [("mod.rs", DomainModule::Events.stub().to_owned())]
+            [("mod.rs", Cow::Borrowed(DomainModule::Events.stub()))]
         );
     }
 
@@ -470,7 +525,7 @@ mod tests {
     fn fun_new_with_a_worker_writes_other_modules_as_stubs() {
         assert_eq!(
             WorkerSample::scaffolded_module(DomainModule::Models, true),
-            [("mod.rs", DomainModule::Models.stub().to_owned())]
+            [("mod.rs", Cow::Borrowed(DomainModule::Models.stub()))]
         );
     }
 

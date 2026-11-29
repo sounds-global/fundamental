@@ -136,7 +136,7 @@ fn surface_route(
         Surface::Worker => {
             let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
             let domains = project.app_domains(&args.app);
-            let staged = WorkerSample::stage(root, &domains, &[DomainCargoFeature::Events], true)?;
+            let staged = WorkerSample::stage(root, &domains, &[])?;
             Ok((route, staged))
         }
         Surface::Socket | Surface::Api => Ok((
@@ -692,18 +692,48 @@ mod tests {
     }
 
     #[test]
-    fn a_domain_with_no_manifest_is_given_nothing_by_the_sync_or_worker_surface() {
-        for kind in [Surface::Sync, Surface::Worker] {
-            let shop = with_no_domain_manifest();
-            let (staged, logs) = staged_of(&shop, kind);
-            assert!(staged.provisions().is_empty(), "{kind:?}: {staged:?}");
-            assert_eq!(staged.sampled_domain(), None, "{kind:?}");
-            assert!(
-                logs.contains("no manifest for the domain; skipped")
-                    && logs.contains("package=\"domain\""),
-                "{kind:?}: {logs}"
-            );
-        }
+    fn a_domain_with_no_manifest_is_given_no_feature_by_the_sync_surface() {
+        let shop = with_no_domain_manifest();
+        let (staged, _logs) = staged_of(&shop, Surface::Sync);
+        assert!(staged.provisions().is_empty(), "{staged:?}");
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_given_no_feature_by_the_worker_surface() {
+        let shop = with_no_domain_manifest();
+        let (staged, _logs) = staged_of(&shop, Surface::Worker);
+        assert!(staged.provisions().is_empty(), "{staged:?}");
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_given_no_sample_by_the_worker_surface() {
+        let shop = with_no_domain_manifest();
+        let (staged, _logs) = staged_of(&shop, Surface::Worker);
+        assert_eq!(staged.sampled_domain(), None);
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_a_warning_naming_it_for_the_sync_surface() {
+        let shop = with_no_domain_manifest();
+        let (_staged, logs) = staged_of(&shop, Surface::Sync);
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("no manifest for the domain; skipped")
+                && logs.contains("package=\"domain\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_a_warning_naming_it_for_the_worker_surface() {
+        let shop = with_no_domain_manifest();
+        let (_staged, logs) = staged_of(&shop, Surface::Worker);
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("no manifest for the domain; skipped")
+                && logs.contains("package=\"domain\""),
+            "{logs}"
+        );
     }
 
     #[test]
