@@ -3,14 +3,19 @@
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem, target_domain};
+use super::{
+    DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem,
+    target_domain,
+};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
-    DomainContent, DomainCrate, DomainProvision, ExistingFileRefusal, Project, ensure_module_decl,
-    write_new_file,
+    DomainContent, DomainCrate, DomainModule, DomainProvision, Project, ensure_module_decl,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
+
+/// The domain module an action is written into.
+const ACTIONS: DomainModule = DomainModule::Actions;
 
 /// Write the action into the domain crate's `src/actions/` and wire its re-exports, adding the
 /// `actions` module and its dependencies to a domain that lacks them, each reported. Then add it
@@ -21,50 +26,63 @@ use crate::{CliResult, CommandContext};
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
-/// in an unattended run (`CLI_053`), an `--app` that names no app (`CLI_009`) or one that does
-/// not depend on the domain (`CLI_094`), a select that cannot run, a `fun.toml` that cannot be
-/// read, a domain crate or named app whose `Cargo.toml` cannot be read, an action file that
-/// already exists, an app's `src/lib.rs` that cannot be read, or an unwritable file. An `--app`
-/// is refused before anything is written.
+/// in an unattended run (`CLI_053`), an action file that already exists (`CLI_085`), an `--app`
+/// that names no app (`CLI_009`) or one that does not depend on the domain (`CLI_094`), a select
+/// that cannot run, a `fun.toml` that cannot be read, a domain crate or named app whose
+/// `Cargo.toml` cannot be read, an app's `src/lib.rs` that cannot be read, or an unwritable file.
+/// An existing action file is refused before the apps are asked for, and an `--app` before
+/// anything is written.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;
-    let snake = name.snake();
-
     let project = Project::discover()?;
-    let prompts = ScaffoldPrompts::new(ctx);
-    let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
-    let dir = domain.dir_under(project.root());
-    let src = dir.join("src");
+    generate(&name, &args, &project, &ScaffoldPrompts::new(ctx))
+}
 
-    let action_path = src.join("actions").join(format!("{snake}.rs"));
+/// What [`run`] does once the name is parsed and the project found: claim the action file,
+/// resolve the apps, write the action and wire it.
+///
+/// # Errors
+/// What [`run`] refuses after those two steps.
+#[instrument(skip_all, fields(root = %project.root().display()))]
+fn generate(
+    name: &ItemName,
+    args: &GenerateActionArgs,
+    project: &Project,
+    prompts: &ScaffoldPrompts,
+) -> CliResult<()> {
+    let domain = target_domain(prompts, project, args.domain.as_deref())?;
+    let src = domain.dir_under(project.root()).join("src");
+
+    let file = DomainModuleFile::claim(&src, ACTIONS, name)?;
+
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
-        &prompts,
-        &project,
+        prompts,
+        project,
         &domain,
         MountedItem::new(MountKind::Action, &domain, name.pascal()),
         args.app.as_deref(),
     )?;
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
-    write_new_file(
-        &action_path,
-        &action_source(&name),
-        ExistingFileRefusal::Generated,
+    // The glob re-export in `actions/mod.rs` lets a browser stub name the DTOs as
+    // `<domain>::{Pascal}Request`, through the crate root's re-export of the module.
+    let actions_declared = file.write(&action_source(name), &provision, prompts.ui())?;
+    ensure_module_decl(
+        &src.join("lib.rs"),
+        None,
+        &format!("pub use {}::*;", ACTIONS.name()),
     )?;
-    provision.apply(prompts.ui())?;
 
-    // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.
-    let actions_mod = src.join("actions").join("mod.rs");
-    ensure_module_decl(&actions_mod, None, &format!("mod {snake};"))?;
-    ensure_module_decl(&actions_mod, None, &format!("pub use {snake}::*;"))?;
-    ensure_module_decl(&src.join("lib.rs"), None, "pub use actions::*;")?;
+    wiring.apply(project, prompts.ui())?;
 
-    wiring.apply(&project, prompts.ui())?;
-
-    info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
+    let snake = name.snake();
+    info!(action = %snake, path = %format!("/api/{snake}"), actions_declared, "generated action");
     print_success(prompts.ui(), snake, &domain, &wiring);
     Ok(())
 }
@@ -73,7 +91,11 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 fn print_success(ui: &Ui, snake: &str, domain: &DomainCrate, wiring: &MountWiring) {
     ui.blank();
     ui.section(format!("Generated action {snake} ({})", domain.package()));
-    ui.detail(format!("{}/src/actions/{snake}.rs", domain.dir()));
+    ui.detail(format!(
+        "{}/src/{}/{snake}.rs",
+        domain.dir(),
+        ACTIONS.name()
+    ));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(
@@ -85,4 +107,59 @@ fn print_success(ui: &Ui, snake: &str, domain: &DomainCrate, wiring: &MountWirin
     ui.blank();
     ui.command("cargo build");
     ui.blank();
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+    use crate::CliError;
+    use crate::helpers::ShopProject;
+
+    const MINE: &str = "// edited by hand\n";
+
+    /// The project with the action `greet` already in its domain, edited by hand.
+    fn shop_with_greet() -> ShopProject {
+        let shop = ShopProject::new();
+        shop.put("domain/shop/src/actions/greet.rs", MINE);
+        shop
+    }
+
+    fn generate_greet(shop: &ShopProject, app: Option<&[&str]>) -> CliResult<()> {
+        let args = GenerateActionArgs {
+            name: "greet".to_owned(),
+            domain: None,
+            app: app.map(|apps| apps.iter().map(|&app| app.to_owned()).collect()),
+        };
+        let name = ItemName::parse(&args.name)?;
+        let prompts = ScaffoldPrompts::new(CommandContext::new(true));
+        generate(&name, &args, shop.project(), &prompts)
+    }
+
+    fn assert_refused_as_existing(result: CliResult<()>) {
+        let error = result.expect_err("the action exists");
+        assert!(
+            matches!(&error, CliError::GeneratedFileExists { path } if path.ends_with("greet.rs")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_085");
+    }
+
+    #[test]
+    fn an_existing_action_is_refused_and_left_as_it_is() {
+        let shop = shop_with_greet();
+        assert_refused_as_existing(generate_greet(&shop, None));
+        assert_eq!(shop.read("domain/shop/src/actions/greet.rs"), MINE);
+        assert!(!shop.path("domain/shop/src/actions/mod.rs").exists());
+        assert!(!shop.path("domain/shop/src/lib.rs").exists());
+    }
+
+    #[test]
+    fn an_existing_action_is_refused_before_the_apps_are_resolved() {
+        // An app `fun.toml` does not declare would be refused (`CLI_009`) by the resolution that
+        // also holds the app select; the existing file is refused first.
+        let shop = shop_with_greet();
+        assert_refused_as_existing(generate_greet(&shop, Some(&["nosuch"])));
+    }
 }

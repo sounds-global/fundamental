@@ -1216,6 +1216,10 @@ The first public release.
   to it; it now fails with `CLI_085`, naming the file, and writes nothing: no module line, no
   manifest edit, no migration. There is no `--force`: to generate the file again, move or
   delete it first, or pick another name.
+- `fun generate action` for an action that already exists is refused with `CLI_085` before it
+  asks which apps to wire, as the slice, projection, event and namespace generators are. It
+  used to check for the file only when it wrote it, so at a terminal it first showed the app
+  select and only then refused.
 - `fun new ""` (and an empty `--app`) is refused as an invalid name (`CLI_004`) instead of
   panicking in the name validation.
 - `fun add surface sync` says so when it could not ask the app's domain crate for its

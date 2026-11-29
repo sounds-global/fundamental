@@ -85,8 +85,9 @@ impl DomainModuleFile {
 mod tests {
     use fundamental::core::Error as _;
 
+    use super::super::namespace_template::namespace_source;
     use super::*;
-    use crate::helpers::{DomainContent, DomainCrate, ShopProject};
+    use crate::helpers::{DomainContent, DomainCrate, ShopProject, domain_namespaces};
 
     fn summary() -> ItemName {
         ItemName::parse("summary").unwrap()
@@ -162,5 +163,29 @@ mod tests {
             )
             .unwrap();
         assert!(!declared);
+    }
+
+    #[test]
+    fn a_namespace_written_into_the_authz_module_is_found_among_the_domains_namespaces() {
+        let shop = ShopProject::new();
+        let document = ItemName::parse("document").unwrap();
+        let file = DomainModuleFile::claim(
+            &shop.path("domain/shop/src"),
+            DomainModule::Authz,
+            &document,
+        )
+        .unwrap();
+        let provision = DomainProvision::plan(
+            shop.project().root(),
+            &DomainCrate::scaffolded_as("shop"),
+            &[DomainContent::Authz],
+            &[],
+        )
+        .unwrap();
+        file.write(&namespace_source(&document), &provision, &Ui::new(true))
+            .unwrap();
+        let found =
+            domain_namespaces(shop.project().root(), &DomainCrate::scaffolded_as("shop")).unwrap();
+        assert_eq!(found, ["domain_shop::authz::Document"]);
     }
 }
