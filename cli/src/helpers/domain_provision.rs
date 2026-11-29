@@ -9,8 +9,8 @@ use tracing::{debug, instrument};
 use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainDependency, DomainModule, ensure_gated_module_decl, ensure_module_decl, quoted_list,
-    write_file,
+    DomainDependency, DomainMessages, DomainModule, ensure_gated_module_decl, ensure_module_decl,
+    quoted_list, write_file,
 };
 use crate::ui::Ui;
 
@@ -23,6 +23,7 @@ use crate::ui::Ui;
 #[derive(Debug)]
 pub(crate) struct DomainProvision {
     package: String,
+    dir: PathBuf,
     src: PathBuf,
     manifest: CrateManifest,
     additions: Vec<DomainAddition>,
@@ -58,6 +59,7 @@ impl DomainProvision {
         let mut provision = Self {
             package: domain.package().to_owned(),
             manifest: CrateManifest::load(&dir.join("Cargo.toml"))?,
+            dir,
             src,
             additions: Vec::new(),
         };
@@ -75,7 +77,8 @@ impl DomainProvision {
     }
 
     /// Writes what [`Self::plan`] staged: the manifest when it gained anything, each module's
-    /// `mod.rs` when it has none, and each module's declaration in the crate root. Each addition
+    /// `mod.rs` when it has none, each module's declaration in the crate root, and each part of
+    /// the messages the crate lacks. Each addition
     /// is logged and told to the developer on `ui`, one line each, once it is written.
     ///
     /// # Errors
@@ -86,26 +89,34 @@ impl DomainProvision {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn apply(&self, ui: &Ui) -> Result<(), CliError> {
-        if self
-            .additions
-            .iter()
-            .any(|addition| !matches!(addition, DomainAddition::Module(_)))
-        {
+        if self.additions.iter().any(|addition| {
+            matches!(
+                addition,
+                DomainAddition::Dependency(_) | DomainAddition::Feature(_)
+            )
+        }) {
             self.manifest.save()?;
         }
         for addition in &self.additions {
-            if let DomainAddition::Module(module) = addition {
-                self.write_module(*module)?;
+            match addition {
+                DomainAddition::Module(module) => self.write_module(*module)?,
+                DomainAddition::MessagesDirectory
+                | DomainAddition::MessagesBuildScript
+                | DomainAddition::MessagesModule => DomainMessages::add(*addition, &self.dir)?,
+                DomainAddition::Dependency(_) | DomainAddition::Feature(_) => {}
             }
             addition.report(ui, &self.package);
         }
         Ok(())
     }
 
-    /// Stages each module of `contents` the crate root does not declare or that has no `mod.rs`.
+    /// Stages each module of `contents` the crate root does not declare or that has no `mod.rs`,
+    /// and, for `messages`, each part of them the crate lacks.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the crate root exists but cannot be read.
+    /// [`CliError::Io`] when the crate root exists but cannot be read, and
+    /// [`CliError::BuildScriptTaken`] for messages in a crate whose `build.rs` builds something
+    /// else.
     #[instrument(skip(self), fields(package = %self.package), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -114,7 +125,11 @@ impl DomainProvision {
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
         let root = read_or_empty(&self.src.join("lib.rs"))?;
         for content in contents {
-            let module = content.module();
+            let Some(module) = content.module() else {
+                let lacking = DomainMessages::lacking(&self.dir, &root)?;
+                self.additions.extend(lacking);
+                continue;
+            };
             let declaration = module.declaration();
             let declared = root.lines().any(|line| line.trim() == declaration);
             let has_mod_rs = self.mod_rs(module).is_file();
@@ -148,7 +163,7 @@ impl DomainProvision {
             if self.manifest.has_domain_dependency(dependency) {
                 debug!(
                     dep = dependency.name(),
-                    off_wasm = dependency.is_off_wasm(),
+                    table = ?dependency.table(),
                     "the domain crate already takes the dependency; kept"
                 );
                 continue;
@@ -325,6 +340,57 @@ mod tests {
                 DomainAddition::Feature(SyncServer),
             ]
         );
+    }
+
+    #[test]
+    fn messages_stage_their_parts_then_their_dependencies() {
+        let shop = ShopProject::new();
+        let provision = plan_shop(&shop, &[DomainContent::Messages], &[]).unwrap();
+        assert_eq!(
+            provision.additions(),
+            [
+                DomainAddition::MessagesDirectory,
+                DomainAddition::MessagesBuildScript,
+                DomainAddition::MessagesModule,
+                DomainAddition::Dependency(DomainDependency::FundamentalMessages),
+                DomainAddition::Dependency(DomainDependency::MessagesBuild),
+            ]
+        );
+    }
+
+    #[test]
+    fn applying_messages_writes_their_parts_and_gives_fundamental_its_feature() {
+        let shop = ShopProject::new();
+        shop.put("domain/shop/src/lib.rs", "//! The shop.\n");
+        let provision = plan_shop(&shop, &[DomainContent::Messages], &[]).unwrap();
+        provision.apply(&Ui::new(true)).unwrap();
+        let manifest = shop.read("domain/shop/Cargo.toml");
+        assert!(
+            manifest.contains("fundamental = { workspace = true, features = [\"messages\"] }")
+                && manifest.contains("[build-dependencies]\nfundamental_messages_build = "),
+            "{manifest}"
+        );
+        assert_eq!(
+            shop.read("domain/shop/locales/en/messages.mf2"),
+            DomainMessages::STARTING_SOURCE
+        );
+        assert_eq!(
+            shop.read("domain/shop/build.rs"),
+            DomainMessages::BUILD_SCRIPT
+        );
+        assert!(
+            shop.read("domain/shop/src/lib.rs")
+                .contains("fundamental::messages::messages!();"),
+        );
+    }
+
+    #[test]
+    fn messages_in_a_crate_whose_build_script_builds_something_else_are_refused() {
+        use fundamental::core::Error as _;
+        let shop = ShopProject::new();
+        shop.put("domain/shop/build.rs", "fn main() {}\n");
+        let error = plan_shop(&shop, &[DomainContent::Messages], &[]).expect_err("taken");
+        assert_eq!(error.error_code(), "CLI_101");
     }
 
     #[test]

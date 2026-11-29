@@ -470,6 +470,41 @@ pub(crate) enum CliError {
     )]
     AuthzModuleExists { path: String },
 
+    /// `fun generate message` named a message the domain's source language already declares;
+    /// the file is left as it was.
+    #[error(
+        code = "CLI_098",
+        message = "the message `{id}` already exists in {path}; `fun generate message` never changes a message it did not add. Pick another name, or edit that message in place",
+        status = 409
+    )]
+    MessageExists { id: String, path: String },
+
+    /// `fun generate message` was given a name that is no message id.
+    #[error(
+        code = "CLI_099",
+        message = "invalid message name '{value}': {reason}; name it by its dotted id, each part a lowercase letter then lowercase letters, digits and underscores, e.g. `panel.save_for_owner`",
+        status = 400
+    )]
+    InvalidMessageName { value: String, reason: String },
+
+    /// `fun generate message --text` was not a MessageFormat 2 message, or would not stay one
+    /// line of the source-language file.
+    #[error(
+        code = "CLI_100",
+        message = "invalid text for the message `{id}`: {problems}; give one line of MessageFormat 2, e.g. `--text 'Hello {{$name}}'`, with a literal `{{`, `}}` or `\\` escaped by a `\\`",
+        status = 400
+    )]
+    InvalidMessageText { id: String, problems: String },
+
+    /// A domain crate's `build.rs` does something other than build its messages, so the messages
+    /// build cannot be added to it without editing it.
+    #[error(
+        code = "CLI_101",
+        message = "{path} already exists and does not build the crate's messages; `fun` never edits a build script it did not write. Call `fundamental_messages_build::generate();` from its `main` yourself, with `fundamental_messages_build` under `[build-dependencies]`",
+        status = 409
+    )]
+    BuildScriptTaken { path: String },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",

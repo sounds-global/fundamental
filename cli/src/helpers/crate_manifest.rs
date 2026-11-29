@@ -10,7 +10,7 @@ use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{
-    DependencySource, DomainCargoFeature, DomainCrate, DomainDependency, OFF_WASM,
+    DependencySource, DependencyTable, DomainCargoFeature, DomainCrate, DomainDependency, OFF_WASM,
 };
 
 /// A loaded, editable member-crate `Cargo.toml`, keeping comments, order and whitespace.
@@ -200,13 +200,14 @@ impl CrateManifest {
     /// Whether the crate takes `dependency` in its table, with every feature it enables. A
     /// feature entry that is not a string is not read, which is logged.
     pub(crate) fn has_domain_dependency(&self, dependency: DomainDependency) -> bool {
-        let dependencies = if dependency.is_off_wasm() {
-            self.doc
+        let dependencies = match dependency.table() {
+            DependencyTable::Everywhere => self.doc.get("dependencies"),
+            DependencyTable::OffWasm => self
+                .doc
                 .get("target")
                 .and_then(|target| target.get(OFF_WASM))
-                .and_then(|cfg| cfg.get("dependencies"))
-        } else {
-            self.doc.get("dependencies")
+                .and_then(|cfg| cfg.get("dependencies")),
+            DependencyTable::Build => self.doc.get("build-dependencies"),
         };
         let Some(item) = dependencies.and_then(|dependencies| dependencies.get(dependency.name()))
         else {
@@ -240,10 +241,10 @@ impl CrateManifest {
         from_workspace: bool,
     ) -> Result<(), CliError> {
         let path = self.path.display().to_string();
-        let dependencies = if dependency.is_off_wasm() {
-            self.off_wasm_dependencies_mut()?
-        } else {
-            self.dependencies_mut()?
+        let dependencies = match dependency.table() {
+            DependencyTable::Everywhere => self.dependencies_mut()?,
+            DependencyTable::OffWasm => self.off_wasm_dependencies_mut()?,
+            DependencyTable::Build => self.build_dependencies_mut()?,
         };
         match dependencies.get_mut(dependency.name()) {
             Some(item) => enable_features(item, dependency).ok_or_else(|| CliError::TomlParse {
@@ -571,6 +572,19 @@ impl CrateManifest {
             .ok_or_else(|| not_a_table("dependencies", &path))
     }
 
+    /// The `[build-dependencies]` table, created when absent.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `build-dependencies` entry is not a table.
+    fn build_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
+        let path = self.path.clone();
+        self.doc
+            .entry("build-dependencies")
+            .or_insert_with(table)
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("build-dependencies", &path))
+    }
+
     /// The `[features]` table, created when absent.
     ///
     /// # Errors
@@ -758,10 +772,13 @@ fn dependency_features_mut(item: &mut Item) -> Option<&mut Array> {
         *item = value(Value::InlineTable(inline));
     }
     if item.is_inline_table() {
-        item.as_inline_table_mut()?
-            .entry("features")
-            .or_insert_with(|| Value::Array(Array::new()))
-            .as_array_mut()
+        let inline = item.as_inline_table_mut()?;
+        if !inline.contains_key("features") {
+            inline.insert("features", Value::Array(Array::new()));
+            // Respaced, so the new key does not keep the space the last one held before `}`.
+            inline.fmt();
+        }
+        inline.get_mut("features")?.as_array_mut()
     } else {
         item.as_table_mut()?
             .entry("features")
@@ -802,7 +819,7 @@ fn insert_dependency(dependencies: &mut Table, dependency: DomainDependency, fro
     );
     debug!(
         dep = dependency.name(),
-        off_wasm = dependency.is_off_wasm(),
+        table = ?dependency.table(),
         from_workspace,
         "added dependency"
     );
@@ -1195,6 +1212,50 @@ mod tests {
                 "[target.'{OFF_WASM}'.dependencies]\n\
                  fundamental = {{ workspace = true, features = [\"server\"] }}"
             )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn the_build_script_s_dependency_is_written_under_the_build_dependencies() {
+        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
+        m.insert_domain_dependency(DomainDependency::MessagesBuild, false)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains(&format!(
+                "[build-dependencies]\nfundamental_messages_build = {{ git = \"{FUNDAMENTAL_GIT}\" }}"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_build_dependency_is_taken_only_from_the_build_dependencies() {
+        let (_t, m) = manifest_with("[dependencies]\nfundamental_messages_build = \"1\"\n");
+        assert!(!m.has_domain_dependency(DomainDependency::MessagesBuild));
+        let (_t, m) = manifest_with("[build-dependencies]\nfundamental_messages_build = \"1\"\n");
+        assert!(m.has_domain_dependency(DomainDependency::MessagesBuild));
+    }
+
+    #[test]
+    fn a_build_dependency_is_refused_when_build_dependencies_is_not_a_table() {
+        let (_t, mut m) = manifest_with("build-dependencies = 1\n");
+        let error = m
+            .insert_domain_dependency(DomainDependency::MessagesBuild, false)
+            .expect_err("build-dependencies is a number");
+        assert_not_a_table(&error, "`build-dependencies`");
+    }
+
+    #[test]
+    fn fundamental_without_messages_gains_the_feature() {
+        let (_t, mut m) = manifest_with("[dependencies]\nfundamental = { workspace = true }\n");
+        assert!(!m.has_domain_dependency(DomainDependency::FundamentalMessages));
+        m.insert_domain_dependency(DomainDependency::FundamentalMessages, true)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(
+            out.contains("fundamental = { workspace = true, features = [\"messages\"] }"),
             "{out}"
         );
     }

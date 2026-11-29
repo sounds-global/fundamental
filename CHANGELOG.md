@@ -19,8 +19,8 @@ The first public release.
   bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
   the project's app asks of it. A name that is no choice is refused with `CLI_090`
   (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
-  reviews what the domain holds before it writes. The later choices (`jobs` and `messages`)
-  arrive with their generators.
+  reviews what the domain holds before it writes. The `jobs` choice arrives with its
+  generator.
 - A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
   that lacks their module, add the module, its dependencies and its Cargo features, and print
   each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
@@ -143,6 +143,28 @@ The first public release.
   printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing file
   (`CLI_085`), `--app` refusals and the edit of the list match the other generators. The prompt
   for `--with` lists `authz`, and the error for an unknown name lists it among the valid ones.
+- `fun generate message <id>` adds a localized message to a domain: one line,
+  `save_for_owner = Save for owner`, under the `[panel]` section of the source-language file
+  `locales/en/messages.mf2` for the id `panel.save_for_owner`, so the next build makes it the
+  typed function `domain_acme::m::panel::save_for_owner`. `--text 'Hello {$name}'` gives the
+  message in MessageFormat 2, its placeholders becoming the function's arguments; without it
+  the text is the id's last part as words. An id is dotted parts, each a lowercase letter then
+  lowercase letters, digits and underscores; any other is refused with the new `CLI_099`
+  (`InvalidMessageName`). An id that any source-language file of the domain already declares
+  is refused with the new `CLI_098` (`MessageExists`), which names the file, and a text that is
+  not one line of MessageFormat 2 with the new `CLI_100` (`InvalidMessageText`); either way the
+  file is left as it was. `--with messages` on `fun new` and `fun add domain` sets a domain up
+  for its messages: the messages directory `locales/en/messages.mf2`, which starts with no
+  message, the `build.rs` that builds it, the `fundamental::messages::messages!();` line that
+  declares the module `m`, `fundamental` with its `messages` feature, and
+  `fundamental_messages_build` under `[build-dependencies]`. The directory is the framework's
+  `locales/`, the one `fun messages check` checks, and the domain builds for the browser. Run
+  against a domain without the choice, the generator adds each of these and prints each
+  addition; a domain whose `build.rs` does something else is refused with the new `CLI_101`
+  (`BuildScriptTaken`), since `fun` never edits a build script it did not write. Nothing is
+  mounted in an app, which says a domain's message by calling its function. `--domain` and the
+  several-domains behaviour match the other generators. The prompt for `--with` lists
+  `messages`, and the error for an unknown name lists it among the valid ones.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against

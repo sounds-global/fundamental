@@ -10,6 +10,9 @@ mod field;
 mod input;
 mod is_rust_identifier;
 mod item_name;
+mod message;
+mod message_id;
+mod message_source;
 mod model;
 mod model_name;
 mod model_template;
@@ -30,8 +33,8 @@ mod slice_template;
 mod target_domain;
 
 pub(crate) use input::{
-    GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateModelArgs, GenerateNamespaceArgs,
-    GenerateProjectionArgs, GenerateSliceArgs,
+    GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateMessageArgs, GenerateModelArgs,
+    GenerateNamespaceArgs, GenerateProjectionArgs, GenerateSliceArgs,
 };
 pub(crate) use run::run;
 
@@ -41,6 +44,8 @@ use field::Field;
 use input::GenerateCommand;
 use is_rust_identifier::is_rust_identifier;
 use item_name::ItemName;
+use message_id::MessageId;
+use message_source::MessageSource;
 use model_name::ModelName;
 use mount_insert::MountInsert;
 use mount_kind::MountKind;

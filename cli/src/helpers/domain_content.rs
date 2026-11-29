@@ -5,7 +5,7 @@ use std::iter::once;
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{DomainCargoFeature, DomainDependency, DomainModule};
+use crate::helpers::{DomainCargoFeature, DomainDependency, DomainMessages, DomainModule};
 
 /// A kind of domain code a domain crate can be set up for. A choice brings its module, its
 /// dependencies and its Cargo features together, and a domain holds only what was chosen.
@@ -26,33 +26,51 @@ pub(crate) enum DomainContent {
     /// `authz`: the `authz` module of `#[derive(Namespace)]` authorization object types, with
     /// the schema feature it is compiled under.
     Authz,
+    /// `messages`: the crate's own localized messages, the source language's MessageFormat 2
+    /// file under `locales/`, built by its `build.rs` into the typed messages module `m`, with
+    /// `fundamental`'s `messages` feature and the build script's dependency.
+    Messages,
 }
 
 impl DomainContent {
     /// Every choice, in the order a prompt offers them and a domain crate declares their modules.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Models,
         Self::Actions,
         Self::Slices,
         Self::Projections,
         Self::Events,
         Self::Authz,
+        Self::Messages,
     ];
 
     /// The choice's name, as `--with` takes it.
     pub(crate) const fn name(self) -> &'static str {
-        self.module().name()
+        match self.module() {
+            Some(module) => module.name(),
+            None => "messages",
+        }
     }
 
-    /// The module it brings.
-    pub(crate) const fn module(self) -> DomainModule {
+    /// The module under `src/` it brings; none for `messages`, whose module the build
+    /// generates (see [`DomainMessages`]).
+    pub(crate) const fn module(self) -> Option<DomainModule> {
         match self {
-            Self::Models => DomainModule::Models,
-            Self::Actions => DomainModule::Actions,
-            Self::Slices => DomainModule::Slices,
-            Self::Projections => DomainModule::Projections,
-            Self::Events => DomainModule::Events,
-            Self::Authz => DomainModule::Authz,
+            Self::Models => Some(DomainModule::Models),
+            Self::Actions => Some(DomainModule::Actions),
+            Self::Slices => Some(DomainModule::Slices),
+            Self::Projections => Some(DomainModule::Projections),
+            Self::Events => Some(DomainModule::Events),
+            Self::Authz => Some(DomainModule::Authz),
+            Self::Messages => None,
+        }
+    }
+
+    /// The lines the crate root declares its module with, each ending in a newline.
+    pub(crate) fn root_lines(self) -> String {
+        match self.module() {
+            Some(module) => module.root_lines(),
+            None => DomainMessages::root_lines(),
         }
     }
 
@@ -63,6 +81,10 @@ impl DomainContent {
                 &[DomainDependency::Fundamental, DomainDependency::Serde]
             }
             Self::Authz => &[DomainDependency::Fundamental],
+            Self::Messages => &[
+                DomainDependency::FundamentalMessages,
+                DomainDependency::MessagesBuild,
+            ],
             Self::Actions => &[
                 DomainDependency::Fundamental,
                 DomainDependency::Serde,
@@ -75,7 +97,8 @@ impl DomainContent {
     /// `authz`.
     pub(crate) const fn features(self) -> &'static [DomainCargoFeature] {
         match self {
-            Self::Models | Self::Actions => &[],
+            // The messages build for every target, the browser's among them.
+            Self::Models | Self::Actions | Self::Messages => &[],
             // A slice's server half is built off the browser, so it needs `sync-server` there; a
             // projection is compiled only under `sync-server`, and its rows sync to devices.
             Self::Slices | Self::Projections => &[
@@ -112,7 +135,8 @@ impl DomainContent {
 
     /// The dependencies a domain crate holding `contents` takes: theirs, and `fundamental` when
     /// it `declares_features`, since every feature forwards one of `fundamental`'s; each once,
-    /// in manifest order.
+    /// in manifest order. `fundamental` with `messages` stands in for a plain `fundamental`, so
+    /// the crate lists it once.
     pub(crate) fn dependencies_of(
         contents: &[Self],
         declares_features: bool,
@@ -124,6 +148,9 @@ impl DomainContent {
             .collect();
         dependencies.sort();
         dependencies.dedup();
+        if dependencies.contains(&DomainDependency::FundamentalMessages) {
+            dependencies.retain(|dependency| *dependency != DomainDependency::Fundamental);
+        }
         dependencies
     }
 
@@ -150,6 +177,9 @@ impl DomainContent {
                 "events       ·  Messages a publisher and a subscriber share (#[derive(Message)])"
             }
             Self::Authz => "authz        ·  Authorization object types (#[derive(Namespace)])",
+            Self::Messages => {
+                "messages     ·  Localized messages (MessageFormat 2, typed by the build)"
+            }
         }
     }
 
@@ -215,7 +245,8 @@ mod tests {
                 "slices",
                 "projections",
                 "events",
-                "authz"
+                "authz",
+                "messages"
             ])
             .unwrap(),
             DomainContent::ALL
@@ -248,7 +279,7 @@ mod tests {
         let error = parsed(&["models", "modles"]).expect_err("a typo");
         assert!(
             matches!(&error, CliError::UnknownDomainContent { value, valid }
-                if value == "modles" && valid == "none, models, actions, slices, projections, events, authz"),
+                if value == "modles" && valid == "none, models, actions, slices, projections, events, authz, messages"),
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_090");
@@ -303,10 +334,17 @@ mod tests {
 
     #[test]
     fn the_dependencies_of_several_contents_are_each_listed_once_in_manifest_order() {
-        use DomainDependency::{Fundamental, FundamentalServerOffWasm, Serde};
+        use DomainDependency::{
+            FundamentalMessages, FundamentalServerOffWasm, MessagesBuild, Serde,
+        };
         assert_eq!(
             DomainContent::dependencies_of(&DomainContent::ALL, true),
-            [Fundamental, Serde, FundamentalServerOffWasm]
+            [
+                FundamentalMessages,
+                Serde,
+                FundamentalServerOffWasm,
+                MessagesBuild
+            ]
         );
     }
 
@@ -337,6 +375,28 @@ mod tests {
             [DomainCargoFeature::Authz]
         );
         assert_eq!(DomainModule::Authz.gate(), Some(DomainCargoFeature::Authz));
+    }
+
+    #[test]
+    fn messages_take_fundamental_once_with_messages_and_the_build_script_s_dependency() {
+        use DomainDependency::{FundamentalMessages, MessagesBuild, Serde};
+        assert_eq!(
+            DomainContent::dependencies_of(&[DomainContent::Models, DomainContent::Messages], true),
+            [FundamentalMessages, Serde, MessagesBuild]
+        );
+    }
+
+    #[test]
+    fn messages_bring_no_cargo_feature_so_they_build_for_every_target() {
+        assert!(DomainContent::features_of(&[DomainContent::Messages], []).is_empty());
+    }
+
+    #[test]
+    fn messages_are_declared_by_the_messages_macro_in_the_crate_root() {
+        assert_eq!(
+            DomainContent::Messages.root_lines(),
+            "fundamental::messages::messages!();\n"
+        );
     }
 
     #[test]

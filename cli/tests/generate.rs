@@ -1028,6 +1028,27 @@ fn point_at_local_repo(root: &Path) {
     }
     fs::write(&cargo_path, cargo).unwrap();
 
+    // A domain with messages builds them with `fundamental_messages_build`, a build dependency.
+    let messages_build = repo.join("crates/messages_build");
+    for domain in fs::read_dir(root.join("domain"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let manifest = domain.path().join("Cargo.toml");
+        if !manifest.is_file() {
+            continue;
+        }
+        let text = read(&manifest).replace(
+            &format!("fundamental_messages_build = {{ git = \"{git}\" }}"),
+            &format!(
+                "fundamental_messages_build = {{ path = \"{}\" }}",
+                messages_build.display()
+            ),
+        );
+        fs::write(&manifest, text).unwrap();
+    }
+
     let build_crate = repo.join("crates/build");
     for manifest in [
         root.join("apps/main/Cargo.toml"),
@@ -2699,4 +2720,317 @@ fn a_namespace_assembled_by_add_authz_builds() {
         "the domain with namespaces must still compile for the browser:\n{}",
         String::from_utf8_lossy(&browser.stderr)
     );
+}
+
+/// The domain's source-language file.
+const MESSAGES: &str = "domain/acme/locales/en/messages.mf2";
+
+fn messages_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--yes", "--with", "messages"])
+}
+
+#[test]
+fn generate_message_adds_it_to_the_source_language_file() {
+    let (_tmp, root) = messages_project();
+
+    generated_stdout(&root, &["message", "panel.save_for_owner"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave_for_owner = Save for owner\n"
+    );
+}
+
+#[test]
+fn generate_message_says_the_text_it_is_given() {
+    let (_tmp, root) = messages_project();
+
+    generated_stdout(&root, &["message", "greeting", "--text", "Hello {$name}"]);
+
+    assert!(
+        read(&root.join(MESSAGES)).contains("\ngreeting = Hello {$name}\n"),
+        "{}",
+        read(&root.join(MESSAGES))
+    );
+}
+
+#[test]
+fn a_second_message_of_a_section_joins_it() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+
+    generated_stdout(&root, &["message", "panel.cancel"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave = Save\ncancel = Cancel\n"
+    );
+}
+
+#[test]
+fn a_generated_message_is_printed_by_the_function_it_becomes() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save_for_owner"]);
+
+    assert!(
+        stdout.contains("domain/acme/locales/en/messages.mf2")
+            && stdout.contains("domain_acme::m::panel::save_for_owner"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_message_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = messages_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_message_generated_into_a_domain_without_the_choice_sets_up_its_messages_and_reports_each() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert_eq!(
+        read(&root.join(MESSAGES)),
+        "@locale en\n---\n[panel]\nsave = Save\n"
+    );
+    assert!(
+        read(&root.join("domain/acme/build.rs"))
+            .contains("fundamental_messages_build::generate();")
+    );
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("\nfundamental::messages::messages!();\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("fundamental = { workspace = true, features = [\"messages\"] }")
+            && manifest.contains("[build-dependencies]\nfundamental_messages_build = { git = "),
+        "{manifest}"
+    );
+    for addition in [
+        "added the messages directory `locales/en/messages.mf2` to domain_acme",
+        "added the `build.rs` that builds its messages to domain_acme",
+        "added the messages module `m` to domain_acme",
+        "added the `fundamental` dependency with `messages` to domain_acme",
+        "added the `fundamental_messages_build` build dependency to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_message_that_already_exists_is_refused_and_the_file_is_unchanged() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(&root, &["message", "panel.save"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "message", "panel.save", "--text", "Keep"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_098") && stderr.contains("locales/en/messages.mf2"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_another_source_file_declares_is_refused() {
+    let (_tmp, root) = messages_project();
+    fs::write(
+        root.join("domain/acme/locales/en/panel.mf2"),
+        "@locale en\n---\n[panel]\nsave = Save\n",
+    )
+    .unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_098") && stderr.contains("panel.mf2"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_with_an_invalid_name_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "Panel.Save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_099"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_whose_text_is_no_message_is_refused_and_writes_nothing() {
+    let (_tmp, root) = bare_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "message", "greeting", "--text", "Hello {oops"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("CLI_100"),
+        "{out:?}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn a_message_for_a_domain_whose_build_script_does_other_work_is_refused() {
+    let (_tmp, root) = bare_project();
+    fs::write(root.join("domain/acme/build.rs"), "fn main() {}\n").unwrap();
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_101") && stderr.contains("build.rs"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_message_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["message", "panel.save", "--domain", "billing"]);
+
+    assert!(
+        root.join("domain/billing/locales/en/messages.mf2")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/locales").exists());
+}
+
+#[test]
+fn an_unattended_generate_message_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "message", "panel.save"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_message_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["message", "panel.save"]);
+
+    assert!(root.join("domain/locales/en/messages.mf2").is_file());
+    assert!(stdout.contains("domain::m::panel::save"), "{stdout}");
+}
+
+#[test]
+fn generate_message_mounts_nothing_in_an_app() {
+    let (_tmp, root) = api_project();
+    let app = read(&root.join("apps/main/src/lib.rs"));
+    let manifest = read(&root.join("apps/main/Cargo.toml"));
+
+    generated_stdout(&root, &["message", "panel.save"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), app);
+    assert_eq!(read(&root.join("apps/main/Cargo.toml")), manifest);
+}
+
+#[test]
+fn messages_check_passes_on_a_domain_with_messages() {
+    let (_tmp, root) = messages_project();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(["messages", "check"])
+        .env_remove("CI")
+        .env("CARGO_NET_OFFLINE", "true")
+        .current_dir(&root)
+        .output()
+        .expect("spawn fun");
+
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("domain_acme: complete"), "{stdout}");
+}
+
+#[test]
+fn a_generated_message_builds_and_is_said_by_its_function() {
+    let (_tmp, root) = messages_project();
+    generated_stdout(
+        &root,
+        &["message", "panel.greeting", "--text", "Hello {$name}"],
+    );
+    point_at_local_repo(&root);
+    let tests = root.join("domain/acme/tests");
+    fs::create_dir_all(&tests).unwrap();
+    fs::write(
+        tests.join("says.rs"),
+        "//! The generated message is said by its function.\n\n\
+         #[test]\n\
+         fn the_greeting_says_the_name() {\n\
+         \x20   assert_eq!(domain_acme::m::panel::greeting(\"Ada\").format_in(\"en\"), \"Hello Ada\");\n\
+         }\n",
+    )
+    .unwrap();
+
+    let said = cargo_in_generated(&root, &["test", "-p", "domain_acme"]);
+    assert!(
+        said.status.success(),
+        "the generated message must build and be said:\n{}",
+        String::from_utf8_lossy(&said.stderr)
+    );
+    let clean = cargo_in_generated(
+        &root,
+        &["clippy", "-p", "domain_acme", "--", "-D", "warnings"],
+    );
+    assert!(
+        clean.status.success(),
+        "the domain with messages must compile clean:\n{}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with messages must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+    let checked = run_in(&root, &["messages", "check"]);
+    assert!(checked.status.success(), "{checked:?}");
 }

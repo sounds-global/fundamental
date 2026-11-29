@@ -195,6 +195,23 @@ fn an_added_domain_an_app_asks_for_server_is_the_crate_fun_new_writes_for_that_a
 }
 
 #[test]
+fn an_added_domain_with_messages_holds_its_messages_directory_build_script_and_module() {
+    let (_tmp, root) = acme(&[]);
+    add_domain(&root, &["billing", "--with", "messages"]);
+
+    assert!(
+        root.join("domain/billing/locales/en/messages.mf2")
+            .is_file()
+    );
+    assert!(
+        read(&root.join("domain/billing/build.rs"))
+            .contains("fundamental_messages_build::generate();")
+    );
+    let lib = read(&root.join("domain/billing/src/lib.rs"));
+    assert!(lib.contains("fundamental::messages::messages!();"), "{lib}");
+}
+
+#[test]
 fn an_added_domain_with_projections_holds_the_gated_module_and_its_features() {
     let (_tmp, root) = worker_acme();
     add_domain(&root, &["billing", "--with", "projections"]);

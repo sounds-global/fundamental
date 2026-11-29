@@ -198,6 +198,74 @@ fn a_new_domain_has_no_authz_module_while_none_is_chosen() {
 }
 
 #[test]
+fn with_messages_writes_the_source_language_file_with_no_message_yet() {
+    let (_tmp, root) = acme_with("messages");
+
+    assert_eq!(
+        read(&root.join("domain/acme/locales/en/messages.mf2")),
+        "@locale en\n---\n"
+    );
+}
+
+#[test]
+fn with_messages_writes_the_build_script_that_builds_them() {
+    let (_tmp, root) = acme_with("messages");
+
+    let build = read(&root.join("domain/acme/build.rs"));
+    assert!(
+        build.contains("fn main() {\n    fundamental_messages_build::generate();\n}"),
+        "{build}"
+    );
+}
+
+#[test]
+fn with_messages_declares_the_messages_module_in_the_crate_root() {
+    let (_tmp, root) = acme_with("messages");
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("\nfundamental::messages::messages!();\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn with_messages_takes_fundamental_with_messages_and_the_build_script_s_dependency() {
+    let (_tmp, root) = acme_with("models,messages");
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    assert_eq!(
+        manifest["dependencies"]["fundamental"]["features"],
+        toml::Value::Array(vec![toml::Value::String("messages".to_owned())]),
+        "{manifest:?}"
+    );
+    assert!(
+        manifest["build-dependencies"]
+            .get("fundamental_messages_build")
+            .is_some(),
+        "{manifest:?}"
+    );
+}
+
+#[test]
+fn with_messages_declares_no_cargo_feature() {
+    let (_tmp, root) = acme_with("messages");
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    assert!(!manifest.contains_key("features"), "{manifest:?}");
+}
+
+#[test]
+fn a_new_domain_has_no_messages_while_none_are_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices,projections,events,authz");
+
+    assert!(!root.join("domain/acme/locales").exists());
+    assert!(!root.join("domain/acme/build.rs").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("messages!"), "{lib}");
+}
+
+#[test]
 fn with_projections_writes_no_slices_module() {
     let (_tmp, root) = acme_with("projections");
 
@@ -1165,8 +1233,14 @@ fn build_against_this_checkout(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let mut manifests = vec![root.join("Cargo.toml")];
-    if let Ok(apps) = fs::read_dir(root.join("apps")) {
-        manifests.extend(apps.flatten().map(|app| app.path().join("Cargo.toml")));
+    for members in ["apps", "domain"] {
+        if let Ok(crates) = fs::read_dir(root.join(members)) {
+            manifests.extend(
+                crates
+                    .flatten()
+                    .map(|member| member.path().join("Cargo.toml")),
+            );
+        }
     }
     for manifest in manifests.into_iter().filter(|m| m.exists()) {
         let patched = read(&manifest)
@@ -1182,6 +1256,13 @@ fn build_against_this_checkout(root: &Path) {
                 &format!(
                     "fundamental_build = {{ path = {:?} }}",
                     repo.join("crates/build")
+                ),
+            )
+            .replace(
+                &format!("fundamental_messages_build = {{ git = \"{git}\" }}"),
+                &format!(
+                    "fundamental_messages_build = {{ path = {:?} }}",
+                    repo.join("crates/messages_build")
                 ),
             )
             .replace(
@@ -2323,7 +2404,8 @@ fn each_with_choice_alone_and_all_together_builds() {
         "slices",
         "events",
         "authz",
-        "models,actions,slices,events,authz",
+        "messages",
+        "models,actions,slices,events,authz,messages",
     ] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("withproof");

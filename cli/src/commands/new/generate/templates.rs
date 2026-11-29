@@ -3,7 +3,10 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
-use crate::helpers::{DomainCargoFeature, DomainContent, FUNDAMENTAL_GIT, OFF_WASM, quoted_list};
+use crate::helpers::{
+    DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
+    quoted_list,
+};
 
 /// The generated `main`'s tracing setup: `RUST_LOG`, else `info`; the caller imports `EnvFilter`.
 pub(super) const TRACING_INIT: &str = "\x20   tracing_subscriber::fmt()\n\
@@ -240,21 +243,26 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
          workspace = true\n",
         package = plan.scaffolded_domain().package(),
     );
-    let (off_wasm, everywhere): (Vec<_>, Vec<_>) =
-        dependencies.into_iter().partition(|dep| dep.is_off_wasm());
-    if !everywhere.is_empty() {
-        out.push_str("\n[dependencies]\n");
-        for dependency in everywhere {
-            out.push_str(&dependency.line());
-            out.push('\n');
+    for (table, comment) in [
+        (DependencyTable::Everywhere, ""),
+        (
+            DependencyTable::OffWasm,
+            "# `#[action]` gates its route off the wasm target, so the action layer is native-only.\n",
+        ),
+        (
+            DependencyTable::Build,
+            "# The build script turns `locales/` into the typed messages module `m`.\n",
+        ),
+    ] {
+        let listed: Vec<&DomainDependency> = dependencies
+            .iter()
+            .filter(|dependency| dependency.table() == table)
+            .collect();
+        if listed.is_empty() {
+            continue;
         }
-    }
-    if !off_wasm.is_empty() {
-        out.push_str(&format!(
-            "\n# `#[action]` gates its route off the wasm target, so the action layer is native-only.\n\
-             [target.'{OFF_WASM}'.dependencies]\n"
-        ));
-        for dependency in off_wasm {
+        out.push_str(&format!("\n{comment}{}\n", table.header()));
+        for dependency in listed {
             out.push_str(&dependency.line());
             out.push('\n');
         }
@@ -342,7 +350,7 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
         out.push('\n');
     }
     for content in &plan.contents {
-        out.push_str(&content.module().root_lines());
+        out.push_str(&content.root_lines());
     }
     out
 }
