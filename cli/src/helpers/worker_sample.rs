@@ -12,7 +12,7 @@ use crate::CliError;
 use crate::helpers::DomainProvision;
 use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, DomainModule, ExistingFileRefusal,
-    ScaffoldedContents, StagedDomains, ensure_module_decl, read_if_present, write_new_file,
+    ScaffoldedContents, StagedDomains, ensure_module_decl, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -217,11 +217,7 @@ impl WorkerSample {
             ));
         }
         let module = events.join("mod.rs");
-        if Self::declares_module(&module)? {
-            debug!(path = %module.display(), "the events module already declares the sample; left");
-        } else {
-            ensure_module_decl(&module, None, &format!("mod {SNAKE};"))?;
-        }
+        ensure_module_decl(&module, None, &format!("mod {SNAKE};"))?;
         ensure_module_decl(&module, None, &format!("pub use {SNAKE}::*;"))?;
         Ok(())
     }
@@ -248,42 +244,6 @@ impl WorkerSample {
             Self::warn_undeclared(file, domain, ui);
         }
         Ok(())
-    }
-
-    /// Whether the module source at `module` already declares the sample's module at its top
-    /// level, whatever its visibility or attributes. A missing file declares nothing; a file that
-    /// does not parse is logged and counts as not declaring it, so the exact-line check of
-    /// [`ensure_module_decl`] decides.
-    ///
-    /// # Errors
-    /// [`CliError::FileIo`] when the file exists but cannot be read.
-    #[instrument(skip_all, fields(path = %module.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
-    fn declares_module(module: &Path) -> Result<bool, CliError> {
-        let Some(source) = read_if_present(module)? else {
-            debug!("no events module yet; the sample is not declared");
-            return Ok(false);
-        };
-        match parse_file(&source) {
-            Ok(parsed) => {
-                let declared = parsed
-                    .items
-                    .iter()
-                    .any(|item| matches!(item, Item::Mod(declared) if declared.ident == SNAKE));
-                debug!(declared, "looked for the sample's module declaration");
-                Ok(declared)
-            }
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "the events module does not parse; falling back to an exact `mod hello;` line"
-                );
-                Ok(false)
-            }
-        }
     }
 
     /// Warns, in the log and on `ui`, that the kept sample file `file` lacks the type the app's
@@ -678,24 +638,6 @@ mod tests {
             logs.contains("check_kept") && logs.contains("error="),
             "{logs}"
         );
-    }
-
-    #[test]
-    fn a_module_declared_in_another_form_is_not_declared_again() {
-        for declared in [
-            "pub mod hello;",
-            "pub(crate) mod hello;",
-            "#[path = \"greeting.rs\"] mod hello;",
-            "#[cfg(feature = \"events\")]\npub mod hello;",
-        ] {
-            let project = ShopProject::new();
-            project.put("domain/shop/src/events/hello.rs", MINE);
-            let before = format!("//! Events.\n{declared}\n");
-            project.put("domain/shop/src/events/mod.rs", &before);
-            sampled(&project);
-            let module = project.read("domain/shop/src/events/mod.rs");
-            assert_eq!(module, format!("{before}pub use hello::*;\n"), "{declared}");
-        }
     }
 
     #[test]

@@ -4,14 +4,17 @@
 use std::fs;
 use std::path::Path;
 
-use tracing::{debug, instrument};
+use syn::{Ident, Item, ItemMod, parse_file, parse_str};
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{create_parent_dirs, read_if_present};
 
-/// Ensure the Rust source at `path` declares the whole line `decl`, appending it (or creating
-/// the file); behind `#[cfg(feature = "<gate>")]` when `gate` names one. `true` when the lines
-/// were added, `false` when the whole line `decl` was already there, gated or not.
+/// Ensure the Rust source at `path` declares `decl`, appending it (or creating the file);
+/// behind `#[cfg(feature = "<gate>")]` when `gate` names one. `true` when the lines were added,
+/// `false` when the file already declares it. A `[vis] mod <name>;` line is already declared by
+/// any top-level `mod <name>`, whatever its visibility, attributes or `cfg` gate; any other line,
+/// such as a `pub use`, only by the whole line, as is every line of a file that does not parse.
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
@@ -28,19 +31,82 @@ pub(crate) fn ensure_module_decl(
     }
 }
 
-/// Append `lines` to the file at `path` unless it already holds the whole line `decl`; `true`
-/// when they were appended. Which branch was taken is logged, inside the caller's span.
+/// Append `lines` to the file at `path` unless it already declares `decl`, as [`declares`]
+/// decides; `true` when they were appended. Which check decided, and whether the lines were
+/// added, is logged inside the caller's span.
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
 fn ensure_lines(path: &Path, decl: &str, lines: &str) -> Result<bool, CliError> {
     let existing = read_or_empty(path)?;
-    let added = !existing.lines().any(|line| line.trim() == decl);
+    let (check, declared) = declares(&existing, decl);
+    let added = !declared;
     if added {
         append(path, existing, lines)?;
     }
-    debug!(decl, added, "ensured module declaration");
+    debug!(
+        decl,
+        check = check.as_str(),
+        added,
+        "ensured module declaration"
+    );
     Ok(added)
+}
+
+/// How [`declares`] decided that a source declares a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// A top-level `mod` item of the declared name, in whatever form.
+    ItemScan,
+    /// The whole line, trimmed.
+    WholeLine,
+}
+
+impl Check {
+    /// The name the log records the check under.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ItemScan => "item scan",
+            Self::WholeLine => "whole line",
+        }
+    }
+}
+
+/// Whether `source` already declares `decl`, and which check decided. When `decl` is a
+/// `[vis] mod <name>;` line, any top-level `mod <name>` counts, whatever its visibility,
+/// attributes or `cfg` gate, inline or not. Any other line, such as a `pub use`, or a source
+/// that does not parse (which is logged as a warning with its error), counts only as the whole
+/// line.
+fn declares(source: &str, decl: &str) -> (Check, bool) {
+    let whole_line = || source.lines().any(|line| line.trim() == decl);
+    let Some(name) = declared_module(decl) else {
+        return (Check::WholeLine, whole_line());
+    };
+    match parse_file(source) {
+        Ok(file) => (
+            Check::ItemScan,
+            file.items
+                .iter()
+                .any(|item| matches!(item, Item::Mod(module) if module.ident == name)),
+        ),
+        Err(e) => {
+            warn!(
+                error = %e,
+                decl,
+                "the module file does not parse; falling back to the whole-line check"
+            );
+            (Check::WholeLine, whole_line())
+        }
+    }
+}
+
+/// The module name `decl` declares when it is a bare `[vis] mod <name>;` line, with no
+/// attributes and no body.
+fn declared_module(decl: &str) -> Option<Ident> {
+    parse_str::<ItemMod>(decl)
+        .ok()
+        .filter(|module| module.attrs.is_empty() && module.content.is_none())
+        .map(|module| module.ident)
 }
 
 /// The text at `path`, or empty when there is no file yet (which is logged).
@@ -217,6 +283,151 @@ mod tests {
             fs::read_to_string(&path)
                 .unwrap()
                 .contains("\npub mod slices;\n")
+        );
+    }
+
+    /// Writes `before` to a fresh `mod.rs`, ensures `decl` in it, and returns whether it was
+    /// added and the file afterwards.
+    fn ensured(before: &str, decl: &str) -> (bool, String) {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, before).unwrap();
+        let added = ensure_module_decl(&path, None, decl).unwrap();
+        (added, fs::read_to_string(&path).unwrap())
+    }
+
+    #[test]
+    fn a_public_module_counts_as_declared() {
+        let before = "//! Events.\npub mod hello;\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_crate_visible_module_counts_as_declared() {
+        let before = "//! Events.\npub(crate) mod hello;\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_module_behind_an_attribute_counts_as_declared() {
+        let before = "//! Events.\n#[path = \"greeting.rs\"] mod hello;\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_module_behind_a_feature_gate_counts_as_declared() {
+        let before = "//! Events.\n#[cfg(feature = \"events\")]\npub mod hello;\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_private_module_counts_as_declared_for_a_public_declaration() {
+        let before = "//! Models.\nmod post;\n";
+        assert_eq!(ensured(before, "pub mod post;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn an_inline_module_counts_as_declared() {
+        let before = "//! Events.\nmod hello {\n    pub struct Hello;\n}\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_module_whose_name_only_starts_with_the_name_is_not_a_declaration() {
+        let (added, after) = ensured("//! Events.\npub mod hellos;\n", "mod hello;");
+        assert_eq!(
+            (added, after.as_str()),
+            (true, "//! Events.\npub mod hellos;\nmod hello;\n")
+        );
+    }
+
+    #[test]
+    fn a_nested_module_is_not_a_top_level_declaration() {
+        let before = "mod inner {\n    mod hello;\n}\n";
+        assert_eq!(
+            ensured(before, "mod hello;"),
+            (true, format!("{before}mod hello;\n"))
+        );
+    }
+
+    #[test]
+    fn a_re_export_is_matched_as_the_whole_line() {
+        let before = "mod hello;\npub use hello::Hello;\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_re_export_already_there_is_left() {
+        let before = "mod hello;\npub use hello::*;\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (false, before.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_re_export_is_logged_as_decided_by_the_whole_line() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, "pub use hello::*;\n").unwrap();
+        let (result, logs) = logged(|| ensure_module_decl(&path, None, "pub use hello::*;"));
+        assert!(!result.unwrap());
+        assert!(
+            logs.contains("ensured module declaration")
+                && logs.contains("check=\"whole line\"")
+                && logs.contains("added=false"),
+            "{logs}"
+        );
+    }
+
+    /// A module file with an unclosed brace, which `syn` cannot parse.
+    const UNPARSED: &str = "pub mod hello;\nfn broken() {\n";
+
+    #[test]
+    fn a_file_that_does_not_parse_falls_back_to_the_whole_line() {
+        assert_eq!(
+            ensured(UNPARSED, "mod hello;"),
+            (true, format!("{UNPARSED}mod hello;\n"))
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_still_finds_the_whole_line() {
+        let before = "mod hello;\nfn broken() {\n";
+        assert_eq!(ensured(before, "mod hello;"), (false, before.to_owned()));
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_a_warning_with_its_error() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, UNPARSED).unwrap();
+        let (result, logs) = logged(|| ensure_module_decl(&path, None, "mod hello;"));
+        result.unwrap();
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("does not parse; falling back to the whole-line check")
+                && logs.contains("error=")
+                && logs.contains("check=\"whole line\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_module_declared_in_another_form_is_logged_as_found_by_the_item_scan() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, "pub mod hello;\n").unwrap();
+        let (result, logs) = logged(|| ensure_module_decl(&path, None, "mod hello;"));
+        assert!(!result.unwrap());
+        assert!(
+            logs.contains("ensured module declaration")
+                && logs.contains("check=\"item scan\"")
+                && logs.contains("added=false"),
+            "{logs}"
         );
     }
 

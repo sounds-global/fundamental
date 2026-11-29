@@ -2175,6 +2175,22 @@ fn generate_event_writes_into_the_domain_named_by_the_flag() {
 }
 
 #[test]
+fn an_event_already_declared_as_a_public_module_is_not_declared_again() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let events = root.join("domain/acme/src/events");
+    fs::create_dir_all(&events).unwrap();
+    fs::write(events.join("mod.rs"), "//! Events.\npub mod order_placed;\n").unwrap();
+
+    generated_stdout(&root, &["event", "order_placed"]);
+
+    let module = read(&events.join("mod.rs"));
+    assert_eq!(
+        module,
+        "//! Events.\npub mod order_placed;\npub use order_placed::*;\n"
+    );
+}
+
+#[test]
 fn an_unattended_generate_event_refuses_to_choose_among_several_domains() {
     let (_tmp, root) = several_domains_project();
 
