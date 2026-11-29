@@ -11,7 +11,7 @@ use tracing::{debug, instrument, warn};
 use crate::CliError;
 use crate::helpers::{
     DependencySource, DependencyTable, DomainCargoFeature, DomainCrate, DomainDependency,
-    FeatureListEdit, OFF_WASM,
+    FeatureListEdit, FeatureListGrowth, OFF_WASM,
 };
 
 /// A loaded, editable member-crate `Cargo.toml`, keeping comments, order and whitespace.
@@ -101,37 +101,6 @@ impl CrateManifest {
         }
         self.insert_dependency_unless_taken(name, inline)?;
         Ok(())
-    }
-
-    /// Ensure the crate's `fundamental` dependency enables `feature`, promoting a bare version
-    /// string; `true` when it was added, `false` when the dependency already enabled it.
-    ///
-    /// # Errors
-    /// [`CliError::TomlParse`] if the crate has no `fundamental` dependency.
-    pub(crate) fn ensure_fundamental_feature(&mut self, feature: &str) -> Result<bool, CliError> {
-        let path = self.path.clone();
-        let deps = self.dependencies_mut()?;
-        let Some(item) = deps.get_mut("fundamental") else {
-            return Err(CliError::TomlParse {
-                path: path.display().to_string(),
-                reason: "no `fundamental` dependency to attach a feature to".to_string(),
-            });
-        };
-
-        let Some(features) = dependency_features_mut(item) else {
-            return Err(CliError::TomlParse {
-                path: path.display().to_string(),
-                reason: "`fundamental` dependency is not a table or string".to_string(),
-            });
-        };
-
-        if features.iter().any(|v| v.as_str() == Some(feature)) {
-            debug!(feature, "fundamental feature already enabled; no change");
-            return Ok(false);
-        }
-        features.push(feature);
-        debug!(feature, "enabled fundamental feature");
-        Ok(true)
     }
 
     /// The entries the `[features]` table lists under `name`: `None` when it declares no such
@@ -234,11 +203,68 @@ impl CrateManifest {
         }
     }
 
-    /// Ensure the `[features]` table has a feature `name` whose array contains `entry`; `true`
-    /// when `entry` was added, `false` when the feature already listed it or is not a list.
+    /// Ensure the `features` list the crate's `[dependencies]` gives `key` holds `feature`, in
+    /// whatever shape the dependency is written: an inline table, its own `[dependencies.<key>]`
+    /// table, a list over several lines. `growth` says where a missing feature goes and what
+    /// becomes of a list that is not there ([`FeatureListGrowth`]); with
+    /// [`FeatureListGrowth::FirstInExisting`], a dependency the crate does not take, or takes
+    /// without a `features` list, is [`FeatureListEdit::NoList`] and left as it is. Each outcome
+    /// is logged.
     ///
     /// # Errors
-    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
+    /// With [`FeatureListGrowth::Appended`] only: [`CliError::TomlParse`] when the crate's
+    /// `dependencies` entry is not a table, it has no `key` dependency, or that dependency is
+    /// neither a table nor a version string.
+    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn ensure_dependency_feature(
+        &mut self,
+        key: &str,
+        feature: &str,
+        growth: FeatureListGrowth,
+    ) -> Result<FeatureListEdit, CliError> {
+        let list = match growth {
+            FeatureListGrowth::FirstInExisting => self
+                .doc
+                .get_mut("dependencies")
+                .and_then(Item::as_table_like_mut)
+                .and_then(|dependencies| dependencies.get_mut(key))
+                .and_then(Item::as_table_like_mut)
+                .and_then(|dependency| dependency.get_mut("features"))
+                .and_then(Item::as_array_mut),
+            FeatureListGrowth::Appended => {
+                let path = self.path.display().to_string();
+                let Some(item) = self.dependencies_mut()?.get_mut(key) else {
+                    return Err(CliError::TomlParse {
+                        path,
+                        reason: format!("no `{key}` dependency to attach a feature to"),
+                    });
+                };
+                let Some(list) = dependency_features_mut(item) else {
+                    return Err(CliError::TomlParse {
+                        path,
+                        reason: format!("`{key}` dependency is not a table or string"),
+                    });
+                };
+                Some(list)
+            }
+        };
+        Ok(grow_logged(list, feature, growth))
+    }
+
+    /// Ensure the crate feature `name` of `[features]` holds `entry`. `growth` says where a
+    /// missing entry goes and what becomes of a feature that is not declared
+    /// ([`FeatureListGrowth`]); with [`FeatureListGrowth::FirstInExisting`], a feature the
+    /// manifest does not declare is [`FeatureListEdit::NoList`] and left as it is. A feature
+    /// defined as something other than a list is [`FeatureListEdit::NoList`] either way. Each
+    /// outcome is logged.
+    ///
+    /// # Errors
+    /// With [`FeatureListGrowth::Appended`] only: [`CliError::TomlParse`] when the crate's
+    /// `features` entry is not a table.
     #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -248,58 +274,25 @@ impl CrateManifest {
         &mut self,
         name: &str,
         entry: &str,
-    ) -> Result<bool, CliError> {
-        let features = self.features_mut()?;
-        let Some(array) = features
-            .entry(name)
-            .or_insert_with(|| Item::Value(Value::Array(Array::new())))
-            .as_array_mut()
-        else {
-            debug!(feature = name, "crate feature is not an array; no change");
-            return Ok(false);
+        growth: FeatureListGrowth,
+    ) -> Result<FeatureListEdit, CliError> {
+        let definition = match growth {
+            FeatureListGrowth::FirstInExisting => self
+                .doc
+                .get_mut("features")
+                .and_then(Item::as_table_like_mut)
+                .and_then(|features| features.get_mut(name)),
+            FeatureListGrowth::Appended => Some(
+                self.features_mut()?
+                    .entry(name)
+                    .or_insert_with(|| Item::Value(Value::Array(Array::new()))),
+            ),
         };
-        if array.iter().any(|v| v.as_str() == Some(entry)) {
-            debug!(
-                feature = name,
-                entry, "crate feature already lists entry; no change"
-            );
-            return Ok(false);
-        }
-        array.push(entry);
-        debug!(feature = name, entry, "added entry to crate feature");
-        Ok(true)
-    }
-
-    /// Ensure the `features` list the crate's `[dependencies]` gives `key` holds `feature`,
-    /// inserting it first in the list, in whatever shape the dependency is written: an inline
-    /// table, its own `[dependencies.<key>]` table, a list over several lines. No list is ever
-    /// created: a dependency the crate does not take, or takes without a `features` list, is
-    /// [`FeatureListEdit::NoList`] and left as it is. Each outcome is logged.
-    #[instrument(skip(self), fields(path = %self.path.display()))]
-    pub(crate) fn ask_dependency_feature(&mut self, key: &str, feature: &str) -> FeatureListEdit {
-        let list = self
-            .doc
-            .get_mut("dependencies")
-            .and_then(Item::as_table_like_mut)
-            .and_then(|dependencies| dependencies.get_mut(key))
-            .and_then(Item::as_table_like_mut)
-            .and_then(|dependency| dependency.get_mut("features"))
-            .and_then(Item::as_array_mut);
-        insert_first_logged(list, feature)
-    }
-
-    /// Ensure the crate feature `name` of `[features]` holds `entry`, inserting it first in the
-    /// list. No feature is ever created: one the manifest does not declare, or does not define as
-    /// a list, is [`FeatureListEdit::NoList`] and left as it is. Each outcome is logged.
-    #[instrument(skip(self), fields(path = %self.path.display()))]
-    pub(crate) fn ask_crate_feature(&mut self, name: &str, entry: &str) -> FeatureListEdit {
-        let list = self
-            .doc
-            .get_mut("features")
-            .and_then(Item::as_table_like_mut)
-            .and_then(|features| features.get_mut(name))
-            .and_then(Item::as_array_mut);
-        insert_first_logged(list, entry)
+        Ok(grow_logged(
+            definition.and_then(Item::as_array_mut),
+            entry,
+            growth,
+        ))
     }
 
     /// Declares `package` under this workspace root's `[workspace.dependencies]` by its path
@@ -644,29 +637,38 @@ fn not_a_table(what: &str, path: &Path) -> CliError {
     }
 }
 
-/// `entry` inserted first in `list`, as [`insert_first`] does; a list that already holds it is
+/// `list` holding `entry`, which goes where `growth` places it; a list that already holds it is
 /// left as it is, and so is no list at all. Each outcome is logged.
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
-fn insert_first_logged(list: Option<&mut Array>, entry: &str) -> FeatureListEdit {
+fn grow_logged(
+    list: Option<&mut Array>,
+    entry: &str,
+    growth: FeatureListGrowth,
+) -> FeatureListEdit {
     let Some(list) = list else {
         debug!(
             entry,
-            "no such feature list to insert the entry in; left as it is"
+            ?growth,
+            "no such feature list to add the entry to; left as it is"
         );
         return FeatureListEdit::NoList;
     };
     if list.iter().any(|held| held.as_str() == Some(entry)) {
         debug!(
             entry,
+            ?growth,
             "the feature list already holds the entry; left as it is"
         );
         return FeatureListEdit::AlreadyListed;
     }
-    insert_first(list, entry);
-    debug!(entry, "inserted the entry first in the feature list");
+    match growth {
+        FeatureListGrowth::FirstInExisting => insert_first(list, entry),
+        FeatureListGrowth::Appended => list.push(entry),
+    }
+    debug!(entry, ?growth, "added the entry to the feature list");
     FeatureListEdit::Added
 }
 
@@ -1007,7 +1009,11 @@ mod tests {
         let (_t, mut m) = manifest_with(
             "[dependencies]\nfundamental = { version = \"0.1.0\", features = [\"config\"] }\n",
         );
-        assert!(m.ensure_fundamental_feature("sql").unwrap());
+        assert_eq!(
+            m.ensure_dependency_feature("fundamental", "sql", FeatureListGrowth::Appended)
+                .unwrap(),
+            FeatureListEdit::Added
+        );
         let out = m.doc.to_string();
         assert!(out.contains("\"config\""), "{out}");
         assert!(out.contains("\"sql\""), "{out}");
@@ -1016,7 +1022,8 @@ mod tests {
     #[test]
     fn promotes_a_bare_string_dependency_and_adds_features() {
         let (_t, mut m) = manifest_with("[dependencies]\nfundamental = \"0.1.0\"\n");
-        m.ensure_fundamental_feature("cql").unwrap();
+        m.ensure_dependency_feature("fundamental", "cql", FeatureListGrowth::Appended)
+            .unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("version = \"0.1.0\""), "{out}");
         assert!(out.contains("\"cql\""), "{out}");
@@ -1027,7 +1034,11 @@ mod tests {
         let (_t, mut m) = manifest_with(
             "[dependencies]\nfundamental = { version = \"0.1.0\", features = [\"sql\"] }\n",
         );
-        assert!(!m.ensure_fundamental_feature("sql").unwrap());
+        assert_eq!(
+            m.ensure_dependency_feature("fundamental", "sql", FeatureListGrowth::Appended)
+                .unwrap(),
+            FeatureListEdit::AlreadyListed
+        );
         let out = m.doc.to_string();
         assert_eq!(out.matches("sql").count(), 1, "{out}");
     }
@@ -1036,7 +1047,7 @@ mod tests {
     fn a_crate_without_fundamental_is_an_error() {
         let (_t, mut m) = manifest_with("[dependencies]\nserde = \"1\"\n");
         let err = m
-            .ensure_fundamental_feature("sql")
+            .ensure_dependency_feature("fundamental", "sql", FeatureListGrowth::Appended)
             .expect_err("no fundamental");
         assert!(matches!(err, CliError::TomlParse { .. }));
     }
@@ -1044,7 +1055,11 @@ mod tests {
     #[test]
     fn adds_an_entry_to_an_existing_crate_feature() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/server\"]\n");
-        assert!(m.ensure_crate_feature("server", "fundamental/sql").unwrap());
+        assert_eq!(
+            m.ensure_crate_feature("server", "fundamental/sql", FeatureListGrowth::Appended)
+                .unwrap(),
+            FeatureListEdit::Added
+        );
         let out = m.doc.to_string();
         assert!(out.contains("\"fundamental/server\""), "{out}");
         assert!(out.contains("\"fundamental/sql\""), "{out}");
@@ -1053,7 +1068,8 @@ mod tests {
     #[test]
     fn creates_the_features_table_and_key_when_absent() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_crate_feature("server", "fundamental/cql").unwrap();
+        m.ensure_crate_feature("server", "fundamental/cql", FeatureListGrowth::Appended)
+            .unwrap();
         let out = m.doc.to_string();
         assert!(out.contains("[features]"), "{out}");
         assert!(out.contains("fundamental/cql"), "{out}");
@@ -1062,9 +1078,67 @@ mod tests {
     #[test]
     fn adding_an_existing_crate_feature_entry_is_a_noop() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/sql\"]\n");
-        assert!(!m.ensure_crate_feature("server", "fundamental/sql").unwrap());
+        assert_eq!(
+            m.ensure_crate_feature("server", "fundamental/sql", FeatureListGrowth::Appended)
+                .unwrap(),
+            FeatureListEdit::AlreadyListed
+        );
         let out = m.doc.to_string();
         assert_eq!(out.matches("fundamental/sql").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn an_appended_entry_goes_last_in_its_list() {
+        let (_t, mut m) = manifest_with(
+            "[dependencies]\nfundamental = { workspace = true, features = [\"app\"] }\n\
+             [features]\nssr = [\"fundamental/web\"]\n",
+        );
+        m.ensure_dependency_feature("fundamental", "authz", FeatureListGrowth::Appended)
+            .unwrap();
+        m.ensure_crate_feature("ssr", "fundamental/authz", FeatureListGrowth::Appended)
+            .unwrap();
+        let out = m.doc.to_string();
+        assert!(out.contains("features = [\"app\", \"authz\"]"), "{out}");
+        assert!(
+            out.contains("ssr = [\"fundamental/web\", \"fundamental/authz\"]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_dependency_that_is_neither_a_table_nor_a_string_is_an_error_when_appended() {
+        use fundamental::core::Error as _;
+
+        let (_t, mut m) = manifest_with("[dependencies]\nfundamental = 1\n");
+        let err = m
+            .ensure_dependency_feature("fundamental", "sql", FeatureListGrowth::Appended)
+            .expect_err("not a dependency");
+        assert!(
+            matches!(&err, CliError::TomlParse { reason, .. } if reason.contains("not a table or string")),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_011");
+    }
+
+    #[test]
+    fn an_entry_that_is_not_a_table_has_no_list_to_ask_in() {
+        for body in ["dependencies = 1\n", "features = 1\n"] {
+            let (_t, mut m) = manifest_with(body);
+            let growth = FeatureListGrowth::FirstInExisting;
+            assert_eq!(
+                m.ensure_dependency_feature("fundamental", "ws", growth)
+                    .unwrap(),
+                FeatureListEdit::NoList,
+                "{body}"
+            );
+            assert_eq!(
+                m.ensure_crate_feature("ssr", "fundamental/ws", growth)
+                    .unwrap(),
+                FeatureListEdit::NoList,
+                "{body}"
+            );
+            assert_eq!(m.doc.to_string(), body);
+        }
     }
 
     /// The specific refusal of a manifest entry that is not a table, with its code and status.
@@ -1082,7 +1156,9 @@ mod tests {
     /// The manifest `body` once its dependency `key` was asked for `feature`, with the outcome.
     fn asking_dependency(body: &str, key: &str, feature: &str) -> (FeatureListEdit, String) {
         let (_t, mut m) = manifest_with(body);
-        let edit = m.ask_dependency_feature(key, feature);
+        let edit = m
+            .ensure_dependency_feature(key, feature, FeatureListGrowth::FirstInExisting)
+            .expect("asking never fails");
         (edit, m.doc.to_string())
     }
 
@@ -1203,7 +1279,9 @@ mod tests {
     /// The manifest `body` once its crate feature `name` was asked for `entry`, with the outcome.
     fn asking_crate_feature(body: &str, name: &str, entry: &str) -> (FeatureListEdit, String) {
         let (_t, mut m) = manifest_with(body);
-        let edit = m.ask_crate_feature(name, entry);
+        let edit = m
+            .ensure_crate_feature(name, entry, FeatureListGrowth::FirstInExisting)
+            .expect("asking never fails");
         (edit, m.doc.to_string())
     }
 

@@ -477,7 +477,8 @@ mod tests {
             false,
             &shop(),
             DomainCargoFeature::Events,
-        );
+        )
+        .expect("planned");
         MountWiring {
             asks: vec![(manifest, ask)],
             ..wiring(MountKind::Event, &[MountList::Messages])

@@ -34,6 +34,7 @@ mod domains_project;
 mod existing_domain;
 mod existing_file_refusal;
 mod feature_list_edit;
+mod feature_list_growth;
 mod git;
 #[cfg(test)]
 mod logged;
@@ -91,6 +92,7 @@ pub(crate) use domains_project::DomainsProject;
 pub(crate) use existing_domain::ExistingDomain;
 pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use feature_list_edit::FeatureListEdit;
+pub(crate) use feature_list_growth::FeatureListGrowth;
 pub(crate) use git::git;
 #[cfg(test)]
 pub(crate) use logged::logged;

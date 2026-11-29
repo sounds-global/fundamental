@@ -1,27 +1,35 @@
 //! [`ask_domain_feature`]: an app's manifest asking its dependency on a domain for a feature.
 
-use crate::helpers::{CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit};
+use crate::CliError;
+use crate::helpers::{
+    CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, FeatureListGrowth,
+};
 
 /// `manifest` asking the domain it names `key` for `feature`: in the `ssr` feature of a web
 /// app, in the `features` of its dependency otherwise. The feature is inserted first in that
 /// list; a manifest with no such list is left as it is.
+///
+/// # Errors
+/// None in practice: asking a list the manifest already writes
+/// ([`FeatureListGrowth::FirstInExisting`]) raises no [`CliError`].
 pub(crate) fn ask_domain_feature(
     manifest: &mut CrateManifest,
     key: &str,
     web: bool,
     feature: DomainCargoFeature,
-) -> DomainFeature {
+) -> Result<DomainFeature, CliError> {
     let name = feature.name();
+    let growth = FeatureListGrowth::FirstInExisting;
     let edit = if web {
-        manifest.ask_crate_feature("ssr", &format!("{key}/{name}"))
+        manifest.ensure_crate_feature("ssr", &format!("{key}/{name}"), growth)?
     } else {
-        manifest.ask_dependency_feature(key, name)
+        manifest.ensure_dependency_feature(key, name, growth)?
     };
-    match edit {
+    Ok(match edit {
         FeatureListEdit::Added => DomainFeature::Added,
         FeatureListEdit::AlreadyListed => DomainFeature::AlreadyAsked,
         FeatureListEdit::NoList => DomainFeature::NoListToEdit,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -43,7 +51,7 @@ mod tests {
     ) -> (DomainFeature, String) {
         let mut manifest =
             CrateManifest::parse(Path::new("apps/main/Cargo.toml"), text).expect("valid TOML");
-        let outcome = ask_domain_feature(&mut manifest, key, web, feature);
+        let outcome = ask_domain_feature(&mut manifest, key, web, feature).expect("asked");
         (outcome, manifest.text())
     }
 

@@ -3,7 +3,7 @@
 use tracing::instrument;
 
 use super::AddCommandsArgs;
-use crate::helpers::{CrateManifest, Project, write_file};
+use crate::helpers::{CrateManifest, FeatureListGrowth, Project, write_file};
 use crate::{CliResult, CommandContext};
 
 /// Create `apps/<app>/src/bin/commands.rs` and enable the app's `command` feature.
@@ -22,7 +22,7 @@ pub(crate) fn run(args: AddCommandsArgs, ctx: CommandContext) -> CliResult<()> {
 
     let cargo_path = app_dir.join("Cargo.toml");
     let mut manifest = CrateManifest::load(&cargo_path)?;
-    manifest.ensure_fundamental_feature("command")?;
+    manifest.ensure_dependency_feature("fundamental", "command", FeatureListGrowth::Appended)?;
     manifest.save()?;
 
     let ui = ctx.ui();

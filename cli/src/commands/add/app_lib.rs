@@ -3,10 +3,12 @@
 use std::path::PathBuf;
 
 use super::SurfaceAddition;
-use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
-use crate::helpers::{CrateManifest, DomainFeature, FeatureListEdit, ask_domain_feature};
+use crate::helpers::{
+    CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_domain_feature,
+};
+use crate::{CliResult, Surface};
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -64,26 +66,39 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
     Some(added)
 }
 
-/// The app crate's `manifest` asking `fundamental` for `kind`'s feature, first in its list (in
-/// `ssr` for a web app); `None` for a surface that needs none. A manifest with no such list is
-/// left as it is.
+/// The feature of `fundamental` an app serves `kind` under; `None` for a surface that needs none.
+pub(crate) fn fundamental_feature(kind: Surface) -> Option<&'static str> {
+    match kind {
+        Surface::Worker => Some("nats"),
+        Surface::Socket => Some("ws"),
+        Surface::Api => Some("api"),
+        Surface::Sync => Some("sync_server"),
+        Surface::Web | Surface::Native => None,
+    }
+}
+
+/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](fundamental_feature),
+/// first in its list (in `ssr` for a web app); `None` for a surface that needs none. A manifest
+/// with no such list is left as it is.
+///
+/// # Errors
+/// The [`CliError`](crate::CliError) of the manifest's ask, passed on; asking a list the
+/// manifest already writes raises none.
 pub(crate) fn add_feature(
     manifest: &mut CrateManifest,
     kind: Surface,
     web: bool,
-) -> Option<FeatureListEdit> {
-    let feature = match kind {
-        Surface::Worker => "nats",
-        Surface::Socket => "ws",
-        Surface::Api => "api",
-        Surface::Sync => "sync_server",
-        Surface::Web | Surface::Native => return None,
+) -> CliResult<Option<FeatureListEdit>> {
+    let Some(feature) = fundamental_feature(kind) else {
+        return Ok(None);
     };
-    Some(if web {
-        manifest.ask_crate_feature("ssr", &format!("fundamental/{feature}"))
+    let growth = FeatureListGrowth::FirstInExisting;
+    let edit = if web {
+        manifest.ensure_crate_feature("ssr", &format!("fundamental/{feature}"), growth)?
     } else {
-        manifest.ask_dependency_feature("fundamental", feature)
-    })
+        manifest.ensure_dependency_feature("fundamental", feature, growth)?
+    };
+    Ok(Some(edit))
 }
 
 /// The app crate's `manifest` asking each of its domains for what the added surface serves
@@ -93,28 +108,32 @@ pub(crate) fn add_feature(
 /// `[dependencies]` with a feature list (or, for a web app, has no `ssr` feature list): the
 /// feature is then asked of none, and `manifest` is left as it was, so the hint to enable it by
 /// hand holds for every domain.
+///
+/// # Errors
+/// The [`CliError`](crate::CliError) of the manifest's ask, passed on; asking a list the
+/// manifest already writes raises none.
 pub(crate) fn add_domain_feature(
     manifest: &mut CrateManifest,
     addition: &SurfaceAddition<'_>,
-) -> DomainFeature {
+) -> CliResult<DomainFeature> {
     let Some(feature) = addition.kind.domain_feature() else {
-        return DomainFeature::NotNeeded;
+        return Ok(DomainFeature::NotNeeded);
     };
     // Staged on a copy, kept only once every domain was asked.
     let mut staged = manifest.clone();
     let mut added = false;
     for domain in addition.domains.iter() {
-        match ask_domain_feature(&mut staged, domain.dependency_key(), addition.web, feature) {
+        match ask_domain_feature(&mut staged, domain.dependency_key(), addition.web, feature)? {
             DomainFeature::Added => added = true,
-            DomainFeature::NoListToEdit => return DomainFeature::NoListToEdit,
+            DomainFeature::NoListToEdit => return Ok(DomainFeature::NoListToEdit),
             DomainFeature::AlreadyAsked | DomainFeature::NotNeeded => {}
         }
     }
     if !added {
-        return DomainFeature::AlreadyAsked;
+        return Ok(DomainFeature::AlreadyAsked);
     }
     *manifest = staged;
-    DomainFeature::Added
+    Ok(DomainFeature::Added)
 }
 
 #[cfg(test)]
@@ -131,7 +150,7 @@ mod tests {
 
     /// What [`add_domain_feature`] came to on the manifest `text`.
     fn domain_feature_of(text: &str, addition: &SurfaceAddition<'_>) -> DomainFeature {
-        add_domain_feature(&mut parsed(text), addition)
+        add_domain_feature(&mut parsed(text), addition).expect("asked")
     }
 
     fn shop() -> AppDomains {
@@ -145,7 +164,7 @@ mod tests {
     /// The manifest `text` [`add_domain_feature`] edited, for an addition that needs the edit.
     fn asked_of_the_domain(text: &str, addition: &SurfaceAddition<'_>) -> String {
         let mut manifest = parsed(text);
-        match add_domain_feature(&mut manifest, addition) {
+        match add_domain_feature(&mut manifest, addition).expect("asked") {
             DomainFeature::Added => manifest.text(),
             other => panic!("no feature was added: {other:?}"),
         }
@@ -239,7 +258,7 @@ mod tests {
             "[dependencies]\nfundamental = { workspace = true, features = [\"app\", \"nats\"] }\n";
         let mut manifest = parsed(app);
         assert_eq!(
-            add_feature(&mut manifest, Surface::Socket, false),
+            add_feature(&mut manifest, Surface::Socket, false).expect("asked"),
             Some(FeatureListEdit::Added)
         );
         let added = manifest.text();
@@ -248,13 +267,13 @@ mod tests {
             "{added}"
         );
         assert_eq!(
-            add_feature(&mut parsed(app), Surface::Worker, false),
+            add_feature(&mut parsed(app), Surface::Worker, false).expect("asked"),
             Some(FeatureListEdit::AlreadyListed)
         );
 
         let mut web = parsed("[features]\nssr = [\"fundamental/web\", \"fundamental/app\"]\n");
         assert_eq!(
-            add_feature(&mut web, Surface::Api, true),
+            add_feature(&mut web, Surface::Api, true).expect("asked"),
             Some(FeatureListEdit::Added)
         );
         let added = web.text();
@@ -268,7 +287,10 @@ mod tests {
     fn a_surface_that_needs_no_feature_asks_for_none() {
         let app = "[dependencies]\nfundamental = { workspace = true, features = [\"app\"] }\n";
         let mut manifest = parsed(app);
-        assert_eq!(add_feature(&mut manifest, Surface::Native, false), None);
+        assert_eq!(
+            add_feature(&mut manifest, Surface::Native, false).expect("asked"),
+            None
+        );
         assert_eq!(manifest.text(), app);
     }
 
@@ -277,7 +299,7 @@ mod tests {
         let app = "[dependencies]\nfundamental = { workspace = true }\n";
         let mut manifest = parsed(app);
         assert_eq!(
-            add_feature(&mut manifest, Surface::Socket, false),
+            add_feature(&mut manifest, Surface::Socket, false).expect("asked"),
             Some(FeatureListEdit::NoList)
         );
         assert_eq!(manifest.text(), app);
@@ -287,7 +309,7 @@ mod tests {
     fn a_fundamental_written_as_its_own_table_gains_the_feature() {
         let app = "[dependencies.fundamental]\nworkspace = true\nfeatures = [\"app\"]\n";
         let mut manifest = parsed(app);
-        add_feature(&mut manifest, Surface::Socket, false);
+        add_feature(&mut manifest, Surface::Socket, false).expect("asked");
         assert_eq!(
             manifest.text(),
             "[dependencies.fundamental]\nworkspace = true\nfeatures = [\"ws\", \"app\"]\n"
@@ -469,7 +491,8 @@ mod tests {
             add_domain_feature(
                 &mut manifest,
                 &adding(Surface::Sync, false, &shared_and_billing())
-            ),
+            )
+            .expect("asked"),
             DomainFeature::NoListToEdit
         );
         assert_eq!(manifest.text(), app);

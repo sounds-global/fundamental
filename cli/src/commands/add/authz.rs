@@ -8,7 +8,8 @@ use super::AddAuthzArgs;
 use super::authz_module_source::authz_module_source;
 use crate::helpers::{
     AppDomainFeatureEdit, CrateManifest, DomainCargoFeature, DomainCrate, ExistingFileRefusal,
-    Manifest, Project, domain_namespaces, ensure_module_decl, refuse_existing_file, write_new_file,
+    FeatureListEdit, FeatureListGrowth, Manifest, Project, domain_namespaces, ensure_module_decl,
+    refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -152,14 +153,19 @@ impl<'a> AppManifestEdit<'a> {
                 web,
                 domain,
                 DomainCargoFeature::Authz,
-            );
+            )?;
             asks.push((domain, ask));
         }
+        let growth = FeatureListGrowth::Appended;
         let fundamental_added = if web {
-            cargo.ensure_crate_feature("ssr", &format!("fundamental/{FUNDAMENTAL_AUTHZ}"))?
+            cargo.ensure_crate_feature(
+                "ssr",
+                &format!("fundamental/{FUNDAMENTAL_AUTHZ}"),
+                growth,
+            )?
         } else {
-            cargo.ensure_fundamental_feature(FUNDAMENTAL_AUTHZ)?
-        };
+            cargo.ensure_dependency_feature("fundamental", FUNDAMENTAL_AUTHZ, growth)?
+        } == FeatureListEdit::Added;
         let edited = fundamental_added || asks.iter().any(|(_, ask)| ask.edited());
         debug!(
             app,

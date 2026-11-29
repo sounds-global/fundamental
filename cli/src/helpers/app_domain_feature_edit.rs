@@ -49,7 +49,7 @@ impl AppDomainFeatureEdit {
         apps.map(|app| {
             let web = manifest.has_surface(app, Surface::Web);
             let mut cargo = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
-            let edit = Self::plan_in(app, &mut cargo, web, domain, feature);
+            let edit = Self::plan_in(app, &mut cargo, web, domain, feature)?;
             Ok((cargo, edit))
         })
         .collect()
@@ -61,14 +61,18 @@ impl AppDomainFeatureEdit {
     ///
     /// A command that edits the same manifest more than once stages each edit on it in turn and
     /// saves it once.
+    ///
+    /// # Errors
+    /// The [`CliError`](crate::CliError) of [`ask_domain_feature`], passed on, which it raises
+    /// none of.
     pub(crate) fn plan_in(
         app: &str,
         manifest: &mut CrateManifest,
         web: bool,
         domain: &DomainCrate,
         feature: DomainCargoFeature,
-    ) -> Self {
-        let outcome = ask_domain_feature(manifest, domain.dependency_key(), web, feature);
+    ) -> CliResult<Self> {
+        let outcome = ask_domain_feature(manifest, domain.dependency_key(), web, feature)?;
         debug!(
             app,
             web,
@@ -77,11 +81,11 @@ impl AppDomainFeatureEdit {
             ?outcome,
             "asked the app's domain dependency for the feature"
         );
-        Self {
+        Ok(Self {
             app: app.to_owned(),
             feature,
             outcome,
-        }
+        })
     }
 
     /// Whether the edit changed the manifest it was staged on, which is then to be saved.
@@ -127,7 +131,7 @@ impl AppDomainFeatureEdit {
     pub(crate) fn report(&self, domain: &DomainCrate, ui: &Ui) {
         let app = &self.app;
         let feature = format!("{}/{}", domain.dependency_key(), self.feature.name());
-        match &self.outcome {
+        match self.outcome {
             DomainFeature::Added => {
                 info!(app, feature, "the app now asks the domain for the feature");
                 ui.status(format!("asked for `{feature}` in apps/{app}/Cargo.toml"));
@@ -196,7 +200,8 @@ mod tests {
             false,
             &domain_shop(),
             DomainCargoFeature::Events,
-        );
+        )
+        .expect("planned");
         assert_eq!(edit.outcome, DomainFeature::NoListToEdit);
         edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("nothing to write");
@@ -229,7 +234,8 @@ mod tests {
             false,
             &domain_shop(),
             DomainCargoFeature::Events,
-        );
+        )
+        .expect("planned");
         edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("written");
         assert!(
@@ -279,7 +285,8 @@ mod tests {
                 false,
                 &domain,
                 DomainCargoFeature::Authz,
-            );
+            )
+            .expect("planned");
             assert!(edit.edited());
         }
         let both = manifest.text();
