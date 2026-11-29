@@ -107,7 +107,7 @@ pub(super) fn native_lib_rs(plan: &ProjectPlan) -> String {
     // On a sync app the host owns the durable offline database the webview reads.
     let sync_host_items = if plan.sync {
         format!(
-            "\n// List the same `domain::sync::*` markers the server mounts with `mount_slices!`.\n\
+            "\n// List the same `{domain}::sync::*` markers the server mounts with `mount_slices!`.\n\
              fundamental::mount_device_slices! {{}}\n\n\
              /// The dev sync server (`fun dev {app}`), or `FUNDAMENTAL_SYNC_URL` and `FUNDAMENTAL_SYNC_TOKEN`.\n\
              fn sync_host_config() -> fundamental::native::SyncHostConfig {{\n\
@@ -122,6 +122,7 @@ pub(super) fn native_lib_rs(plan: &ProjectPlan) -> String {
              \x20   config\n\
              }}\n",
             sync_port = plan.sync_port,
+            domain = plan.domain.crate_name(),
         )
     } else {
         String::new()

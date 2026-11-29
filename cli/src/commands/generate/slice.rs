@@ -10,12 +10,13 @@ use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName};
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, Manifest, Project, ensure_module_decl, refuse_existing_file, write_new_file,
+    CrateManifest, DomainCrate, Manifest, Project, ensure_module_decl, refuse_existing_file,
+    write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
-/// Write the slice into `domain/src/sync/`, wire the gated `sync` module, and the feature matrix.
+/// Write the slice into the domain crate's `src/sync/`, wire the gated `sync` module, and the feature matrix.
 ///
 /// # Errors
 /// A [`CliError`] for an invalid name, no project, a slice file that already exists, or an
@@ -47,7 +48,8 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     amend_cargo_toml(&domain.join("Cargo.toml"), &engine)?;
 
     info!(slice = %snake, engine = engine.feature(), "generated slice");
-    print_success(ctx.ui(), &snake, &pascal, &engine);
+    let domain = DomainCrate::read(project.root(), &domain)?;
+    print_success(ctx.ui(), &snake, &pascal, &engine, &domain);
     Ok(())
 }
 
@@ -168,17 +170,21 @@ fn pascalize(snake: &str) -> String {
         .collect()
 }
 
-fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine) {
+fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &DomainCrate) {
     ui.blank();
     ui.section(format!(
-        "Generated slice {snake} ({} model, domain crate)",
-        engine_label(engine)
+        "Generated slice {snake} ({} model, {})",
+        engine_label(engine),
+        domain.package()
     ));
-    ui.detail(format!("domain/src/sync/{snake}.rs"));
+    ui.detail(format!("{}/src/sync/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
     ui.note("serve it — list its marker type in a sync surface's `mount_slices!`:");
-    ui.code(format!("mount_slices! {{ domain::sync::{pascal} }}"));
+    ui.code(format!(
+        "mount_slices! {{ {}::sync::{pascal} }}",
+        domain.crate_name()
+    ));
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");
     ui.code(format!("slices::{snake}(local_table, params, strategy)?"));
     ui.note("pull-only by default; add `#[model(bidirectional)]` to accept device writes");

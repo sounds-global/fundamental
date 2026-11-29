@@ -27,8 +27,11 @@ fn validate_project_name(name: &str) -> ValidationResult<()> {
         });
     }
 
-    let first_char = name.chars().next().unwrap();
-    if !first_char.is_ascii_alphabetic() && first_char != '_' {
+    if name
+        .chars()
+        .next()
+        .is_some_and(|first| !first.is_ascii_alphabetic() && first != '_')
+    {
         errs.add(CliError::InvalidProjectName {
             name: name.to_string(),
             reason: "name must start with a letter or underscore".to_string(),

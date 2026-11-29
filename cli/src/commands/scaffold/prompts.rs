@@ -44,6 +44,23 @@ impl ScaffoldPrompts {
             .map_err(prompt_failed)
     }
 
+    /// Prompt for the domain's name, offering `default`, until it is a valid crate name.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
+    pub(crate) fn domain_name(&self, default: &str) -> CliResult<String> {
+        Input::with_theme(&Ui::prompt_theme())
+            .with_prompt("Domain name")
+            .default(default.to_string())
+            .validate_with(|input: &String| -> Result<(), String> {
+                ProjectName::new(input.as_str())
+                    .validate()
+                    .map_err(|e| e.to_string())
+            })
+            .interact_text()
+            .map_err(prompt_failed)
+    }
+
     /// Multi-select of the surfaces; none yields a domain-only library project.
     ///
     /// # Errors

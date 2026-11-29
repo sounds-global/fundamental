@@ -2,10 +2,11 @@
 
 use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
-use super::project_plan::DEFAULT_APP;
+use super::project_plan::{DEFAULT_APP, sanitize_crate_name};
 use crate::engine::Engine;
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
+use tracing::debug;
 
 pub(crate) struct PlanResolver<'a> {
     prompts: &'a ScaffoldPrompts,
@@ -35,6 +36,27 @@ impl<'a> PlanResolver<'a> {
             return self.prompts.project_name();
         }
         Err(CliError::MissingProjectName)
+    }
+
+    /// The domain's name from the validated flag, a prompt, or the project's name.
+    ///
+    /// Hyphens become underscores, so the directory, the package suffix and the Rust path agree.
+    ///
+    /// # Errors
+    /// [`CliError::Validation`] or [`CliError::PromptFailed`].
+    pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<String> {
+        let default = sanitize_crate_name(project);
+        let (name, source) = if let Some(name) = flag {
+            ProjectName::new(name).validate()?;
+            (name.to_string(), "flag")
+        } else if self.interactive {
+            (self.prompts.domain_name(&default)?, "prompt")
+        } else {
+            (default, "default")
+        };
+        let domain = sanitize_crate_name(&name);
+        debug!(domain, source, "resolved the domain name");
+        Ok(domain)
     }
 
     /// The surfaces from the flag, a prompt, or none.
@@ -197,6 +219,37 @@ mod tests {
         let err = r.name(None).unwrap_err();
         assert!(matches!(err, CliError::MissingProjectName));
         assert_eq!(err.error_code(), "CLI_015");
+    }
+
+    #[test]
+    fn domain_takes_the_flag_over_the_project_name() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(r.domain(Some("shared"), "acme").unwrap(), "shared");
+    }
+
+    #[test]
+    fn domain_defaults_to_the_project_name_with_underscores() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(r.domain(None, "my-app").unwrap(), "my_app");
+    }
+
+    #[test]
+    fn domain_flag_is_spelled_with_underscores_too() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(r.domain(Some("my-shop"), "acme").unwrap(), "my_shop");
+    }
+
+    #[test]
+    fn domain_rejects_an_invalid_flag_as_a_project_name_is() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        for bad in ["1bad", "has space", "core", ""] {
+            let err = r.domain(Some(bad), "acme").unwrap_err();
+            assert!(matches!(err, CliError::Validation(_)), "{bad:?}: {err:?}");
+        }
     }
 
     #[test]

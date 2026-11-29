@@ -4,11 +4,11 @@ use tracing::{info, instrument};
 
 use super::action_template::action_source;
 use super::{GenerateActionArgs, ModelName};
-use crate::helpers::{CrateManifest, Project, ensure_module_decl, write_new_file};
+use crate::helpers::{CrateManifest, DomainCrate, Project, ensure_module_decl, write_new_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
-/// Write the action into `domain/src/actions/`, wire its re-exports, and ensure `serde`.
+/// Write the action into the domain crate's `src/actions/`, wire its re-exports, and ensure `serde`.
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an action file that already
@@ -27,7 +27,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let action_path = src.join("actions").join(format!("{snake}.rs"));
     write_new_file(&action_path, &action_source(&snake, &pascal))?;
 
-    // The glob re-export lets a browser stub name the DTOs as `domain::{Pascal}Request`.
+    // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.
     let actions_mod = src.join("actions").join("mod.rs");
     ensure_module_decl(&actions_mod, &format!("mod {snake};"))?;
     ensure_module_decl(&actions_mod, &format!("pub use {snake}::*;"))?;
@@ -41,7 +41,8 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     manifest.save()?;
 
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    print_success(ctx.ui(), &snake, &pascal);
+    let domain = DomainCrate::read(project.root(), &domain)?;
+    print_success(ctx.ui(), &snake, &pascal, &domain);
     Ok(())
 }
 
@@ -59,16 +60,19 @@ fn pascalize(snake: &str) -> String {
         .collect()
 }
 
-fn print_success(ui: &Ui, snake: &str, pascal: &str) {
+fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate) {
     ui.blank();
-    ui.section(format!("Generated action {snake} (domain crate)"));
-    ui.detail(format!("domain/src/actions/{snake}.rs"));
+    ui.section(format!("Generated action {snake} ({})", domain.package()));
+    ui.detail(format!("{}/src/actions/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
     ui.note(
         "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`):",
     );
-    ui.code(format!("mount_actions! {{ domain::{pascal} }}"));
+    ui.code(format!(
+        "mount_actions! {{ {}::{pascal} }}",
+        domain.crate_name()
+    ));
     ui.note("call it from an island — `mount_actions!` generates the typed stub:");
     ui.code(format!("actions::{snake}(req).await"));
     ui.blank();

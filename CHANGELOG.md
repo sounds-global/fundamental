@@ -673,6 +673,21 @@ The first public release.
 
 ### Changed
 
+- **Breaking:** `fun new` creates the domain crate at `domain/<name>/` as the package
+  `domain_<name>`, no longer directly at `domain/` as the package `domain`. The name comes from
+  the new `--domain <name>` flag, a prompt in an attended run, or the project name by default,
+  always with hyphens written as underscores (`fun new my-app` gives `domain/my_app/` and
+  `domain_my_app`); it is validated as a project name is. The root `Cargo.toml` lists the crate
+  as a member and declares it under `[workspace.dependencies]`, and each app depends on it under
+  its own name (`domain_acme = { workspace = true, features = ["server"] }`) instead of the
+  fixed alias `domain`, so its features read `domain_acme/server` and code names its items
+  `domain_acme::…`. Comments in generated code and the hints `fun generate` and `fun add
+  surface` print use that name and the crate's real path. A project whose `domain/` is itself a
+  crate keeps working with every command, and keeps its `domain` alias: `fun add app`,
+  `fun add surface` and `fun generate` read which layout a project has. A script that reads
+  `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
+  `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
+  change.
 - A YCQL page read (`CqlQuery::execute`) reads its records' translations in one companion
   query instead of one per record: two round trips for a page, where there were one plus one
   per row. The page comes from one partition, so the read is by that partition, bounded to the
@@ -951,6 +966,8 @@ The first public release.
   to it; it now fails with `CLI_085`, naming the file, and writes nothing: no module line, no
   manifest edit, no migration. There is no `--force`: to generate the file again, move or
   delete it first, or pick another name.
+- `fun new ""` (and an empty `--app`) is refused as an invalid name (`CLI_004`) instead of
+  panicking in the name validation.
 - Two processes fetching the pinned Tailwind at once on a new machine no longer fail: each
   downloads into its own file before the verified binary is moved into place.
 - A YCQL page read with its translations is `Send` again: the companion query's bound values

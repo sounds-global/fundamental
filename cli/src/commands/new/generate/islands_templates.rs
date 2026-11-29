@@ -25,19 +25,20 @@ pub(crate) fn islands_cargo_toml(app_crate: &str, domain: &DomainCrate) -> Strin
 }
 
 /// The islands crate's `src/lib.rs`: the domain's islands and the `hydrate` entry.
-pub(crate) fn islands_lib_rs(app: &str, app_crate: &str) -> String {
+pub(crate) fn islands_lib_rs(app: &str, app_crate: &str, domain: &DomainCrate) -> String {
     format!(
         "//! `{app}` islands — the browser (wasm) entry.\n\
          //!\n\
          //! Served as `/_fundamental/{app_crate}.js`; an `#[island]` lives in a crate this one uses.\n\n\
          // Links the domain's islands into the bundle.\n\
-         use domain as _;\n\n\
+         use {domain} as _;\n\n\
          /// Sets up the hydration context; Leptos's island bootstrap calls it.\n\
          #[cfg(feature = \"hydrate\")]\n\
          #[wasm_bindgen::prelude::wasm_bindgen]\n\
          pub fn hydrate() {{\n\
          \x20   fundamental::web::hydrate();\n\
-         }}\n"
+         }}\n",
+        domain = domain.crate_name(),
     )
 }
 
@@ -47,11 +48,16 @@ mod tests {
 
     #[test]
     fn the_islands_crate_is_named_after_the_app_and_builds_for_the_browser_on_request() {
-        let toml = islands_cargo_toml("my_site", &DomainCrate::scaffolded());
+        let toml = islands_cargo_toml("my_site", &DomainCrate::scaffolded("shop"));
         assert!(toml.contains("name = \"my_site_islands\""), "{toml}");
         assert!(
-            toml.contains("domain = { path = \"../../../domain\" }"),
+            toml.contains("domain_shop = { workspace = true }"),
             "{toml}"
+        );
+        let single = islands_cargo_toml("my_site", &DomainCrate::single());
+        assert!(
+            single.contains("domain = { path = \"../../../domain\" }"),
+            "{single}"
         );
         assert!(
             toml.contains(
@@ -64,9 +70,11 @@ mod tests {
 
     #[test]
     fn the_islands_entry_links_the_domain_and_exports_hydrate() {
-        let lib = islands_lib_rs("my-site", "my_site");
+        let lib = islands_lib_rs("my-site", "my_site", &DomainCrate::scaffolded("shop"));
         syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
-        assert!(lib.contains("use domain as _;"), "{lib}");
+        assert!(lib.contains("use domain_shop as _;"), "{lib}");
+        let single = islands_lib_rs("my-site", "my_site", &DomainCrate::single());
+        assert!(single.contains("use domain as _;"), "{single}");
         assert!(lib.contains("pub fn hydrate()"), "{lib}");
         assert!(lib.contains("/_fundamental/my_site.js"), "{lib}");
     }

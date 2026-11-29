@@ -88,7 +88,7 @@ fn generate_action_writes_dtos_handler_and_reexports() {
     let out = run_in(&root, &["generate", "action", "greet"]);
     assert!(out.status.success(), "generate action failed: {out:?}");
 
-    let action = read(&root.join("domain/src/actions/greet.rs"));
+    let action = read(&root.join("domain/acme/src/actions/greet.rs"));
     assert!(action.contains("pub struct GreetRequest {"), "{action}");
     assert!(action.contains("pub struct GreetResponse {"), "{action}");
     assert!(!action.contains("#[cfg"), "{action}");
@@ -102,15 +102,15 @@ fn generate_action_writes_dtos_handler_and_reexports() {
     );
     assert!(action.contains("pub async fn greet("), "{action}");
 
-    let actions_mod = read(&root.join("domain/src/actions/mod.rs"));
+    let actions_mod = read(&root.join("domain/acme/src/actions/mod.rs"));
     assert!(actions_mod.contains("mod greet;"), "{actions_mod}");
     assert!(actions_mod.contains("pub use greet::*;"), "{actions_mod}");
-    let lib = read(&root.join("domain/src/lib.rs"));
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
     assert!(lib.contains("pub mod actions;"), "{lib}");
     assert!(lib.contains("pub use actions::*;"), "{lib}");
 
     assert!(
-        read(&root.join("domain/Cargo.toml")).contains("serde"),
+        read(&root.join("domain/acme/Cargo.toml")).contains("serde"),
         "serde dep missing"
     );
 }
@@ -124,7 +124,7 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(out.status.success(), "generate slice failed: {out:?}");
 
     // No database wired, so the example model defaults to the YSQL shape.
-    let slice = read(&root.join("domain/src/sync/mine.rs"));
+    let slice = read(&root.join("domain/acme/src/sync/mine.rs"));
     assert!(
         slice.contains("#[model(offline, syncable, sql, table = \"mine\")]"),
         "{slice}"
@@ -135,14 +135,14 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(slice.contains("async fn mine(ctx: SliceContext"), "{slice}");
     assert!(!slice.contains("#[cfg"), "{slice}");
 
-    let sync_mod = read(&root.join("domain/src/sync/mod.rs"));
+    let sync_mod = read(&root.join("domain/acme/src/sync/mod.rs"));
     assert!(sync_mod.contains("mod mine;"), "{sync_mod}");
     assert!(sync_mod.contains("pub use mine::*;"), "{sync_mod}");
-    let lib = read(&root.join("domain/src/lib.rs"));
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
     assert!(lib.contains("#[cfg(feature = \"sync\")]"), "{lib}");
     assert!(lib.contains("pub mod sync;"), "{lib}");
 
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert!(cargo.contains("device = ["), "{cargo}");
     assert!(cargo.contains("sync-server = ["), "{cargo}");
     assert!(cargo.contains("fundamental/sync_server"), "{cargo}");
@@ -169,7 +169,7 @@ fn generate_model_into_a_domain_only_project() {
     );
     assert!(out.status.success(), "generate model failed: {out:?}");
 
-    let model = read(&root.join("domain/src/models/post.rs"));
+    let model = read(&root.join("domain/acme/src/models/post.rs"));
     assert!(model.contains("use fundamental::Model;"), "{model}");
     assert!(model.contains("use uuid::Uuid;"), "{model}");
     assert!(
@@ -185,17 +185,17 @@ fn generate_model_into_a_domain_only_project() {
     assert!(model.contains("pub title: String,"), "{model}");
     assert!(model.contains("pub views: i64,"), "{model}");
 
-    assert!(read(&root.join("domain/src/lib.rs")).contains("pub mod models;"));
-    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
+    assert!(read(&root.join("domain/acme/src/lib.rs")).contains("pub mod models;"));
+    assert!(read(&root.join("domain/acme/src/models/mod.rs")).contains("pub mod post;"));
 
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert!(cargo.contains("uuid"), "uuid dep missing: {cargo}");
     assert!(cargo.contains("\"v4\""), "uuid v4 feature missing: {cargo}");
     assert!(cargo.contains("serde"), "serde dep missing: {cargo}");
     assert_engine_capability(&cargo, "sql");
 
     // An empty stub, not DDL derived from the fields.
-    let migrations = root.join("domain/migrations/sql");
+    let migrations = root.join("domain/acme/migrations/sql");
     let up_body = read(&find_with_suffix(&migrations, "_create_post.up.sql"));
     let down_body = read(&find_with_suffix(&migrations, "_create_post.down.sql"));
 
@@ -220,18 +220,77 @@ fn generate_model_routes_into_the_shared_domain_even_with_a_surface() {
     let out = run_in(&root, &["generate", "model", "Widget", "-f", "sku:String"]);
     assert!(out.status.success(), "generate model failed: {out:?}");
 
-    assert!(root.join("domain/src/models/widget.rs").exists());
-    let lib_rs = read(&root.join("domain/src/lib.rs"));
+    assert!(root.join("domain/acme/src/models/widget.rs").exists());
+    let lib_rs = read(&root.join("domain/acme/src/lib.rs"));
     assert!(lib_rs.contains("pub mod models;"), "{lib_rs}");
-    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod widget;"));
+    assert!(read(&root.join("domain/acme/src/models/mod.rs")).contains("pub mod widget;"));
     assert!(
         !root.join("apps/main/src/models").exists(),
-        "models must route to domain/, not the app"
+        "models must route to the domain crate, not the app"
     );
 
-    let migrations = root.join("domain/migrations/sql");
+    let migrations = root.join("domain/acme/migrations/sql");
     let _up = find_with_suffix(&migrations, "_create_widget.up.sql");
     let _down = find_with_suffix(&migrations, "_create_widget.down.sql");
+}
+
+#[test]
+fn generate_prints_hints_that_name_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", "action", "greet"]);
+    assert!(out.status.success(), "generate action failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("domain/acme/src/actions/greet.rs"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("mount_actions! { domain_acme::Greet }"),
+        "{stdout}"
+    );
+
+    let out = run_in(&root, &["generate", "slice", "mine"]);
+    assert!(out.status.success(), "generate slice failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("domain/acme/src/sync/mine.rs"), "{stdout}");
+    assert!(
+        stdout.contains("mount_slices! { domain_acme::sync::Mine }"),
+        "{stdout}"
+    );
+}
+
+/// A project as `fun new` wrote it before `domain/<name>/`: one crate directly at `domain/`.
+#[test]
+fn generators_still_write_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "worker"]);
+    common::into_single_domain_layout(&root, "acme");
+
+    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+    assert!(root.join("domain/src/models/post.rs").exists());
+    assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
+    let _up = find_with_suffix(&root.join("domain/migrations/sql"), "_create_post.up.sql");
+
+    let out = run_in(&root, &["generate", "action", "greet"]);
+    assert!(out.status.success(), "generate action failed: {out:?}");
+    assert!(root.join("domain/src/actions/greet.rs").exists());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("domain/src/actions/greet.rs"), "{stdout}");
+    assert!(
+        stdout.contains("mount_actions! { domain::Greet }"),
+        "{stdout}"
+    );
+
+    let out = run_in(&root, &["generate", "slice", "mine"]);
+    assert!(out.status.success(), "generate slice failed: {out:?}");
+    assert!(root.join("domain/src/sync/mine.rs").exists());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("mount_slices! { domain::sync::Mine }"),
+        "{stdout}"
+    );
+    assert!(!root.join("domain/acme").exists());
 }
 
 #[test]
@@ -252,17 +311,17 @@ fn generate_model_targets_cql() {
     );
     assert!(out.status.success(), "generate model (cql) failed: {out:?}");
 
-    let model = read(&root.join("domain/src/models/event.rs"));
+    let model = read(&root.join("domain/acme/src/models/event.rs"));
     assert!(
         model.contains("#[model(cql, table = \"event\")]"),
         "{model}"
     );
     assert!(!model.contains("cfg_attr"), "{model}");
     assert!(model.contains("#[model(partition_key)]"), "{model}");
-    let cargo = read(&root.join("domain/Cargo.toml"));
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert_engine_capability(&cargo, "cql");
 
-    let migrations = root.join("domain/migrations/cql");
+    let migrations = root.join("domain/acme/migrations/cql");
     let up = read(&find_with_suffix(&migrations, "_create_event.up.cql"));
     assert!(
         up.lines()
@@ -372,11 +431,15 @@ fn generated_model_compiles_with_and_without_its_engine() {
 
     point_at_local_repo(&root);
 
-    assert_cargo_check(&root, &["check", "-p", "domain"], "no engine capability");
+    assert_cargo_check(
+        &root,
+        &["check", "-p", "domain_proof"],
+        "no engine capability",
+    );
 
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain", "--features", "sql"],
+        &["check", "-p", "domain_proof", "--features", "sql"],
         "the sql capability",
     );
 }
@@ -404,7 +467,7 @@ fn generated_domain_compiles_for_the_browser_a_storeless_host_and_a_server() {
         &[
             "check",
             "-p",
-            "domain",
+            "domain_wproof",
             "--target",
             "wasm32-unknown-unknown",
         ],
@@ -412,12 +475,12 @@ fn generated_domain_compiles_for_the_browser_a_storeless_host_and_a_server() {
     );
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain"],
+        &["check", "-p", "domain_wproof"],
         "a host that owns no store",
     );
     assert_cargo_check(
         &root,
-        &["check", "-p", "domain", "--features", "server"],
+        &["check", "-p", "domain_wproof", "--features", "server"],
         "a server: persistence + handlers",
     );
 }
@@ -439,7 +502,7 @@ fn generated_slice_domain_compiles_for_device_and_sync_server() {
         &[
             "check",
             "-p",
-            "domain",
+            "domain_sproof",
             "--features",
             "device",
             "--target",
@@ -454,7 +517,7 @@ fn generated_slice_domain_compiles_for_device_and_sync_server() {
 
     let server = cargo_in_generated(
         &root,
-        &["check", "-p", "domain", "--features", "sync-server"],
+        &["check", "-p", "domain_sproof", "--features", "sync-server"],
     );
     assert!(
         server.status.success(),

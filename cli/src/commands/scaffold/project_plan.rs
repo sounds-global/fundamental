@@ -42,7 +42,8 @@ pub(crate) struct ProjectPlan {
 }
 
 impl ProjectPlan {
-    /// A plan for the validated name, path and surfaces: app [`DEFAULT_APP`], no database.
+    /// A plan for the validated name, path and surfaces: app [`DEFAULT_APP`], no database, and a
+    /// domain named after the project.
     pub(crate) fn new(name: &str, path: PathBuf, surfaces: &[Surface]) -> Self {
         Self {
             name: name.to_string(),
@@ -62,11 +63,11 @@ impl ProjectPlan {
             tailwind: false,
             databases: Vec::new(),
             sync_store: None,
-            domain: DomainCrate::scaffolded(),
+            domain: DomainCrate::scaffolded(&sanitize_crate_name(name)),
         }
     }
 
-    /// Depend on `domain` rather than the crate `fun new` scaffolds at `domain/`.
+    /// Use `domain` rather than the one named after the project.
     #[must_use]
     pub(crate) fn with_domain(mut self, domain: DomainCrate) -> Self {
         self.domain = domain;
@@ -165,7 +166,7 @@ impl ProjectPlan {
 }
 
 /// Hyphens, legal in a package name but not a Rust path, become underscores.
-fn sanitize_crate_name(name: &str) -> String {
+pub(crate) fn sanitize_crate_name(name: &str) -> String {
     name.replace('-', "_")
 }
 
@@ -179,6 +180,13 @@ mod tests {
             .with_app("my-svc");
         assert_eq!(plan.app_crate_name, "my_svc");
         assert_eq!(plan.name, "my-app");
+    }
+
+    #[test]
+    fn the_domain_is_named_after_the_project_with_underscores() {
+        let plan = ProjectPlan::new("my-app", PathBuf::from("my-app"), &[]);
+        assert_eq!(plan.domain.dir(), "domain/my_app");
+        assert_eq!(plan.domain.package(), "domain_my_app");
     }
 
     #[test]

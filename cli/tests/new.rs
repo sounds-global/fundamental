@@ -57,11 +57,15 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
         "Cargo.toml",
         ".gitignore",
         "README.md",
-        "domain/Cargo.toml",
-        "domain/src/lib.rs",
+        "domain/acme/Cargo.toml",
+        "domain/acme/src/lib.rs",
     ] {
         assert!(root.join(f).exists(), "missing {f}");
     }
+    assert!(
+        !root.join("domain/Cargo.toml").exists(),
+        "no crate directly at domain/"
+    );
 
     assert!(
         !root.join("apps").exists(),
@@ -76,11 +80,143 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
     assert!(toml.contains("name = \"acme\""));
 
     let workspace = read(&root.join("Cargo.toml"));
-    assert!(workspace.contains("members = [\"domain\"]"), "{workspace}");
+    assert!(
+        workspace.contains("members = [\"domain/acme\"]"),
+        "{workspace}"
+    );
 
-    let domain_toml = read(&root.join("domain/Cargo.toml"));
-    assert!(domain_toml.contains("name = \"domain\""), "{domain_toml}");
+    let domain_toml = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_acme\""),
+        "{domain_toml}"
+    );
     assert!(domain_toml.contains("edition = \"2024\""));
+}
+
+#[test]
+fn the_workspace_declares_the_domain_and_the_app_depends_on_it_by_name() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--surfaces", "worker"]);
+
+    let workspace: toml::Table = read(&root.join("Cargo.toml")).parse().unwrap();
+    assert_eq!(
+        workspace["workspace"]["dependencies"]["domain_acme"]["path"].as_str(),
+        Some("domain/acme")
+    );
+    let members = workspace["workspace"]["members"].as_array().unwrap();
+    assert!(members.iter().any(|m| m.as_str() == Some("domain/acme")));
+
+    let app: toml::Table = read(&root.join("apps/main/Cargo.toml")).parse().unwrap();
+    let dependencies = app["dependencies"].as_table().unwrap();
+    assert_eq!(
+        dependencies["domain_acme"]["workspace"].as_bool(),
+        Some(true)
+    );
+    assert!(
+        !dependencies.contains_key("domain"),
+        "the fixed `domain` alias is gone: {dependencies:?}"
+    );
+}
+
+#[test]
+fn a_hyphenated_project_names_its_domain_with_underscores() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("my-app");
+    run_new("my-app", &root, &["--yes"]);
+
+    let domain_toml = read(&root.join("domain/my_app/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_my_app\""),
+        "{domain_toml}"
+    );
+    assert!(!root.join("domain/my-app").exists());
+    assert!(common::manifest_text(&root).contains("name = \"my-app\""));
+}
+
+#[test]
+fn the_domain_flag_names_the_domain() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let stdout = run_new_capture("acme", &root, &["--surfaces", "worker", "--domain", "shop"]);
+
+    let domain_toml = read(&root.join("domain/shop/Cargo.toml"));
+    assert!(
+        domain_toml.contains("name = \"domain_shop\""),
+        "{domain_toml}"
+    );
+    assert!(!root.join("domain/acme").exists());
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain_shop = { workspace = true, features = [\"server\"] }"),
+        "{app_toml}"
+    );
+    let workspace = read(&root.join("Cargo.toml"));
+    assert!(
+        workspace.contains("domain_shop = { path = \"domain/shop\" }"),
+        "{workspace}"
+    );
+    assert!(stdout.contains("domain/shop"), "{stdout}");
+    assert!(stdout.contains("domain_shop"), "{stdout}");
+}
+
+#[test]
+fn an_invalid_domain_name_is_refused_as_a_project_name_is() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .arg("new")
+        .arg("acme")
+        .arg(&root)
+        .args(["--yes", "--domain", "1bad"])
+        .output()
+        .expect("spawn fun");
+    assert!(!out.status.success(), "an invalid --domain must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_004"), "{stderr}");
+    assert!(
+        stderr.contains("name must start with a letter or underscore"),
+        "{stderr}"
+    );
+    assert!(!root.exists(), "a refused run must not scaffold anything");
+}
+
+#[test]
+fn generated_comments_and_features_name_the_domain_by_its_package() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new(
+        "acme",
+        &root,
+        &["--surfaces", "web,api", "--domain", "shop"],
+    );
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain_shop::<Action>` this app serves"),
+        "{lib}"
+    );
+    assert!(!lib.contains("`domain::"), "{lib}");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain_shop = { workspace = true }"),
+        "{app_toml}"
+    );
+    assert!(app_toml.contains("\"domain_shop/server\""), "{app_toml}");
+    assert!(!app_toml.contains("\"domain/"), "{app_toml}");
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain_shop = { workspace = true }"),
+        "{islands_toml}"
+    );
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain_shop as _;"), "{islands}");
+
+    let readme = read(&root.join("README.md"));
+    assert!(readme.contains("`domain/shop/`"), "{readme}");
 }
 
 #[test]
@@ -168,7 +304,7 @@ fn a_custom_app_name_sanitizes_its_crate_and_threads_everywhere() {
 
     let workspace = read(&root.join("Cargo.toml"));
     assert!(
-        workspace.contains("members = [\"domain\", \"apps/my-svc\"]"),
+        workspace.contains("members = [\"domain/acme\", \"apps/my-svc\"]"),
         "{workspace}"
     );
 }
@@ -265,8 +401,8 @@ fn worker_app_emits_a_binary_and_a_domain() {
     run_new("w", &root, &["--surfaces", "worker"]);
 
     assert!(
-        root.join("domain/Cargo.toml").exists(),
-        "app project must still emit the shared domain/ crate"
+        root.join("domain/w/Cargo.toml").exists(),
+        "app project must still emit the domain crate"
     );
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
@@ -289,13 +425,13 @@ fn worker_app_emits_a_binary_and_a_domain() {
         "{app_toml}"
     );
     assert!(
-        app_toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
+        app_toml.contains("domain_w = { workspace = true, features = [\"server\"] }"),
         "{app_toml}"
     );
 
     let workspace = read(&root.join("Cargo.toml"));
     assert!(
-        workspace.contains("members = [\"domain\", \"apps/main\"]"),
+        workspace.contains("members = [\"domain/w\", \"apps/main\"]"),
         "{workspace}"
     );
     assert!(
@@ -599,64 +735,22 @@ fn fun_in(root: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn fun")
 }
 
-/// Moves the one domain crate to `domain/shared` as `domain_shared`, the workspace listing members by glob.
-fn split_the_domain(root: &Path) {
-    let shared = root.join("domain_shared_tmp");
-    fs::rename(root.join("domain"), &shared).unwrap();
-    fs::create_dir_all(root.join("domain")).unwrap();
-    fs::rename(&shared, root.join("domain/shared")).unwrap();
-    let manifest = root.join("domain/shared/Cargo.toml");
-    let renamed = read(&manifest).replacen("name = \"domain\"", "name = \"domain_shared\"", 1);
-    fs::write(&manifest, renamed).unwrap();
-    let main = root.join("apps/main/Cargo.toml");
-    let repointed = read(&main).replace(
-        "domain = { path = \"../../domain\"",
-        "domain = { package = \"domain_shared\", path = \"../../domain/shared\"",
-    );
-    fs::write(&main, repointed).unwrap();
-    let workspace = root.join("Cargo.toml");
-    let text = read(&workspace);
-    let start = text.find("members = [").expect("a members array");
-    let end = start + text[start..].find(']').expect("its end") + 1;
-    let globbed = format!(
-        "{}members = [\"domain/*\", \"apps/*\"]{}",
-        &text[..start],
-        &text[end..]
-    );
-    fs::write(&workspace, globbed).unwrap();
-}
-
-fn split_domain_project() -> (TempDir, std::path::PathBuf) {
+fn worker_project() -> (TempDir, std::path::PathBuf) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "worker"]);
-    split_the_domain(&root);
     (tmp, root)
 }
 
-#[test]
-fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
-    let (_tmp, root) = split_domain_project();
-    let members_before = read(&root.join("Cargo.toml"));
+/// A project as `fun new` wrote it before `domain/<name>/`: one crate directly at `domain/`.
+fn single_domain_project() -> (TempDir, std::path::PathBuf) {
+    let (tmp, root) = worker_project();
+    common::into_single_domain_layout(&root, "app");
+    (tmp, root)
+}
 
-    let out = fun_in(
-        &root,
-        &["add", "app", "billing", "--surfaces", "worker", "--yes"],
-    );
-    assert!(out.status.success(), "add app failed: {out:?}");
-
-    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
-    assert!(
-        app_toml.contains(
-            "domain = { package = \"domain_shared\", path = \"../../domain/shared\", features = [\"server\"] }"
-        ),
-        "{app_toml}"
-    );
-    assert_eq!(
-        read(&root.join("Cargo.toml")),
-        members_before,
-        "`apps/*` already names the new app"
-    );
+/// Points the workspace's git sources at this checkout and asks cargo to resolve the graph.
+fn assert_workspace_resolves(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let workspace_cargo = root.join("Cargo.toml");
@@ -673,7 +767,7 @@ fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
             &format!("path = {:?}", repo.display()),
         );
     fs::write(&workspace_cargo, local).unwrap();
-    let metadata = cargo_in_generated(&root, &["metadata", "--format-version", "1"]);
+    let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
     assert!(
         metadata.status.success(),
         "the workspace does not resolve:\n{}",
@@ -682,8 +776,131 @@ fn an_app_added_beside_a_split_domain_builds_a_graph_cargo_resolves() {
 }
 
 #[test]
+fn an_app_added_to_a_new_project_depends_on_the_domain_by_name() {
+    let (_tmp, root) = worker_project();
+
+    let out = fun_in(
+        &root,
+        &["add", "app", "billing", "--surfaces", "worker", "--yes"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain_app = { workspace = true, features = [\"server\"] }"),
+        "{app_toml}"
+    );
+    assert_workspace_resolves(&root);
+}
+
+#[test]
+fn an_app_added_to_a_single_domain_project_keeps_the_domain_alias() {
+    let (_tmp, root) = single_domain_project();
+
+    let out = fun_in(
+        &root,
+        &["add", "app", "billing", "--surfaces", "worker,api", "--yes"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert!(
+        app_toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
+        "{app_toml}"
+    );
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain::<Action>` this API serves."),
+        "{lib}"
+    );
+    assert_workspace_resolves(&root);
+}
+
+#[test]
+fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() {
+    let (_tmp, root) = worker_project();
+
+    let out = fun_in(&root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "domain_app = { workspace = true, features = [\"sync-server\", \"server\"] }"
+        ),
+        "{app_toml}"
+    );
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain_app::sync::<Slice>` this surface serves."),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() {
+    let (_tmp, root) = single_domain_project();
+
+    let out = fun_in(&root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "domain = { path = \"../../domain\", features = [\"sync-server\", \"server\"] }"
+        ),
+        "{app_toml}"
+    );
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("// List each `domain::sync::<Slice>` this surface serves."),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_web_surface_added_to_a_single_domain_project_links_domain() {
+    let (_tmp, root) = single_domain_project();
+
+    let out = fun_in(&root, &["add", "surface", "web"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain = { path = \"../../../domain\" }"),
+        "{islands_toml}"
+    );
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain as _;"), "{islands}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"domain/server\""), "{stdout}");
+}
+
+#[test]
+fn a_web_surface_added_to_a_new_project_links_the_named_domain() {
+    let (_tmp, root) = worker_project();
+
+    let out = fun_in(&root, &["add", "surface", "web"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let islands_toml = read(&root.join("apps/main/islands/Cargo.toml"));
+    assert!(
+        islands_toml.contains("domain_app = { workspace = true }"),
+        "{islands_toml}"
+    );
+    let islands = read(&root.join("apps/main/islands/src/lib.rs"));
+    assert!(islands.contains("use domain_app as _;"), "{islands}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"domain_app/server\""), "{stdout}");
+    assert!(
+        stdout.contains("mount_actions! { domain_app::actions::create_thing }"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn add_app_asks_which_domain_crate_when_there_are_several() {
-    let (_tmp, root) = split_domain_project();
+    let (_tmp, root) = worker_project();
     let second = root.join("domain/billing");
     fs::create_dir_all(&second).unwrap();
     fs::write(
@@ -736,7 +953,7 @@ fn add_app_asks_which_domain_crate_when_there_are_several() {
             "--surfaces",
             "worker",
             "--domain",
-            "shared",
+            "app",
             "--yes",
         ],
     );

@@ -6,14 +6,15 @@ use super::NewArgs;
 use super::generate::generate;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
+use crate::helpers::DomainCrate;
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Resolve every choice, confirm the plan, and scaffold the project.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid or missing name, an existing directory, an unknown `--db`, a
-/// failed prompt, or unwritable files.
+/// A [`CliError`] for an invalid or missing name, an invalid `--domain`, an existing directory,
+/// an unknown `--db`, a failed prompt, or unwritable files.
 pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     let prompts = ScaffoldPrompts::new(ctx);
     prompts.intro();
@@ -30,6 +31,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         });
     }
 
+    let domain = resolver.domain(args.domain.as_deref(), &name)?;
     let surfaces = resolver.surfaces(args.surfaces.as_deref())?;
     let app = resolver.app(args.app.as_deref(), &surfaces)?;
     let port = resolver.port(args.port, &surfaces, DEFAULT_SOCKET_PORT);
@@ -48,7 +50,8 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         .with_socket_port(port)
         .with_databases(databases)
         .with_sync_store(sync_store)
-        .with_tailwind(tailwind);
+        .with_tailwind(tailwind)
+        .with_domain(DomainCrate::scaffolded(&domain));
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");
@@ -77,7 +80,11 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
     ui.section("Review");
     ui.detail(format!("project   {}", plan.name));
     ui.detail(format!("path      {}", plan.path.display()));
-    ui.detail("domain    domain/ (shared model crate)");
+    ui.detail(format!(
+        "domain    {}/ ({})",
+        plan.domain.dir(),
+        plan.domain.package()
+    ));
     if plan.has_app() {
         ui.detail(format!(
             "app       {} · {}",
@@ -134,7 +141,11 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     ui.blank();
     ui.section(format!("Created {}", plan.name));
     ui.detail(plan.path.display());
-    ui.detail("domain (shared model crate)");
+    ui.detail(format!(
+        "{} ({}, the domain crate)",
+        plan.domain.dir(),
+        plan.domain.package()
+    ));
     if plan.has_app() {
         ui.detail(format!("app {} · {}", plan.app_name, surfaces_label(plan)));
     } else {

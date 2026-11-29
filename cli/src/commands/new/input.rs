@@ -12,6 +12,9 @@ pub(crate) struct NewArgs {
     pub name: Option<String>,
     /// Path to the project directory
     pub path: Option<PathBuf>,
+    /// Name of the domain crate, created at `domain/<name>/` (default: the project name)
+    #[arg(long)]
+    pub domain: Option<String>,
     /// Surfaces to generate, e.g. `--surfaces worker,socket`; an empty list makes a domain-only library
     #[arg(long, value_delimiter = ',')]
     pub surfaces: Option<Vec<Surface>>,

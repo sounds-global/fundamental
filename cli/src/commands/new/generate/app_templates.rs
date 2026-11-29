@@ -118,7 +118,7 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         imports.push("use serde::{Deserialize, Serialize};".to_owned());
     }
     if plan.sync {
-        defs.push_str(&sync_items(gate));
+        defs.push_str(&sync_items(&plan.domain.crate_name(), gate));
     }
     let imports: String = imports
         .iter()
@@ -130,11 +130,14 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
 /// The API's types, handler and routes; on a non-web app also its `mount_actions!`.
 fn api_items(plan: &ProjectPlan, gate: &str) -> String {
     let (mount, actions) = if plan.web {
-        ("", "router")
+        (String::new(), "router")
     } else {
         (
-            "\n// List each `domain::<Action>` this API serves.\n\
-             fundamental::mount_actions! {}\n",
+            format!(
+                "\n// List each `{}::<Action>` this API serves.\n\
+                 fundamental::mount_actions! {{}}\n",
+                plan.domain.crate_name()
+            ),
             "register_actions(router)?",
         )
     };
@@ -199,11 +202,11 @@ fn socket_items(attr: &str, gate: &str) -> String {
 }
 
 /// The slices and projections the sync server serves, empty until `fun generate slice`.
-fn sync_items(gate: &str) -> String {
+fn sync_items(domain: &str, gate: &str) -> String {
     format!(
-        "\n// List each `domain::sync::<Slice>` this surface serves.\n\
+        "\n// List each `{domain}::sync::<Slice>` this surface serves.\n\
          {gate}fundamental::mount_slices! {{}}\n\n\
-         // List each `domain::sync::<Projection>` this surface keeps fresh.\n\
+         // List each `{domain}::sync::<Projection>` this surface keeps fresh.\n\
          {gate}fundamental::mount_projections! {{}}\n"
     )
 }
