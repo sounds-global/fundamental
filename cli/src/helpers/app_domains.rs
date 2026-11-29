@@ -87,13 +87,21 @@ impl AppDomains {
         first_contents: &[DomainContent],
         features: &[DomainCargoFeature],
     ) -> Result<Vec<DomainProvision>, CliError> {
-        self.iter()
-            .enumerate()
-            .map(|(at, domain)| {
-                let contents = if at == 0 { first_contents } else { &[] };
-                DomainProvision::plan(root, domain, contents, features)
-            })
+        self.with_first_contents(first_contents)
+            .map(|(domain, contents)| DomainProvision::plan(root, domain, contents, features))
             .collect()
+    }
+
+    /// Each domain, in the order chosen, with what a command asks it to hold: `first_contents`
+    /// for the first, where a command's sample lives, and nothing for the rest.
+    pub(crate) fn with_first_contents<'a>(
+        &'a self,
+        first_contents: &'a [DomainContent],
+    ) -> impl Iterator<Item = (&'a DomainCrate, &'a [DomainContent])> {
+        self.iter().enumerate().map(move |(at, domain)| {
+            let contents: &[DomainContent] = if at == 0 { first_contents } else { &[] };
+            (domain, contents)
+        })
     }
 
     /// Refuses a domain at `domain/<name>/` that is not a workspace dependency: an app would
@@ -172,6 +180,22 @@ mod tests {
 
     fn shared_and_billing() -> AppDomains {
         AppDomains::scaffolded_as(&["shared", "billing"])
+    }
+
+    #[test]
+    fn only_the_first_domain_holds_the_first_contents() {
+        let domains = shared_and_billing();
+        let held: Vec<_> = domains
+            .with_first_contents(&[DomainContent::Events])
+            .map(|(domain, contents)| (domain.package(), contents.to_vec()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("domain_shared", vec![DomainContent::Events]),
+                ("domain_billing", vec![])
+            ]
+        );
     }
 
     /// The crate at `domain/billing` of a workspace that does not declare it: read, so it would be

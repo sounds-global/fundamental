@@ -452,7 +452,7 @@ pub(crate) enum CliError {
     /// A `fun generate event --subject` was not a subject a message can be published on.
     #[error(
         code = "CLI_096",
-        message = "invalid event subject '{value}': {source}; name a dotted subject without wildcards, e.g. `--subject shop.order_placed`",
+        message = "invalid event subject '{value}': {source}; name a dotted subject without wildcards, e.g. `--subject shop.orders.placed`",
         status = 400
     )]
     InvalidEventSubject {

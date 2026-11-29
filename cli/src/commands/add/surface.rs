@@ -107,9 +107,8 @@ enum SurfaceRoute {
 /// The web surface resolves its domains and stages the `server` feature each lacks. The sync
 /// surface stages the `sync-server` feature each of the app's domains lacks, and a worker the
 /// `events` feature, with the `events` module of the first, where its sample message lives. Every
-/// other surface
-/// reads the app's domains from its manifest once it is added; a `--domain` given to a surface
-/// other than web is reported as ignored, in the output and as a warning.
+/// other surface reads the app's domains from its manifest once it is added; a `--domain` given
+/// to a surface other than web is reported as ignored, in the output and as a warning.
 ///
 /// # Errors
 /// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web, sync and worker
@@ -171,12 +170,11 @@ fn feature_provisions(
     first_contents: &[DomainContent],
 ) -> CliResult<Vec<DomainProvision>> {
     let root = project.root();
-    project
-        .app_domains(app)
-        .iter()
-        .enumerate()
-        .filter(|(_, domain)| {
-            let present = domain.dir_under(root).join("Cargo.toml").is_file();
+    let domains = project.app_domains(app);
+    domains
+        .with_first_contents(first_contents)
+        .filter(|(domain, _)| {
+            let present = domain.has_manifest_under(root);
             if !present {
                 warn!(
                     package = domain.package(),
@@ -186,10 +184,7 @@ fn feature_provisions(
             }
             present
         })
-        .map(|(at, domain)| {
-            let contents = if at == 0 { first_contents } else { &[] };
-            DomainProvision::plan(root, domain, contents, &[feature])
-        })
+        .map(|(domain, contents)| DomainProvision::plan(root, domain, contents, &[feature]))
         .collect()
 }
 
@@ -238,7 +233,7 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
 fn write_worker_sample(project: &Project, app: &str, ui: &Ui) -> CliResult<()> {
     let domains = project.app_domains(app);
     let first = domains.first();
-    if !first.dir_under(project.root()).join("Cargo.toml").is_file() {
+    if !first.has_manifest_under(project.root()) {
         warn!(
             package = first.package(),
             "no manifest for the domain; the worker's sample message is left to write by hand"
@@ -677,6 +672,68 @@ mod tests {
             web: false,
             domains,
         }
+    }
+
+    /// The shop project with its domain's manifest gone: the app's domain is then the single
+    /// `domain`, which has no manifest to edit.
+    fn with_no_domain_manifest() -> ShopProject {
+        let shop = ShopProject::new();
+        shop.remove("domain/shop/Cargo.toml");
+        shop
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_given_no_feature() {
+        let shop = with_no_domain_manifest();
+        let provisions = feature_provisions(
+            shop.project(),
+            "www",
+            DomainCargoFeature::Events,
+            &WorkerSample::CONTENTS,
+        )
+        .expect("planned");
+        assert!(provisions.is_empty(), "{provisions:?}");
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_a_warning_naming_it_and_the_feature() {
+        let shop = with_no_domain_manifest();
+        let (_planned, logs) = logged(|| {
+            feature_provisions(
+                shop.project(),
+                "www",
+                DomainCargoFeature::Events,
+                &WorkerSample::CONTENTS,
+            )
+        });
+        assert!(
+            logs.contains("WARN")
+                && logs
+                    .contains("no manifest for the domain; its feature is left to declare by hand")
+                && logs.contains("package=\"domain\"")
+                && logs.contains("feature=\"events\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_worker_sample_for_a_domain_with_no_manifest_is_not_written() {
+        let shop = with_no_domain_manifest();
+        write_worker_sample(shop.project(), "www", &Ui::new(true)).expect("left alone");
+        assert!(!shop.path("domain/src/events/hello.rs").exists());
+    }
+
+    #[test]
+    fn a_worker_sample_for_a_domain_with_no_manifest_is_a_warning_naming_it() {
+        let shop = with_no_domain_manifest();
+        let (_written, logs) =
+            logged(|| write_worker_sample(shop.project(), "www", &Ui::new(true)));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("the worker's sample message is left to write by hand")
+                && logs.contains("package=\"domain\""),
+            "{logs}"
+        );
     }
 
     #[test]

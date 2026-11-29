@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use tracing::debug;
+
 use super::ProjectPlan;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
@@ -21,9 +23,16 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     for content in &plan.contents {
         let module = content.module();
         let dir = domain.join("src").join(module.name());
-        if plan.worker && *content == DomainContent::Events {
+        let sampled = plan.worker && *content == DomainContent::Events;
+        debug!(
+            module = module.name(),
+            worker = plan.worker,
+            sampled,
+            "chose what the domain module starts with: the worker's sample or the stub"
+        );
+        if sampled {
             write_file(&dir.join("mod.rs"), &WorkerSample::module_source())?;
-            write_file(&dir.join(WorkerSample::file_name()), WorkerSample::source())?;
+            write_file(&dir.join(WorkerSample::FILE_NAME), WorkerSample::SOURCE)?;
         } else {
             write_file(&dir.join("mod.rs"), module.stub())?;
         }

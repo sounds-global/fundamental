@@ -295,12 +295,7 @@ fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> St
     }
     let sync: Vec<&DomainCargoFeature> = features
         .iter()
-        .filter(|feature| {
-            !matches!(
-                feature,
-                DomainCargoFeature::Server | DomainCargoFeature::Events
-            )
-        })
+        .filter(|feature| feature.is_slice_sync())
         .collect();
     if !sync.is_empty() {
         if !out.is_empty() {

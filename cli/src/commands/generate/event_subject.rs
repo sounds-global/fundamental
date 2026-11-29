@@ -43,6 +43,7 @@ impl EventSubject {
 #[cfg(test)]
 mod tests {
     use fundamental::core::Error as _;
+    use fundamental::nats::NatsError;
 
     use super::*;
 
@@ -74,22 +75,60 @@ mod tests {
         assert!(error.to_string().contains("shop.*"), "{error}");
     }
 
+    /// Asserts `flag` is refused as [`CliError::InvalidEventSubject`] naming it, with the
+    /// contract's code and status, and the messaging layer's invalid-subject error as its source.
+    fn assert_refused(flag: &str) {
+        let error = EventSubject::resolve(Some(flag), &placed()).expect_err(flag);
+        assert!(
+            matches!(
+                &error,
+                CliError::InvalidEventSubject {
+                    value,
+                    source: NatsError::InvalidSubject { subject, .. },
+                } if value == flag && subject == flag
+            ),
+            "{flag:?}: {error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_096", "{flag:?}");
+        assert_eq!(error.http_status_code(), 400, "{flag:?}");
+    }
+
     #[test]
     fn an_empty_subject_is_refused() {
-        let error = EventSubject::resolve(Some(""), &placed()).expect_err("empty");
-        assert_eq!(error.error_code(), "CLI_096");
+        assert_refused("");
     }
 
     #[test]
     fn a_doubled_dot_is_refused() {
-        let error = EventSubject::resolve(Some("shop..placed"), &placed()).expect_err("a gap");
-        assert_eq!(error.error_code(), "CLI_096");
+        assert_refused("shop..placed");
+    }
+
+    #[test]
+    fn a_leading_dot_is_refused() {
+        assert_refused(".shop.placed");
+    }
+
+    #[test]
+    fn a_trailing_dot_is_refused() {
+        assert_refused("shop.placed.");
+    }
+
+    #[test]
+    fn a_character_outside_the_subject_alphabet_is_refused() {
+        assert_refused("shop placed");
     }
 
     #[test]
     fn the_refusal_keeps_the_messaging_error_as_its_source() {
         use std::error::Error as _;
         let error = EventSubject::resolve(Some("shop placed"), &placed()).expect_err("a space");
-        assert!(error.source().is_some(), "{error:?}");
+        let source = error.source().expect("a source");
+        assert!(
+            matches!(
+                source.downcast_ref::<NatsError>(),
+                Some(NatsError::InvalidSubject { .. })
+            ),
+            "{source:?}"
+        );
     }
 }

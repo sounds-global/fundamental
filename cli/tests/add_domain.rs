@@ -213,6 +213,46 @@ fn an_added_domain_with_projections_holds_the_gated_module_and_its_features() {
 }
 
 #[test]
+fn an_added_domain_with_events_holds_the_gated_module_and_its_feature() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["billing", "--with", "events"]);
+
+    assert!(root.join("domain/billing/src/events/mod.rs").is_file());
+    let lib = read(&root.join("domain/billing/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"events\")]\npub mod events;\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/billing/Cargo.toml"));
+    assert!(
+        manifest.contains("events = [\"fundamental/nats\"]"),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn an_added_domain_with_events_is_the_crate_fun_new_writes_for_the_same_choice() {
+    let tmp = TempDir::new().expect("a temporary directory");
+    let created = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["new", "acme"])
+        .arg(&created)
+        .args(["--domain", "billing", "--with", "events"])
+        .output()
+        .expect("spawn fun");
+    assert!(out.status.success(), "`fun new` failed: {out:?}");
+
+    let (_added_tmp, root) = acme(&[]);
+    add_domain(&root, &["billing", "--with", "events"]);
+
+    assert_eq!(
+        tree(&root.join("domain/billing")),
+        tree(&created.join("domain/billing"))
+    );
+}
+
+#[test]
 fn an_added_domain_holds_only_what_with_chose() {
     let (_tmp, root) = worker_acme();
     add_domain(&root, &["billing", "--with", "models"]);

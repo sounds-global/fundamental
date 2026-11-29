@@ -833,7 +833,8 @@ The first public release.
   `#[subscribe]` handler name it as `domain_acme::events::Hello`, and the app no longer
   declares a `Hello` of its own. `fun add app` with a worker surface and `fun add surface
   worker` write the same sample into the app's first domain, adding the `events` module and
-  feature it lacks and keeping a `hello.rs` it already has, and print each addition. A worker
+  feature it lacks and keeping a `hello.rs` it already has (still declared in `events/mod.rs`,
+  with a warning when it does not declare `pub struct Hello`), and print each addition. A worker
   app asks each of its domains for `events` (`features = ["server", "events"]`, or
   `domain_acme/events` in a web app's `ssr` list), and each domain is given the feature when it
   lacks it; `fun add surface worker` prints the feature to enable by hand when the app's

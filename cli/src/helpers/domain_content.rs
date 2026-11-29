@@ -316,10 +316,6 @@ mod tests {
             DomainContent::features_of(&[DomainContent::Events], []),
             [DomainCargoFeature::Events]
         );
-        assert_eq!(
-            DomainModule::Events.gate(),
-            Some(DomainCargoFeature::Events)
-        );
     }
 
     #[test]

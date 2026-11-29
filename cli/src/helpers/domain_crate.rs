@@ -98,6 +98,11 @@ impl DomainCrate {
         root.join(&self.dir)
     }
 
+    /// Whether its `Cargo.toml` is on disk under the workspace `root`, so a command can edit it.
+    pub(crate) fn has_manifest_under(&self, root: &Path) -> bool {
+        self.dir_under(root).join("Cargo.toml").is_file()
+    }
+
     /// Its package name, as its own `Cargo.toml` declares it.
     pub(crate) fn package(&self) -> &str {
         &self.package
@@ -268,6 +273,19 @@ mod tests {
     use crate::helpers::logged;
 
     const SHARED: &str = "[package]\nname = \"domain_shared\"\n[features]\nserver = []\n";
+
+    #[test]
+    fn a_crate_with_its_manifest_on_disk_has_one() {
+        let root = TempDir::new().unwrap();
+        crate_at(root.path(), "domain/shared", SHARED);
+        assert!(DomainCrate::scaffolded_as("shared").has_manifest_under(root.path()));
+    }
+
+    #[test]
+    fn a_crate_with_no_manifest_on_disk_has_none() {
+        let root = TempDir::new().unwrap();
+        assert!(!DomainCrate::scaffolded_as("shared").has_manifest_under(root.path()));
+    }
 
     fn crate_at(root: &Path, dir: &str, manifest: &str) -> PathBuf {
         let path = root.join(dir);

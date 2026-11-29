@@ -1,8 +1,9 @@
 //! [`WorkerSample`]: the message the worker template subscribes to, kept in a domain's `events`.
 
+use std::fs;
 use std::path::Path;
 
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use crate::CliError;
 #[cfg(doc)]
@@ -17,6 +18,9 @@ const NAME: &str = "Hello";
 
 /// The sample message's file stem, and the module its `mod.rs` declares.
 const SNAKE: &str = "hello";
+
+/// The declaration a kept sample file must hold for the app's handler to compile.
+const DECLARATION: &str = "pub struct Hello";
 
 /// The source of the sample message, `src/events/hello.rs` of the domain crate.
 const SOURCE: &str = "//! The `Hello` event the worker template subscribes to.\n\n\
@@ -53,15 +57,11 @@ impl WorkerSample {
         )
     }
 
-    /// The name of the sample's file in the `events` module: `hello.rs`.
-    pub(crate) fn file_name() -> String {
-        format!("{SNAKE}.rs")
-    }
+    /// The name of the sample's file in the `events` module.
+    pub(crate) const FILE_NAME: &str = "hello.rs";
 
     /// The sample's source file, as `fun new` writes it.
-    pub(crate) const fn source() -> &'static str {
-        SOURCE
-    }
+    pub(crate) const SOURCE: &str = SOURCE;
 
     /// The `events/mod.rs` of a domain that holds only the sample, as `fun new` writes it.
     pub(crate) fn module_source() -> String {
@@ -72,8 +72,10 @@ impl WorkerSample {
     }
 
     /// Writes the sample into the `events` module of `domain`, a crate of the workspace at
-    /// `root`, and declares it in the module's `mod.rs`, reporting it on `ui`; a domain that
-    /// already has the file keeps it, which is logged. The module itself is the caller's
+    /// `root`, and declares it in the module's `mod.rs`, reporting it on `ui`. A domain that
+    /// already has the file keeps it, which is logged, and the file is still declared in
+    /// `mod.rs`; a kept file that does not declare `pub struct Hello` is a warning on `ui` and in
+    /// the log, since the app's handler names that type. The module itself is the caller's
     /// provision's to add.
     ///
     /// # Errors
@@ -88,21 +90,55 @@ impl WorkerSample {
             .dir_under(root)
             .join("src")
             .join(DomainModule::Events.name());
-        let file = events.join(Self::file_name());
+        let file = events.join(Self::FILE_NAME);
         if file.exists() {
-            debug!(path = %file.display(), "the domain already has the sample message; kept");
-            return Ok(());
+            Self::check_kept(&file, domain, ui)?;
+        } else {
+            write_new_file(&file, SOURCE)?;
+            info!(path = %file.display(), "wrote the worker's sample message into the domain");
+            ui.status(format!(
+                "added the sample message `{NAME}` to {} (`events::{NAME}`)",
+                domain.package()
+            ));
         }
-        write_new_file(&file, SOURCE)?;
         let module = events.join("mod.rs");
         ensure_module_decl(&module, &format!("mod {SNAKE};"))?;
         ensure_module_decl(&module, &format!("pub use {SNAKE}::*;"))?;
-        info!(path = %file.display(), "wrote the worker's sample message into the domain");
-        ui.status(format!(
-            "added the sample message `{NAME}` to {} (`events::{NAME}`)",
-            domain.package()
-        ));
         Ok(())
+    }
+
+    /// Keeps the sample file `file` the domain already has, logging whether it declares the
+    /// type the app's handler names; one that does not is a warning on `ui` too.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] when the file cannot be read.
+    fn check_kept(file: &Path, domain: &DomainCrate, ui: &Ui) -> Result<(), CliError> {
+        let kept = fs::read_to_string(file).map_err(|e| CliError::Io {
+            path: file.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        if kept.contains(DECLARATION) {
+            debug!(path = %file.display(), "the domain already has the sample message; kept");
+        } else {
+            Self::warn_undeclared(file, domain, ui);
+        }
+        Ok(())
+    }
+
+    /// Warns, in the log and on `ui`, that the kept sample file `file` lacks the type the app's
+    /// handler names.
+    fn warn_undeclared(file: &Path, domain: &DomainCrate, ui: &Ui) {
+        warn!(
+            path = %file.display(),
+            declaration = DECLARATION,
+            "the domain's sample message file does not declare the type the worker subscribes to; kept, the app will not build until it does"
+        );
+        ui.status(format!(
+            "{} {} keeps its own src/events/{}, which does not declare `{DECLARATION}`: the worker's `on_hello` names `events::{NAME}`, so declare it there",
+            ui.warn("warning:"),
+            domain.package(),
+            Self::FILE_NAME,
+        ));
     }
 }
 
@@ -154,16 +190,50 @@ mod tests {
         );
     }
 
+    const MINE: &str = "// mine\npub struct Hello;\n";
+
     #[test]
     fn a_sample_the_domain_already_has_is_kept_and_logged() {
+        let project = ShopProject::new();
+        project.put("domain/shop/src/events/hello.rs", MINE);
+        let (sample, logs) = logged(|| sampled(&project));
+        assert_eq!(sample, MINE);
+        assert!(
+            logs.contains("the domain already has the sample message; kept"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_kept_sample_is_declared_in_the_events_module() {
+        let project = ShopProject::new();
+        project.put("domain/shop/src/events/hello.rs", MINE);
+        project.put("domain/shop/src/events/mod.rs", "//! Events.\n");
+        sampled(&project);
+        let module = project.read("domain/shop/src/events/mod.rs");
+        assert!(
+            module.contains("\nmod hello;") && module.contains("\npub use hello::*;"),
+            "{module}"
+        );
+    }
+
+    #[test]
+    fn a_kept_sample_without_the_type_is_kept_with_a_warning() {
         let project = ShopProject::new();
         project.put("domain/shop/src/events/hello.rs", "// mine\n");
         let (sample, logs) = logged(|| sampled(&project));
         assert_eq!(sample, "// mine\n");
         assert!(
-            logs.contains("the domain already has the sample message; kept"),
+            logs.contains("WARN")
+                && logs.contains("does not declare the type the worker subscribes to")
+                && logs.contains("declaration=\"pub struct Hello\""),
             "{logs}"
         );
+    }
+
+    #[test]
+    fn the_sample_file_is_named_after_its_module() {
+        assert_eq!(WorkerSample::FILE_NAME, format!("{SNAKE}.rs"));
     }
 
     #[test]

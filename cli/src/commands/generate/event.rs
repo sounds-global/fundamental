@@ -33,7 +33,7 @@ const EVENTS: DomainModule = DomainModule::Events;
 /// to the event stay in the app.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name, a `--subject` no message can be bound to
+/// A [`CliError`] for an invalid name, a `--subject` no message can be bound to
 /// (`CLI_096`), no project, a project with no domain crate (`CLI_052`), a `--domain` that names
 /// no domain (`CLI_087`), several domains and no `--domain` in an unattended run (`CLI_053`), an
 /// event file that already exists (`CLI_085`), an `--app` that names no app (`CLI_009`) or one
@@ -71,7 +71,7 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
     )?;
     // Planned before the event is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Events], &[])?;
-    let asks = EventsAsk::plan(&project, &domain, &wiring)?;
+    let asks = AppEventsFeatureEdit::plan(&project, &domain, &wiring)?;
     let events_declared = file.write(&event_source(&name, &subject), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
@@ -117,16 +117,16 @@ fn print_success(
     ui.blank();
 }
 
-/// One app the event is wired into, and what asking its dependency on the domain for `events`
-/// comes to, staged before anything is written.
+/// One app manifest's staged edit asking its dependency on the domain for the `events` feature,
+/// for an app the event is wired into, decided before anything is written.
 #[derive(Debug)]
-struct EventsAsk {
+struct AppEventsFeatureEdit {
     app: String,
     path: PathBuf,
     outcome: DomainFeature,
 }
 
-impl EventsAsk {
+impl AppEventsFeatureEdit {
     /// What each app `wiring` lists the event in lacks to ask `domain` for `events`: in the
     /// `ssr` feature of a web app, on its dependency line otherwise.
     ///
@@ -188,10 +188,18 @@ impl EventsAsk {
                 info!(app, feature, "the app now asks the domain for its events");
                 ui.status(format!("asked for `{feature}` in apps/{app}/Cargo.toml"));
             }
-            DomainFeature::AlreadyAsked | DomainFeature::NotNeeded => {
+            DomainFeature::AlreadyAsked => {
                 debug!(
                     app,
                     feature, "the app already asks the domain for its events"
+                );
+            }
+            DomainFeature::NotNeeded => {
+                // `ask_domain_feature` is always asked for `events`, so it never answers this;
+                // logged as what it would mean rather than as an edit already made.
+                debug!(
+                    app,
+                    feature, "the app's dependency on the domain needs no feature; left as it is"
                 );
             }
             DomainFeature::NoListToEdit => {
@@ -207,5 +215,59 @@ impl EventsAsk {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::helpers::{ShopProject, logged};
+
+    /// The staged edit of `www`'s manifest in `shop`, with `outcome`.
+    fn edit_of(shop: &ShopProject, outcome: DomainFeature) -> AppEventsFeatureEdit {
+        AppEventsFeatureEdit {
+            app: "www".to_owned(),
+            path: shop.path("apps/www/Cargo.toml"),
+            outcome,
+        }
+    }
+
+    fn domain_shop() -> DomainCrate {
+        DomainCrate::scaffolded_as("shop")
+    }
+
+    #[test]
+    fn a_manifest_with_no_list_to_ask_in_is_left_as_it_was() {
+        let shop = ShopProject::new();
+        let before = shop.read("apps/www/Cargo.toml");
+        edit_of(&shop, DomainFeature::NoListToEdit)
+            .apply(&domain_shop(), &Ui::new(true))
+            .expect("nothing to write");
+        assert_eq!(shop.read("apps/www/Cargo.toml"), before);
+    }
+
+    #[test]
+    fn a_manifest_with_no_list_to_ask_in_is_a_warning_naming_the_app_and_the_feature() {
+        let shop = ShopProject::new();
+        let edit = edit_of(&shop, DomainFeature::NoListToEdit);
+        let (applied, logs) = logged(|| edit.apply(&domain_shop(), &Ui::new(true)));
+        applied.expect("nothing to write");
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("no feature list to ask the domain for its events in")
+                && logs.contains("app=\"www\"")
+                && logs.contains("feature=\"domain_shop/events\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_now_asks_for_events_is_written() {
+        let shop = ShopProject::new();
+        let asked = "domain_shop = { workspace = true, features = [\"events\"] }\n".to_owned();
+        edit_of(&shop, DomainFeature::Added(asked.clone()))
+            .apply(&domain_shop(), &Ui::new(true))
+            .expect("written");
+        assert_eq!(shop.read("apps/www/Cargo.toml"), asked);
     }
 }

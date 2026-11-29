@@ -36,9 +36,14 @@ mod tests {
     }
 
     #[test]
-    fn the_event_is_a_public_message_type_named_in_pascal_case() {
+    fn the_event_is_a_public_type_named_in_pascal_case() {
         let src = source_on(None);
         assert!(src.contains("pub struct OrderPlaced {"), "{src}");
+    }
+
+    #[test]
+    fn the_event_derives_message_and_its_wire_format() {
+        let src = source_on(None);
         assert!(
             src.contains("#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Message)]"),
             "{src}"

@@ -65,6 +65,15 @@ impl DomainCargoFeature {
         }
     }
 
+    /// Whether it belongs to slice sync, which `[features]` lists in a group of its own:
+    /// `sync`, `device` and `sync-server`, never `server` or `events`.
+    pub(crate) const fn is_slice_sync(self) -> bool {
+        match self {
+            Self::Sync | Self::Device | Self::SyncServer => true,
+            Self::Server | Self::Events => false,
+        }
+    }
+
     /// The definition as a `[features]` line: `server = ["fundamental/server"]`.
     pub(crate) fn line(self) -> String {
         format!("{} = [{}]", self.name(), quoted_list(self.entries()))
@@ -161,6 +170,16 @@ mod tests {
             DomainCargoFeature::closure([DomainCargoFeature::Events]),
             [DomainCargoFeature::Events]
         );
+    }
+
+    #[test]
+    fn the_slice_sync_features_are_sync_device_and_sync_server() {
+        use DomainCargoFeature::{Device, Sync, SyncServer};
+        let sync: Vec<_> = DomainCargoFeature::ALL
+            .into_iter()
+            .filter(|feature| feature.is_slice_sync())
+            .collect();
+        assert_eq!(sync, [Sync, Device, SyncServer]);
     }
 
     #[test]
