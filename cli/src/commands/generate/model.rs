@@ -71,7 +71,8 @@ impl ModelCrate {
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name or field,
 /// [`CliError::InvalidDatabase`](crate::CliError::InvalidDatabase) (`CLI_016`) for a `--db` that
-/// names no backend, no project, what [`resolve_model_crate`] refuses, a model file that already exists, or an unwritable file.
+/// names no backend, no project, what [`resolve_model_crate`] refuses, a model file that already
+/// exists, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
