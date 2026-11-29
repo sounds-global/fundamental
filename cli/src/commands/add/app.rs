@@ -4,7 +4,7 @@ use super::AddAppArgs;
 use crate::commands::new::generate_app_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{CrateManifest, Manifest, Project, StagedDomains, WorkerSample};
+use crate::helpers::{Manifest, Project, StagedDomains, WorkerSample, WorkspaceManifest};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
@@ -78,10 +78,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
     manifest.save()?;
 
-    CrateManifest::list_workspace_members(
-        &project.workspace_manifest_path(),
-        &plan.workspace_members(),
-    )?;
+    WorkspaceManifest::list_workspace_members(project.root(), &plan.workspace_members())?;
 
     print_success(prompts.ui(), &plan);
     Ok(())

@@ -53,10 +53,6 @@ impl Project {
         self.root.join(MARKER)
     }
 
-    pub(crate) fn workspace_manifest_path(&self) -> PathBuf {
-        self.root.join("Cargo.toml")
-    }
-
     /// `apps/<app>`, whether or not it exists.
     pub(crate) fn app_dir(&self, app: &str) -> PathBuf {
         self.root.join("apps").join(app)
