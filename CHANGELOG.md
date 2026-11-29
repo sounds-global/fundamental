@@ -1219,7 +1219,9 @@ The first public release.
 - `fun generate action` for an action that already exists is refused with `CLI_085` before it
   asks which apps to wire, as the slice, projection, event and namespace generators are. It
   used to check for the file only when it wrote it, so at a terminal it first showed the app
-  select and only then refused.
+  select and only then refused. Its `generated action` event now also carries
+  `actions_declared`, whether the run added the `actions` module, as the other generators'
+  events carry theirs.
 - `fun new ""` (and an empty `--app`) is refused as an invalid name (`CLI_004`) instead of
   panicking in the name validation.
 - `fun add surface sync` says so when it could not ask the app's domain crate for its

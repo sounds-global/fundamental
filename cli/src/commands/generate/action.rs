@@ -48,6 +48,10 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 /// What [`run`] does once the name is parsed and the project found: claim the action file,
 /// resolve the apps, write the action and wire it.
 ///
+/// It is `run`'s body, split out so the tests can pass a [`Project`] of their own, and it runs
+/// inside `run`'s span, which carries the name, the domain and the apps and records the error;
+/// a span of its own would repeat those fields and log the error twice.
+///
 /// # Errors
 /// What [`run`] refuses after those two steps.
 fn generate(
@@ -87,9 +91,18 @@ fn generate(
 /// The glob re-export in `actions/mod.rs` and this one at the root let a browser stub name the
 /// DTOs as `<domain>::{Pascal}Request`.
 ///
+/// It is the one step in which an action differs from the other items a generator writes into a
+/// domain module: the root re-export. Writing that and the file together keeps every write of the
+/// action under one span.
+///
 /// # Errors
 /// What [`DomainModuleFile::write`] refuses, or [`CliError::FileIo`](crate::CliError::FileIo)
 /// when `src/lib.rs` cannot be read or written.
+#[instrument(skip_all, fields(name = name.snake(), src = %src.display()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn write_action(
     file: &DomainModuleFile,
     src: &Path,
