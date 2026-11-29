@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use syn::{Item, Visibility};
+use syn::{Item, Visibility, parse_file};
 use tracing::{debug, info, instrument, warn};
 
 use crate::CliError;
@@ -156,7 +156,7 @@ impl WorkerSample {
             debug!("no events module yet; the sample is not declared");
             return Ok(false);
         };
-        match syn::parse_file(&source) {
+        match parse_file(&source) {
             Ok(parsed) => {
                 let declared = parsed
                     .items
@@ -196,7 +196,7 @@ impl WorkerSample {
 /// A comment, a longer name such as `HelloWorld`, a private struct or a source that does not
 /// parse (which is logged) does not count.
 fn declares_type(source: &str) -> bool {
-    match syn::parse_file(source) {
+    match parse_file(source) {
         Ok(parsed) => parsed.items.iter().any(|item| {
             matches!(
                 item,
@@ -236,7 +236,7 @@ mod tests {
             SOURCE.contains("#[subject = \"events.hello\"]\npub struct Hello {"),
             "{SOURCE}"
         );
-        syn::parse_file(SOURCE).expect("the sample parses");
+        parse_file(SOURCE).expect("the sample parses");
     }
 
     #[test]
