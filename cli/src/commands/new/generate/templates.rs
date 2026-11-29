@@ -265,15 +265,22 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
         "//! Domain types and logic for the `{name}` project, compiled into every surface.\n\n\
          pub mod actions;\n\
          pub mod models;\n\
+         #[cfg(feature = \"sync-server\")]\n\
+         pub mod projections;\n\
          #[cfg(feature = \"sync\")]\n\
-         pub mod sync;\n",
+         pub mod slices;\n",
         name = plan.name
     )
 }
 
-/// The domain crate's `src/sync/mod.rs` stub, compiled only under the `sync` feature.
-pub(super) fn domain_sync_mod_rs() -> String {
+/// The domain crate's `src/slices/mod.rs` stub, compiled only under the `sync` feature.
+pub(super) fn domain_slices_mod_rs() -> String {
     "//! Syncable models and their `#[slice]` resolvers.\n".to_string()
+}
+
+/// The domain crate's `src/projections/mod.rs` stub, compiled only under the `sync-server` feature.
+pub(super) fn domain_projections_mod_rs() -> String {
+    "//! Server-side projections the sync server keeps fresh.\n".to_string()
 }
 
 /// The domain crate's `src/models/mod.rs` stub: the home for `#[derive(Model)]` types.
@@ -908,7 +915,7 @@ mod tests {
         );
         assert!(
             lib.contains(
-                "// List each `domain_shared::sync::<Slice>` or `domain_billing::sync::<Slice>` this surface serves."
+                "// List each `domain_shared::slices::<Slice>` or `domain_billing::slices::<Slice>` this surface serves."
             ),
             "{lib}"
         );
@@ -945,7 +952,7 @@ mod tests {
     #[test]
     fn the_slices_comment_beside_the_single_domain_crate_names_it_domain() {
         let lib = web_lib_rs(&beside_the_single_domain());
-        assert!(lib.contains("`domain::sync::<Slice>`"), "{lib}");
+        assert!(lib.contains("`domain::slices::<Slice>`"), "{lib}");
     }
 
     #[test]
@@ -960,13 +967,16 @@ mod tests {
     #[test]
     fn the_slices_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
-        assert!(lib.contains("`domain_demo::sync::<Slice>`"), "{lib}");
+        assert!(lib.contains("`domain_demo::slices::<Slice>`"), "{lib}");
     }
 
     #[test]
     fn the_projections_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
-        assert!(lib.contains("`domain_demo::sync::<Projection>`"), "{lib}");
+        assert!(
+            lib.contains("`domain_demo::projections::<Projection>`"),
+            "{lib}"
+        );
     }
 
     #[test]

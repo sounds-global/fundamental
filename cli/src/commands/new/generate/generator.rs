@@ -13,9 +13,9 @@ use super::native_templates::{
 };
 use super::templates::{
     clippy_toml, domain_actions_mod_rs, domain_cargo_toml, domain_lib_rs, domain_models_mod_rs,
-    domain_sync_mod_rs, fun_toml, gitignore, nextest_toml, readme, tailwind_input_css,
-    web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs, web_live_boot_rs,
-    web_page_index_rs, workspace_cargo_toml,
+    domain_projections_mod_rs, domain_slices_mod_rs, fun_toml, gitignore, nextest_toml, readme,
+    tailwind_input_css, web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs,
+    web_live_boot_rs, web_page_index_rs, workspace_cargo_toml,
 };
 
 use super::islands_templates::{islands_cargo_toml, islands_lib_rs};
@@ -47,10 +47,14 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
         &domain.join("src").join("actions").join("mod.rs"),
         &domain_actions_mod_rs(),
     )?;
-    // The `sync` module is feature-gated, so its `mod.rs` must exist for a sync build.
+    // Both modules are feature-gated, so each `mod.rs` must exist for a sync build.
     write_file(
-        &domain.join("src").join("sync").join("mod.rs"),
-        &domain_sync_mod_rs(),
+        &domain.join("src").join("slices").join("mod.rs"),
+        &domain_slices_mod_rs(),
+    )?;
+    write_file(
+        &domain.join("src").join("projections").join("mod.rs"),
+        &domain_projections_mod_rs(),
     )?;
 
     if plan.has_app() {

@@ -2,7 +2,7 @@
 
 use crate::engine::Engine;
 
-/// The domain crate's `src/sync/<snake>.rs` source: a syncable base model and a `#[slice]` resolver.
+/// The domain crate's `src/slices/<snake>.rs` source: a syncable base model and a `#[slice]` resolver.
 ///
 /// YSQL keys on one id; YCQL on `((owner_id), id)`, the owner being the outbox's partition key.
 pub(super) fn slice_source(snake: &str, pascal: &str, engine: &Engine) -> String {

@@ -209,8 +209,8 @@ fn sync_items(domains: &AppDomains, gate: &str) -> String {
          {gate}fundamental::mount_slices! {{}}\n\n\
          // List each {projections} this surface keeps fresh.\n\
          {gate}fundamental::mount_projections! {{}}\n",
-        slices = domains.paths("sync::<Slice>"),
-        projections = domains.paths("sync::<Projection>"),
+        slices = domains.paths("slices::<Slice>"),
+        projections = domains.paths("projections::<Projection>"),
     )
 }
 

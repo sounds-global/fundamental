@@ -719,6 +719,21 @@ The first public release.
   `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
   `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
   change.
+- **Breaking:** a domain keeps its slices in a `slices` module and its projections in a
+  `projections` module, where it kept both in one `sync` module. `fun new` scaffolds
+  `src/slices/` compiled under the `sync` feature and `src/projections/` under `sync-server`,
+  and no `src/sync/`; the domain's Cargo feature names (`server`, `sync`, `device`,
+  `sync-server`) do not change. `fun generate slice` writes `src/slices/<name>.rs`, declares
+  `#[cfg(feature = "sync")] pub mod slices;` when the crate root lacks it, and prints
+  `mount_slices! { domain_acme::slices::Mine }`; the comments beside an app's `mount_slices!`
+  and `mount_projections!` name `<domain>::slices::<Slice>` and
+  `<domain>::projections::<Projection>`. The generator writes to `slices` even in a project
+  that has a `sync` module, which it leaves untouched. An existing project moves each slice
+  file from `src/sync/` to `src/slices/`, renames `pub mod sync;` to `pub mod slices;` in the
+  crate root (keeping its `#[cfg(feature = "sync")]`), moves any projection into a
+  `projections` module gated on `#[cfg(feature = "sync-server")]`, and changes every
+  `<domain>::sync::…` path in its apps' `mount_slices!` and `mount_projections!` to the new
+  module.
 - **Breaking:** every `fun generate` subcommand (`model`, `action`, `slice`) chooses its
   domain crate with `--domain <name>`, the flag `fun add app` already uses. `--crate` is
   removed with no alias: use `--domain <name>` instead. In a project with several domains, a

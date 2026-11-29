@@ -422,7 +422,7 @@ mod tests {
         let added = add_surface(WORKER, &adding(Surface::Sync, false, &shared_and_billing()))
             .expect("an app() to add to");
         assert!(
-            added.contains("`domain_shared::sync::<Slice>` or `domain_billing::sync::<Slice>`"),
+            added.contains("`domain_shared::slices::<Slice>` or `domain_billing::slices::<Slice>`"),
             "{added}"
         );
     }
@@ -432,7 +432,7 @@ mod tests {
         let added = add_surface(WORKER, &adding(Surface::Sync, false, &shop()))
             .expect("an app() to add to");
         assert!(
-            added.contains("// List each `domain_shop::sync::<Slice>` this surface serves."),
+            added.contains("// List each `domain_shop::slices::<Slice>` this surface serves."),
             "{added}"
         );
     }

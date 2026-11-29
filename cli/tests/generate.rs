@@ -150,8 +150,8 @@ fn generate_slice_writes_into_the_domain_named_by_the_flag() {
     let out = run_in(&root, &["generate", "slice", "mine", "--domain", "acme"]);
     assert!(out.status.success(), "generate slice failed: {out:?}");
 
-    assert!(root.join("domain/acme/src/sync/mine.rs").is_file());
-    assert!(!root.join("domain/billing/src/sync").exists());
+    assert!(root.join("domain/acme/src/slices/mine.rs").is_file());
+    assert!(!root.join("domain/billing/src/slices").exists());
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn generate_action_refuses_the_removed_crate_flag() {
 
 #[test]
 fn generate_slice_refuses_the_removed_crate_flag() {
-    assert_refuses_the_removed_crate_flag("slice", "mine", "sync/mine.rs");
+    assert_refuses_the_removed_crate_flag("slice", "mine", "slices/mine.rs");
 }
 
 /// Unattended, with two domains and no `--domain`, `fun generate <kind> <name>` fails naming both and writes into neither.
@@ -222,7 +222,7 @@ fn an_unattended_generate_action_refuses_to_choose_among_several_domains() {
 
 #[test]
 fn an_unattended_generate_slice_refuses_to_choose_among_several_domains() {
-    assert_refuses_to_choose_among_several_domains("slice", "mine", "sync/mine.rs");
+    assert_refuses_to_choose_among_several_domains("slice", "mine", "slices/mine.rs");
 }
 
 #[test]
@@ -240,6 +240,59 @@ fn generate_refuses_a_domain_flag_naming_no_domain() {
     assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
 }
 
+/// The domain `acme` as an older `fun new` wrote it: a gated `sync` module holding a slice, and
+/// no `slices` or `projections` module.
+fn project_with_a_sync_module() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--yes"]);
+    let src = root.join("domain/acme/src");
+    fs::remove_dir_all(src.join("slices")).unwrap();
+    fs::remove_dir_all(src.join("projections")).unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod actions;\npub mod models;\n#[cfg(feature = \"sync\")]\npub mod sync;\n",
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("sync")).unwrap();
+    fs::write(src.join("sync/mod.rs"), "mod old;\npub use old::*;\n").unwrap();
+    fs::write(src.join("sync/old.rs"), "// an older slice\n").unwrap();
+    (tmp, root)
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_goes_into_slices() {
+    let (_tmp, root) = project_with_a_sync_module();
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert!(root.join("domain/acme/src/slices/mine.rs").is_file());
+    assert!(!root.join("domain/acme/src/sync/mine.rs").exists());
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_adds_the_gated_slices_module() {
+    let (_tmp, root) = project_with_a_sync_module();
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert_eq!(
+        lib,
+        "pub mod actions;\npub mod models;\n#[cfg(feature = \"sync\")]\npub mod sync;\n\
+         #[cfg(feature = \"sync\")]\npub mod slices;\n"
+    );
+}
+
+#[test]
+fn a_slice_generated_beside_a_sync_module_leaves_that_module_untouched() {
+    let (_tmp, root) = project_with_a_sync_module();
+    let sync = root.join("domain/acme/src/sync");
+    let before = snapshot(&sync);
+
+    generated_stdout(&root, &["slice", "mine"]);
+
+    assert_eq!(snapshot(&sync), before);
+}
+
 #[test]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 fn generate_slice_writes_model_resolver_and_feature_matrix() {
@@ -249,7 +302,7 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(out.status.success(), "generate slice failed: {out:?}");
 
     // No database wired, so the example model defaults to the YSQL shape.
-    let slice = read(&root.join("domain/acme/src/sync/mine.rs"));
+    let slice = read(&root.join("domain/acme/src/slices/mine.rs"));
     assert!(
         slice.contains("#[model(offline, syncable, sql, table = \"mine\")]"),
         "{slice}"
@@ -260,12 +313,14 @@ fn generate_slice_writes_model_resolver_and_feature_matrix() {
     assert!(slice.contains("async fn mine(ctx: SliceContext"), "{slice}");
     assert!(!slice.contains("#[cfg"), "{slice}");
 
-    let sync_mod = read(&root.join("domain/acme/src/sync/mod.rs"));
-    assert!(sync_mod.contains("mod mine;"), "{sync_mod}");
-    assert!(sync_mod.contains("pub use mine::*;"), "{sync_mod}");
+    let slices_mod = read(&root.join("domain/acme/src/slices/mod.rs"));
+    assert!(slices_mod.contains("mod mine;"), "{slices_mod}");
+    assert!(slices_mod.contains("pub use mine::*;"), "{slices_mod}");
     let lib = read(&root.join("domain/acme/src/lib.rs"));
-    assert!(lib.contains("#[cfg(feature = \"sync\")]"), "{lib}");
-    assert!(lib.contains("pub mod sync;"), "{lib}");
+    assert!(
+        lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;\n"),
+        "{lib}"
+    );
 
     let cargo = read(&root.join("domain/acme/Cargo.toml"));
     assert!(cargo.contains("device = ["), "{cargo}");
@@ -398,7 +453,10 @@ fn a_generated_slice_is_printed_by_its_path_in_the_named_domain() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
     let stdout = generated_stdout(&root, &["slice", "mine"]);
-    assert!(stdout.contains("domain/acme/src/sync/mine.rs"), "{stdout}");
+    assert!(
+        stdout.contains("domain/acme/src/slices/mine.rs"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -407,7 +465,7 @@ fn a_generated_slices_mount_hint_names_the_domain_by_its_package() {
 
     let stdout = generated_stdout(&root, &["slice", "mine"]);
     assert!(
-        stdout.contains("mount_slices! { domain_acme::sync::Mine }"),
+        stdout.contains("mount_slices! { domain_acme::slices::Mine }"),
         "{stdout}"
     );
 }
@@ -507,7 +565,7 @@ fn a_slice_is_generated_into_the_single_domain_crate_of_an_older_project() {
     let (_tmp, root) = single_domain_project();
     generated_stdout(&root, &["slice", "mine"]);
 
-    assert!(root.join("domain/src/sync/mine.rs").exists());
+    assert!(root.join("domain/src/slices/mine.rs").exists());
 }
 
 #[test]
@@ -524,7 +582,7 @@ fn a_generated_slices_hint_names_the_single_domain_crate() {
 
     let stdout = generated_stdout(&root, &["slice", "mine"]);
     assert!(
-        stdout.contains("mount_slices! { domain::sync::Mine }"),
+        stdout.contains("mount_slices! { domain::slices::Mine }"),
         "{stdout}"
     );
 }
@@ -1052,7 +1110,7 @@ fn generate_slice_refuses_to_overwrite_an_existing_slice() {
     assert_refuses_to_overwrite(
         &root,
         &["generate", "slice", "mine"],
-        "domain/acme/src/sync/mine.rs",
+        "domain/acme/src/slices/mine.rs",
     );
 }
 

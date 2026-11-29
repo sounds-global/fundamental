@@ -5,7 +5,7 @@ use std::path::Path;
 
 use console::user_attended;
 use dialoguer::Select;
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
@@ -18,7 +18,11 @@ use crate::helpers::{
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
-/// Write the slice into the domain crate's `src/sync/`, wire the gated `sync` module, and the feature matrix.
+/// The domain module a slice is written into, compiled under the `sync` feature.
+const SLICES: &str = "slices";
+
+/// Write the slice into the domain crate's `src/slices/`, wire the `slices` module gated on the
+/// `sync` feature, and the feature matrix. A `sync` module an older project has is left untouched.
 ///
 /// # Errors
 /// A [`CliError`] for an invalid name, no project, a project with no domain crate
@@ -39,17 +43,17 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
-    let slice_path = src.join("sync").join(format!("{snake}.rs"));
+    let slice_path = src.join(SLICES).join(format!("{snake}.rs"));
     refuse_existing_file(&slice_path)?;
 
     let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
 
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
 
-    let sync_mod = src.join("sync").join("mod.rs");
-    ensure_module_decl(&sync_mod, &format!("mod {snake};"))?;
-    ensure_module_decl(&sync_mod, &format!("pub use {snake}::*;"))?;
-    ensure_gated_sync_module(&src.join("lib.rs"))?;
+    let slices_mod = src.join(SLICES).join("mod.rs");
+    ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;
+    ensure_module_decl(&slices_mod, &format!("pub use {snake}::*;"))?;
+    ensure_gated_slices_module(&src.join("lib.rs"))?;
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
@@ -122,10 +126,14 @@ fn engine_list(engines: &[Engine]) -> String {
 }
 
 /// The declaration is two lines (`cfg` and `mod`), so `ensure_module_decl` cannot match it.
-fn ensure_gated_sync_module(entry: &Path) -> CliResult<()> {
+#[instrument(skip_all, fields(entry = %entry.display()), err(Debug))]
+fn ensure_gated_slices_module(entry: &Path) -> CliResult<()> {
     let existing = match fs::read_to_string(entry) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            debug!("no crate root yet; writing one that declares the slices module");
+            String::new()
+        }
         Err(e) => {
             return Err(CliError::Io {
                 path: entry.display().to_string(),
@@ -133,18 +141,24 @@ fn ensure_gated_sync_module(entry: &Path) -> CliResult<()> {
             });
         }
     };
-    if existing.lines().any(|line| line.trim() == "pub mod sync;") {
+    if existing
+        .lines()
+        .any(|line| line.trim() == "pub mod slices;")
+    {
+        debug!("the slices module is already declared");
         return Ok(());
     }
     let mut next = existing;
     if !next.is_empty() && !next.ends_with('\n') {
         next.push('\n');
     }
-    next.push_str("#[cfg(feature = \"sync\")]\npub mod sync;\n");
+    next.push_str("#[cfg(feature = \"sync\")]\npub mod slices;\n");
     fs::write(entry, next).map_err(|e| CliError::Io {
         path: entry.display().to_string(),
         reason: e.to_string(),
-    })
+    })?;
+    info!("declared the slices module, gated on the sync feature");
+    Ok(())
 }
 
 /// The sync feature matrix (`device`, `sync-server`), the engine capability, and `uuid`/`serde`.
@@ -168,12 +182,12 @@ fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &D
         engine_label(engine),
         domain.package()
     ));
-    ui.detail(format!("{}/src/sync/{snake}.rs", domain.dir()));
+    ui.detail(format!("{}/src/{SLICES}/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
     ui.note("serve it — list its marker type in a sync surface's `mount_slices!`:");
     ui.code(format!(
-        "mount_slices! {{ {}::sync::{pascal} }}",
+        "mount_slices! {{ {}::{SLICES}::{pascal} }}",
         domain.crate_name()
     ));
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");

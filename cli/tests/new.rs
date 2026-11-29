@@ -94,6 +94,58 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
     assert!(domain_toml.contains("edition = \"2024\""));
 }
 
+/// The root of a new domain-only project `acme`.
+fn domain_only_acme() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes"]);
+    (tmp, root)
+}
+
+#[test]
+fn a_new_domain_has_no_sync_module() {
+    let (_tmp, root) = domain_only_acme();
+
+    assert!(!root.join("domain/acme/src/sync").exists());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(!lib.contains("mod sync"), "{lib}");
+}
+
+#[test]
+fn a_new_domain_gates_its_slices_module_on_the_sync_feature() {
+    let (_tmp, root) = domain_only_acme();
+
+    assert!(root.join("domain/acme/src/slices/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_new_domain_gates_its_projections_module_on_the_sync_server_feature() {
+    let (_tmp, root) = domain_only_acme();
+
+    assert!(root.join("domain/acme/src/projections/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_new_domain_keeps_its_sync_feature_names() {
+    let (_tmp, root) = domain_only_acme();
+
+    let manifest: Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    for name in ["server", "sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
 /// The parsed `file` of a new project `acme` with a worker app.
 fn acme_manifest(file: &str) -> Table {
     let tmp = TempDir::new().unwrap();
@@ -1100,7 +1152,7 @@ fn the_comments_of_a_sync_surface_added_to_a_new_project_name_the_domain_by_its_
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("// List each `domain_app::sync::<Slice>` this surface serves."),
+        lib.contains("// List each `domain_app::slices::<Slice>` this surface serves."),
         "{lib}"
     );
 }
@@ -1126,7 +1178,7 @@ fn the_comments_of_a_sync_surface_added_to_a_single_domain_project_name_domain()
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("// List each `domain::sync::<Slice>` this surface serves."),
+        lib.contains("// List each `domain::slices::<Slice>` this surface serves."),
         "{lib}"
     );
 }
@@ -1820,7 +1872,7 @@ fn a_sync_surface_added_to_an_app_with_two_domains_names_each_in_its_comments() 
 
     let lib = read(&root.join("apps/billing/src/lib.rs"));
     assert!(
-        lib.contains("`domain_shared::sync::<Slice>` or `domain_billing::sync::<Slice>`"),
+        lib.contains("`domain_shared::slices::<Slice>` or `domain_billing::slices::<Slice>`"),
         "{lib}"
     );
 }
