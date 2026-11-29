@@ -1,5 +1,6 @@
 //! The native-surface builder, shared by `fun build` and `fun dev`: webview bundle and host crate.
 
+use std::fs::copy;
 use std::path::Path;
 use std::process::Command;
 
@@ -58,7 +59,7 @@ pub(crate) fn build_native_bundle(
     if css_command.is_some() {
         let css = project.app_dir(app).join("dist").join("app.css");
         if css.exists() {
-            std::fs::copy(&css, out_dir.join("app.css")).map_err(|e| CliError::file_io(&css, e))?;
+            copy(&css, out_dir.join("app.css")).map_err(|e| CliError::file_io(&css, e))?;
         }
     }
     Ok(())

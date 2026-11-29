@@ -54,6 +54,7 @@ pub(crate) fn bin_names(manifest: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::assert_file_io;
     use std::fs;
     use tempfile::TempDir;
 
@@ -119,14 +120,9 @@ mod tests {
 
     #[test]
     fn a_missing_manifest_is_a_file_io_error_naming_the_path() {
-        use fundamental::core::Error as _;
         let (_t, project) = project_with("layer0", "[package]\nname = \"layer0\"\n");
         let err = resolve_app_bin(&project, "absent", "migrate").expect_err("no such app");
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("apps/absent/Cargo.toml")),
-            "{err:?}"
-        );
+        assert_file_io(&err, &project.app_dir("absent").join("Cargo.toml"));
     }
 
     #[test]

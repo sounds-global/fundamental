@@ -21,10 +21,8 @@ pub(crate) fn write_binary_file(path: &Path, bytes: &[u8]) -> Result<(), CliErro
 
 #[cfg(test)]
 mod tests {
-    use fundamental::Error as _;
-
     use super::write_binary_file;
-    use crate::CliError;
+    use crate::helpers::assert_file_io;
 
     #[test]
     fn writes_bytes_creating_parents() {
@@ -40,10 +38,6 @@ mod tests {
         let blocker = tmp.path().join("blocker");
         std::fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
         let err = write_binary_file(&blocker.join("b.bin"), &[1]).expect_err("parent is a file");
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path, .. } if *path == blocker.display().to_string()),
-            "{err:?}"
-        );
+        assert_file_io(&err, &blocker);
     }
 }

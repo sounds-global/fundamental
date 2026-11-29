@@ -12,6 +12,15 @@ use crate::{CliError, CliResult};
 ///
 /// # Errors
 /// [`CliError::FileIo`] naming the directory or file that cannot be read or written.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(
+        project_root = %project_root.display(),
+        app_dir = %app_dir.display(),
+        out_dir = %out_dir.display(),
+    )
+)]
 pub(crate) fn copy_assets(
     project_root: &Path,
     app_dir: &Path,
@@ -61,7 +70,6 @@ fn copy_dir(source: &Path, target: &Path) -> CliResult<u64> {
 #[cfg(test)]
 mod tests {
     use super::copy_assets;
-    use crate::CliError;
     use crate::ui::Ui;
 
     fn write_asset(dir: &std::path::Path, relative: &str, contents: &[u8]) {
@@ -116,7 +124,7 @@ mod tests {
 
     #[test]
     fn an_unwritable_target_is_a_file_io_error_naming_it() {
-        use fundamental::core::Error as _;
+        use crate::helpers::assert_file_io;
         let project = tempfile::tempdir().expect("tempdir");
         let app_dir = tempfile::tempdir().expect("tempdir");
         let out_dir = tempfile::tempdir().expect("tempdir");
@@ -132,11 +140,7 @@ mod tests {
         )
         .expect_err("the target is a file");
 
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path, .. } if *path == target.display().to_string()),
-            "{err:?}"
-        );
+        assert_file_io(&err, &target);
     }
 
     #[test]

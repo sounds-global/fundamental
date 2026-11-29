@@ -257,6 +257,20 @@ pub(crate) enum CliError {
         source: io::Error,
     },
 
+    /// A JSON file could not be parsed, or its edited value serialised again, with the
+    /// `serde_json` error that says why. Built with [`CliError::json`].
+    #[error(
+        code = "CLI_104",
+        message = "Could not parse or serialise {path} as JSON",
+        developer_message = "Failed to parse or serialise {path} as JSON: {source}",
+        status = 500
+    )]
+    Json {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+
     /// The command was run outside any Fundamental project.
     #[error(
         code = "CLI_008",
@@ -734,6 +748,15 @@ impl CliError {
         }
     }
 
+    /// The [`Self::Json`] for `source`, the `serde_json` error on the file at `path`, which it
+    /// keeps as its cause.
+    pub(crate) fn json(path: &Path, source: serde_json::Error) -> Self {
+        Self::Json {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
     /// The [`Self::TomlSyntax`] for `source`, the parser's error on the file at `path`, which
     /// it keeps as its cause.
     pub(crate) fn toml_syntax(path: &Path, source: TomlError) -> Self {
@@ -763,6 +786,33 @@ mod tests {
         );
         let cause = err.source().expect("the I/O error is its cause");
         assert_eq!(cause.to_string(), "denied");
+    }
+
+    #[test]
+    fn a_json_error_keeps_its_cause() {
+        use std::error::Error as _;
+        let source = serde_json::from_str::<serde_json::Value>("{not json").unwrap_err();
+        let err = CliError::json(Path::new("pkg/package.json"), source);
+        assert_eq!(err.error_code(), "CLI_104");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::Json { path, .. } if path == "pkg/package.json"),
+            "{err:?}"
+        );
+        assert!(err.source().is_some(), "{err:?}");
+    }
+
+    #[test]
+    fn a_build_error_forwards_its_code_and_cause() {
+        use std::error::Error as _;
+        let build = fundamental::build::BuildError::Io {
+            path: "apps/web/migrations".into(),
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        };
+        let err = CliError::from(build);
+        assert!(matches!(err, CliError::Build(_)), "{err:?}");
+        assert_eq!(err.error_code(), "BUILD_001");
+        assert!(err.source().is_some(), "{err:?}");
     }
 
     #[test]

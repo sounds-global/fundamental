@@ -1,6 +1,7 @@
 //! [`CommandIndex`]: every address in a project, read without building anything.
 
 use std::collections::BTreeMap;
+use std::fs::{read_dir, read_to_string};
 use std::path::{Path, PathBuf};
 
 use fundamental::CommandAddress;
@@ -109,6 +110,13 @@ impl CommandIndex {
     }
 }
 
+/// The `#[command]`s of `app`: its `src/bin/commands.rs` and every `.rs` file in
+/// `src/bin/commands/`, in path order.
+///
+/// # Errors
+/// [`CliError::FileIo`] naming the `commands` directory when it or one of its entries cannot be
+/// listed, or naming a source file that cannot be read.
+#[instrument(level = "debug", skip(root), fields(root = %root.display()))]
 fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
     let bin = root.join("apps").join(app).join("src").join("bin");
     let mut sources = Vec::new();
@@ -118,12 +126,13 @@ fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
     }
     let directory = bin.join("commands");
     if directory.is_dir() {
-        let mut listing = std::fs::read_dir(&directory)
-            .map_err(|e| CliError::file_io(&directory, e))?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
-            .collect::<Vec<_>>();
+        let mut listing = Vec::new();
+        for entry in read_dir(&directory).map_err(|e| CliError::file_io(&directory, e))? {
+            let path = entry.map_err(|e| CliError::file_io(&directory, e))?.path();
+            if path.extension().is_some_and(|ext| ext == "rs") {
+                listing.push(path);
+            }
+        }
         listing.sort();
         sources.extend(listing);
     }
@@ -135,9 +144,15 @@ fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
     Ok(entries)
 }
 
+/// The `#[command]`s declared in the source file at `path`, one of `app`'s; a file that does not
+/// parse, or a `#[command]` it cannot read, is skipped with a `debug` event.
+///
+/// # Errors
+/// [`CliError::FileIo`] naming `path` when the file cannot be read.
+#[instrument(level = "debug", skip(root), fields(path = %path.display()))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Vec<CommandEntry>, CliError> {
-    let text = std::fs::read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
+    let text = read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
     // An unparseable file is cargo's to report; listing must not fail on unrelated mid-edit sources.
     let Ok(file) = syn::parse_file(&text) else {
         debug!(path = %path.display(), "skipped a file that does not parse");
@@ -319,16 +334,12 @@ mod tests {
 
     #[test]
     fn an_unreadable_command_source_is_a_file_io_error_naming_it() {
-        use fundamental::core::Error as _;
+        use crate::helpers::assert_file_io;
         let (tmp, p, m) = project("[project]\n", Some(("layer0", "")));
         let unreadable = tmp.path().join("apps/layer0/src/bin/commands/broken.rs");
         fs::create_dir(&unreadable).unwrap();
         let err = CommandIndex::build(&p, &m).expect_err("a directory cannot be read as a source");
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path, .. } if *path == unreadable.display().to_string()),
-            "{err:?}"
-        );
+        assert_file_io(&err, &unreadable);
     }
 
     #[test]

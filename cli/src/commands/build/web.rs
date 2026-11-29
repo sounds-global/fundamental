@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use fundamental::build::tailwind::{self, pinned_dir};
 use fundamental::build::{
     BundleFingerprint, DistSnapshot, IslandsCrate, StepPrint, WasmBuild, bindgen_cli_version,
 };
@@ -236,10 +237,10 @@ fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui)
     ui.detail(command.to_string());
     let mut shell = Command::new("sh");
     if command.contains("tailwindcss") {
-        let pinned = fundamental::build::tailwind::pinned_dir()?;
+        let pinned = pinned_dir()?;
         ui.detail(format!(
             "tailwindcss {} from {}",
-            fundamental::build::tailwind::VERSION,
+            tailwind::VERSION,
             pinned.display()
         ));
         let path = std::env::var_os("PATH").unwrap_or_default();

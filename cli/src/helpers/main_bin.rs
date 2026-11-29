@@ -68,6 +68,7 @@ fn is_role_bin(bin: &str, app: &str, crate_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::assert_file_io;
     use std::fs;
     use tempfile::TempDir;
 
@@ -140,14 +141,9 @@ mod tests {
 
     #[test]
     fn a_missing_manifest_is_a_file_io_error_naming_the_path() {
-        use fundamental::core::Error as _;
         let (_t, project) = project_with("layer0", &["layer0"]);
         let err = resolve_main_bin(&project, "absent").expect_err("no such app");
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("apps/absent/Cargo.toml")),
-            "{err:?}"
-        );
+        assert_file_io(&err, &project.app_dir("absent").join("Cargo.toml"));
     }
 
     #[test]

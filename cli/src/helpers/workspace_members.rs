@@ -81,9 +81,8 @@ fn segment_matches(glob: &[u8], text: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use fundamental::Error as _;
-
     use super::*;
+    use crate::helpers::assert_file_io;
     use tempfile::TempDir;
 
     fn write_cargo(body: &str) -> (TempDir, std::path::PathBuf) {
@@ -115,11 +114,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("Cargo.toml");
         let err = add_workspace_member(&path, "apps/x").expect_err("no manifest");
-        assert_eq!(err.error_code(), "CLI_102");
-        assert!(
-            matches!(&err, CliError::FileIo { path: named, .. } if *named == path.display().to_string()),
-            "{err:?}"
-        );
+        assert_file_io(&err, &path);
     }
 
     #[test]

@@ -2,12 +2,14 @@
 
 mod tree_entries;
 
+use std::fs::{create_dir_all, read_to_string};
 use std::path::PathBuf;
 
 use clap::Args;
 use fundamental_package::{
     FileMode, PackageEntry, PackageManifest, PackageProfile, PackedPath, write_package,
 };
+use tracing::instrument;
 
 use crate::commands::build::BuildArgs;
 use crate::helpers::{Manifest, Project, bin_names, cargo_target_dir, git};
@@ -51,7 +53,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
         None => default_out(&project, &app, profile, &commit)?,
     };
     if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
+        create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
     }
     let written = write_package(&packed, &entries, &out, profile.bounds())?;
 
@@ -83,7 +85,9 @@ fn refuse_a_changed_tree(project: &Project) -> CliResult<()> {
 /// The app's binaries, browser bundle and migrations; never the project's settings.
 ///
 /// # Errors
-/// [`CliError::FileIo`] for an unreadable package directory, or a name a package cannot hold.
+/// [`CliError::FileIo`] for an unreadable `Cargo.toml` or package directory, or a name a package
+/// cannot hold.
+#[instrument(level = "debug", skip(project), fields(root = %project.root().display()))]
 fn entries(project: &Project, app: &str) -> CliResult<Vec<PackageEntry>> {
     let release = cargo_target_dir(project.root())?.join("release");
     let mut entries = Vec::new();
@@ -106,10 +110,11 @@ fn entries(project: &Project, app: &str) -> CliResult<Vec<PackageEntry>> {
 /// The app crate's `[[bin]]`s, or the one named for the crate.
 ///
 /// # Errors
-/// [`CliError::FileIo`] when the app's `Cargo.toml` cannot be read.
+/// [`CliError::FileIo`] naming the app's `Cargo.toml` when it cannot be read.
+#[instrument(level = "debug", skip(project), fields(root = %project.root().display()))]
 fn app_bins(project: &Project, app: &str) -> CliResult<Vec<String>> {
     let path = project.app_dir(app).join("Cargo.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
+    let text = read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
     let bins = bin_names(&text);
     Ok(if bins.is_empty() {
         vec![app.replace('-', "_")]
@@ -132,4 +137,44 @@ fn default_out(
     Ok(cargo_target_dir(project.root())?
         .join("package")
         .join(format!("{app}-{}-{short}.tar.zst", profile.as_str())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::app_bins;
+    use crate::helpers::{Project, assert_file_io};
+
+    fn project() -> (TempDir, Project) {
+        let tmp = TempDir::new().expect("tempdir");
+        fs::write(tmp.path().join("fun.toml"), "[project]\n").expect("fun.toml");
+        let project = Project::discover_from(tmp.path()).expect("a project");
+        (tmp, project)
+    }
+
+    #[test]
+    fn an_app_without_bins_is_packed_under_its_crate_name() {
+        let (_t, project) = project();
+        let app_dir = project.app_dir("acme-web");
+        fs::create_dir_all(&app_dir).expect("app dir");
+        fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"acme-web\"\n",
+        )
+        .expect("write");
+
+        assert_eq!(app_bins(&project, "acme-web").expect("read"), ["acme_web"]);
+    }
+
+    #[test]
+    fn a_missing_app_manifest_is_a_file_io_error_naming_it() {
+        let (_t, project) = project();
+
+        let err = app_bins(&project, "absent").expect_err("no Cargo.toml");
+
+        assert_file_io(&err, &project.app_dir("absent").join("Cargo.toml"));
+    }
 }
