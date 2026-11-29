@@ -81,7 +81,7 @@ fn generate(
 
     let snake = name.snake();
     info!(action = %snake, path = %format!("/api/{snake}"), actions_declared, "generated action");
-    print_success(prompts.ui(), snake, &domain, &wiring);
+    print_success(prompts.ui(), &file, &domain, &wiring);
     Ok(())
 }
 
@@ -119,15 +119,13 @@ fn write_action(
     Ok(declared)
 }
 
-/// The summary; when `wiring` wires no app, the line to serve the action is printed.
-fn print_success(ui: &Ui, snake: &str, domain: &DomainCrate, wiring: &MountWiring) {
+/// The summary, naming the action's `file`; when `wiring` wires no app, the line to serve the
+/// action is printed.
+fn print_success(ui: &Ui, file: &DomainModuleFile, domain: &DomainCrate, wiring: &MountWiring) {
+    let snake = file.snake();
     ui.blank();
     ui.section(format!("Generated action {snake} ({})", domain.package()));
-    ui.detail(format!(
-        "{}/src/{}/{snake}.rs",
-        domain.dir(),
-        ACTIONS.name()
-    ));
+    ui.detail(file.shown_path(domain));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(

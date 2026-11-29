@@ -7,8 +7,8 @@ use tracing::{debug, instrument};
 use super::ItemName;
 use crate::CliError;
 use crate::helpers::{
-    DomainAddition, DomainModule, DomainProvision, ExistingFileRefusal, ensure_module_decl,
-    refuse_existing_file, write_new_file,
+    DomainAddition, DomainCrate, DomainModule, DomainProvision, ExistingFileRefusal,
+    ensure_module_decl, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -79,6 +79,22 @@ impl DomainModuleFile {
         debug!(declared, "wrote the item and declared it in its module");
         Ok(declared)
     }
+
+    /// The snake-case name of the item the file holds, which is also the file's stem.
+    pub(crate) fn snake(&self) -> &str {
+        &self.snake
+    }
+
+    /// The file's path from the project root, `<domain dir>/src/<module>/<snake>.rs`, as a
+    /// generator's summary shows it, with `/` separators on every platform.
+    pub(crate) fn shown_path(&self, domain: &DomainCrate) -> String {
+        format!(
+            "{}/src/{}/{}.rs",
+            domain.dir(),
+            self.module.name(),
+            self.snake
+        )
+    }
 }
 
 #[cfg(test)]
@@ -87,7 +103,7 @@ mod tests {
 
     use super::super::namespace_template::namespace_source;
     use super::*;
-    use crate::helpers::{DomainContent, DomainCrate, ShopProject, domain_namespaces};
+    use crate::helpers::{DomainContent, ShopProject, domain_namespaces};
 
     fn summary() -> ItemName {
         ItemName::parse("summary").unwrap()
@@ -121,6 +137,16 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_085");
+    }
+
+    #[test]
+    fn the_shown_path_is_the_domain_relative_path_with_forward_slashes() {
+        let shop = ShopProject::new();
+        let file = claim_in(&shop).unwrap();
+        assert_eq!(
+            file.shown_path(&DomainCrate::scaffolded_as("shop")),
+            "domain/shop/src/projections/summary.rs"
+        );
     }
 
     #[test]

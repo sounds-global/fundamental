@@ -74,7 +74,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         slices_declared,
         "generated slice"
     );
-    print_success(prompts.ui(), &name, &engine, &domain, &wiring);
+    print_success(prompts.ui(), &engine, &file, &domain, &wiring);
     Ok(())
 }
 
@@ -144,19 +144,19 @@ fn engine_list(engines: &[Engine]) -> String {
 /// The summary; when `wiring` wires no app, the line to serve the slice is printed.
 fn print_success(
     ui: &Ui,
-    name: &ItemName,
     engine: &Engine,
+    file: &DomainModuleFile,
     domain: &DomainCrate,
     wiring: &MountWiring,
 ) {
-    let snake = name.snake();
+    let snake = file.snake();
     ui.blank();
     ui.section(format!(
         "Generated slice {snake} ({} model, {})",
         engine_label(engine),
         domain.package()
     ));
-    ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), SLICES.name()));
+    ui.detail(file.shown_path(domain));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(

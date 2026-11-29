@@ -81,19 +81,19 @@ pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResul
         projections_declared,
         "generated projection"
     );
-    print_success(prompts.ui(), &name, &sources, &domain, &wiring);
+    print_success(prompts.ui(), &sources, &file, &domain, &wiring);
     Ok(())
 }
 
 /// The summary; when `wiring` wires no app, the line to keep the projection fresh is printed.
 fn print_success(
     ui: &Ui,
-    name: &ItemName,
     sources: &[ProjectionSource],
+    file: &DomainModuleFile,
     domain: &DomainCrate,
     wiring: &MountWiring,
 ) {
-    let snake = name.snake();
+    let snake = file.snake();
     let from = sources
         .iter()
         .map(ProjectionSource::path)
@@ -104,11 +104,7 @@ fn print_success(
         "Generated projection {snake} (from {from}, {})",
         domain.package()
     ));
-    ui.detail(format!(
-        "{}/src/{}/{snake}.rs",
-        domain.dir(),
-        PROJECTIONS.name()
-    ));
+    ui.detail(file.shown_path(domain));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(
