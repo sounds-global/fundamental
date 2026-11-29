@@ -2,12 +2,11 @@
 
 use std::path::Path;
 
-use console::user_attended;
 use tracing::{debug, info, instrument, warn};
 
 use super::{MountInsert, MountList, MountedItem};
 use crate::CliResult;
-use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
+use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
     AppDomainFeatureEdit, CrateManifest, DomainCargoFeature, DomainCrate, DomainModule, Manifest,
     Project, ServingApps, read_if_present, write_file,
@@ -51,7 +50,7 @@ impl MountWiring {
     /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax) for one whose `Cargo.toml` cannot be read or is not TOML,
     /// [`CliError::PromptFailed`](crate::CliError::PromptFailed), or a `fun.toml` that cannot be read.
     #[instrument(
-        skip(prompts, project, domain, item),
+        skip(resolver, project, domain, item),
         fields(package = domain.package(), item = item.path()),
         err(Debug)
     )]
@@ -60,7 +59,7 @@ impl MountWiring {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn resolve(
-        prompts: &ScaffoldPrompts,
+        resolver: &PlanResolver<'_>,
         project: &Project,
         domain: &DomainCrate,
         item: MountedItem,
@@ -71,8 +70,7 @@ impl MountWiring {
         let serving = ServingApps::read(project, &manifest.app_names(), domain, |app| {
             !kind.lists(&manifest, app).is_empty()
         });
-        let chosen =
-            PlanResolver::new(prompts, user_attended()).serving_apps(kind.noun(), flag, serving)?;
+        let chosen = resolver.serving_apps(kind.noun(), flag, serving)?;
         let apps: Vec<(String, Vec<MountList>)> = chosen
             .into_iter()
             .map(|app| {

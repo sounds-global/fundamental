@@ -7,6 +7,7 @@ mod event;
 mod event_subject;
 mod event_template;
 mod field;
+mod generator_resolver;
 mod input;
 mod is_rust_identifier;
 mod item_name;
@@ -31,8 +32,6 @@ mod run;
 mod slice;
 mod slice_template;
 mod source_language;
-mod target_domain;
-mod target_engine;
 
 pub(crate) use input::{
     GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateMessageArgs, GenerateModelArgs,
@@ -43,6 +42,7 @@ pub(crate) use run::run;
 use domain_module_file::DomainModuleFile;
 use event_subject::EventSubject;
 use field::Field;
+use generator_resolver::generator_resolver;
 use input::GenerateCommand;
 use is_rust_identifier::is_rust_identifier;
 use item_name::ItemName;
@@ -57,5 +57,3 @@ use mounted_item::MountedItem;
 use pascalize::pascalize;
 use projection_source::ProjectionSource;
 use source_language::SourceLanguage;
-use target_domain::target_domain;
-use target_engine::target_engine;

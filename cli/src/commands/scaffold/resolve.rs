@@ -779,6 +779,19 @@ mod tests {
     }
 
     #[test]
+    fn the_domain_crate_choice_is_a_span_carrying_the_flag_and_whether_the_run_is_attended() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        let r = PlanResolver::new(&p, false);
+        let (domain, logs) = logged(|| r.domain_crate(Some("shop"), shop.project()));
+        assert_eq!(domain.unwrap().package(), "domain_shop");
+        assert!(
+            logs.contains("domain_crate{domain=\"shop\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn a_domain_crate_that_names_no_package_is_a_parse_error() {
         let p = non_interactive();
         let shop = ShopProject::new();

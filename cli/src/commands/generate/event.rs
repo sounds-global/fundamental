@@ -5,7 +5,7 @@ use tracing::{info, instrument};
 use super::event_template::event_source;
 use super::{
     DomainModuleFile, EventSubject, GenerateEventArgs, ItemName, MountKind, MountWiring,
-    MountedItem, target_domain,
+    MountedItem, generator_resolver,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
@@ -49,14 +49,15 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
+    let resolver = generator_resolver(&prompts);
+    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let src = domain.dir_under(project.root()).join("src");
 
     let file = DomainModuleFile::claim(&src, EVENTS, &name)?;
 
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
-        &prompts,
+        &resolver,
         &project,
         &domain,
         MountedItem::new(MountKind::Event, &domain, name.pascal()),

@@ -5,7 +5,7 @@ use tracing::{info, instrument};
 use super::slice_template::slice_source;
 use super::{
     DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem,
-    target_domain, target_engine,
+    generator_resolver,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
@@ -40,17 +40,18 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
+    let resolver = generator_resolver(&prompts);
+    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
     let file = DomainModuleFile::claim(&src, SLICES, &name)?;
 
-    let engine = target_engine(&prompts, &project, args.db.as_deref())?;
+    let engine = resolver.slice_engine(args.db.as_deref(), &project)?;
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
-        &prompts,
+        &resolver,
         &project,
         &domain,
         MountedItem::new(MountKind::Slice, &domain, name.pascal()),

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, info, instrument};
 
 use super::model_template::model_source;
-use super::{Field, GenerateModelArgs, ModelName, target_domain};
+use super::{Field, GenerateModelArgs, ModelName, generator_resolver};
 use crate::commands::migrate::migration_timestamp;
-use crate::commands::scaffold::ScaffoldPrompts;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainContent, DomainCrate, DomainModule, DomainProvision, ExistingFileRefusal,
@@ -86,7 +86,12 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let model_crate = resolve_model_crate(&project, &prompts, &args.app, args.domain.as_deref())?;
+    let model_crate = resolve_model_crate(
+        &project,
+        &generator_resolver(&prompts),
+        &args.app,
+        args.domain.as_deref(),
+    )?;
 
     let model_path = model_crate
         .src_dir()
@@ -177,7 +182,7 @@ fn models_provision(
 /// the model into the app. The branch taken is logged with what chose it.
 ///
 /// # Errors
-/// What [`target_domain()`] refuses: [`CliError::NoDomainCrate`](crate::CliError::NoDomainCrate)
+/// What [`PlanResolver::domain_crate`] refuses: [`CliError::NoDomainCrate`](crate::CliError::NoDomainCrate)
 /// (`CLI_052`) when `domain/` holds no crate, or when `--domain` is given and there is no
 /// `domain/`; [`CliError::UnknownDomain`](crate::CliError::UnknownDomain) (`CLI_087`) for a
 /// `--domain` that names no domain; [`CliError::AmbiguousDomainCrate`](crate::CliError::AmbiguousDomainCrate)
@@ -186,15 +191,15 @@ fn models_provision(
 /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax)
 /// for a domain crate whose `Cargo.toml` cannot be read or is not valid TOML, and
 /// [`CliError::TomlParse`](crate::CliError::TomlParse) for one that names no package.
-#[instrument(skip(project, prompts), fields(root = %project.root().display()))]
+#[instrument(skip(project, resolver), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,
-    prompts: &ScaffoldPrompts,
+    resolver: &PlanResolver<'_>,
     app: &str,
     wanted: Option<&str>,
 ) -> CliResult<ModelCrate> {
     if goes_into_a_domain(project, wanted) {
-        let domain = target_domain(prompts, project, wanted)?;
+        let domain = resolver.domain_crate(wanted, project)?;
         return Ok(ModelCrate::Domain {
             dir: domain.dir_under(project.root()),
             domain,
@@ -324,7 +329,9 @@ mod tests {
     fn a_model_goes_into_the_app_of_a_project_without_a_domain_directory() {
         let fixture = DomainsProject::new(&[]);
         let project = fixture.project();
-        let model_crate = resolve_model_crate(project, &prompts(), "main", None).unwrap();
+        let model_crate =
+            resolve_model_crate(project, &PlanResolver::new(&prompts(), false), "main", None)
+                .unwrap();
         assert!(
             matches!(&model_crate, ModelCrate::App { dir } if *dir == fixture.path("apps/main"))
         );
@@ -335,7 +342,12 @@ mod tests {
         use fundamental::core::Error as _;
 
         let fixture = DomainsProject::new(&[]);
-        let refused = resolve_model_crate(fixture.project(), &prompts(), "main", Some("billing"));
+        let refused = resolve_model_crate(
+            fixture.project(),
+            &PlanResolver::new(&prompts(), false),
+            "main",
+            Some("billing"),
+        );
         let Err(error) = refused else {
             panic!("the model went into the app although --domain was given");
         };
@@ -346,7 +358,13 @@ mod tests {
     #[test]
     fn a_model_goes_into_the_projects_only_domain() {
         let shop = ShopProject::new();
-        let model_crate = resolve_model_crate(shop.project(), &prompts(), "www", None).unwrap();
+        let model_crate = resolve_model_crate(
+            shop.project(),
+            &PlanResolver::new(&prompts(), false),
+            "www",
+            None,
+        )
+        .unwrap();
         assert!(
             matches!(&model_crate, ModelCrate::Domain { dir, .. } if *dir == shop.path("domain/shop"))
         );
@@ -355,8 +373,14 @@ mod tests {
     #[test]
     fn the_branch_that_sends_a_model_into_the_app_is_logged_with_the_app() {
         let fixture = DomainsProject::new(&[]);
-        let (_crate, logs) =
-            logged(|| resolve_model_crate(fixture.project(), &prompts(), "main", None));
+        let (_crate, logs) = logged(|| {
+            resolve_model_crate(
+                fixture.project(),
+                &PlanResolver::new(&prompts(), false),
+                "main",
+                None,
+            )
+        });
         assert!(logs.contains("the model goes into the app"), "{logs}");
         assert!(logs.contains("app=\"main\""), "{logs}");
     }
