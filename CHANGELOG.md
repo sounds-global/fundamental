@@ -1110,6 +1110,10 @@ The first public release.
 
 ### Fixed
 
+- `mount_messages!` takes a message named by its path in another module or crate
+  (`mount_messages! { domain_acme::events::Hello }`). It read the `::` after the first segment
+  as the `:` of its `sets:` form and failed with `expected sets:`, so only a message in scope
+  under its bare name could be mounted.
 - `fun generate model`, `fun generate action` and `fun generate slice` no longer replace a file
   that exists. A second run for the same name used to overwrite the file and every edit made
   to it; it now fails with `CLI_085`, naming the file, and writes nothing: no module line, no

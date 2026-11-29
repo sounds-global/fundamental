@@ -15,7 +15,8 @@ struct MountMessages {
 impl Parse for MountMessages {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         // A set-only form is told apart by the lone `:` after `sets`; a path would continue with `::`, `,` or `;`.
-        if input.peek(Ident) && input.peek2(Token![:]) {
+        // `Token![:]` also peeks the first colon of a `::`, so a path such as `domain::events::Hello` is ruled out first.
+        if input.peek(Ident) && input.peek2(Token![:]) && !input.peek2(Token![::]) {
             let sets = parse_sets_group(input)?;
             return Ok(Self {
                 messages: Vec::new(),
@@ -108,4 +109,34 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         }
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MountMessages;
+
+    fn parsed(input: &str) -> MountMessages {
+        syn::parse_str(input).unwrap_or_else(|e| panic!("`{input}` must parse: {e}"))
+    }
+
+    #[test]
+    fn a_message_named_by_its_path_in_another_crate_is_a_message() {
+        let mounted = parsed("domain_shop::events::Hello");
+        assert_eq!(mounted.messages.len(), 1);
+        assert!(mounted.sets.is_empty());
+    }
+
+    #[test]
+    fn several_paths_are_each_a_message() {
+        let mounted = parsed("domain_shop::events::Hello, OrderPlaced; sets: shop::Events");
+        assert_eq!(mounted.messages.len(), 2);
+        assert_eq!(mounted.sets.len(), 1);
+    }
+
+    #[test]
+    fn a_lone_colon_after_sets_is_the_set_only_form() {
+        let mounted = parsed("sets: Events");
+        assert!(mounted.messages.is_empty());
+        assert_eq!(mounted.sets.len(), 1);
+    }
 }
