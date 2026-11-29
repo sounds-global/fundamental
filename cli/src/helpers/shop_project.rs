@@ -11,6 +11,8 @@ use crate::helpers::Project;
 const WORKSPACE: &str = "[workspace]\nmembers = [\"domain/shop\", \"apps/www\"]\n\n\
     [workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n";
 const SHOP: &str = "[package]\nname = \"domain_shop\"\n[features]\nserver = []\n";
+const BILLING: &str = "[package]\nname = \"domain_billing\"\n";
+const BILLING_DECLARED: &str = "domain_billing = { path = \"domain/billing\" }\n";
 const APP: &str = "[package]\nname = \"www\"\n\n[dependencies]\n\
     fundamental = { workspace = true, features = [\"app\"] }\n\
     domain_shop = { workspace = true, features = [\"server\"] }\n";
@@ -39,6 +41,29 @@ impl ShopProject {
         shop.put("domain/shop/Cargo.toml", SHOP);
         shop.put("apps/www/Cargo.toml", APP);
         shop.put("apps/www/src/lib.rs", Self::LIB);
+        shop
+    }
+
+    /// The project with a second domain crate, `domain/billing` (package `domain_billing`),
+    /// which declares no feature and which the workspace does not declare as a dependency: a
+    /// domain added by hand as a directory only.
+    ///
+    /// # Panics
+    /// As [`Self::new`].
+    pub(crate) fn beside_an_undeclared_billing() -> Self {
+        let shop = Self::new();
+        shop.put("domain/billing/Cargo.toml", BILLING);
+        shop
+    }
+
+    /// The project with a second domain crate, `domain/billing` (package `domain_billing`),
+    /// which declares no feature; the workspace declares both domains as dependencies.
+    ///
+    /// # Panics
+    /// As [`Self::new`].
+    pub(crate) fn beside_a_bare_billing() -> Self {
+        let shop = Self::beside_an_undeclared_billing();
+        shop.put("Cargo.toml", &format!("{WORKSPACE}{BILLING_DECLARED}"));
         shop
     }
 
@@ -93,6 +118,22 @@ mod tests {
     fn the_project_is_located_at_its_temporary_root() {
         let shop = ShopProject::new();
         assert_eq!(shop.project().root(), shop.path(""));
+    }
+
+    #[test]
+    fn a_bare_billing_is_a_second_domain_the_workspace_declares() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let crates = shop.project().domain_crates();
+        assert_eq!(crates.names().collect::<Vec<_>>(), ["billing", "shop"]);
+        assert!(shop.read("Cargo.toml").contains(BILLING_DECLARED));
+    }
+
+    #[test]
+    fn an_undeclared_billing_is_a_second_domain_the_workspace_does_not_declare() {
+        let shop = ShopProject::beside_an_undeclared_billing();
+        let crates = shop.project().domain_crates();
+        assert_eq!(crates.names().collect::<Vec<_>>(), ["billing", "shop"]);
+        assert_eq!(shop.read("Cargo.toml"), WORKSPACE);
     }
 
     #[test]

@@ -385,10 +385,10 @@ pub(crate) enum CliError {
     )]
     NoDomainChosen { domains: String },
 
-    /// One of an app's several domains is not declared in the root `[workspace.dependencies]`.
+    /// A domain chosen for an app is not declared in the root `[workspace.dependencies]`.
     #[error(
         code = "CLI_089",
-        message = "the domain crate `{package}` is not in the root [workspace.dependencies], so an app with several domains cannot depend on it under its own name — add `{line}` there",
+        message = "the domain crate `{package}` is not in the root [workspace.dependencies], so an app cannot depend on it under its own name — add `{line}` there",
         status = 400
     )]
     UndeclaredDomain { package: String, line: String },

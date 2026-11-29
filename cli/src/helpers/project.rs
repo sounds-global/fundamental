@@ -1,6 +1,5 @@
 //! The [`Project`] handle: the root of the Fundamental project a command operates on.
 
-use std::collections::BTreeSet;
 use std::env;
 use std::fs::read_dir;
 use std::path::{Path, PathBuf};
@@ -106,8 +105,9 @@ impl Project {
     ///
     /// # Errors
     /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none,
-    /// [`CliError::UndeclaredDomain`] when it answers with several and the root manifest's
-    /// `[workspace.dependencies]` does not declare one of them, and [`CliError::Io`] or
+    /// [`CliError::UndeclaredDomain`] when the root manifest's `[workspace.dependencies]` does
+    /// not declare one of them (the single crate at `domain/` needs no such line), and
+    /// [`CliError::Io`] or
     /// [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be read or names no
     /// package.
     pub(crate) fn domains_chosen(
@@ -125,10 +125,10 @@ impl Project {
     }
 
     /// The project's domain crates that the app's `Cargo.toml` depends on, in the order the
-    /// project lists them.
+    /// manifest names them: the order the app was created with.
     ///
     /// Two crates the manifest would name by the same key (the alias `domain`) count as the
-    /// first of them. When the manifest cannot be read or names none of the project's domain
+    /// first of them the project lists. When the manifest cannot be read or names none of the project's domain
     /// crates, the project's only domain crate stands in, so a hint names a crate that exists; a
     /// project with none or several falls back to the single `domain`, never read. Each fallback
     /// is a warning carrying what chose it. Every domain crate is read at most once.
@@ -145,6 +145,7 @@ impl Project {
             }
         }
         log_depended(app, depended.len());
+        depended.sort_by_key(|domain| position_in(&named, domain));
         AppDomains::from_crates(depended)
             .unwrap_or_else(|| AppDomains::one(self.unnamed_domain(read, named.len())))
     }
@@ -186,9 +187,10 @@ impl Project {
         }
     }
 
-    /// The names the app's `Cargo.toml` gives its dependencies; none, with a warning, when it cannot be read.
+    /// The names the app's `Cargo.toml` gives its dependencies, in its order; none, with a
+    /// warning, when it cannot be read.
     #[instrument(skip(self))]
-    fn app_dependency_names(&self, app: &str) -> BTreeSet<String> {
+    fn app_dependency_names(&self, app: &str) -> Vec<String> {
         let path = self.app_dir(app).join("Cargo.toml");
         CrateManifest::load(&path)
             .inspect_err(|error| {
@@ -273,9 +275,15 @@ fn log_depended(app: &str, depended: usize) {
 
 /// Whether the app whose dependencies are `named` depends on `domain` under a key that none of
 /// the domains already found to be `depended` on has.
-fn names_apart(named: &BTreeSet<String>, depended: &[DomainCrate], domain: &DomainCrate) -> bool {
+fn names_apart(named: &[String], depended: &[DomainCrate], domain: &DomainCrate) -> bool {
     let key = domain.dependency_key();
-    named.contains(key) && depended.iter().all(|held| held.dependency_key() != key)
+    position_in(named, domain).is_some() && depended.iter().all(|held| held.dependency_key() != key)
+}
+
+/// Where the app whose dependencies are `named`, in its manifest's order, names `domain`.
+fn position_in(named: &[String], domain: &DomainCrate) -> Option<usize> {
+    let key = domain.dependency_key();
+    named.iter().position(|name| name == key)
 }
 
 /// The one item of `crates`; none when there are no crates or several.
@@ -516,9 +524,19 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_names_two_domains_depends_on_both_in_listing_order() {
+    fn an_app_that_names_two_domains_depends_on_both_in_the_order_it_names_them() {
         let shop = shared_and_billing();
         www_depending_on(&shop, &["domain_shared", "domain_billing"]);
+        assert_eq!(
+            shop.project().app_domains("www").packages(),
+            "domain_shared, domain_billing"
+        );
+    }
+
+    #[test]
+    fn an_app_that_names_two_domains_as_the_project_lists_them_keeps_that_order() {
+        let shop = shared_and_billing();
+        www_depending_on(&shop, &["domain_billing", "domain_shared"]);
         assert_eq!(
             shop.project().app_domains("www").packages(),
             "domain_billing, domain_shared"
@@ -580,13 +598,32 @@ mod tests {
     }
 
     #[test]
-    fn one_chosen_domain_the_workspace_does_not_declare_is_depended_on_as_domain() {
+    fn one_chosen_domain_the_workspace_does_not_declare_is_refused() {
+        use fundamental::core::Error as _;
+
         let shop = shared_and_billing();
+        shop.put("Cargo.toml", "[workspace]\n");
+        let error = shop
+            .project()
+            .domains_chosen(|crates| crates.pick(Some("billing")).map(|one| vec![one]))
+            .expect_err("billing is not declared");
+        assert!(
+            matches!(&error, CliError::UndeclaredDomain { package, .. } if package == "domain_billing"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_089");
+    }
+
+    #[test]
+    fn the_single_domain_chosen_is_depended_on_as_domain() {
+        let shop = ShopProject::new();
+        shop.remove("domain/shop/Cargo.toml");
+        shop.put("domain/Cargo.toml", "[package]\nname = \"domain\"\n");
         shop.put("Cargo.toml", "[workspace]\n");
         let domains = shop
             .project()
-            .domains_chosen(|crates| crates.pick(Some("billing")).map(|one| vec![one]))
-            .expect("one domain keeps the alias");
+            .domains_chosen(|crates| crates.pick(None).map(|only| vec![only]))
+            .expect("the old layout keeps the alias");
         assert_eq!(domains.first().dependency_key(), "domain");
     }
 

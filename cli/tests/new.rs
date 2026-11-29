@@ -921,23 +921,55 @@ fn add_billing_app(root: &Path) {
     assert!(out.status.success(), "add app failed: {out:?}");
 }
 
+/// Declares the domain `name` of the project at `root` in the root `[workspace.dependencies]`,
+/// with the line `CLI_089` prints.
+fn declare_domain(root: &Path, name: &str) {
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen(
+            "[workspace.dependencies]\n",
+            &format!("[workspace.dependencies]\ndomain_{name} = {{ path = \"domain/{name}\" }}\n"),
+            1,
+        )
+    });
+}
+
 #[test]
-fn an_app_added_beside_a_hand_split_domain_depends_on_it_by_path_as_domain() {
+fn an_app_added_beside_a_hand_split_domain_the_workspace_does_not_declare_is_refused() {
     let (_tmp, root) = hand_split_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker"]);
+
+    assert!(!out.status.success(), "the domain has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_089]: the domain crate `domain_shared`")
+            && stderr.contains("domain_shared = { path = \"domain/shared\" }"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn an_app_added_beside_a_hand_split_domain_once_declared_depends_on_it_by_its_own_name() {
+    let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
     add_billing_app(&root);
 
-    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
-    assert!(
-        app_toml.contains(
-            "domain = { package = \"domain_shared\", path = \"../../domain/shared\", features = [\"server\"] }"
-        ),
-        "{app_toml}"
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    assert_eq!(
+        dependencies["domain_shared"]["workspace"].as_bool(),
+        Some(true),
+        "{dependencies}"
     );
+    assert!(!dependencies.contains_key("domain"), "{dependencies}");
 }
 
 #[test]
 fn an_app_added_beside_a_hand_split_domain_is_already_a_member_by_the_glob() {
     let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
     let members_before = read(&root.join("Cargo.toml"));
     add_billing_app(&root);
 
@@ -947,6 +979,7 @@ fn an_app_added_beside_a_hand_split_domain_is_already_a_member_by_the_glob() {
 #[test]
 fn a_hand_split_project_with_an_app_added_is_a_graph_cargo_resolves() {
     let (_tmp, root) = hand_split_project();
+    declare_domain(&root, "shared");
     add_billing_app(&root);
 
     assert_workspace_resolves(&root);
@@ -1231,6 +1264,7 @@ fn add_app_asks_which_domain_crate_when_there_are_several() {
         "[package]\nname = \"domain_billing\"\n",
     )
     .unwrap();
+    declare_domain(&root, "billing");
 
     let out = fun_in(
         &root,
@@ -1727,17 +1761,33 @@ fn a_web_surface_added_with_two_domains_is_refused_when_the_workspace_declares_o
 }
 
 #[test]
-fn an_app_added_with_the_one_domain_the_workspace_does_not_declare_depends_on_it_as_domain() {
+fn an_app_added_with_the_one_domain_the_workspace_does_not_declare_is_refused() {
     let (_tmp, root) = two_domain_project_with_billing_undeclared();
     let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "billing"]);
-    assert!(out.status.success(), "add app failed: {out:?}");
 
-    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
-    assert_eq!(
-        dependencies["domain"]["package"].as_str(),
-        Some("domain_billing"),
-        "{dependencies}"
+    assert!(!out.status.success(), "billing has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_089]: the domain crate `domain_billing`")
+            && stderr.contains("domain_billing = { path = \"domain/billing\" }"),
+        "{stderr}"
     );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn a_web_surface_added_with_the_one_domain_the_workspace_does_not_declare_is_refused() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_089]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
 }
 
 #[test]
@@ -1770,8 +1820,21 @@ fn a_sync_surface_added_to_an_app_with_two_domains_names_each_in_its_comments() 
 
     let lib = read(&root.join("apps/billing/src/lib.rs"));
     assert!(
-        lib.contains("`domain_billing::sync::<Slice>` or `domain_shared::sync::<Slice>`"),
+        lib.contains("`domain_shared::sync::<Slice>` or `domain_billing::sync::<Slice>`"),
         "{lib}"
+    );
+}
+
+#[test]
+fn a_domain_flag_given_to_a_surface_other_than_web_is_reported_as_ignored() {
+    let (_tmp, root) = two_domain_project();
+    let out = fun_in(&root, &["add", "surface", "sync", "--domain", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("`--domain` is ignored") && stdout.contains("the sync surface uses"),
+        "{stdout}"
     );
 }
 

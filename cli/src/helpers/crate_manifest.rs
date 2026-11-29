@@ -1,6 +1,5 @@
 //! The [`CrateManifest`]: a format-preserving editor for a member crate's `Cargo.toml`.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -56,8 +55,9 @@ impl CrateManifest {
             .unwrap_or_default()
     }
 
-    /// The names the `[dependencies]` table gives its entries, none when it has no such table.
-    pub(crate) fn dependency_names(&self) -> BTreeSet<String> {
+    /// The names the `[dependencies]` table gives its entries, in the order it lists them; none
+    /// when it has no such table.
+    pub(crate) fn dependency_names(&self) -> Vec<String> {
         self.doc
             .get("dependencies")
             .and_then(|dependencies| dependencies.as_table_like())
@@ -220,11 +220,10 @@ mod tests {
     }
 
     #[test]
-    fn the_dependency_names_are_the_keys_of_the_dependencies_table() {
+    fn the_dependency_names_are_the_keys_of_the_dependencies_table_in_its_order() {
         let (_t, m) =
             manifest_with("[dependencies]\nserde = \"1\"\ndomain_shop = { workspace = true }\n");
-        let names: Vec<String> = m.dependency_names().into_iter().collect();
-        assert_eq!(names, ["domain_shop", "serde"]);
+        assert_eq!(m.dependency_names(), ["serde", "domain_shop"]);
     }
 
     #[test]

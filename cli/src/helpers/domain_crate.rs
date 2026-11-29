@@ -131,6 +131,12 @@ impl DomainCrate {
         self.form == DependencyForm::Workspace
     }
 
+    /// Whether it is the single crate at `domain/`: the old layout, whose apps keep the alias
+    /// `domain`.
+    pub(crate) fn is_single(&self) -> bool {
+        self.dir == DIR
+    }
+
     /// The name Rust code in a member calls it by: the dependency key as an identifier.
     pub(crate) fn crate_name(&self) -> String {
         sanitize_crate_name(self.dependency_key())
@@ -310,6 +316,25 @@ mod tests {
     #[test]
     fn the_single_crate_is_no_workspace_dependency() {
         assert!(!DomainCrate::single().is_workspace_dependency());
+    }
+
+    #[test]
+    fn the_crate_at_domain_is_the_single_one() {
+        assert!(DomainCrate::single().is_single());
+    }
+
+    #[test]
+    fn a_crate_read_at_domain_is_the_single_one() {
+        let root = TempDir::new().unwrap();
+        let dir = crate_at(root.path(), "domain", "[package]\nname = \"domain\"\n");
+        let domain = DomainCrate::read(root.path(), &dir).expect("read");
+        assert!(domain.is_single());
+    }
+
+    #[test]
+    fn a_crate_under_domain_is_not_the_single_one() {
+        assert!(!scaffolded("acme").is_single());
+        assert!(!DomainCrate::unread("acme").is_single());
     }
 
     #[test]

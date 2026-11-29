@@ -53,10 +53,6 @@ mod tests {
         AppDomains::scaffolded_as(&["shop"])
     }
 
-    fn single() -> AppDomains {
-        AppDomains::single()
-    }
-
     fn shared_and_billing() -> AppDomains {
         AppDomains::scaffolded_as(&["shared", "billing"])
     }
@@ -106,7 +102,7 @@ mod tests {
 
     #[test]
     fn the_islands_crate_depends_on_the_single_domain_by_path() {
-        let toml = islands_cargo_toml("my_site", &single());
+        let toml = islands_cargo_toml("my_site", &AppDomains::single());
         assert!(
             toml.contains("domain = { path = \"../../../domain\" }"),
             "{toml}"
@@ -129,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_islands_entry_links_the_single_domain() {
-        let lib = islands_lib_rs("my-site", "my_site", &single());
+        let lib = islands_lib_rs("my-site", "my_site", &AppDomains::single());
         assert!(lib.contains("use domain as _;"), "{lib}");
     }
 }

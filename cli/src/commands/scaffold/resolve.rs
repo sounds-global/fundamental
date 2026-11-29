@@ -208,7 +208,7 @@ impl<'a> PlanResolver<'a> {
     /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
     /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
     /// [`CliError::NoDomainChosen`] for a multi-select confirmed with none ticked,
-    /// [`CliError::UndeclaredDomain`] for several where one is not a workspace dependency,
+    /// [`CliError::UndeclaredDomain`] for one at `domain/<name>/` that is not a workspace dependency,
     /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when a
     /// crate's `Cargo.toml` cannot be read or names no package.
     #[instrument(skip_all, fields(domains = ?flag, interactive = self.interactive))]
@@ -452,11 +452,7 @@ mod tests {
     #[test]
     fn the_domain_crate_named_by_the_flag_is_the_one_read() {
         let p = non_interactive();
-        let shop = ShopProject::new();
-        shop.put(
-            "domain/billing/Cargo.toml",
-            "[package]\nname = \"domain_billing\"\n",
-        );
+        let shop = ShopProject::beside_an_undeclared_billing();
         let r = PlanResolver::new(&p, false);
         let domain = r.domain_crate(Some("billing"), shop.project()).unwrap();
         assert_eq!(domain.package(), "domain_billing");
@@ -779,11 +775,7 @@ mod tests {
     #[test]
     fn app_domains_ticked_as_none_are_refused_once_read() {
         let p = non_interactive();
-        let shop = ShopProject::new();
-        shop.put(
-            "domain/billing/Cargo.toml",
-            "[package]\nname = \"domain_billing\"\n",
-        );
+        let shop = ShopProject::beside_an_undeclared_billing();
         let r = PlanResolver::new(&p, true);
         let err = shop
             .project()
@@ -800,11 +792,7 @@ mod tests {
     #[test]
     fn app_domains_named_by_the_flag_are_refused_when_the_workspace_declares_one_of_them_not() {
         let p = non_interactive();
-        let shop = ShopProject::new();
-        shop.put(
-            "domain/billing/Cargo.toml",
-            "[package]\nname = \"domain_billing\"\n",
-        );
+        let shop = ShopProject::beside_an_undeclared_billing();
         let r = PlanResolver::new(&p, false);
         let flag = strings(&["shop", "billing"]);
         let err = r.app_domains(Some(&flag), shop.project()).unwrap_err();
@@ -876,16 +864,7 @@ mod tests {
     #[test]
     fn the_domains_of_an_app_named_by_the_flag_are_read() {
         let p = non_interactive();
-        let shop = ShopProject::new();
-        shop.put(
-            "domain/billing/Cargo.toml",
-            "[package]\nname = \"domain_billing\"\n",
-        );
-        shop.put(
-            "Cargo.toml",
-            "[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n\
-             domain_billing = { path = \"domain/billing\" }\n",
-        );
+        let shop = ShopProject::beside_a_bare_billing();
         let r = PlanResolver::new(&p, false);
         let flag = strings(&["shop", "billing"]);
         let domains = r.app_domains(Some(&flag), shop.project()).unwrap();
