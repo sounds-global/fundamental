@@ -2179,7 +2179,11 @@ fn an_event_already_declared_as_a_public_module_is_not_declared_again() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
     let events = root.join("domain/acme/src/events");
     fs::create_dir_all(&events).unwrap();
-    fs::write(events.join("mod.rs"), "//! Events.\npub mod order_placed;\n").unwrap();
+    fs::write(
+        events.join("mod.rs"),
+        "//! Events.\npub mod order_placed;\n",
+    )
+    .unwrap();
 
     generated_stdout(&root, &["event", "order_placed"]);
 
