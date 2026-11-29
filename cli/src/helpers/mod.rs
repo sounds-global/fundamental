@@ -37,6 +37,7 @@ mod sanitize_crate_name;
 mod serving_apps;
 #[cfg(test)]
 mod shop_project;
+mod worker_sample;
 mod workspace_members;
 mod write_binary_file;
 mod write_file;
@@ -79,6 +80,7 @@ pub(crate) use sanitize_crate_name::sanitize_crate_name;
 pub(crate) use serving_apps::ServingApps;
 #[cfg(test)]
 pub(crate) use shop_project::ShopProject;
+pub(crate) use worker_sample::WorkerSample;
 pub(crate) use workspace_members::add_workspace_member;
 pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;

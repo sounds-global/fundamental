@@ -1902,3 +1902,365 @@ fn a_new_sync_project_with_projections_compiles_for_the_sync_server_and_the_devi
         "a wasm device",
     );
 }
+
+const EVENT: [&str; 2] = ["event", "order_placed"];
+
+/// The project `acme` with a worker app `main`.
+fn worker_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "worker", "--yes"])
+}
+
+#[test]
+fn generate_event_writes_one_message_type_bound_to_its_subject() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(
+        &root,
+        &["event", "order_placed", "--subject", "shop.orders.placed"],
+    );
+
+    let event = read(&root.join("domain/acme/src/events/order_placed.rs"));
+    assert!(
+        event.contains(
+            "#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Message)]\n\
+             #[subject = \"shop.orders.placed\"]\n\
+             pub struct OrderPlaced {"
+        ),
+        "{event}"
+    );
+    let events_mod = read(&root.join("domain/acme/src/events/mod.rs"));
+    assert!(
+        events_mod.contains("mod order_placed;") && events_mod.contains("pub use order_placed::*;"),
+        "{events_mod}"
+    );
+}
+
+#[test]
+fn an_event_without_a_subject_is_published_on_its_name_under_events() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &EVENT);
+
+    let event = read(&root.join("domain/acme/src/events/order_placed.rs"));
+    assert!(
+        event.contains("#[subject = \"events.order_placed\"]"),
+        "{event}"
+    );
+}
+
+#[test]
+fn an_event_generated_into_a_domain_without_the_choice_adds_the_module_and_feature_and_reports_each()
+ {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"events\")]\npub mod events;\n"),
+        "{lib}"
+    );
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("events = [\"fundamental/nats\"]"),
+        "{manifest}"
+    );
+    assert!(
+        stdout.contains("added the `events` module to domain_acme")
+            && stdout.contains("added the `events` feature to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_generated_into_a_domain_with_the_choice_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "events"]);
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn an_event_generated_for_a_worker_app_is_added_to_its_message_mount_list() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains(
+            "fundamental::mount_messages! { domain_acme::events::Hello, domain_acme::events::OrderPlaced }\n"
+        ),
+        "{lib}"
+    );
+    assert!(
+        stdout.contains(
+            "added domain_acme::events::OrderPlaced to `mount_messages!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("subscribe to it —"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_event_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_messages! { domain_acme::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_for_an_app_without_a_worker_warns_and_prints_the_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new event")
+            && stdout.contains("fundamental::mount_messages! { domain_acme::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = worker_project();
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "event", "order_placed", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_009"), "{stderr}");
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_event_refuses_to_overwrite_an_existing_event() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "event", "order_placed"],
+        "domain/acme/src/events/order_placed.rs",
+    );
+}
+
+#[test]
+fn generate_event_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "event", "order_placed", "--force"]);
+}
+
+#[test]
+fn an_event_subject_with_a_wildcard_is_refused_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &["generate", "event", "order_placed", "--subject", "shop.*"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_096]") && stderr.contains("shop.*"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(&root), before);
+}
+
+#[test]
+fn generate_event_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    generated_stdout(&root, &["event", "order_placed", "--domain", "billing"]);
+
+    assert!(
+        root.join("domain/billing/src/events/order_placed.rs")
+            .is_file()
+    );
+    assert!(!root.join("domain/acme/src/events").exists());
+}
+
+#[test]
+fn an_unattended_generate_event_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "event", "order_placed"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_053") && stderr.contains("acme, billing"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_event_is_generated_into_the_single_domain_crate_of_an_older_project() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &EVENT);
+
+    assert!(root.join("domain/src/events/order_placed.rs").is_file());
+    assert!(
+        stdout.contains("mount_messages! { domain::events::OrderPlaced }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_new_worker_project_keeps_its_sample_message_in_the_domain() {
+    let (_tmp, root) = worker_project();
+
+    let hello = read(&root.join("domain/acme/src/events/hello.rs"));
+    assert!(
+        hello.contains("#[subject = \"events.hello\"]\npub struct Hello {"),
+        "{hello}"
+    );
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(
+        lib.contains("#[cfg(feature = \"events\")]\npub mod events;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_new_worker_project_keeps_its_handler_in_the_app() {
+    let (_tmp, root) = worker_project();
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_messages! { domain_acme::events::Hello }")
+            && lib.contains(
+                "async fn on_hello(message: ReceivedMessage<domain_acme::events::Hello>)"
+            )
+            && !lib.contains("struct Hello"),
+        "{lib}"
+    );
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"server\", \"events\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn an_app_added_with_a_worker_puts_its_sample_message_into_a_domain_without_events() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(
+        &root,
+        &["add", "app", "jobs", "--surfaces", "worker", "--yes"],
+    );
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("domain/acme/src/events/hello.rs").is_file());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("added the `events` module to domain_acme")
+            && stdout.contains("added the sample message `Hello` to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_worker_surface_added_to_an_app_puts_its_sample_message_into_the_domain() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(&root, &["add", "surface", "worker", "--app", "main"]);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("domain/acme/src/events/hello.rs").is_file());
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_acme = { workspace = true, features = [\"events\", \"server\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn an_event_wired_into_an_app_that_does_not_ask_for_events_makes_it_ask() {
+    let (_tmp, root) = worker_project();
+    let app_toml = root.join("apps/main/Cargo.toml");
+    let older = read(&app_toml).replace(
+        "features = [\"server\", \"events\"]",
+        "features = [\"server\"]",
+    );
+    fs::write(&app_toml, older).unwrap();
+
+    let stdout = generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert!(
+        read(&app_toml)
+            .contains("domain_acme = { workspace = true, features = [\"events\", \"server\"] }"),
+        "{}",
+        read(&app_toml)
+    );
+    assert!(
+        stdout.contains("asked for `domain_acme/events` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_event_wired_into_an_app_that_asks_for_events_leaves_its_manifest() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("apps/main/Cargo.toml"));
+
+    generated_stdout(&root, &["event", "order_placed", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/Cargo.toml")), before);
+}
+
+#[test]
+fn an_event_wired_into_a_worker_app_builds() {
+    let (_tmp, root) = worker_project();
+    generated_stdout(
+        &root,
+        &[
+            "event",
+            "order_placed",
+            "--subject",
+            "shop.orders.placed",
+            "--app",
+            "main",
+        ],
+    );
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["clippy", "-p", "main", "--", "-D", "warnings"]);
+    assert!(
+        server.status.success(),
+        "the worker app mounting the generated event must compile clean:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with the event must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}

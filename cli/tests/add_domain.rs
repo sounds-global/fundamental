@@ -176,13 +176,13 @@ fn an_added_domain_an_app_asks_for_server_is_the_crate_fun_new_writes_for_that_a
         .env("CARGO_NET_OFFLINE", "true")
         .args(["new", "acme"])
         .arg(&created)
-        .args(["--surfaces", "worker", "--domain", "billing"])
+        .args(["--surfaces", "api", "--domain", "billing"])
         .args(["--with", "models,actions"])
         .output()
         .expect("spawn fun");
     assert!(out.status.success(), "`fun new` failed: {out:?}");
 
-    let (_added_tmp, root) = worker_acme();
+    let (_added_tmp, root) = acme(&["--surfaces", "api"]);
     add_domain(
         &root,
         &["billing", "--with", "models,actions", "--app", "main"],
@@ -267,8 +267,20 @@ fn an_app_named_with_app_depends_on_the_domain_as_on_its_other_domain() {
 
     let app = read(&root.join("apps/main/Cargo.toml"));
     assert!(
-        app.contains("domain_billing = { workspace = true, features = [\"server\"] }"),
+        app.contains("domain_billing = { workspace = true, features = [\"server\", \"events\"] }"),
         "{app}"
+    );
+}
+
+#[test]
+fn a_domain_added_to_a_worker_app_declares_the_events_feature_the_worker_asks_of_it() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["billing", "--app", "main"]);
+
+    let manifest = read(&root.join("domain/billing/Cargo.toml"));
+    assert!(
+        manifest.contains("events = [\"fundamental/nats\"]"),
+        "{manifest}"
     );
 }
 

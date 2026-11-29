@@ -449,6 +449,18 @@ pub(crate) enum CliError {
     )]
     InvalidProjectionSource { value: String, reason: String },
 
+    /// A `fun generate event --subject` was not a subject a message can be published on.
+    #[error(
+        code = "CLI_096",
+        message = "invalid event subject '{value}': {source}; name a dotted subject without wildcards, e.g. `--subject shop.order_placed`",
+        status = 400
+    )]
+    InvalidEventSubject {
+        value: String,
+        #[source]
+        source: NatsError,
+    },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",

@@ -2,13 +2,14 @@
 
 use std::path::PathBuf;
 
-use tracing::instrument;
+use tracing::{debug, instrument};
 
 use super::NewArgs;
 use super::generate::generate;
+use crate::Surface;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{AppDomains, DomainCrate};
+use crate::helpers::{AppDomains, DomainContent, DomainCrate};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
@@ -42,6 +43,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     let domain = resolver.domain(args.domain.as_deref(), &name)?;
     let contents = resolver.domain_contents(args.with.as_deref())?;
     let surfaces = resolver.surfaces(args.surfaces.as_deref())?;
+    let contents = with_what_the_surfaces_need(contents, &surfaces);
     let app = resolver.app(args.app.as_deref(), &surfaces)?;
     let port = resolver.port(args.port, &surfaces, DEFAULT_SOCKET_PORT);
     let mut databases = resolver.databases(args.db.as_deref(), &surfaces)?;
@@ -71,6 +73,24 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     generate(&plan)?;
     print_success(prompts.ui(), &plan);
     Ok(())
+}
+
+/// `contents` with what the template of `surfaces` needs of the domain: `events` for a worker,
+/// whose sample message lives there; whether it was added is logged.
+fn with_what_the_surfaces_need(
+    mut contents: Vec<DomainContent>,
+    surfaces: &[Surface],
+) -> Vec<DomainContent> {
+    let needed = surfaces.contains(&Surface::Worker) && !contents.contains(&DomainContent::Events);
+    debug!(
+        needed,
+        "the worker's sample message needs the domain's `events` module"
+    );
+    if needed {
+        contents.push(DomainContent::Events);
+        contents.sort();
+    }
+    contents
 }
 
 /// Interactive runs ask; non-interactive runs print the plan and proceed.

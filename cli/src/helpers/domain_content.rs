@@ -20,12 +20,20 @@ pub(crate) enum DomainContent {
     /// `projections`: the `projections` module of `#[projection]` models and their recompute
     /// handlers, with the sync features and the server-side one it is compiled under.
     Projections,
+    /// `events`: the `events` module of `#[derive(Message)]` payloads a publisher and a
+    /// subscriber share, with the messaging feature it is compiled under.
+    Events,
 }
 
 impl DomainContent {
     /// Every choice, in the order a prompt offers them and a domain crate declares their modules.
-    pub(crate) const ALL: [Self; 4] =
-        [Self::Models, Self::Actions, Self::Slices, Self::Projections];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Models,
+        Self::Actions,
+        Self::Slices,
+        Self::Projections,
+        Self::Events,
+    ];
 
     /// The choice's name, as `--with` takes it.
     pub(crate) const fn name(self) -> &'static str {
@@ -39,13 +47,14 @@ impl DomainContent {
             Self::Actions => DomainModule::Actions,
             Self::Slices => DomainModule::Slices,
             Self::Projections => DomainModule::Projections,
+            Self::Events => DomainModule::Events,
         }
     }
 
     /// The dependencies its module's code needs.
     pub(crate) const fn dependencies(self) -> &'static [DomainDependency] {
         match self {
-            Self::Models | Self::Slices | Self::Projections => {
+            Self::Models | Self::Slices | Self::Projections | Self::Events => {
                 &[DomainDependency::Fundamental, DomainDependency::Serde]
             }
             Self::Actions => &[
@@ -56,7 +65,7 @@ impl DomainContent {
         }
     }
 
-    /// The Cargo features its module is built under: none, or the features of sync.
+    /// The Cargo features its module is built under: none, the features of sync, or `events`.
     pub(crate) const fn features(self) -> &'static [DomainCargoFeature] {
         match self {
             Self::Models | Self::Actions => &[],
@@ -67,6 +76,9 @@ impl DomainContent {
                 DomainCargoFeature::Device,
                 DomainCargoFeature::SyncServer,
             ],
+            // Messaging links NATS, which no browser build can, so the module is behind a feature
+            // only a server build asks for.
+            Self::Events => &[DomainCargoFeature::Events],
         }
     }
 
@@ -124,6 +136,9 @@ impl DomainContent {
             Self::Actions => "actions      ·  Server calls (#[action])",
             Self::Slices => "slices       ·  Offline-first sync (#[slice])",
             Self::Projections => "projections  ·  Server-kept read models (#[projection])",
+            Self::Events => {
+                "events       ·  Messages a publisher and a subscriber share (#[derive(Message)])"
+            }
         }
     }
 
@@ -183,7 +198,7 @@ mod tests {
     #[test]
     fn each_name_is_its_choice() {
         assert_eq!(
-            parsed(&["models", "actions", "slices", "projections"]).unwrap(),
+            parsed(&["models", "actions", "slices", "projections", "events"]).unwrap(),
             DomainContent::ALL
         );
     }
@@ -214,7 +229,7 @@ mod tests {
         let error = parsed(&["models", "modles"]).expect_err("a typo");
         assert!(
             matches!(&error, CliError::UnknownDomainContent { value, valid }
-                if value == "modles" && valid == "none, models, actions, slices, projections"),
+                if value == "modles" && valid == "none, models, actions, slices, projections, events"),
             "{error:?}"
         );
         assert_eq!(error.error_code(), "CLI_090");
@@ -287,11 +302,24 @@ mod tests {
     }
 
     #[test]
-    fn only_slices_and_projections_bring_cargo_features() {
+    fn only_slices_projections_and_events_bring_cargo_features() {
         assert!(DomainContent::Models.features().is_empty());
         assert!(DomainContent::Actions.features().is_empty());
         assert!(!DomainContent::Slices.features().is_empty());
         assert!(!DomainContent::Projections.features().is_empty());
+        assert!(!DomainContent::Events.features().is_empty());
+    }
+
+    #[test]
+    fn the_features_of_events_are_the_one_their_module_is_built_under() {
+        assert_eq!(
+            DomainContent::features_of(&[DomainContent::Events], []),
+            [DomainCargoFeature::Events]
+        );
+        assert_eq!(
+            DomainModule::Events.gate(),
+            Some(DomainCargoFeature::Events)
+        );
     }
 
     #[test]

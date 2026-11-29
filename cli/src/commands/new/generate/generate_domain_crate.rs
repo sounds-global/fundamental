@@ -5,11 +5,12 @@ use std::path::Path;
 use super::ProjectPlan;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
-use crate::helpers::write_file;
+use crate::helpers::{DomainContent, WorkerSample, write_file};
 
 /// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
 /// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
-/// same choices.
+/// same choices. A plan with a worker also writes the sample message its handler takes into the
+/// `events` module, which the plan's contents then hold.
 ///
 /// # Errors
 /// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
@@ -19,10 +20,13 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
     for content in &plan.contents {
         let module = content.module();
-        write_file(
-            &domain.join("src").join(module.name()).join("mod.rs"),
-            module.stub(),
-        )?;
+        let dir = domain.join("src").join(module.name());
+        if plan.worker && *content == DomainContent::Events {
+            write_file(&dir.join("mod.rs"), &WorkerSample::module_source())?;
+            write_file(&dir.join(WorkerSample::file_name()), WorkerSample::source())?;
+        } else {
+            write_file(&dir.join("mod.rs"), module.stub())?;
+        }
     }
     Ok(())
 }

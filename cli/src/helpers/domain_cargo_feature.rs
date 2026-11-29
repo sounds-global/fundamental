@@ -14,11 +14,20 @@ pub(crate) enum DomainCargoFeature {
     Device,
     /// `sync-server`: a slice server's build.
     SyncServer,
+    /// `events`: the messaging the `events` module's `#[derive(Message)]` types need, which an
+    /// app that publishes or subscribes to them asks for; the browser build never does.
+    Events,
 }
 
 impl DomainCargoFeature {
     /// Every feature, in the order `[features]` lists them.
-    pub(crate) const ALL: [Self; 4] = [Self::Server, Self::Sync, Self::Device, Self::SyncServer];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Server,
+        Self::Sync,
+        Self::Device,
+        Self::SyncServer,
+        Self::Events,
+    ];
 
     /// The feature named `name` in `[features]`; `None` for any other name.
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -32,6 +41,7 @@ impl DomainCargoFeature {
             Self::Sync => "sync",
             Self::Device => "device",
             Self::SyncServer => "sync-server",
+            Self::Events => "events",
         }
     }
 
@@ -43,13 +53,14 @@ impl DomainCargoFeature {
             Self::Sync => &["fundamental/sync"],
             Self::Device => &["sync", "fundamental/ws_client"],
             Self::SyncServer => &["sync", "fundamental/sync_server"],
+            Self::Events => &["fundamental/nats"],
         }
     }
 
     /// The other features its entries name, which a domain must declare beside it.
     pub(crate) const fn implies(self) -> &'static [Self] {
         match self {
-            Self::Server | Self::Sync => &[],
+            Self::Server | Self::Sync | Self::Events => &[],
             Self::Device | Self::SyncServer => &[Self::Sync],
         }
     }
@@ -134,6 +145,22 @@ mod tests {
     #[test]
     fn a_name_that_is_no_domain_feature_finds_none() {
         assert_eq!(DomainCargoFeature::named("sql"), None);
+    }
+
+    #[test]
+    fn events_forward_the_messaging_of_fundamental() {
+        assert_eq!(
+            DomainCargoFeature::Events.line(),
+            "events = [\"fundamental/nats\"]"
+        );
+    }
+
+    #[test]
+    fn events_imply_no_other_feature() {
+        assert_eq!(
+            DomainCargoFeature::closure([DomainCargoFeature::Events]),
+            [DomainCargoFeature::Events]
+        );
     }
 
     #[test]

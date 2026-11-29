@@ -19,7 +19,7 @@ The first public release.
   bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
   the project's app asks of it. A name that is no choice is refused with `CLI_090`
   (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
-  reviews what the domain holds before it writes. The later choices (`events`, `jobs`, `authz`,
+  reviews what the domain holds before it writes. The later choices (`jobs`, `authz`,
   `messages`) arrive with their generators.
 - A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
   that lacks their module, add the module, its dependencies and its Cargo features, and print
@@ -109,6 +109,25 @@ The first public release.
   is printed. `--domain`, the several-domains behaviour, the refusal to overwrite an existing
   file (`CLI_085`) and the edit of the mount list match the other generators. The prompt for
   `--with` lists `projections`, and the error for an unknown name lists it among the valid ones.
+- `fun generate event <name>` scaffolds a message payload a publisher and a subscriber share:
+  one file, `src/events/<name>.rs` in the domain crate, holding the public `<Name>` type with
+  `#[derive(Serialize, Deserialize, Message)]` and `#[subject = "events.<name>"]`, its fields
+  left to fill in. `--subject shop.orders.placed` binds it to another subject; one that no
+  message can be published on (empty, a wildcard, a leading, trailing or doubled dot, or a
+  character outside `[A-Za-z0-9._-]`) is refused with the new `CLI_096`
+  (`InvalidEventSubject`), which carries the messaging error as its source, before anything is
+  written. `--with events` on `fun new` and `fun add domain` sets a domain up for it: the
+  `events` module, compiled under the new `events = ["fundamental/nats"]` feature so the
+  domain still builds for the browser, with `fundamental` and `serde`. Run against a domain
+  without the choice, the generator adds the module and the feature, and prints each addition.
+  `--app main` adds the event to a worker app's
+  `fundamental::mount_messages! { domain_acme::events::OrderPlaced }`, and makes the app's
+  dependency on the domain ask for `events` when it does not yet; without the flag the line is
+  printed, and an app without a worker surface is warned about and given the line. Handlers
+  stay in the app. `--domain`, the several-domains behaviour, the refusal to overwrite an
+  existing file (`CLI_085`), `--app` refusals and the edit of the mount list match the other
+  generators. The prompt for `--with` lists `events`, and the error for an unknown name lists
+  it among the valid ones.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against
@@ -808,6 +827,19 @@ The first public release.
   `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
   `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
   change.
+- **Breaking:** the worker template keeps its sample message in the domain and its handler in
+  the app. `fun new --surfaces worker` adds the `events` choice to the domain and writes the
+  `Hello` message to `src/events/hello.rs` there; the app's `mount_messages!` and
+  `#[subscribe]` handler name it as `domain_acme::events::Hello`, and the app no longer
+  declares a `Hello` of its own. `fun add app` with a worker surface and `fun add surface
+  worker` write the same sample into the app's first domain, adding the `events` module and
+  feature it lacks and keeping a `hello.rs` it already has, and print each addition. A worker
+  app asks each of its domains for `events` (`features = ["server", "events"]`, or
+  `domain_acme/events` in a web app's `ssr` list), and each domain is given the feature when it
+  lacks it; `fun add surface worker` prints the feature to enable by hand when the app's
+  manifest has no list to add it to. An existing worker app needs no change; to follow the
+  convention, move its message types into the domain's `events` module and name them by that
+  path.
 - **Breaking:** a domain keeps its slices in a `slices` module and its projections in a
   `projections` module, where it kept both in one `sync` module. `fun new` scaffolds
   `src/slices/` compiled under the `sync` feature and `src/projections/` under `sync-server`,

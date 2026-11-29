@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::Surface;
 use crate::engine::Engine;
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, sanitize_crate_name,
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
 };
 
 pub(crate) const DEFAULT_APP: &str = "main";
@@ -88,7 +88,8 @@ impl ProjectPlan {
     }
 
     /// The features the app's crates ask of each of its domains: `server` for any app, `sync-server`
-    /// for a sync server, and `device` for its browser or native bundle.
+    /// for a sync server, `device` for its browser or native bundle, and `events` for a worker,
+    /// whose handlers take the messages a domain's `events` module declares.
     pub(crate) fn domain_features(&self) -> Vec<DomainCargoFeature> {
         let mut features = Vec::new();
         if self.has_app() {
@@ -100,7 +101,20 @@ impl ProjectPlan {
                 features.push(DomainCargoFeature::Device);
             }
         }
+        if self.worker {
+            features.push(DomainCargoFeature::Events);
+        }
         features
+    }
+
+    /// What the app's templates need its first domain to hold: the `events` module for a
+    /// worker, whose sample message lives there.
+    pub(crate) fn first_domain_contents(&self) -> &'static [DomainContent] {
+        if self.worker {
+            &WorkerSample::CONTENTS
+        } else {
+            &[]
+        }
     }
 
     /// The names of [`Self::domain_features`], as a non-web app's dependency line on a domain

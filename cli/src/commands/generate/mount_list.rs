@@ -15,6 +15,8 @@ pub(crate) enum MountList {
     /// `mount_projections!` in the app crate's `src/lib.rs`: the projections a sync server keeps
     /// fresh.
     Projections,
+    /// `mount_messages!` in the app crate's `src/lib.rs`: the messages a worker subscribes to.
+    Messages,
 }
 
 impl MountList {
@@ -25,13 +27,14 @@ impl MountList {
             Self::Slices => "mount_slices",
             Self::DeviceSlices => "mount_device_slices",
             Self::Projections => "mount_projections",
+            Self::Messages => "mount_messages",
         }
     }
 
     /// The file that holds the list, relative to the app's directory, with `/` separators.
     pub(crate) fn file(self) -> &'static str {
         match self {
-            Self::Actions | Self::Slices | Self::Projections => "src/lib.rs",
+            Self::Actions | Self::Slices | Self::Projections | Self::Messages => "src/lib.rs",
             Self::DeviceSlices => "native/src/lib.rs",
         }
     }

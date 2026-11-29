@@ -9,7 +9,8 @@ use super::app_lib;
 use super::{AddSurfaceArgs, DomainFeature, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainProvision, Manifest, Project, write_file,
+    AppDomains, DomainCargoFeature, DomainContent, DomainProvision, Manifest, Project,
+    WorkerSample, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -20,7 +21,9 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 ///
 /// The domains of a web surface are resolved, and checked for their `server` feature, before
 /// anything is written: a refusal leaves `fun.toml` and the app as they were. A domain that
-/// lacks the feature (`sync-server` for the sync surface) has it added, and the output says so.
+/// lacks the feature (`sync-server` for the sync surface, `events` for a worker) has it added,
+/// and the output says so. A worker's sample message is written into the `events` module of the
+/// app's first domain, which is added when the domain lacks it.
 /// A `--domain` given to any other surface than web is ignored, and the output says so.
 ///
 /// # Errors
@@ -74,7 +77,12 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
             print_web_guidance(ui, &args.app, tailwind, &domains);
         }
         SurfaceRoute::Native => add_native(&project, &manifest, &args, ui)?,
-        SurfaceRoute::BuilderLine => add_builder_line(&project, &manifest, &args, ui)?,
+        SurfaceRoute::BuilderLine => {
+            if args.kind == Surface::Worker {
+                write_worker_sample(&project, &args.app, ui)?;
+            }
+            add_builder_line(&project, &manifest, &args, ui)?;
+        }
     }
     ui.blank();
     Ok(())
@@ -97,12 +105,14 @@ enum SurfaceRoute {
 /// anything is written.
 ///
 /// The web surface resolves its domains and stages the `server` feature each lacks. The sync
-/// surface stages the `sync-server` feature each of the app's domains lacks. Every other surface
+/// surface stages the `sync-server` feature each of the app's domains lacks, and a worker the
+/// `events` feature, with the `events` module of the first, where its sample message lives. Every
+/// other surface
 /// reads the app's domains from its manifest once it is added; a `--domain` given to a surface
 /// other than web is reported as ignored, in the output and as a warning.
 ///
 /// # Errors
-/// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web and sync
+/// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web, sync and worker
 /// surfaces, [`CliError::DomainFeatureConflict`] for a domain that defines the feature
 /// differently.
 #[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str(), domains = ?args.domain))]
@@ -115,7 +125,8 @@ fn surface_route(
     match args.kind {
         Surface::Web => {
             let domains = resolver.app_domains(args.domain.as_deref(), project)?;
-            let provisions = domains.provision(project.root(), &[DomainCargoFeature::Server])?;
+            let provisions =
+                domains.provision(project.root(), &[], &[DomainCargoFeature::Server])?;
             Ok((SurfaceRoute::Web(domains), provisions))
         }
         Surface::Native => Ok((
@@ -124,43 +135,60 @@ fn surface_route(
         )),
         Surface::Sync => {
             let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
-            Ok((route, sync_server_provisions(project, &args.app)?))
+            let feature = DomainCargoFeature::SyncServer;
+            Ok((route, feature_provisions(project, &args.app, feature, &[])?))
         }
-        Surface::Worker | Surface::Socket | Surface::Api => Ok((
+        Surface::Worker => {
+            let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
+            let feature = DomainCargoFeature::Events;
+            let provisions =
+                feature_provisions(project, &args.app, feature, &WorkerSample::CONTENTS)?;
+            Ok((route, provisions))
+        }
+        Surface::Socket | Surface::Api => Ok((
             reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui),
             Vec::new(),
         )),
     }
 }
 
-/// What each domain of `app` that has a manifest lacks to declare `sync-server`, which the sync
-/// surface asks of it; one with no manifest to edit is left, with a warning.
+/// What each domain of `app` that has a manifest lacks to declare `feature`, which the added
+/// surface asks of it, and the first of them to hold `first_contents` too; one with no manifest
+/// to edit is left, with a warning.
 ///
 /// # Errors
 /// [`CliError::DomainFeatureConflict`] for a domain that defines the feature differently, or a
 /// manifest that cannot be read.
-#[instrument(skip(project), fields(root = %project.root().display()), err(Debug))]
+#[instrument(skip(project), fields(root = %project.root().display(), feature = feature.name()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
-fn sync_server_provisions(project: &Project, app: &str) -> CliResult<Vec<DomainProvision>> {
+fn feature_provisions(
+    project: &Project,
+    app: &str,
+    feature: DomainCargoFeature,
+    first_contents: &[DomainContent],
+) -> CliResult<Vec<DomainProvision>> {
     let root = project.root();
     project
         .app_domains(app)
         .iter()
-        .filter(|domain| {
+        .enumerate()
+        .filter(|(_, domain)| {
             let present = domain.dir_under(root).join("Cargo.toml").is_file();
             if !present {
                 warn!(
                     package = domain.package(),
-                    "no manifest for the domain; its `sync-server` feature is left to declare by hand"
+                    feature = feature.name(),
+                    "no manifest for the domain; its feature is left to declare by hand"
                 );
             }
             present
         })
-        .map(|domain| {
-            DomainProvision::plan(root, domain, &[], &[DomainCargoFeature::SyncServer])
+        .map(|(at, domain)| {
+            let contents = if at == 0 { first_contents } else { &[] };
+            DomainProvision::plan(root, domain, contents, &[feature])
         })
         .collect()
 }
@@ -194,6 +222,30 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
         "`--domain` is ignored: it chooses the domains of the web surface only, and the {} surface uses the domains the app already depends on",
         kind.as_str()
     )
+}
+
+/// Writes the worker's sample message into the app's first domain, whose `events` module the
+/// surface's provision has added; a domain with no manifest was left alone, and so is its sample,
+/// which is logged.
+///
+/// # Errors
+/// [`CliError::Io`] when a file cannot be read or written.
+#[instrument(skip(project, ui), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
+fn write_worker_sample(project: &Project, app: &str, ui: &Ui) -> CliResult<()> {
+    let domains = project.app_domains(app);
+    let first = domains.first();
+    if !first.dir_under(project.root()).join("Cargo.toml").is_file() {
+        warn!(
+            package = first.package(),
+            "no manifest for the domain; the worker's sample message is left to write by hand"
+        );
+        return Ok(());
+    }
+    WorkerSample::write_into(project.root(), first, ui)
 }
 
 /// The native surface: a sibling crate of all-new files, so it is generated outright.
@@ -270,7 +322,7 @@ impl AppEdit {
     /// Whether the feature `kind` needs of the domain is still to be enabled by hand.
     fn leaves_domain_feature(self, kind: Surface) -> bool {
         match self {
-            Self::LeftAlone => kind == Surface::Sync,
+            Self::LeftAlone => app_lib::domain_feature_of(kind).is_some(),
             Self::Added => false,
             Self::AddedWithoutDomainFeature => true,
         }
@@ -341,7 +393,7 @@ fn settle_domain_feature(
         DomainFeature::NoListToEdit => {
             warn!(
                 manifest = %manifest_path.display(),
-                "the app manifest has no feature list under the name of each domain; their `sync-server` feature is left to enable by hand"
+                "the app manifest has no feature list under the name of each domain; their feature is left to enable by hand"
             );
             (asked, AppEdit::AddedWithoutDomainFeature)
         }
@@ -451,11 +503,14 @@ fn print_app_guidance(ui: &Ui, addition: &SurfaceAddition<'_>, edit: AppEdit) ->
             }
         }
     }
-    if edit.leaves_domain_feature(kind) {
+    if let Some(feature) = app_lib::domain_feature_of(kind)
+        && edit.leaves_domain_feature(kind)
+    {
         for domain in domains.iter() {
             ui.note(format!(
-                "enable `{}/sync-server` on the app's domain dependency",
-                domain.dependency_key()
+                "enable `{}/{}` on the app's domain dependency",
+                domain.dependency_key(),
+                feature.name()
             ));
         }
     }
@@ -693,8 +748,13 @@ mod tests {
     }
 
     #[test]
-    fn a_surface_that_serves_no_slices_leaves_no_domain_feature_when_added_by_hand() {
-        assert!(!AppEdit::LeftAlone.leaves_domain_feature(Surface::Worker));
+    fn a_worker_left_to_add_by_hand_leaves_its_domain_feature_too() {
+        assert!(AppEdit::LeftAlone.leaves_domain_feature(Surface::Worker));
+    }
+
+    #[test]
+    fn a_surface_that_serves_no_domain_code_leaves_no_domain_feature_when_added_by_hand() {
+        assert!(!AppEdit::LeftAlone.leaves_domain_feature(Surface::Socket));
     }
 
     #[test]

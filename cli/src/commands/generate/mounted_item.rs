@@ -12,13 +12,15 @@ pub(crate) struct MountedItem {
 
 impl MountedItem {
     /// The item `pascal` of `kind` generated into `domain`: an action by its re-export at the
-    /// crate root (`domain_acme::CreateInvoice`), a slice or a projection by its module
-    /// (`domain_acme::slices::Mine`, `domain_acme::projections::Summary`).
+    /// crate root (`domain_acme::CreateInvoice`), a slice, a projection or an event by its module
+    /// (`domain_acme::slices::Mine`, `domain_acme::projections::Summary`,
+    /// `domain_acme::events::OrderPlaced`).
     pub(crate) fn new(kind: MountKind, domain: &DomainCrate, pascal: &str) -> Self {
         let path = match kind {
             MountKind::Action => format!("{}::{pascal}", domain.crate_name()),
             MountKind::Slice => module_path(domain, DomainModule::Slices, pascal),
             MountKind::Projection => module_path(domain, DomainModule::Projections, pascal),
+            MountKind::Event => module_path(domain, DomainModule::Events, pascal),
         };
         Self { kind, path }
     }
@@ -51,5 +53,15 @@ mod tests {
             "Summary",
         );
         assert_eq!(item.path(), "domain_shop::projections::Summary");
+    }
+
+    #[test]
+    fn an_event_is_named_by_its_path_in_the_events_module() {
+        let item = MountedItem::new(
+            MountKind::Event,
+            &DomainCrate::scaffolded_as("shop"),
+            "OrderPlaced",
+        );
+        assert_eq!(item.path(), "domain_shop::events::OrderPlaced");
     }
 }

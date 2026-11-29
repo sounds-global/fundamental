@@ -6,6 +6,7 @@ use super::{DomainFeature, SurfaceAddition};
 use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
+use crate::helpers::DomainCargoFeature;
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -88,20 +89,31 @@ pub(crate) fn add_feature(manifest: &str, kind: Surface, web: bool) -> Option<St
     Some(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
 }
 
+/// The feature an added `kind` of surface asks of each of the app's domains: `sync-server` for
+/// the slices a sync surface serves, `events` for the messages a worker subscribes to; `None`
+/// for a surface that asks none.
+pub(crate) const fn domain_feature_of(kind: Surface) -> Option<DomainCargoFeature> {
+    match kind {
+        Surface::Sync => Some(DomainCargoFeature::SyncServer),
+        Surface::Worker => Some(DomainCargoFeature::Events),
+        Surface::Api | Surface::Socket | Surface::Web | Surface::Native => None,
+    }
+}
+
 /// The app crate's manifest asking each of its domains for what the added surface serves
-/// (`sync-server`).
+/// ([`domain_feature_of`]).
 ///
 /// [`DomainFeature::NoListToEdit`] when the manifest does not name one of the domains in its
 /// `[dependencies]` with a feature list (or, for a web app, has no `ssr` feature list): the
 /// feature is then asked of none, so the hint to enable it by hand holds for every domain.
 pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>) -> DomainFeature {
-    if addition.kind != Surface::Sync {
+    let Some(feature) = domain_feature_of(addition.kind) else {
         return DomainFeature::NotNeeded;
-    }
+    };
     let mut edited: Option<String> = None;
     for domain in addition.domains.iter() {
         let so_far = edited.as_deref().unwrap_or(manifest);
-        match add_feature_of(so_far, domain.dependency_key(), addition.web) {
+        match ask_domain_feature(so_far, domain.dependency_key(), addition.web, feature) {
             DomainFeature::Added(next) => edited = Some(next),
             DomainFeature::NoListToEdit => return DomainFeature::NoListToEdit,
             DomainFeature::AlreadyAsked | DomainFeature::NotNeeded => {}
@@ -110,13 +122,19 @@ pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>)
     edited.map_or(DomainFeature::AlreadyAsked, DomainFeature::Added)
 }
 
-/// `manifest` asking the domain it names `key` for `sync-server`: in the `ssr` feature of a web
+/// `manifest` asking the domain it names `key` for `feature`: in the `ssr` feature of a web
 /// app, on the dependency line otherwise.
-fn add_feature_of(manifest: &str, key: &str, web: bool) -> DomainFeature {
+pub(crate) fn ask_domain_feature(
+    manifest: &str,
+    key: &str,
+    web: bool,
+    feature: DomainCargoFeature,
+) -> DomainFeature {
+    let name = feature.name();
     let quoted = if web {
-        format!("\"{key}/sync-server\"")
+        format!("\"{key}/{name}\"")
     } else {
-        "\"sync-server\"".to_owned()
+        format!("\"{name}\"")
     };
     let Some((at, end)) = domain_feature_list(manifest, key, web) else {
         return DomainFeature::NoListToEdit;
@@ -180,7 +198,7 @@ mod tests {
         }
     }
 
-    const WORKER: &str = "use fundamental::nats::{Message, NatsResult, ReceivedMessage};\n\
+    const WORKER: &str = "use fundamental::nats::{NatsResult, ReceivedMessage};\n\
         use fundamental::subscribe;\n\
         use serde::{Deserialize, Serialize};\n\n\
         pub fn app() -> fundamental::App<()> {\n\
@@ -299,11 +317,36 @@ mod tests {
     }
 
     #[test]
-    fn a_surface_that_serves_no_slices_asks_the_domain_for_nothing() {
+    fn a_surface_that_serves_no_domain_code_asks_the_domain_for_nothing() {
         let single = AppDomains::single();
         assert_eq!(
-            add_domain_feature(SINGLE_APP, &adding(Surface::Worker, false, &single)),
+            add_domain_feature(SINGLE_APP, &adding(Surface::Socket, false, &single)),
             DomainFeature::NotNeeded
+        );
+    }
+
+    #[test]
+    fn a_worker_asks_each_domain_for_its_events() {
+        let added = asked_of_the_domain(
+            TWO_DOMAIN_APP,
+            &adding(Surface::Worker, false, &shared_and_billing()),
+        );
+        assert!(
+            added.contains(
+                "domain_shared = { workspace = true, features = [\"events\", \"server\"] }\n\
+                 domain_billing = { workspace = true, features = [\"events\", \"server\"] }\n"
+            ),
+            "{added}"
+        );
+    }
+
+    #[test]
+    fn a_web_apps_worker_asks_the_domain_for_its_events_in_its_server_build() {
+        let web = "ssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
+        let added = asked_of_the_domain(web, &adding(Surface::Worker, true, &shop()));
+        assert!(
+            added.contains("ssr = [\"domain_shop/events\", \"fundamental/web\""),
+            "{added}"
         );
     }
 

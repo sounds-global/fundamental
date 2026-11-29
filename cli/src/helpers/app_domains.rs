@@ -6,7 +6,7 @@ use std::path::Path;
 use tracing::debug;
 
 use crate::CliError;
-use crate::helpers::{DomainCargoFeature, DomainCrate, DomainProvision};
+use crate::helpers::{DomainCargoFeature, DomainContent, DomainCrate, DomainProvision};
 
 /// The domain crates an app depends on, in the order they were chosen: at least one, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,18 +75,24 @@ impl AppDomains {
         once(&self.first).chain(&self.rest)
     }
 
-    /// What each domain, a crate of the workspace at `root`, lacks to declare `features`, in the
-    /// order chosen; nothing is written until each is applied.
+    /// What each domain, a crate of the workspace at `root`, lacks to declare `features`, and
+    /// the first to hold `first_contents` too, in the order chosen; nothing is written until each
+    /// is applied.
     ///
     /// # Errors
     /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
     pub(crate) fn provision(
         &self,
         root: &Path,
+        first_contents: &[DomainContent],
         features: &[DomainCargoFeature],
     ) -> Result<Vec<DomainProvision>, CliError> {
         self.iter()
-            .map(|domain| DomainProvision::plan(root, domain, &[], features))
+            .enumerate()
+            .map(|(at, domain)| {
+                let contents = if at == 0 { first_contents } else { &[] };
+                DomainProvision::plan(root, domain, contents, features)
+            })
             .collect()
     }
 

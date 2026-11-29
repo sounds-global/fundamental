@@ -1,7 +1,7 @@
 //! The app crate's `App`: each surface's handlers and one builder line in `pub fn app()`.
 
 use crate::Surface;
-use crate::helpers::{AppDomains, DomainModule};
+use crate::helpers::{AppDomains, DomainModule, WorkerSample};
 
 use super::ProjectPlan;
 use super::templates::sync_uses_cql;
@@ -101,9 +101,9 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         } else {
             ("subscribe", "")
         };
-        imports.push("use fundamental::nats::{Message, NatsResult, ReceivedMessage};".to_owned());
+        imports.push("use fundamental::nats::{NatsResult, ReceivedMessage};".to_owned());
         imports.push(format!("use fundamental::subscribe{alias};"));
-        defs.push_str(&worker_items(attr, gate));
+        defs.push_str(&worker_items(&plan.domains, attr, gate));
     }
     if plan.socket {
         let (attr, alias) = if both {
@@ -115,7 +115,7 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         imports.push(format!("use fundamental::subscribe{alias};"));
         defs.push_str(&socket_items(attr, gate));
     }
-    if plan.worker || plan.socket || plan.api {
+    if plan.socket || plan.api {
         imports.push("use serde::{Deserialize, Serialize};".to_owned());
     }
     if plan.sync {
@@ -162,24 +162,23 @@ fn api_items(plan: &ProjectPlan, gate: &str) -> String {
     )
 }
 
-/// The worker's message, its handler and the `mount_workers!` that lists it, with the chosen
-/// `subscribe` attribute name (`subscribe`, or `nats_subscribe` beside a socket).
-fn worker_items(attr: &str, gate: &str) -> String {
+/// The worker's handler of the sample message, which lives in the `events` module of the app's
+/// first domain, and the mount lists that name both, with the chosen `subscribe` attribute name
+/// (`subscribe`, or `nats_subscribe` beside a socket).
+fn worker_items(domains: &AppDomains, attr: &str, gate: &str) -> String {
+    let hello = WorkerSample::path_in(domains.first());
     format!(
-        "\n{gate}#[derive(Serialize, Deserialize, Message)]\n\
-         #[subject = \"events.hello\"]\n\
-         struct Hello {{\n\
-         \x20   name: String,\n\
-         }}\n\n\
+        "\n// List each {messages} this worker subscribes to.\n\
          // `#[subscribe]` accepts only a message mounted here.\n\
-         {gate}fundamental::mount_messages! {{ Hello }}\n\n\
+         {gate}fundamental::mount_messages! {{ {hello} }}\n\n\
          {gate}#[{attr}]\n\
-         async fn on_hello(message: ReceivedMessage<Hello>) -> NatsResult<()> {{\n\
+         async fn on_hello(message: ReceivedMessage<{hello}>) -> NatsResult<()> {{\n\
          \x20   tracing::info!(name = %message.payload.name, \"received hello\");\n\
          \x20   Ok(())\n\
          }}\n\n\
          // List each `#[subscribe]` handler the worker runs.\n\
-         {gate}fundamental::mount_workers! {{ on_hello }}\n"
+         {gate}fundamental::mount_workers! {{ on_hello }}\n",
+        messages = domains.paths(&DomainModule::Events.item_path()),
     )
 }
 

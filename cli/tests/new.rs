@@ -446,7 +446,8 @@ fn the_app_depends_on_the_domain_the_flag_names() {
 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
-        app_toml.contains("domain_shop = { workspace = true, features = [\"server\"] }"),
+        app_toml
+            .contains("domain_shop = { workspace = true, features = [\"server\", \"events\"] }"),
         "{app_toml}"
     );
 }
@@ -809,7 +810,7 @@ fn worker_app_emits_a_binary_and_a_domain() {
         "{app_toml}"
     );
     assert!(
-        app_toml.contains("domain_w = { workspace = true, features = [\"server\"] }"),
+        app_toml.contains("domain_w = { workspace = true, features = [\"server\", \"events\"] }"),
         "{app_toml}"
     );
 
@@ -1324,7 +1325,7 @@ fn an_app_added_to_a_new_project_depends_on_the_domain_by_name() {
 
     let app_toml = read(&root.join("apps/billing/Cargo.toml"));
     assert!(
-        app_toml.contains("domain_app = { workspace = true, features = [\"server\"] }"),
+        app_toml.contains("domain_app = { workspace = true, features = [\"server\", \"events\"] }"),
         "{app_toml}"
     );
 }
@@ -1353,7 +1354,8 @@ fn an_app_added_to_a_single_domain_project_keeps_the_domain_alias() {
 
     let app_toml = read(&root.join("apps/billing/Cargo.toml"));
     assert!(
-        app_toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
+        app_toml
+            .contains("domain = { path = \"../../domain\", features = [\"server\", \"events\"] }"),
         "{app_toml}"
     );
 }
@@ -1393,7 +1395,7 @@ fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
         app_toml.contains(
-            "domain_app = { workspace = true, features = [\"sync-server\", \"server\"] }"
+            "domain_app = { workspace = true, features = [\"sync-server\", \"server\", \"events\"] }"
         ),
         "{app_toml}"
     );
@@ -1419,7 +1421,7 @@ fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
         app_toml.contains(
-            "domain = { path = \"../../domain\", features = [\"sync-server\", \"server\"] }"
+            "domain = { path = \"../../domain\", features = [\"sync-server\", \"server\", \"events\"] }"
         ),
         "{app_toml}"
     );
@@ -1686,8 +1688,8 @@ fn an_app_added_with_two_domains_depends_on_each_by_its_own_name() {
     let app_toml = read(&root.join("apps/billing/Cargo.toml"));
     assert!(
         app_toml.contains(
-            "domain_shared = { workspace = true, features = [\"server\"] }\n\
-             domain_billing = { workspace = true, features = [\"server\"] }\n"
+            "domain_shared = { workspace = true, features = [\"server\", \"events\"] }\n\
+             domain_billing = { workspace = true, features = [\"server\", \"events\"] }\n"
         ),
         "{app_toml}"
     );
@@ -2284,7 +2286,8 @@ fn each_with_choice_alone_and_all_together_builds() {
         "models",
         "actions",
         "slices",
-        "models,actions,slices",
+        "events",
+        "models,actions,slices,events",
     ] {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("withproof");
@@ -2350,5 +2353,82 @@ fn an_app_added_beside_a_bare_domain_builds() {
         output.status.success(),
         "the app added beside a bare domain failed to build:\n{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A web and worker project: the sample message lives in the domain's `events` module, the
+/// handler in the app, and the workspace builds clean under clippy, with the domain still
+/// compiling for the browser.
+#[test]
+fn a_worker_project_with_its_sample_message_in_the_domain_builds_clean() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("eventproof");
+    run_new("eventproof", &root, &["--surfaces", "web,worker"]);
+    assert!(root.join("domain/eventproof/src/events/hello.rs").is_file());
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(&root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+    assert!(
+        clippy.status.success(),
+        "the web and worker project is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_eventproof",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with events must still compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+/// A domain made `--with events` builds clean under clippy with its messaging on, and compiles
+/// for the browser, where it is off.
+#[test]
+fn a_domain_made_with_events_builds_and_compiles_for_the_browser() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--with", "events"]);
+    build_against_this_checkout(&root);
+
+    let clippy = cargo_in_generated(
+        &root,
+        &[
+            "clippy",
+            "--all-targets",
+            "--features",
+            "events",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(
+        clippy.status.success(),
+        "the domain with events is not clippy-clean:\n{}",
+        String::from_utf8_lossy(&clippy.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "domain_acme",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    assert!(
+        browser.status.success(),
+        "the domain with events must compile for the browser:\n{}",
+        String::from_utf8_lossy(&browser.stderr)
     );
 }

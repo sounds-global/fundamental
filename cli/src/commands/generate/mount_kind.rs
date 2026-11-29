@@ -13,6 +13,8 @@ pub(crate) enum MountKind {
     Slice,
     /// A projection, kept fresh by a sync server.
     Projection,
+    /// An event, a message a worker subscribes to.
+    Event,
 }
 
 impl MountKind {
@@ -22,6 +24,7 @@ impl MountKind {
             Self::Action => "action",
             Self::Slice => "slice",
             Self::Projection => "projection",
+            Self::Event => "event",
         }
     }
 
@@ -32,6 +35,7 @@ impl MountKind {
     /// slice is listed in the `mount_slices!` of a sync app that runs a server, which a native
     /// app without a web surface does not, and in the `mount_device_slices!` of a native sync
     /// app. A projection is listed in the `mount_projections!` of a sync app that runs a server.
+    /// An event is listed in the `mount_messages!` of a worker app.
     pub(crate) fn lists(self, manifest: &Manifest, app: &str) -> Vec<MountList> {
         let has = |surface| manifest.has_surface(app, surface);
         // A sync app runs a server unless it is native without a web surface.
@@ -54,6 +58,8 @@ impl MountKind {
             Self::Slice => Vec::new(),
             Self::Projection if runs_sync_server => vec![MountList::Projections],
             Self::Projection => Vec::new(),
+            Self::Event if has(Surface::Worker) => vec![MountList::Messages],
+            Self::Event => Vec::new(),
         }
     }
 
@@ -63,6 +69,7 @@ impl MountKind {
             Self::Action => MountList::Actions,
             Self::Slice => MountList::Slices,
             Self::Projection => MountList::Projections,
+            Self::Event => MountList::Messages,
         }
     }
 }
@@ -191,10 +198,32 @@ mod tests {
     }
 
     #[test]
+    fn an_event_is_listed_in_the_messages_list_of_a_worker_app() {
+        assert_eq!(
+            lists_of(MountKind::Event, &["worker"]),
+            [MountList::Messages]
+        );
+    }
+
+    #[test]
+    fn an_event_is_listed_in_a_web_app_that_also_runs_a_worker() {
+        assert_eq!(
+            lists_of(MountKind::Event, &["web", "worker"]),
+            [MountList::Messages]
+        );
+    }
+
+    #[test]
+    fn an_event_is_listed_nowhere_in_an_app_without_a_worker() {
+        assert!(lists_of(MountKind::Event, &["api", "web", "socket", "sync"]).is_empty());
+    }
+
+    #[test]
     fn each_kind_is_named_by_its_noun() {
         assert_eq!(MountKind::Action.noun(), "action");
         assert_eq!(MountKind::Slice.noun(), "slice");
         assert_eq!(MountKind::Projection.noun(), "projection");
+        assert_eq!(MountKind::Event.noun(), "event");
     }
 
     #[test]
@@ -202,5 +231,6 @@ mod tests {
         assert_eq!(MountKind::Action.server_list(), MountList::Actions);
         assert_eq!(MountKind::Slice.server_list(), MountList::Slices);
         assert_eq!(MountKind::Projection.server_list(), MountList::Projections);
+        assert_eq!(MountKind::Event.server_list(), MountList::Messages);
     }
 }

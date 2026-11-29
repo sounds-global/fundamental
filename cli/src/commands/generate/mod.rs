@@ -3,6 +3,9 @@
 mod action;
 mod action_template;
 mod domain_module_file;
+mod event;
+mod event_subject;
+mod event_template;
 mod field;
 mod input;
 mod is_rust_identifier;
@@ -25,11 +28,13 @@ mod slice_template;
 mod target_domain;
 
 pub(crate) use input::{
-    GenerateActionArgs, GenerateArgs, GenerateModelArgs, GenerateProjectionArgs, GenerateSliceArgs,
+    GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateModelArgs, GenerateProjectionArgs,
+    GenerateSliceArgs,
 };
 pub(crate) use run::run;
 
 use domain_module_file::DomainModuleFile;
+use event_subject::EventSubject;
 use field::Field;
 use input::GenerateCommand;
 use is_rust_identifier::is_rust_identifier;

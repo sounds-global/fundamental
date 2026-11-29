@@ -14,6 +14,9 @@ pub(crate) enum DomainModule {
     Slices,
     /// `projections`: what the sync server keeps fresh, under the `sync-server` feature.
     Projections,
+    /// `events`: the `#[derive(Message)]` payloads a publisher and a subscriber share, under the
+    /// `events` feature.
+    Events,
 }
 
 impl DomainModule {
@@ -24,6 +27,7 @@ impl DomainModule {
             Self::Actions => "actions",
             Self::Slices => "slices",
             Self::Projections => "projections",
+            Self::Events => "events",
         }
     }
 
@@ -33,6 +37,7 @@ impl DomainModule {
             Self::Models | Self::Actions => None,
             Self::Slices => Some(DomainCargoFeature::Sync),
             Self::Projections => Some(DomainCargoFeature::SyncServer),
+            Self::Events => Some(DomainCargoFeature::Events),
         }
     }
 
@@ -61,6 +66,9 @@ impl DomainModule {
             Self::Actions => "//! Domain actions (`#[action]`) and their request/response types.\n",
             Self::Slices => "//! Syncable models and their `#[slice]` resolvers.\n",
             Self::Projections => "//! Server-side projections the sync server keeps fresh.\n",
+            Self::Events => {
+                "//! Message payloads (`#[derive(Message)]`) the domain's publishers and subscribers share.\n"
+            }
         }
     }
 
@@ -71,6 +79,7 @@ impl DomainModule {
             Self::Actions => "Action",
             Self::Slices => "Slice",
             Self::Projections => "Projection",
+            Self::Events => "Message",
         };
         format!("{}::<{item}>", self.name())
     }
@@ -102,6 +111,14 @@ mod tests {
         assert_eq!(
             DomainModule::Projections.gate(),
             Some(DomainCargoFeature::SyncServer)
+        );
+    }
+
+    #[test]
+    fn events_are_gated_on_the_events_feature() {
+        assert_eq!(
+            DomainModule::Events.root_lines(),
+            "#[cfg(feature = \"events\")]\npub mod events;\n"
         );
     }
 

@@ -295,7 +295,12 @@ fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> St
     }
     let sync: Vec<&DomainCargoFeature> = features
         .iter()
-        .filter(|feature| **feature != DomainCargoFeature::Server)
+        .filter(|feature| {
+            !matches!(
+                feature,
+                DomainCargoFeature::Server | DomainCargoFeature::Events
+            )
+        })
         .collect();
     if !sync.is_empty() {
         if !out.is_empty() {
@@ -308,6 +313,16 @@ fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> St
             out.push_str(&feature.line());
             out.push('\n');
         }
+    }
+    if features.contains(&DomainCargoFeature::Events) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Messaging: a server build that publishes or subscribes to `events` enables it; a browser build never does.\n",
+        );
+        out.push_str(&DomainCargoFeature::Events.line());
+        out.push('\n');
     }
     out
 }
@@ -363,6 +378,11 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
         ssr.extend(domain_sync_server.iter().map(String::as_str));
     }
     ssr.extend(domain_server.iter().map(String::as_str));
+    // A worker's handlers take the messages a domain's `events` module declares.
+    let domain_events = plan.domains.feature_entries("events");
+    if plan.worker {
+        ssr.extend(domain_events.iter().map(String::as_str));
+    }
     ssr.push("\"leptos/ssr\"");
     if plan.web {
         ssr.extend([
@@ -1236,7 +1256,7 @@ mod tests {
 
     #[test]
     fn app_asks_the_shared_domain_crate_for_its_server_capability() {
-        let toml = app_cargo_toml(&plan(&[Surface::Worker]));
+        let toml = app_cargo_toml(&plan(&[Surface::Api]));
         assert!(
             toml.contains("domain_demo = { workspace = true, features = [\"server\"] }"),
             "{toml}"
@@ -1258,7 +1278,7 @@ mod tests {
                 .with_contents(contents.clone())
                 .with_asked_features(vec![DomainCargoFeature::Server]),
         );
-        let own = domain_cargo_toml(&plan(&[Surface::Worker]).with_contents(contents));
+        let own = domain_cargo_toml(&plan(&[Surface::Api]).with_contents(contents));
         assert_eq!(asked, own);
     }
 
@@ -1306,14 +1326,18 @@ mod tests {
         assert!(lib.contains("pub mod models;"), "{lib}");
         assert!(lib.contains("pub mod actions;"), "{lib}");
         assert!(!lib.contains("target_arch"), "{lib}");
-        // The only gates are those of the slices and projections modules.
-        assert_eq!(lib.matches("#[cfg(feature").count(), 2, "{lib}");
+        // The only gates are those of the slices, projections and events modules.
+        assert_eq!(lib.matches("#[cfg(feature").count(), 3, "{lib}");
         assert!(
             lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
             "{lib}"
         );
         assert!(
             lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("#[cfg(feature = \"events\")]\npub mod events;"),
             "{lib}"
         );
     }

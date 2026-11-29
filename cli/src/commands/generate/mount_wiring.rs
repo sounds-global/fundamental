@@ -80,6 +80,15 @@ impl MountWiring {
         })
     }
 
+    /// The chosen apps that have a surface serving the item, so that a mount list of theirs
+    /// names it, in the order chosen.
+    pub(crate) fn serving_apps(&self) -> impl Iterator<Item = &str> {
+        self.apps
+            .iter()
+            .filter(|(_, lists)| !lists.is_empty())
+            .map(|(app, _)| app.as_str())
+    }
+
     /// Whether no app was chosen, so the developer is left to list the item by hand.
     pub(crate) fn wires_nothing(&self) -> bool {
         self.apps.is_empty()
