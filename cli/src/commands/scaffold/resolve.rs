@@ -442,6 +442,7 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] for any other value.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn sync_store(&self, flag: Option<&str>) -> CliResult<Option<Engine>> {
         self.resolve(
             "the slice store's backend",
@@ -1918,8 +1919,11 @@ mod tests {
         );
     }
 
+    /// The project name, the surfaces, the app, the databases, Tailwind and the slice store's
+    /// backend each open a span recording the flag given, the surfaces where the choice
+    /// depends on them, and whether the run is attended.
     #[test]
-    fn each_rewritten_choice_is_a_span_carrying_its_flag_and_attendance() {
+    fn each_flag_choice_is_a_span_carrying_its_flag_surfaces_and_attendance() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_logged, logs) = logged(|| {
@@ -1928,6 +1932,7 @@ mod tests {
             let _ = r.app(None, &[Surface::Web]);
             let _ = r.databases(None, &[Surface::Api]);
             let _ = r.tailwind(false, &[Surface::Web]);
+            let _ = r.sync_store(Some("cql"));
         });
         for span in [
             "name{flag=Some(\"acme\") interactive=false}",
@@ -1935,6 +1940,7 @@ mod tests {
             "app{flag=None surfaces=[Web] interactive=false}",
             "databases{flag=None surfaces=[Api] interactive=false}",
             "tailwind{flag=false surfaces=[Web] interactive=false}",
+            "sync_store{flag=Some(\"cql\") interactive=false}",
         ] {
             assert!(logs.contains(span), "{span} missing: {logs}");
         }
@@ -2256,6 +2262,17 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let err = r.sync_store(Some("duckdb")).unwrap_err();
         assert!(matches!(err, CliError::InvalidDatabase { .. }));
+    }
+
+    #[test]
+    fn a_refused_sync_store_backend_is_logged_under_a_span_naming_the_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_store, logs) = logged(|| r.sync_store(Some("duckdb")));
+        assert!(
+            logs.contains("sync_store{flag=Some(\"duckdb\") interactive=false}"),
+            "{logs}"
+        );
     }
 
     #[test]
