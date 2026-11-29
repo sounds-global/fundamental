@@ -1,7 +1,5 @@
 //! Interactive prompts for scaffolding; [`PlanResolver`](super::PlanResolver) decides when each runs.
 
-use std::path::PathBuf;
-
 use dialoguer::{Confirm, Input, MultiSelect, Select};
 use fundamental::Validate;
 use tracing::instrument;
@@ -9,7 +7,7 @@ use tracing::instrument;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::DomainName;
+use crate::helpers::{DomainCrates, DomainEntry, DomainName};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -130,23 +128,26 @@ impl ScaffoldPrompts {
         Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
     }
 
-    /// Select one of the project's domains, given as `(name, directory)`, returning the one chosen.
+    /// Select one of the project's domains by name, returning the one chosen.
     ///
     /// # Errors
-    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside the listing.
     #[instrument(skip_all, fields(domains = crates.len()))]
-    pub(crate) fn domain<'c>(
-        &self,
-        crates: &'c [(String, PathBuf)],
-    ) -> CliResult<&'c (String, PathBuf)> {
-        let names: Vec<&str> = crates.iter().map(|(name, _)| name.as_str()).collect();
+    pub(crate) fn domain<'c>(&self, crates: &'c DomainCrates) -> CliResult<&'c DomainEntry> {
+        let names: Vec<&str> = crates.names().collect();
         let index = Select::with_theme(&Ui::prompt_theme())
             .with_prompt("Which domain?")
             .items(&names)
             .default(0)
             .interact()
             .map_err(prompt_failed)?;
-        Ok(&crates[index])
+        crates.get(index).ok_or_else(|| CliError::PromptFailed {
+            reason: format!(
+                "the domain select answered {index}, outside its {} choices",
+                names.len()
+            ),
+        })
     }
 
     /// Ask whether to set up Tailwind CSS for the web surface.

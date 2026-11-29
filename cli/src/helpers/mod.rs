@@ -8,6 +8,8 @@ mod command_source;
 mod crate_manifest;
 mod crate_name_problems;
 mod domain_crate;
+mod domain_crates;
+mod domain_entry;
 mod domain_name;
 mod git;
 #[cfg(test)]
@@ -35,6 +37,8 @@ pub(crate) use command_source::CommandSource;
 pub(crate) use crate_manifest::CrateManifest;
 pub(crate) use crate_name_problems::crate_name_problems;
 pub(crate) use domain_crate::DomainCrate;
+pub(crate) use domain_crates::DomainCrates;
+pub(crate) use domain_entry::DomainEntry;
 pub(crate) use domain_name::DomainName;
 pub(crate) use git::git;
 #[cfg(test)]

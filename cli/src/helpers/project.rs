@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument, warn};
 
+use super::{DomainCrates, DomainEntry};
 use crate::CliError;
 use crate::helpers::{CrateManifest, DomainCrate};
 
@@ -69,86 +70,39 @@ impl Project {
         self.root.join("domain")
     }
 
-    /// The project's domain crates, `domain/` or `domain/<name>/`, as `(name, directory)` sorted by name.
-    pub(crate) fn domain_crates(&self) -> Vec<(String, PathBuf)> {
+    /// The project's domain crates: `domain/` itself, or each `domain/<name>/`.
+    pub(crate) fn domain_crates(&self) -> DomainCrates {
         let domain = self.domain_dir();
         if domain.join("Cargo.toml").is_file() {
-            return vec![("domain".to_string(), domain)];
+            let only = DomainEntry::new("domain", domain.clone());
+            return DomainCrates::new(domain, vec![only]);
         }
         let Ok(entries) = std::fs::read_dir(&domain) else {
             debug!(domain = %domain.display(), "no domain directory");
-            return Vec::new();
+            return DomainCrates::new(domain, Vec::new());
         };
-        let mut crates: Vec<(String, PathBuf)> = entries
+        let crates = entries
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.join("Cargo.toml").is_file())
             .filter_map(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| (n.to_string(), p.clone()))
+                let name = p.file_name().and_then(|n| n.to_str())?.to_string();
+                Some(DomainEntry::new(name, p))
             })
             .collect();
-        crates.sort_by(|a, b| a.0.cmp(&b.0));
-        crates
-    }
-
-    /// Resolve which domain crate a command writes into; several require `--domain`.
-    ///
-    /// # Errors
-    /// As [`Self::pick_domain_crate`].
-    pub(crate) fn resolve_domain_crate(&self, wanted: Option<&str>) -> Result<PathBuf, CliError> {
-        self.pick_domain_crate(&self.domain_crates(), wanted)
-    }
-
-    /// The directory of the `wanted` crate among `crates` (a [`Self::domain_crates`] listing), or of the only one.
-    ///
-    /// # Errors
-    /// [`CliError::NoDomainCrate`] when there is none, [`CliError::UnknownDomain`] when `wanted` names
-    /// none of them, [`CliError::AmbiguousDomainCrate`] for several unnamed.
-    pub(crate) fn pick_domain_crate(
-        &self,
-        crates: &[(String, PathBuf)],
-        wanted: Option<&str>,
-    ) -> Result<PathBuf, CliError> {
-        debug!(
-            wanted,
-            domains = crates.len(),
-            "picking the domain crate by name, or the only one"
-        );
-        let names = || {
-            crates
-                .iter()
-                .map(|(n, _)| n.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        match (wanted, crates) {
-            (_, []) => Err(CliError::NoDomainCrate {
-                domain: self.domain_dir().display().to_string(),
-            }),
-            (None, [(_, only)]) => Ok(only.clone()),
-            (None, _) => Err(CliError::AmbiguousDomainCrate { crates: names() }),
-            (Some(w), _) => crates
-                .iter()
-                .find(|(n, _)| n == w)
-                .map(|(_, d)| d.clone())
-                .ok_or_else(|| CliError::UnknownDomain {
-                    name: w.to_string(),
-                    crates: names(),
-                }),
-        }
+        DomainCrates::new(domain, crates)
     }
 
     /// The domain crate a command works on, read: `wanted`, or the only one the project has.
     ///
     /// # Errors
-    /// What [`Self::resolve_domain_crate`] refuses, and [`CliError::Io`] or [`CliError::TomlParse`]
+    /// What [`DomainCrates::pick`] refuses, and [`CliError::Io`] or [`CliError::TomlParse`]
     /// when the crate's `Cargo.toml` cannot be read or names no package.
     #[instrument(skip(self), fields(root = %self.root.display()))]
     pub(crate) fn domain(&self, wanted: Option<&str>) -> Result<DomainCrate, CliError> {
-        let dir = self.resolve_domain_crate(wanted)?;
-        DomainCrate::read(&self.root, &dir)
+        let crates = self.domain_crates();
+        let entry = crates.pick(wanted)?;
+        DomainCrate::read(&self.root, entry.dir())
     }
 
     /// The project's domain crate that the app's `Cargo.toml` depends on.
@@ -162,10 +116,10 @@ impl Project {
         let named = self.app_dependency_names(app);
         let crates = self.domain_crates();
         let mut read = Vec::with_capacity(crates.len());
-        for (name, dir) in &crates {
-            match self.read_domain(name, dir) {
+        for entry in crates.iter() {
+            match self.read_domain(entry.name(), entry.dir()) {
                 Some(domain) if named.contains(domain.dependency_key()) => return domain,
-                unnamed => read.push((name.as_str(), dir.as_path(), unnamed)),
+                unnamed => read.push((entry.name(), entry.dir(), unnamed)),
             }
         }
         self.unnamed_domain(read, named.len())
@@ -325,26 +279,24 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        assert!(project.domain_crates().is_empty());
+        assert_eq!(project.domain_crates().len(), 0);
 
         fs::create_dir_all(tmp.path().join("domain")).unwrap();
         fs::write(tmp.path().join("domain/Cargo.toml"), "[package]\n").unwrap();
+        let crates = project.domain_crates();
+        assert_eq!(crates.len(), 1);
         assert_eq!(
-            project.domain_crates(),
-            vec![("domain".to_string(), tmp.path().join("domain"))]
-        );
-        assert_eq!(
-            project.resolve_domain_crate(None).unwrap(),
-            tmp.path().join("domain")
+            crates.get(0),
+            Some(&DomainEntry::new("domain", tmp.path().join("domain")))
         );
     }
 
     #[test]
-    fn domain_crates_reads_the_many_crate_shape_and_asks_which() {
+    fn domain_crates_reads_the_many_crate_shape_sorted_by_name() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        for name in ["layer0", "layer1", "shared"] {
+        for name in ["shared", "layer1", "layer0"] {
             fs::create_dir_all(tmp.path().join("domain").join(name)).unwrap();
             fs::write(
                 tmp.path().join("domain").join(name).join("Cargo.toml"),
@@ -352,44 +304,27 @@ mod tests {
             )
             .unwrap();
         }
-        let found: Vec<String> = project
-            .domain_crates()
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        assert_eq!(found, ["layer0", "layer1", "shared"]);
+        fs::create_dir_all(tmp.path().join("domain/not_a_crate")).unwrap();
 
-        assert!(project.resolve_domain_crate(None).is_err());
+        let crates = project.domain_crates();
         assert_eq!(
-            project.resolve_domain_crate(Some("layer1")).unwrap(),
+            crates.names().collect::<Vec<_>>(),
+            ["layer0", "layer1", "shared"]
+        );
+        assert_eq!(
+            crates.pick(Some("layer1")).unwrap().dir(),
             tmp.path().join("domain/layer1")
         );
     }
 
     #[test]
-    fn resolve_domain_crate_refuses_a_name_that_is_no_domain() {
-        use fundamental::core::Error as _;
-
+    fn domain_crates_of_a_project_without_one_names_its_domain_directory() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        fs::create_dir_all(tmp.path().join("domain")).unwrap();
-        fs::write(tmp.path().join("domain/Cargo.toml"), "[package]\n").unwrap();
-
-        let err = project.resolve_domain_crate(Some("typo")).unwrap_err();
-        assert!(
-            matches!(&err, CliError::UnknownDomain { name, crates } if name == "typo" && crates == "domain")
-        );
-        assert_eq!(err.error_code(), "CLI_087");
-        assert!(!err.to_string().contains("several"), "{err}");
-    }
-
-    #[test]
-    fn resolve_domain_crate_refuses_when_there_is_none() {
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
-        assert!(project.resolve_domain_crate(None).is_err());
+        let err = project.domain_crates().pick(None).unwrap_err();
+        let expected = tmp.path().join("domain").display().to_string();
+        assert!(matches!(&err, CliError::NoDomainCrate { domain } if *domain == expected));
     }
 
     #[test]

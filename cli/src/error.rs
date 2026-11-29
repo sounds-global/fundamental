@@ -372,10 +372,10 @@ pub(crate) enum CliError {
     /// `--domain` named a domain the project does not have.
     #[error(
         code = "CLI_087",
-        message = "no domain named `{name}` — `--domain` takes one of: {crates}",
+        message = "no domain named `{name}` — `--domain` takes one of: {domains}",
         status = 400
     )]
-    UnknownDomain { name: String, crates: String },
+    UnknownDomain { name: String, domains: String },
 
     /// A generated app asks its domain crate for a feature the crate does not declare.
     #[error(
