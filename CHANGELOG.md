@@ -976,6 +976,9 @@ The first public release.
   `sync-server` feature (the app's `Cargo.toml` names no domain with a feature list): it prints
   `enable `<domain>/sync-server` on the app's domain dependency` and logs a warning naming the
   manifest, where it used to report the surface as added `with its handlers and its features`.
+  `<domain>` is the domain crate the app's `Cargo.toml` names; when it names none, it is the
+  project's only domain crate (`domain_acme`), and the fixed `domain` only in a project with
+  several domain crates or none.
 - Two processes fetching the pinned Tailwind at once on a new machine no longer fail: each
   downloads into its own file before the verified binary is moved into place.
 - A YCQL page read with its translations is `Send` again: the companion query's bound values
