@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use tracing::{debug, info, instrument};
+use tracing::{debug, instrument};
 
 use crate::CliError;
 use crate::helpers::{
@@ -62,8 +62,7 @@ impl DomainProvision {
             additions: Vec::new(),
         };
         provision.plan_modules(contents)?;
-        let features = DomainContent::features_of(contents, features.iter().copied());
-        let dependencies = DomainContent::dependencies_of(contents, !features.is_empty());
+        let (dependencies, features) = DomainContent::takes(contents, features.iter().copied());
         provision.plan_dependencies(&workspace, &dependencies)?;
         provision.plan_features(&features)?;
         debug!(additions = ?provision.additions, "planned what the domain crate lacks");
@@ -98,8 +97,7 @@ impl DomainProvision {
             if let DomainAddition::Module(module) = addition {
                 self.write_module(*module)?;
             }
-            info!(package = %self.package, %addition, "added to the domain crate");
-            ui.status(format!("added {addition} to {}", self.package));
+            addition.report(ui, &self.package);
         }
         Ok(())
     }

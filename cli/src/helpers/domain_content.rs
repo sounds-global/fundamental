@@ -99,6 +99,18 @@ impl DomainContent {
         dependencies
     }
 
+    /// The dependencies and the Cargo features a domain crate holding `contents` takes when
+    /// `requested` is asked of it: [`Self::dependencies_of`] for what
+    /// [`Self::features_of`] declares, so every caller derives both from one rule.
+    pub(crate) fn takes(
+        contents: &[Self],
+        requested: impl IntoIterator<Item = DomainCargoFeature>,
+    ) -> (Vec<DomainDependency>, Vec<DomainCargoFeature>) {
+        let features = Self::features_of(contents, requested);
+        let dependencies = Self::dependencies_of(contents, !features.is_empty());
+        (dependencies, features)
+    }
+
     /// What a prompt shows for the choice.
     pub(crate) const fn label(self) -> &'static str {
         match self {

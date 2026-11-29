@@ -229,8 +229,7 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
     if !engines.is_empty() {
         requested.push(DomainCargoFeature::Server);
     }
-    let features = DomainContent::features_of(&plan.contents, requested);
-    let dependencies = DomainContent::dependencies_of(&plan.contents, !features.is_empty());
+    let (dependencies, features) = DomainContent::takes(&plan.contents, requested);
 
     let mut out = format!(
         "[package]\n\

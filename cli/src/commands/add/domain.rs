@@ -207,24 +207,22 @@ fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<(
 fn report_given_for_apps(ui: &Ui, plan: &ProjectPlan) {
     let package = plan.scaffolded_domain().package();
     for addition in given_for_apps(&plan.contents, &plan.asked_features) {
-        info!(package, %addition, "added to the domain crate");
-        ui.status(format!("added {addition} to {package}"));
+        addition.report(ui, package);
     }
 }
 
 /// What a domain crate holding `contents` takes only because `asked` is asked of it: the
 /// dependencies, then the features, each in manifest order.
 fn given_for_apps(contents: &[DomainContent], asked: &[DomainCargoFeature]) -> Vec<DomainAddition> {
-    let bare = DomainContent::features_of(contents, []);
-    let given = DomainContent::features_of(contents, asked.iter().copied());
-    let bare_dependencies = DomainContent::dependencies_of(contents, !bare.is_empty());
-    let dependencies = DomainContent::dependencies_of(contents, !given.is_empty())
+    let (bare_dependencies, bare_features) = DomainContent::takes(contents, []);
+    let (dependencies, features) = DomainContent::takes(contents, asked.iter().copied());
+    let dependencies = dependencies
         .into_iter()
         .filter(|dependency| !bare_dependencies.contains(dependency))
         .map(DomainAddition::Dependency);
-    let features = given
+    let features = features
         .into_iter()
-        .filter(|feature| !bare.contains(feature))
+        .filter(|feature| !bare_features.contains(feature))
         .map(DomainAddition::Feature);
     dependencies.chain(features).collect()
 }
@@ -400,7 +398,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{DomainDependency, ShopProject, logged};
     use fundamental_manifest::Manifest as ProjectManifest;
 
     #[test]
@@ -425,7 +423,7 @@ mod tests {
         assert_eq!(
             given_for_apps(&[], &[DomainCargoFeature::Server]),
             [
-                DomainAddition::Dependency(crate::helpers::DomainDependency::Fundamental),
+                DomainAddition::Dependency(DomainDependency::Fundamental),
                 DomainAddition::Feature(DomainCargoFeature::Server),
             ]
         );

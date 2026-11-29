@@ -378,12 +378,12 @@ impl CrateManifest {
         let on_line = line_features(line, beside);
         if self.dependency_names().iter().any(|name| name == added) {
             debug!(added, "the crate already takes the dependency; kept");
-            return Ok(Some(self.features_already_asked_of(added, &mirrored)));
+            return self.features_already_asked_of(added, &mirrored).map(Some);
         }
         let kept: Vec<(String, F)> = on_line
             .into_iter()
             .filter_map(|feature| {
-                let read = mirrored_as(&feature, &mirrored, beside)?;
+                let read = mirrored_as(&feature, &mirrored, beside, AskedOf::Beside)?;
                 Some((feature, read))
             })
             .collect();
@@ -443,22 +443,29 @@ impl CrateManifest {
     /// The features the crate asks of its dependency `name` that `mirrored` reads, each once: on
     /// its line, then as `"<name>/<feature>"` entries of its `[features]` lists. Each one
     /// `mirrored` does not read, and each `[features]` entry that is not a list, is logged.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
     fn features_already_asked_of<F: PartialEq>(
         &self,
         name: &str,
         mirrored: &impl Fn(&str) -> Option<F>,
-    ) -> Vec<F> {
+    ) -> Result<Vec<F>, CliError> {
         let mut names = self
             .doc
             .get("dependencies")
             .and_then(|deps| deps.get(name))
             .map(|line| line_features(line, name))
             .unwrap_or_default();
-        let prefix = format!("{name}/");
-        let lists = self
-            .doc
-            .get("features")
-            .and_then(Item::as_table_like)
+        let features = match self.doc.get("features") {
+            None => None,
+            Some(features) => Some(
+                features
+                    .as_table_like()
+                    .ok_or_else(|| not_a_table("features", &self.path))?,
+            ),
+        };
+        let lists = features
             .into_iter()
             .flat_map(TableLike::iter)
             .filter_map(|(feature, list)| {
@@ -468,6 +475,7 @@ impl CrateManifest {
                 }
                 listed
             });
+        let prefix = format!("{name}/");
         let listed: Vec<String> = lists
             .flat_map(|list| strings_of(list, name))
             .filter_map(|entry| entry.strip_prefix(&prefix).map(str::to_owned))
@@ -476,19 +484,11 @@ impl CrateManifest {
         let mut asked = Vec::new();
         push_new(
             &mut asked,
-            names.into_iter().filter_map(|feature| {
-                let read = mirrored(&feature);
-                if read.is_none() {
-                    warn!(
-                        dep = name,
-                        feature,
-                        "a feature asked of the dependency is none the new domain is given"
-                    );
-                }
-                read
-            }),
+            names
+                .into_iter()
+                .filter_map(|feature| mirrored_as(&feature, mirrored, name, AskedOf::Added)),
         );
-        asked
+        Ok(asked)
     }
 
     /// Adds `name` to `[dependencies]` as `line`, unless the crate already takes it in any
@@ -605,14 +605,31 @@ fn line_features(line: &Item, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `feature`, asked of `beside`, as `mirrored` reads it; one it does not read is logged as left
+/// Which dependency a feature read by [`mirrored_as`] was asked of, logged with one it leaves
 /// out.
-fn mirrored_as<F>(feature: &str, mirrored: &impl Fn(&str) -> Option<F>, beside: &str) -> Option<F> {
+#[derive(Clone, Copy, Debug)]
+enum AskedOf {
+    /// The dependency the new one is added beside.
+    Beside,
+    /// The new dependency itself, which the crate already takes.
+    Added,
+}
+
+/// `feature`, asked of the dependency `dep`, as `mirrored` reads it; one it does not read is
+/// logged as left out, with `dep` and which dependency `dep` is.
+fn mirrored_as<F>(
+    feature: &str,
+    mirrored: &impl Fn(&str) -> Option<F>,
+    dep: &str,
+    asked_of: AskedOf,
+) -> Option<F> {
     let read = mirrored(feature);
     if read.is_none() {
         warn!(
-            beside,
-            feature, "a feature asked of the other dependency is not asked of the new one"
+            dep,
+            ?asked_of,
+            feature,
+            "a feature asked of a dependency is none the new domain is given; left out"
         );
     }
     read
@@ -647,7 +664,7 @@ fn mirror_entries<F>(
             debug!(entry, "the list already holds the entry; kept");
             continue;
         }
-        let Some(read) = mirrored_as(&feature, mirrored, beside) else {
+        let Some(read) = mirrored_as(&feature, mirrored, beside, AskedOf::Beside) else {
             continue;
         };
         list.insert(at + 1, entry);
@@ -1314,7 +1331,21 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
         });
         assert_eq!(asked.unwrap(), Some(vec!["server".to_owned()]));
         assert!(logs.contains("none the new domain is given"), "{logs}");
+        assert!(logs.contains("asked_of=Added"), "{logs}");
         assert!(logs.contains("feature=\"own\""), "{logs}");
+    }
+
+    #[test]
+    fn a_crate_already_taking_the_added_one_with_features_that_are_no_table_is_refused() {
+        let (_t, mut m) = manifest_with(
+            "features = 1\n\n[dependencies]\ndomain_a = { workspace = true }\ndomain_b = { workspace = true }\n",
+        );
+        let before = text_of(&m);
+        let error = m
+            .depend_as_on("domain_a", "domain_b", any_feature)
+            .expect_err("features = 1");
+        assert_not_a_table(&error, "`features`");
+        assert_eq!(text_of(&m), before);
     }
 
     #[test]
@@ -1365,7 +1396,8 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
             "{}",
             text_of(&m)
         );
-        assert!(logs.contains("not asked of the new one"), "{logs}");
+        assert!(logs.contains("none the new domain is given"), "{logs}");
+        assert!(logs.contains("asked_of=Beside"), "{logs}");
         assert!(logs.contains("feature=\"own\""), "{logs}");
     }
 

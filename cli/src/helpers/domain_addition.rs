@@ -2,7 +2,10 @@
 
 use std::fmt;
 
+use tracing::info;
+
 use crate::helpers::{DomainCargoFeature, DomainDependency, DomainModule};
+use crate::ui::Ui;
 
 /// One thing a command adds to a domain crate so the crate holds what the command needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +16,15 @@ pub(crate) enum DomainAddition {
     Dependency(DomainDependency),
     /// A Cargo feature, as it is defined.
     Feature(DomainCargoFeature),
+}
+
+impl DomainAddition {
+    /// Logs that the addition was made to the domain crate `package`, and tells the developer on
+    /// `ui`, in one line: added the `models` module to domain_shop.
+    pub(crate) fn report(self, ui: &Ui, package: &str) {
+        info!(package, addition = %self, "added to the domain crate");
+        ui.status(format!("added {self} to {package}"));
+    }
 }
 
 impl fmt::Display for DomainAddition {
@@ -31,6 +43,20 @@ impl fmt::Display for DomainAddition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::logged;
+
+    #[test]
+    fn a_report_is_logged_with_the_package_and_the_addition() {
+        let ((), logs) = logged(|| {
+            DomainAddition::Module(DomainModule::Models).report(&Ui::new(true), "domain_shop");
+        });
+        assert!(
+            logs.contains("added to the domain crate")
+                && logs.contains("package=\"domain_shop\"")
+                && logs.contains("addition=the `models` module"),
+            "{logs}"
+        );
+    }
 
     #[test]
     fn a_module_is_named_as_a_module() {
