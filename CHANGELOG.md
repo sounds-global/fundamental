@@ -839,6 +839,13 @@ The first public release.
 
 ### Changed
 
+- **Breaking:** `fun generate model --db` refuses a database it does not know with `CLI_016`
+  (`InvalidDatabase`, "Unknown database 'duckdb'; expected none, sql, or cql") and writes
+  nothing, as `fun generate slice --db` and `fun new --db` do. It accepted any name, generated
+  the model with the `sql` feature and wrote its migration pair into `migrations/<name>/`, so a
+  typo such as `--db sqll` left a stray directory nobody reads. A script that passed another
+  name passes `sql` or `cql`. `fun migrate create --engine` and `fun add migrations --engine`
+  still take any name, since there it is only a migration directory.
 - A file or directory `fun` cannot read, write, create, list or copy now fails with `CLI_102`
   (`FileIo`), which names the path and keeps the I/O error as its cause, where it failed with
   `CLI_007` ("Could not write project files") and the cause flattened into text, even for a
