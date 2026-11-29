@@ -160,6 +160,24 @@ impl ScaffoldPrompts {
         Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
     }
 
+    /// Select the backend a slice model targets among `engines`, by directory name, the first
+    /// offered, returning the one chosen.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside `engines`.
+    #[instrument(skip_all, fields(engines = engines.len()))]
+    pub(crate) fn slice_engine(&self, engines: &[Engine]) -> CliResult<Engine> {
+        let labels: Vec<&str> = engines.iter().map(Engine::dir_name).collect();
+        let index = Select::with_theme(&Ui::prompt_theme())
+            .with_prompt("Which database should the slice model target?")
+            .items(&labels)
+            .default(0)
+            .interact()
+            .map_err(prompt_failed)?;
+        selected_engine(engines, index)
+    }
+
     /// Select one of the project's domains by name, returning the one chosen.
     ///
     /// # Errors
@@ -327,6 +345,22 @@ fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEnt
     })
 }
 
+/// The engine of `engines` at the position the engine select answered with.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] for a position outside `engines`.
+fn selected_engine(engines: &[Engine], index: usize) -> CliResult<Engine> {
+    engines
+        .get(index)
+        .cloned()
+        .ok_or_else(|| CliError::PromptFailed {
+            reason: format!(
+                "the engine select answered {index}, outside its {} choices",
+                engines.len()
+            ),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use fundamental::core::Error as _;
@@ -436,5 +470,21 @@ mod tests {
         let crates = listing(&[]);
         let err = selected_domain(&crates, 0).unwrap_err();
         assert!(matches!(err, CliError::PromptFailed { .. }));
+    }
+
+    #[test]
+    fn the_engine_select_answers_the_engine_at_its_position() {
+        let engines = [Engine::SqlDb, Engine::CqlDb];
+        assert_eq!(selected_engine(&engines, 1).unwrap(), Engine::CqlDb);
+    }
+
+    #[test]
+    fn an_engine_position_outside_the_choices_is_a_prompt_failure() {
+        let err = selected_engine(&[Engine::SqlDb, Engine::CqlDb], 2).unwrap_err();
+        assert!(
+            matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices")),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_003");
     }
 }

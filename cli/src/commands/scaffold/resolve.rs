@@ -5,8 +5,8 @@ use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
 use crate::helpers::{
-    AppDomains, DomainContent, DomainCrate, DomainEntry, DomainListing, DomainName, Project,
-    ServingApps,
+    AppDomains, DomainContent, DomainCrate, DomainEntry, DomainListing, DomainName, Manifest,
+    Project, ServingApps,
 };
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
@@ -173,6 +173,60 @@ impl<'a> PlanResolver<'a> {
             engines.push(Engine::SqlDb);
         }
         Ok(engines)
+    }
+
+    /// The backend a slice model targets: `--db`, read by [`Engine::parse_flag`], else the one
+    /// database the project's `fun.toml` wires, else YSQL when it wires none, with a note, else a
+    /// select among several when attended. `fun.toml` is read only when `--db` is absent.
+    ///
+    /// # Errors
+    /// [`CliError::InvalidDatabase`] for a `--db` that names no backend,
+    /// [`CliError::AmbiguousDatabase`] for several databases in an unattended run, the error
+    /// `fun.toml` could not be read with, or [`CliError::PromptFailed`].
+    #[instrument(skip_all, fields(db = flag, interactive = self.interactive))]
+    pub(crate) fn slice_engine(&self, flag: Option<&str>, project: &Project) -> CliResult<Engine> {
+        self.engine_or_ask(
+            flag,
+            || Ok(Manifest::load(&project.manifest_path())?.database_engines()),
+            |engines| self.prompts.slice_engine(engines),
+        )
+    }
+
+    /// The engine [`Self::slice_engine`] resolves, with the project's databases read by `wired`
+    /// and the select given as `ask`; the branch taken is logged with what chose it.
+    ///
+    /// # Errors
+    /// What [`Self::slice_engine`] refuses, or what `wired` or `ask` returns.
+    #[instrument(skip_all, fields(db = flag, interactive = self.interactive))]
+    fn engine_or_ask(
+        &self,
+        flag: Option<&str>,
+        wired: impl FnOnce() -> CliResult<Vec<Engine>>,
+        ask: impl FnOnce(&[Engine]) -> CliResult<Engine>,
+    ) -> CliResult<Engine> {
+        if let Some(value) = flag {
+            return engine_from_flag(value);
+        }
+        let engines = wired()?;
+        match engines.as_slice() {
+            [] => Ok(self.default_engine()),
+            [only] => Ok(only_engine(only)),
+            many if self.interactive => engine_from_select(many, ask),
+            many => Err(ambiguous_engine(many)),
+        }
+    }
+
+    /// YSQL, the engine of a slice in a project that wires no database, with a note saying so.
+    fn default_engine(&self) -> Engine {
+        let engine = Engine::SqlDb;
+        debug!(
+            engine = engine.dir_name(),
+            "no database in fun.toml and no --db: the slice model defaults"
+        );
+        self.prompts.ui().note(
+            "no database in fun.toml; defaulting the slice model to SqlDb (pass --db cql to override)",
+        );
+        engine
     }
 
     /// The one domain crate a generator writes into, read: the flag, else the only domain, else a select.
@@ -389,20 +443,15 @@ impl<'a> PlanResolver<'a> {
         Ok(domains.iter().cloned().collect())
     }
 
-    /// The slice store's backend from the flag (`sql`/`cql`); absent leaves it to the generator.
+    /// The slice store's backend from the flag, read by [`Engine::parse_flag`]; absent leaves it
+    /// to the generator.
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] for any other value.
     pub(crate) fn sync_store(&self, flag: Option<&str>) -> CliResult<Option<Engine>> {
         match flag {
             None => Ok(None),
-            Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-                "sql" => Ok(Some(Engine::SqlDb)),
-                "cql" => Ok(Some(Engine::CqlDb)),
-                _ => Err(CliError::InvalidDatabase {
-                    value: value.to_string(),
-                }),
-            },
+            Some(value) => Engine::parse_flag(value).map(Some),
         }
     }
 
@@ -483,6 +532,61 @@ fn entry_from_select<'c>(
         "domain chosen at the prompt"
     );
     Ok(chosen)
+}
+
+/// The engine `--db` names, with the branch taken logged.
+///
+/// # Errors
+/// [`CliError::InvalidDatabase`] for a value that names no backend.
+fn engine_from_flag(value: &str) -> CliResult<Engine> {
+    let engine = Engine::parse_flag(value)?;
+    debug!(
+        engine = engine.dir_name(),
+        "--db names the slice model's backend"
+    );
+    Ok(engine)
+}
+
+/// The project's only database, with the skipped select logged as the branch taken.
+fn only_engine(only: &Engine) -> Engine {
+    debug!(
+        engine = only.dir_name(),
+        "no --db: the project's only database"
+    );
+    only.clone()
+}
+
+/// The refusal of several databases with no `--db` and no one to ask, logged as the branch taken.
+fn ambiguous_engine(engines: &[Engine]) -> CliError {
+    let engines = engine_list(engines);
+    debug!(
+        engines,
+        "refused: several databases, no --db, and no one to ask"
+    );
+    CliError::AmbiguousDatabase { engines }
+}
+
+/// The engine `ask` chose among `engines`, with the select and its answer logged as the branch taken.
+fn engine_from_select(
+    engines: &[Engine],
+    ask: impl FnOnce(&[Engine]) -> CliResult<Engine>,
+) -> CliResult<Engine> {
+    debug!(
+        engines = engine_list(engines),
+        "several databases and no --db: asking which"
+    );
+    let chosen = ask(engines)?;
+    debug!(engine = chosen.dir_name(), "engine chosen at the prompt");
+    Ok(chosen)
+}
+
+/// The directory names of `engines`, joined as the ambiguous-database error lists them.
+fn engine_list(engines: &[Engine]) -> String {
+    engines
+        .iter()
+        .map(Engine::dir_name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The entry the flag or the only domain decides, with the skipped select logged as the branch taken.
@@ -566,23 +670,18 @@ fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
     Ok(chosen)
 }
 
-/// `none` (or empty) yields no engine and duplicates collapse.
+/// Each value read by [`Engine::parse_flag`], except that `none` (or empty) yields no engine;
+/// duplicates collapse.
 ///
 /// # Errors
 /// [`CliError::InvalidDatabase`] for a value that is not `none`/`sql`/`cql`.
 fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
     let mut engines = Vec::new();
     for value in values {
-        let engine = match value.trim().to_ascii_lowercase().as_str() {
-            "none" | "" => continue,
-            "sql" => Engine::SqlDb,
-            "cql" => Engine::CqlDb,
-            _ => {
-                return Err(CliError::InvalidDatabase {
-                    value: value.clone(),
-                });
-            }
-        };
+        if matches!(value.trim().to_ascii_lowercase().as_str(), "none" | "") {
+            continue;
+        }
+        let engine = Engine::parse_flag(value)?;
         if !engines.contains(&engine) {
             engines.push(engine);
         }
@@ -1659,6 +1758,33 @@ mod tests {
     }
 
     #[test]
+    fn databases_take_either_backend_in_any_case_with_spaces_and_skip_none() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let dbs = r
+            .databases(
+                Some(&strings(&[" CQL ", "None", "", "sql", "Sql"])),
+                &[Surface::Api],
+            )
+            .unwrap();
+        assert_eq!(dbs, vec![Engine::CqlDb, Engine::SqlDb]);
+    }
+
+    #[test]
+    fn databases_refuse_an_unknown_engine_as_given() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r
+            .databases(Some(&strings(&["sql", " DuckDB "])), &[Surface::Api])
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::InvalidDatabase { value } if value == " DuckDB "),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_016");
+    }
+
+    #[test]
     fn databases_default_to_none_when_non_interactive() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
@@ -1799,5 +1925,164 @@ mod tests {
         let (_contents, logs) = logged(|| r.domain_contents(Some(&with(&["actions"]))));
         assert!(logs.contains("resolved the domain's contents"), "{logs}");
         assert!(logs.contains("source=\"flag\""), "{logs}");
+    }
+
+    fn never_asked_for_an_engine(_: &[Engine]) -> CliResult<Engine> {
+        panic!("the engine select must not run")
+    }
+
+    fn never_read() -> CliResult<Vec<Engine>> {
+        panic!("fun.toml must not be read when --db names the engine")
+    }
+
+    fn wired(engines: &[Engine]) -> impl FnOnce() -> CliResult<Vec<Engine>> {
+        let engines = engines.to_vec();
+        move || Ok(engines)
+    }
+
+    #[test]
+    fn the_db_flag_names_the_slice_engine_without_reading_fun_toml() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(Some(" CQL "), never_read, never_asked_for_an_engine));
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert!(logs.contains("engine_or_ask{"), "{logs}");
+        assert!(logs.contains("db=\" CQL \""), "{logs}");
+        assert!(logs.contains("interactive=true"), "{logs}");
+        assert!(
+            logs.contains("--db names the slice model's backend"),
+            "{logs}"
+        );
+        assert!(logs.contains("engine=\"cql\""), "{logs}");
+    }
+
+    #[test]
+    fn a_db_flag_naming_no_backend_is_an_invalid_database() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .engine_or_ask(Some("duckdb"), never_read, never_asked_for_an_engine)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::InvalidDatabase { value } if value == "duckdb"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_016");
+    }
+
+    #[test]
+    fn a_project_with_no_database_gives_the_slice_sql() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(None, wired(&[]), never_asked_for_an_engine));
+        assert_eq!(engine.unwrap(), Engine::SqlDb);
+        assert!(logs.contains("no database in fun.toml"), "{logs}");
+        assert!(logs.contains("engine=\"sql\""), "{logs}");
+    }
+
+    #[test]
+    fn a_project_with_one_database_gives_the_slice_that_one_without_a_select() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(None, wired(&[Engine::CqlDb]), never_asked_for_an_engine));
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert!(logs.contains("the project's only database"), "{logs}");
+        assert!(logs.contains("engine=\"cql\""), "{logs}");
+    }
+
+    #[test]
+    fn several_databases_in_an_attended_run_are_offered_in_a_select() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let mut offered = Vec::new();
+        let (engine, logs) = logged(|| {
+            r.engine_or_ask(None, wired(&[Engine::SqlDb, Engine::CqlDb]), |shown| {
+                offered = shown.to_vec();
+                Ok(Engine::CqlDb)
+            })
+        });
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert_eq!(offered, vec![Engine::SqlDb, Engine::CqlDb]);
+        assert!(logs.contains("asking which"), "{logs}");
+        assert!(logs.contains("engines=\"sql, cql\""), "{logs}");
+        assert!(logs.contains("engine chosen at the prompt"), "{logs}");
+        assert!(logs.contains("engine=\"cql\""), "{logs}");
+    }
+
+    #[test]
+    fn a_select_that_cannot_run_fails_the_engine_choice() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .engine_or_ask(None, wired(&[Engine::SqlDb, Engine::CqlDb]), |_| {
+                Err(CliError::PromptFailed {
+                    reason: "prompt failed: not a terminal".to_owned(),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn several_databases_in_an_unattended_run_are_ambiguous() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (err, logs) = logged(|| {
+            r.engine_or_ask(
+                None,
+                wired(&[Engine::SqlDb, Engine::CqlDb]),
+                never_asked_for_an_engine,
+            )
+            .unwrap_err()
+        });
+        assert!(
+            matches!(&err, CliError::AmbiguousDatabase { engines } if engines == "sql, cql"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_028");
+        assert_eq!(err.http_status_code(), 400);
+        assert!(logs.contains("interactive=false"), "{logs}");
+        assert!(logs.contains("refused: several databases"), "{logs}");
+    }
+
+    #[test]
+    fn a_fun_toml_that_cannot_be_read_fails_the_engine_choice() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put("fun.toml", "[project\n");
+        let r = PlanResolver::new(&p, true);
+        let err = r.slice_engine(None, shop.project()).unwrap_err();
+        assert!(matches!(err, CliError::Manifest(_)), "{err:?}");
+    }
+
+    #[test]
+    fn the_slice_engine_is_the_one_database_the_project_wires() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put(
+            "fun.toml",
+            "[project]\n\n[apps.www]\nsync = { port = 8787 }\n\n\
+             [apps.www.database.cql]\nhosts = [\"127.0.0.1:9042\"]\nkeyspace = \"www\"\n",
+        );
+        let r = PlanResolver::new(&p, false);
+        let (engine, logs) = logged(|| r.slice_engine(None, shop.project()));
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert!(logs.contains("slice_engine{"), "{logs}");
+    }
+
+    #[test]
+    fn the_engine_list_joins_the_directory_names() {
+        assert_eq!(
+            engine_list(&[
+                Engine::SqlDb,
+                Engine::CqlDb,
+                Engine::Other("duck".to_owned())
+            ]),
+            "sql, cql, duck"
+        );
     }
 }

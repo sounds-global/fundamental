@@ -32,6 +32,7 @@ mod slice;
 mod slice_template;
 mod source_language;
 mod target_domain;
+mod target_engine;
 
 pub(crate) use input::{
     GenerateActionArgs, GenerateArgs, GenerateEventArgs, GenerateMessageArgs, GenerateModelArgs,
@@ -57,3 +58,4 @@ use pascalize::pascalize;
 use projection_source::ProjectionSource;
 use source_language::SourceLanguage;
 use target_domain::target_domain;
+use target_engine::target_engine;
