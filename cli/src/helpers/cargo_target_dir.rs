@@ -4,6 +4,7 @@ use std::process::Command;
 use tracing::{debug, warn};
 
 use crate::CliError;
+use crate::helpers::WorkspaceManifest;
 
 /// The directory cargo builds the workspace at `root` into, as `cargo metadata` resolves it.
 ///
@@ -24,7 +25,7 @@ fn metadata_command(root: &Path) -> Command {
             "--offline",
         ])
         .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"))
+        .arg(WorkspaceManifest::path_in(root))
         .current_dir(root);
     command
 }

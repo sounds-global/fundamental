@@ -20,7 +20,7 @@ use super::templates::{
 
 use super::islands_templates::{islands_cargo_toml, islands_lib_rs};
 use crate::CliResult;
-use crate::helpers::{write_binary_file, write_file};
+use crate::helpers::{WorkspaceManifest, write_binary_file, write_file};
 
 /// Write the project described by `plan` to disk and initialize a git repo (skipped on failure).
 ///
@@ -30,7 +30,10 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     let root = plan.path.as_path();
 
     write_file(&root.join("fun.toml"), &fun_toml(plan))?;
-    write_file(&root.join("Cargo.toml"), &workspace_cargo_toml(plan))?;
+    write_file(
+        &WorkspaceManifest::path_in(root),
+        &workspace_cargo_toml(plan),
+    )?;
     write_file(&root.join("clippy.toml"), &clippy_toml())?;
     write_file(&root.join(".gitignore"), &gitignore())?;
     write_file(&root.join(".config").join("nextest.toml"), &nextest_toml())?;

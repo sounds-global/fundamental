@@ -10,7 +10,7 @@ use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
-    Project, StagedDomains, WorkerSample, write_file,
+    Project, StagedDomains, WorkerSample, WorkspaceManifest, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -408,10 +408,7 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
         &islands.join("src").join("lib.rs"),
         &islands_lib_rs(app, &app_crate, domains),
     )?;
-    CrateManifest::list_workspace_members(
-        &root.join("Cargo.toml"),
-        &[format!("apps/{app}/islands")],
-    )?;
+    WorkspaceManifest::list_workspace_members(root, &[format!("apps/{app}/islands")])?;
     Ok(true)
 }
 
@@ -439,8 +436,8 @@ fn generate_native_tree(
         .unwrap_or_else(|| fallback_project_name(&root));
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
-    CrateManifest::list_workspace_members(
-        &project.workspace_manifest_path(),
+    WorkspaceManifest::list_workspace_members(
+        project.root(),
         &[
             format!("apps/{app}/native"),
             format!("apps/{app}/native/hooks"),

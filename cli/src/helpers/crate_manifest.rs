@@ -11,7 +11,7 @@ use tracing::{debug, instrument, warn};
 use crate::CliError;
 use crate::helpers::{
     DependencySource, DependencyTable, DomainCargoFeature, DomainCrate, DomainDependency,
-    FeatureListEdit, FeatureListGrowth, OFF_WASM,
+    FeatureListEdit, FeatureListGrowth, OFF_WASM, not_a_table,
 };
 
 /// A loaded, editable member-crate `Cargo.toml`, keeping comments, order and whitespace.
@@ -68,15 +68,6 @@ impl CrateManifest {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Whether this manifest, read as a workspace root, declares `name` under `[workspace.dependencies]`.
-    pub(crate) fn declares_workspace_dependency(&self, name: &str) -> bool {
-        self.doc
-            .get("workspace")
-            .and_then(|workspace| workspace.get("dependencies"))
-            .and_then(|dependencies| dependencies.get(name))
-            .is_some()
     }
 
     /// Add `dep = { version, features }` unless a dependency of that name exists in any shape.
@@ -293,117 +284,6 @@ impl CrateManifest {
             entry,
             growth,
         ))
-    }
-
-    /// Declares `package` under this workspace root's `[workspace.dependencies]` by its path
-    /// `dir`, right after the last domain crate the table declares (a `domain_*` entry), or at
-    /// its end when it declares none.
-    ///
-    /// # Errors
-    /// [`CliError::TomlParse`] when `workspace` or its `dependencies` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "each tracing event's expansion is counted"
-    )]
-    pub(crate) fn declare_workspace_path_dependency(
-        &mut self,
-        package: &str,
-        dir: &str,
-    ) -> Result<(), CliError> {
-        let path = self.path.clone();
-        let dependencies = self
-            .doc
-            .entry("workspace")
-            .or_insert_with(table)
-            .as_table_mut()
-            .ok_or_else(|| not_a_table("workspace", &path))?
-            .entry("dependencies")
-            .or_insert_with(table)
-            .as_table_mut()
-            .ok_or_else(|| not_a_table("workspace.dependencies", &path))?;
-        let order: Vec<String> = dependencies.iter().map(|(key, _)| key.to_owned()).collect();
-        let after = order.iter().rposition(|key| key.starts_with("domain_"));
-        let mut inline = InlineTable::new();
-        inline.insert("path", Value::from(dir));
-        dependencies.insert(package, value(Value::InlineTable(inline)));
-        if let Some(after) = after {
-            // Twice each held position, so the new entry's odd rank sorts right after `after`.
-            let rank = |key: &str| {
-                order
-                    .iter()
-                    .position(|held| held == key)
-                    .map_or(after * 2 + 1, |at| at * 2)
-            };
-            dependencies.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
-        }
-        debug!(
-            package,
-            dir,
-            after_a_domain = after.is_some(),
-            "declared a workspace dependency"
-        );
-        Ok(())
-    }
-
-    /// Lists each of `members` in the workspace root `Cargo.toml` at `path`, reading it once and
-    /// writing it once, so a failed edit leaves it as it was; see
-    /// [`Self::ensure_workspace_member`] for how each is listed.
-    ///
-    /// # Errors
-    /// [`CliError::FileIo`] if it cannot be read or written, [`CliError::TomlSyntax`] if it is not
-    /// valid TOML, or [`CliError::TomlParse`] when `workspace` is not a table or its `members` is
-    /// not an array.
-    #[instrument(skip_all, fields(path = %path.display(), members = members.len()))]
-    pub(crate) fn list_workspace_members(
-        path: &Path,
-        members: &[impl AsRef<str>],
-    ) -> Result<(), CliError> {
-        let mut workspace = Self::load(path)?;
-        for member in members {
-            workspace.ensure_workspace_member(member.as_ref())?;
-        }
-        workspace.save()
-    }
-
-    /// Lists `member` in this workspace root's `[workspace] members`, keeping the layout; the
-    /// table and the array are created when absent. A member an entry already covers, by its
-    /// path or as cargo reads a glob, segment by segment with `*` and `?`, is not listed again,
-    /// which is logged.
-    ///
-    /// # Errors
-    /// [`CliError::TomlParse`] when `workspace` is not a table or its `members` is not an array.
-    #[instrument(skip(self), fields(path = %self.path.display()))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "each tracing event's expansion is counted"
-    )]
-    pub(crate) fn ensure_workspace_member(&mut self, member: &str) -> Result<(), CliError> {
-        let path = self.path.clone();
-        let members = self
-            .doc
-            .entry("workspace")
-            .or_insert_with(table)
-            .as_table_mut()
-            .ok_or_else(|| not_a_table("workspace", &path))?
-            .entry("members")
-            .or_insert_with(|| Item::Value(Value::Array(Array::new())))
-            .as_array_mut()
-            .ok_or_else(|| CliError::TomlParse {
-                path: path.display().to_string(),
-                reason: "`workspace.members` is not an array".to_owned(),
-            })?;
-        if let Some(entry) = members
-            .iter()
-            .filter_map(Value::as_str)
-            .find(|entry| covers(entry, member))
-        {
-            debug!(member, entry, "workspace member already covered; no change");
-            return Ok(());
-        }
-        members.push(member);
-        debug!(member, "listed a workspace member");
-        Ok(())
     }
 
     /// Adds `name = { workspace = true }` to `[dependencies]`; one the crate already takes, in
@@ -689,40 +569,6 @@ impl CrateManifest {
     }
 }
 
-/// The refusal of a manifest at `path` whose `what` entry is not a table.
-fn not_a_table(what: &str, path: &Path) -> CliError {
-    CliError::TomlParse {
-        path: path.display().to_string(),
-        reason: format!("`{what}` is not a table"),
-    }
-}
-
-/// Whether the workspace `members` entry `pattern` names `member`, segment by segment with
-/// cargo's `*` and `?`.
-fn covers(pattern: &str, member: &str) -> bool {
-    let pattern: Vec<&str> = pattern.trim_end_matches('/').split('/').collect();
-    let member: Vec<&str> = member.trim_end_matches('/').split('/').collect();
-    pattern.len() == member.len()
-        && pattern
-            .iter()
-            .zip(&member)
-            .all(|(glob, segment)| segment_matches(glob.as_bytes(), segment.as_bytes()))
-}
-
-/// Whether the one path segment `text` matches `glob`, with `*` for any run and `?` for one byte.
-fn segment_matches(glob: &[u8], text: &[u8]) -> bool {
-    match (glob.first(), text.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => {
-            segment_matches(&glob[1..], text)
-                || (!text.is_empty() && segment_matches(glob, &text[1..]))
-        }
-        (Some(b'?'), Some(_)) => segment_matches(&glob[1..], &text[1..]),
-        (Some(wanted), Some(got)) if wanted == got => segment_matches(&glob[1..], &text[1..]),
-        _ => false,
-    }
-}
-
 /// `list` holding `entry`, which goes where `growth` places it; a list that already holds it is
 /// left as it is, and so is no list at all. Each outcome is logged.
 #[expect(
@@ -999,7 +845,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{FUNDAMENTAL_GIT, ShopProject, logged};
+    use crate::helpers::{FUNDAMENTAL_GIT, ShopProject, assert_not_a_table, logged};
 
     fn manifest_with(body: &str) -> (TempDir, CrateManifest) {
         let tmp = TempDir::new().unwrap();
@@ -1020,26 +866,6 @@ mod tests {
     fn a_manifest_with_no_dependencies_table_names_none() {
         let (_t, m) = manifest_with("[package]\nname = \"x\"\n");
         assert!(m.dependency_names().is_empty());
-    }
-
-    #[test]
-    fn a_workspace_dependency_the_root_lists_is_declared() {
-        let (_t, m) =
-            manifest_with("[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n");
-        assert!(m.declares_workspace_dependency("domain_shop"));
-    }
-
-    #[test]
-    fn a_workspace_dependency_the_root_does_not_list_is_not_declared() {
-        let (_t, m) =
-            manifest_with("[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n");
-        assert!(!m.declares_workspace_dependency("domain_billing"));
-    }
-
-    #[test]
-    fn a_manifest_with_no_workspace_table_declares_no_workspace_dependency() {
-        let (_t, m) = manifest_with("[package]\nname = \"x\"\n");
-        assert!(!m.declares_workspace_dependency("domain_shop"));
     }
 
     #[test]
@@ -1225,18 +1051,6 @@ mod tests {
             );
             assert_eq!(m.doc.to_string(), body);
         }
-    }
-
-    /// The specific refusal of a manifest entry that is not a table, with its code and status.
-    fn assert_not_a_table(error: &CliError, what: &str) {
-        use fundamental::core::Error as _;
-
-        assert!(
-            matches!(error, CliError::TomlParse { reason, .. } if reason.contains(what)),
-            "{error:?}"
-        );
-        assert_eq!(error.error_code(), "CLI_011");
-        assert_eq!(error.http_status_code(), 500);
     }
 
     /// The manifest `body` once its dependency `key` was asked for `feature`, with the outcome.
@@ -1672,43 +1486,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_path_dependency_is_declared_after_the_last_domain() {
-        let (_t, mut m) = manifest_with(
-            "[workspace.dependencies]\nserde = \"1\"\ndomain_a = { path = \"domain/a\" }\ntauri = \"2\"\n",
-        );
-        m.declare_workspace_path_dependency("domain_b", "domain/b")
-            .unwrap();
-        assert!(
-            text_of(&m).contains(
-                "domain_a = { path = \"domain/a\" }\ndomain_b = { path = \"domain/b\" }\ntauri = \"2\"\n"
-            ),
-            "{}",
-            text_of(&m)
-        );
-    }
-
-    #[test]
-    fn a_workspace_path_dependency_beside_no_domain_is_declared_at_the_end() {
-        let (_t, mut m) = manifest_with("[workspace.dependencies]\nserde = \"1\"\n");
-        m.declare_workspace_path_dependency("domain_b", "domain/b")
-            .unwrap();
-        assert!(
-            text_of(&m).ends_with("serde = \"1\"\ndomain_b = { path = \"domain/b\" }\n"),
-            "{}",
-            text_of(&m)
-        );
-    }
-
-    #[test]
-    fn a_workspace_path_dependency_is_refused_when_workspace_is_not_a_table() {
-        let (_t, mut m) = manifest_with("workspace = 1\n");
-        let error = m
-            .declare_workspace_path_dependency("domain_b", "domain/b")
-            .expect_err("not a table");
-        assert_not_a_table(&error, "workspace");
-    }
-
-    #[test]
     fn a_workspace_dependency_is_added_once() {
         let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
         assert!(m.ensure_workspace_dependency("domain_a").unwrap());
@@ -1722,19 +1499,6 @@ mod tests {
 
     fn any_feature(feature: &str) -> Option<String> {
         Some(feature.to_owned())
-    }
-
-    #[test]
-    fn a_workspace_path_dependency_is_refused_when_workspace_dependencies_is_not_a_table() {
-        let (_t, mut m) = manifest_with(
-            "[workspace]
-dependencies = 1
-",
-        );
-        let error = m
-            .declare_workspace_path_dependency("domain_b", "domain/b")
-            .expect_err("not a table");
-        assert_not_a_table(&error, "workspace.dependencies");
     }
 
     #[test]
@@ -1954,164 +1718,5 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
             .ensure_domain_dependency(&DomainCrate::scaffolded_as("shop"), 3, &[])
             .expect_err("dependencies is a list");
         assert_not_a_table(&error, "dependencies");
-    }
-
-    #[test]
-    fn a_new_workspace_member_is_appended_to_the_members() {
-        let (_t, mut m) =
-            manifest_with("[workspace]\nresolver = \"2\"\nmembers = [\"apps/main\"]\n");
-        m.ensure_workspace_member("apps/billing").unwrap();
-        assert_eq!(
-            m.text(),
-            "[workspace]\nresolver = \"2\"\nmembers = [\"apps/main\", \"apps/billing\"]\n"
-        );
-    }
-
-    #[test]
-    fn a_workspace_member_already_listed_is_not_listed_again() {
-        let (_t, mut m) = manifest_with("[workspace]\nmembers = [\"apps/main\"]\n");
-        let (listed, logs) = logged(|| m.ensure_workspace_member("apps/main"));
-        listed.unwrap();
-        assert_eq!(m.text(), "[workspace]\nmembers = [\"apps/main\"]\n");
-        assert!(logs.contains("already covered"), "{logs}");
-    }
-
-    #[test]
-    fn a_workspace_member_a_glob_covers_is_not_listed() {
-        let body = "[workspace]\nmembers = [\"domain/*\", \"apps/*\", \"crates/*\"]\n";
-        let (_t, mut m) = manifest_with(body);
-        m.ensure_workspace_member("apps/billing").unwrap();
-        assert_eq!(m.text(), body);
-    }
-
-    #[test]
-    fn a_glob_covers_one_segment_not_the_tree_below_it() {
-        let (_t, mut m) = manifest_with("[workspace]\nmembers = [\"apps/*\"]\n");
-        m.ensure_workspace_member("apps/billing/native").unwrap();
-        assert_eq!(
-            m.text(),
-            "[workspace]\nmembers = [\"apps/*\", \"apps/billing/native\"]\n"
-        );
-    }
-
-    #[test]
-    fn a_workspace_with_no_members_array_gains_one_listing_the_member() {
-        let (_t, mut m) = manifest_with("[workspace]\nresolver = \"2\"\n");
-        m.ensure_workspace_member("domain/billing").unwrap();
-        let parsed: toml::Table = m.text().parse().expect("valid TOML");
-        assert_eq!(
-            parsed["workspace"]["resolver"].as_str(),
-            Some("2"),
-            "{parsed}"
-        );
-        assert_eq!(
-            parsed["workspace"]["members"],
-            toml::Value::Array(vec!["domain/billing".into()]),
-            "{parsed}"
-        );
-    }
-
-    #[test]
-    fn a_manifest_with_no_workspace_table_gains_one_listing_the_member() {
-        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_workspace_member("domain/billing").unwrap();
-        let parsed: toml::Table = m.text().parse().expect("valid TOML");
-        assert_eq!(
-            parsed["workspace"]["members"],
-            toml::Value::Array(vec!["domain/billing".into()]),
-            "{parsed}"
-        );
-    }
-
-    #[test]
-    fn members_that_are_not_an_array_are_refused() {
-        use fundamental::core::Error as _;
-
-        let (_t, mut m) = manifest_with("[workspace]\nmembers = \"apps/*\"\n");
-        let error = m
-            .ensure_workspace_member("apps/billing")
-            .expect_err("members is a string");
-        assert!(
-            matches!(&error, CliError::TomlParse { reason, .. }
-                if reason.contains("`workspace.members` is not an array")),
-            "{error:?}"
-        );
-        assert_eq!(error.error_code(), "CLI_011");
-    }
-
-    #[test]
-    fn a_workspace_entry_that_is_not_a_table_is_refused_as_the_members_home() {
-        let (_t, mut m) = manifest_with("workspace = 1\n");
-        let error = m
-            .ensure_workspace_member("apps/billing")
-            .expect_err("workspace is a number");
-        assert_not_a_table(&error, "workspace");
-    }
-
-    #[test]
-    fn listing_workspace_members_writes_each_to_the_root_manifest() {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("Cargo.toml");
-        fs::write(&path, "[workspace]\nmembers = [\"apps/main\"]\n").unwrap();
-        CrateManifest::list_workspace_members(
-            &path,
-            &["apps/main/native", "apps/main/native/hooks"],
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[workspace]\nmembers = [\"apps/main\", \"apps/main/native\", \"apps/main/native/hooks\"]\n"
-        );
-    }
-
-    #[test]
-    fn listing_workspace_members_in_a_root_manifest_that_is_not_toml_is_refused() {
-        use fundamental::core::Error as _;
-
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("Cargo.toml");
-        fs::write(&path, "[workspace\n").unwrap();
-        let error = CrateManifest::list_workspace_members(&path, &["apps/main"])
-            .expect_err("not valid TOML");
-        assert!(matches!(&error, CliError::TomlSyntax { .. }), "{error:?}");
-        assert_eq!(error.error_code(), "CLI_103");
-    }
-
-    #[test]
-    fn listing_workspace_members_leaves_the_root_manifest_as_it_was_when_one_is_refused() {
-        use fundamental::core::Error as _;
-
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("Cargo.toml");
-        let body = "[workspace]\nmembers = \"apps/*\"\n";
-        fs::write(&path, body).unwrap();
-        let error = CrateManifest::list_workspace_members(&path, &["apps/main"])
-            .expect_err("members is a string");
-        assert!(matches!(&error, CliError::TomlParse { .. }), "{error:?}");
-        assert_eq!(error.error_code(), "CLI_011");
-        assert_eq!(fs::read_to_string(&path).unwrap(), body);
-    }
-
-    #[test]
-    fn listing_workspace_members_in_a_missing_root_manifest_is_a_file_error() {
-        use fundamental::core::Error as _;
-
-        let tmp = TempDir::new().unwrap();
-        let error =
-            CrateManifest::list_workspace_members(&tmp.path().join("Cargo.toml"), &["apps/main"])
-                .expect_err("no file");
-        assert!(matches!(&error, CliError::FileIo { .. }), "{error:?}");
-        assert_eq!(error.error_code(), "CLI_102");
-    }
-
-    #[test]
-    fn globs_match_within_a_segment_as_cargo_reads_them() {
-        assert!(covers("apps/*", "apps/billing"));
-        assert!(covers("apps/*/", "apps/billing"));
-        assert!(covers("apps/bill?ng", "apps/billing"));
-        assert!(covers("apps/b*g", "apps/billing"));
-        assert!(!covers("apps/*", "apps/billing/native"));
-        assert!(!covers("apps/*", "crates/billing"));
-        assert!(!covers("apps/b*x", "apps/billing"));
     }
 }

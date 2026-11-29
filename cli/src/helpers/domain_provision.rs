@@ -8,7 +8,8 @@ use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
     DomainCrate, DomainDependency, DomainMessages, DomainModule, FeatureListEdit,
-    FeatureListGrowth, ensure_module_decl, quoted_list, read_if_present, write_file,
+    FeatureListGrowth, WorkspaceManifest, ensure_module_decl, quoted_list, read_if_present,
+    write_file,
 };
 use crate::ui::Ui;
 
@@ -25,7 +26,7 @@ pub(crate) struct DomainProvision {
     src: PathBuf,
     manifest: CrateManifest,
     /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace.
-    workspace: CrateManifest,
+    workspace: WorkspaceManifest,
     additions: Vec<DomainAddition>,
 }
 
@@ -58,7 +59,7 @@ impl DomainProvision {
         let mut provision = Self {
             package: domain.package().to_owned(),
             manifest: CrateManifest::load(&dir.join("Cargo.toml"))?,
-            workspace: CrateManifest::load(&root.join("Cargo.toml"))?,
+            workspace: WorkspaceManifest::load(root)?,
             dir,
             src,
             additions: Vec::new(),

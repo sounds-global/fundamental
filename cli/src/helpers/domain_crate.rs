@@ -7,7 +7,7 @@ use toml_edit::{Array, InlineTable, Value};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::{CrateManifest, DomainName, sanitize_crate_name};
+use crate::helpers::{CrateManifest, DomainName, WorkspaceManifest, sanitize_crate_name};
 
 /// The directory under the workspace root that holds the domain crates, or is the single one.
 const DIR: &str = "domain";
@@ -256,10 +256,9 @@ fn utf8_part(part: &OsStr) -> String {
 /// path dependency, which needs no workspace table.
 #[instrument(skip_all, fields(root = %root.display(), package = package))]
 fn workspace_declares(root: &Path, package: &str) -> bool {
-    let path = root.join("Cargo.toml");
-    CrateManifest::load(&path)
+    WorkspaceManifest::load(root)
         .inspect_err(|error| {
-            warn!(path = %path.display(), ?error, "workspace manifest unreadable; depending on the domain by path");
+            warn!(path = %WorkspaceManifest::path_in(root).display(), ?error, "workspace manifest unreadable; depending on the domain by path");
         })
         .is_ok_and(|manifest| manifest.declares_workspace_dependency(package))
 }

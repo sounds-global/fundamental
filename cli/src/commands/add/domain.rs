@@ -10,7 +10,7 @@ use crate::commands::new::generate_domain_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainName, ExistingDomain, Manifest, Project,
+    DomainName, ExistingDomain, Manifest, Project, WorkspaceManifest,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -165,7 +165,7 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
             dir: domain.dir().to_owned(),
         })
     } else {
-        let workspace = CrateManifest::load(&project.workspace_manifest_path())?;
+        let workspace = WorkspaceManifest::load(project.root())?;
         workspace
             .declares_workspace_dependency(domain.package())
             .then(|| ExistingDomain::WorkspaceDependency {
@@ -199,7 +199,7 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
     reason = "each tracing event's expansion is counted"
 )]
 fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<()> {
-    let mut workspace = CrateManifest::load(&project.workspace_manifest_path())?;
+    let mut workspace = WorkspaceManifest::load(project.root())?;
     workspace.ensure_workspace_member(domain.dir())?;
     workspace.declare_workspace_path_dependency(domain.package(), domain.dir())?;
     workspace.save()?;
