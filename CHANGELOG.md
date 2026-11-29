@@ -1237,6 +1237,15 @@ The first public release.
   longer counts: it does not declare the top-level module, so the generator now appends one where
   it used to leave the file alone. A `mod.rs` that does not parse is still matched line by line,
   with a warning carrying the parse error.
+- The generators no longer add a second `pub use <name>::*;` when the module is already
+  re-exported in another form. `fun generate action`, `slice`, `projection`, `event` and
+  `namespace`, and the worker sample that `fun new`, `fun add app` and `fun add surface worker`
+  write into a domain's `events` module, matched the re-export only as the whole line, so
+  `pub use hello :: *;` or `pub use hello::*; // greeting`, which `fun add authz` already reads
+  as a re-export, got a second glob line. Any public glob `use` of the module now counts, read
+  the way `fun add authz` reads it; a named re-export (`pub use hello::Hello;`) or a glob that
+  is not `pub` still does not. A `mod.rs` that does not parse is still matched line by line,
+  with a warning carrying the parse error.
 - `fun add domain` writes the root `Cargo.toml` once, listing the domain in `[workspace] members`
   and declaring it in `[workspace.dependencies]` together, so a failure between the two can no
   longer leave a member listed with no workspace dependency. The new domain's `Cargo.toml` holds

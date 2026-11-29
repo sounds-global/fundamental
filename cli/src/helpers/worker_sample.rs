@@ -12,7 +12,7 @@ use crate::CliError;
 use crate::helpers::DomainProvision;
 use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, DomainModule, ExistingFileRefusal,
-    ScaffoldedContents, StagedDomains, ensure_module_decl, write_new_file,
+    ScaffoldedContents, StagedDomains, ensure_re_exported_module, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -217,8 +217,7 @@ impl WorkerSample {
             ));
         }
         let module = events.join("mod.rs");
-        ensure_module_decl(&module, None, &format!("mod {SNAKE};"))?;
-        ensure_module_decl(&module, None, &format!("pub use {SNAKE}::*;"))?;
+        ensure_re_exported_module(&module, SNAKE)?;
         Ok(())
     }
 

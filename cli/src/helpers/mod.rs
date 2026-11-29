@@ -38,6 +38,7 @@ mod existing_file_refusal;
 mod feature_list_edit;
 mod feature_list_growth;
 mod git;
+mod glob_of;
 #[cfg(test)]
 mod logged;
 mod main_bin;
@@ -101,6 +102,7 @@ pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use feature_list_edit::FeatureListEdit;
 pub(crate) use feature_list_growth::FeatureListGrowth;
 pub(crate) use git::git;
+pub(crate) use glob_of::glob_of;
 #[cfg(test)]
 pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;
@@ -108,7 +110,7 @@ pub(crate) use manifest::Manifest;
 pub(crate) use manifest_command::ManifestCommand;
 pub(crate) use messages_part::MessagesPart;
 pub(crate) use migration_stub::{down_stub, up_stub};
-pub(crate) use module_decl::ensure_module_decl;
+pub(crate) use module_decl::{ensure_module_decl, ensure_re_exported_module};
 pub(crate) use not_a_table::not_a_table;
 pub(crate) use project::Project;
 pub(crate) use quoted_list::quoted_list;
