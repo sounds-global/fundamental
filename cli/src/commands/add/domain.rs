@@ -61,19 +61,23 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     // Staged in memory, so an unreadable app manifest is refused before anything is written.
     let wired = apps
         .iter()
-        .map(|app| AppWiring::staged(&project, app, &domain))
+        .map(|app| AppWiring::staged(&project, app, &domain, &contents))
         .collect::<CliResult<Vec<_>>>()?;
 
-    let plan = ProjectPlan::new(
-        &project_name(&manifest, project.root()),
-        project.root().to_path_buf(),
-        &[],
-        AppDomains::one(domain.clone()),
-    )
-    .with_contents(contents)
-    .with_asked_features(features_asked(&wired));
+    let addition = DomainAdditionPlan {
+        plan: ProjectPlan::new(
+            &project_name(&manifest, project.root()),
+            project.root().to_path_buf(),
+            &[],
+            AppDomains::one(domain.clone()),
+        )
+        .with_contents(contents)
+        .with_asked_features(features_asked(&wired)),
+        bases,
+        apps,
+    };
     let ui = prompts.ui();
-    print_plan(ui, &plan, &bases, &apps);
+    addition.print_review(ui);
     if interactive && !prompts.confirm("domain")? {
         info!("cancelled at the review; nothing was written");
         ui.status("cancelled — nothing was written");
@@ -84,15 +88,15 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         ui.note("non-interactive: creating without confirmation");
     }
 
-    generate_domain_crate(&plan, project.root())?;
-    report_given_for_apps(ui, &plan);
-    depend_on_bases(&project, &domain, &bases)?;
+    generate_domain_crate(&addition.plan, project.root())?;
+    report_given_for_apps(ui, &addition.plan);
+    depend_on_bases(&project, &domain, &addition.bases)?;
     register_in_workspace(&project, &domain)?;
     for wiring in &wired {
         wiring.save(&domain)?;
     }
 
-    print_success(ui, &name, &plan, &bases, &apps);
+    addition.print_success(ui, &name);
     Ok(())
 }
 
@@ -101,6 +105,15 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
 ///
 /// # Errors
 /// [`CliError::SingleDomainLayout`] naming its package, which is read when it can be.
+#[instrument(
+    skip(project),
+    fields(root = %project.root().display(), dir = %project.domain_dir().display()),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn refuse_single_layout(project: &Project) -> CliResult<()> {
     let single = project.domain_dir();
     if !single.join("Cargo.toml").is_file() {
@@ -129,6 +142,20 @@ fn refuse_single_layout(project: &Project) -> CliResult<()> {
 /// # Errors
 /// [`CliError::DomainExists`] saying which was found, or [`CliError::Io`] or
 /// [`CliError::TomlParse`] when the root `Cargo.toml` cannot be read.
+#[instrument(
+    skip(project, name, domain),
+    fields(
+        root = %project.root().display(),
+        domain = name.as_str(),
+        dir = domain.dir(),
+        package = domain.package(),
+    ),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -> CliResult<()> {
     let dir = domain.dir_under(project.root());
     let found = if dir.exists() {
@@ -236,12 +263,13 @@ struct AppWiring {
 }
 
 impl AppWiring {
-    /// The app `app`'s manifest, staged to depend on `domain` as it depends on its first domain,
-    /// with the features that asks of `domain`; nothing is written.
+    /// The app `app`'s manifest, staged to depend on `domain`, which holds `contents`, as it
+    /// depends on its first domain, with the features that asks of `domain`; nothing is written.
     ///
     /// An app that depends on none of the project's domains gets a plain workspace dependency,
-    /// which is logged. Only a domain feature is asked of `domain`; any other is logged as left
-    /// out.
+    /// which is logged. Only a domain feature is asked of `domain`, and one that only a module
+    /// builds under (`events`, `authz`) only when `domain` holds that module; any other is logged
+    /// as left out.
     ///
     /// # Errors
     /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, or an
@@ -251,15 +279,18 @@ impl AppWiring {
         clippy::cognitive_complexity,
         reason = "each tracing event's expansion is counted"
     )]
-    fn staged(project: &Project, app: &str, domain: &DomainCrate) -> CliResult<Self> {
+    fn staged(
+        project: &Project,
+        app: &str,
+        domain: &DomainCrate,
+        contents: &[DomainContent],
+    ) -> CliResult<Self> {
         let mut manifest = CrateManifest::load(&project.app_dir(app).join("Cargo.toml"))?;
         let domains = project.app_domains(app);
         let beside = domains.first().dependency_key();
-        let asked = match manifest.depend_as_on(
-            beside,
-            domain.dependency_key(),
-            DomainCargoFeature::named,
-        )? {
+        let asked = match manifest.depend_as_on(beside, domain.dependency_key(), |name| {
+            DomainCargoFeature::named(name).filter(|feature| is_asked_of(*feature, contents))
+        })? {
             Some(asked) => asked,
             None => {
                 warn!(
@@ -299,6 +330,28 @@ impl AppWiring {
     }
 }
 
+/// Whether an app that asks `feature` of its first domain asks it of a new domain holding
+/// `contents`: always, but for a feature only a module builds under, `events` and `authz`,
+/// which a domain without that module has no use for. Which way it went is logged.
+fn is_asked_of(feature: DomainCargoFeature, contents: &[DomainContent]) -> bool {
+    let module = match feature {
+        DomainCargoFeature::Events => DomainContent::Events,
+        DomainCargoFeature::Authz => DomainContent::Authz,
+        DomainCargoFeature::Server
+        | DomainCargoFeature::Sync
+        | DomainCargoFeature::Device
+        | DomainCargoFeature::SyncServer => return true,
+    };
+    let holds = contents.contains(&module);
+    debug!(
+        feature = feature.name(),
+        module = module.name(),
+        holds,
+        "a feature only a module builds under is asked of the new domain only when it holds it"
+    );
+    holds
+}
+
 /// Every feature the staged apps ask of the new domain, each once, in manifest order.
 fn features_asked(wired: &[AppWiring]) -> Vec<DomainCargoFeature> {
     DomainCargoFeature::closure(wired.iter().flat_map(|wiring| wiring.asked.iter().copied()))
@@ -319,46 +372,52 @@ fn project_name(manifest: &Manifest, root: &Path) -> String {
     })
 }
 
-fn print_plan(ui: &Ui, plan: &ProjectPlan, bases: &[DomainCrate], apps: &[String]) {
-    let domain = plan.scaffolded_domain();
-    ui.blank();
-    ui.section("Review");
-    ui.detail(format!(
-        "domain    {}/ ({})",
-        domain.dir(),
-        domain.package()
-    ));
-    ui.detail(format!("holds     {}", contents_label(&plan.contents)));
-    ui.detail(format!("on        {}", bases_label(bases)));
-    ui.detail(format!("apps      {}", apps_label(apps)));
-    ui.blank();
+/// What `fun add domain` writes, as its review and its summary show it: the new domain crate's
+/// plan, the domains it depends on and the apps it is added to.
+struct DomainAdditionPlan {
+    plan: ProjectPlan,
+    bases: Vec<DomainCrate>,
+    apps: Vec<String>,
 }
 
-fn print_success(
-    ui: &Ui,
-    name: &DomainName,
-    plan: &ProjectPlan,
-    bases: &[DomainCrate],
-    apps: &[String],
-) {
-    let domain = plan.scaffolded_domain();
-    ui.blank();
-    ui.section(format!("Added domain {}", domain.package()));
-    ui.detail(format!("{}/", domain.dir()));
-    if !bases.is_empty() {
-        ui.detail(format!("depends on {}", bases_label(bases)));
+impl DomainAdditionPlan {
+    /// The review shown before anything is written.
+    fn print_review(&self, ui: &Ui) {
+        let domain = self.plan.scaffolded_domain();
+        ui.blank();
+        ui.section("Review");
+        ui.detail(format!(
+            "domain    {}/ ({})",
+            domain.dir(),
+            domain.package()
+        ));
+        ui.detail(format!("holds     {}", contents_label(&self.plan.contents)));
+        ui.detail(format!("on        {}", bases_label(&self.bases)));
+        ui.detail(format!("apps      {}", apps_label(&self.apps)));
+        ui.blank();
     }
-    if !apps.is_empty() {
-        ui.detail(format!("used by {}", apps_label(apps)));
+
+    /// The summary once the domain `name` is written, with the next steps.
+    fn print_success(&self, ui: &Ui, name: &DomainName) {
+        let domain = self.plan.scaffolded_domain();
+        ui.blank();
+        ui.section(format!("Added domain {}", domain.package()));
+        ui.detail(format!("{}/", domain.dir()));
+        if !self.bases.is_empty() {
+            ui.detail(format!("depends on {}", bases_label(&self.bases)));
+        }
+        if !self.apps.is_empty() {
+            ui.detail(format!("used by {}", apps_label(&self.apps)));
+        }
+        ui.blank();
+        ui.section("Next steps");
+        ui.command(format!(
+            "fun generate model <Name> --domain {}",
+            name.as_str()
+        ));
+        ui.command("cargo build");
+        ui.blank();
     }
-    ui.blank();
-    ui.section("Next steps");
-    ui.command(format!(
-        "fun generate model <Name> --domain {}",
-        name.as_str()
-    ));
-    ui.command("cargo build");
-    ui.blank();
 }
 
 /// What the domain holds, as the review lists it: the chosen contents, or that it is bare.
@@ -436,7 +495,7 @@ mod tests {
     #[test]
     fn an_app_is_wired_to_ask_the_new_domain_what_it_asks_its_first_domain() {
         let shop = ShopProject::new();
-        let wiring = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        let wiring = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
         assert_eq!(wiring.app, "www");
         assert_eq!(wiring.asked, [DomainCargoFeature::Server]);
     }
@@ -445,7 +504,7 @@ mod tests {
     fn an_app_wiring_writes_nothing_until_it_is_saved() {
         let shop = ShopProject::new();
         let before = shop.read("apps/www/Cargo.toml");
-        let wiring = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        let wiring = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
 
         wiring.save(&billing()).unwrap();
@@ -460,7 +519,7 @@ mod tests {
     fn an_app_on_no_domain_is_wired_plainly_and_asks_nothing() {
         let shop = ShopProject::new();
         shop.put("apps/www/Cargo.toml", "[package]\nname = \"www\"\n");
-        let (wiring, logs) = logged(|| AppWiring::staged(shop.project(), "www", &billing()));
+        let (wiring, logs) = logged(|| AppWiring::staged(shop.project(), "www", &billing(), &[]));
         let wiring = wiring.unwrap();
         assert!(wiring.asked.is_empty(), "{:?}", wiring.asked);
         assert!(logs.contains("takes no dependency on a domain"), "{logs}");
@@ -476,23 +535,82 @@ mod tests {
     fn an_app_whose_manifest_cannot_be_read_is_refused() {
         let shop = ShopProject::new();
         shop.remove("apps/www/Cargo.toml");
-        let err = AppWiring::staged(shop.project(), "www", &billing())
+        let err = AppWiring::staged(shop.project(), "www", &billing(), &[])
             .err()
             .expect("no manifest");
-        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
     }
 
     #[test]
     fn the_features_asked_are_those_of_every_app_each_once() {
         let shop = ShopProject::new();
-        let mut first = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        let mut first = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
         first.asked = vec![DomainCargoFeature::Server];
-        let mut second = AppWiring::staged(shop.project(), "www", &billing()).unwrap();
+        let mut second = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
         second.asked = vec![DomainCargoFeature::Server, DomainCargoFeature::Device];
         assert_eq!(
             features_asked(&[first, second]),
             DomainCargoFeature::closure([DomainCargoFeature::Server, DomainCargoFeature::Device])
         );
+    }
+
+    /// `www` as a worker: it asks its first domain for `server` and `events`.
+    fn worker_shop() -> ShopProject {
+        let shop = ShopProject::new();
+        shop.put(
+            "apps/www/Cargo.toml",
+            "[package]\nname = \"www\"\n\n[dependencies]\n\
+             domain_shop = { workspace = true, features = [\"server\", \"events\"] }\n",
+        );
+        shop
+    }
+
+    #[test]
+    fn a_worker_does_not_ask_a_new_domain_without_events_for_them() {
+        let shop = worker_shop();
+        let (wiring, logs) = logged(|| {
+            AppWiring::staged(shop.project(), "www", &billing(), &[DomainContent::Actions])
+        });
+        let wiring = wiring.unwrap();
+        assert_eq!(wiring.asked, [DomainCargoFeature::Server]);
+        assert!(
+            logs.contains("only when it holds it") && logs.contains("holds=false"),
+            "{logs}"
+        );
+        wiring.save(&billing()).unwrap();
+        let after = shop.read("apps/www/Cargo.toml");
+        assert!(
+            after.contains("domain_billing = { workspace = true, features = [\"server\"] }"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn a_worker_asks_a_new_domain_holding_events_for_them() {
+        let shop = worker_shop();
+        let wiring =
+            AppWiring::staged(shop.project(), "www", &billing(), &[DomainContent::Events]).unwrap();
+        assert_eq!(
+            wiring.asked,
+            [DomainCargoFeature::Server, DomainCargoFeature::Events]
+        );
+    }
+
+    #[test]
+    fn authz_is_asked_only_of_a_domain_holding_the_authz_module() {
+        assert!(!is_asked_of(
+            DomainCargoFeature::Authz,
+            &[DomainContent::Models]
+        ));
+        assert!(is_asked_of(
+            DomainCargoFeature::Authz,
+            &[DomainContent::Authz]
+        ));
+    }
+
+    #[test]
+    fn server_is_asked_of_a_new_domain_whatever_it_holds() {
+        assert!(is_asked_of(DomainCargoFeature::Server, &[]));
     }
 
     #[test]

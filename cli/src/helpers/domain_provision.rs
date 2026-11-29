@@ -1,7 +1,5 @@
 //! [`DomainProvision`]: what a domain crate lacks for a command, checked before anything is written.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument};
@@ -9,8 +7,8 @@ use tracing::{debug, instrument};
 use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
-    DomainCrate, DomainDependency, DomainMessages, DomainModule, ensure_gated_module_decl,
-    ensure_module_decl, quoted_list, write_file,
+    DomainCrate, DomainDependency, DomainMessages, DomainModule, ensure_module_decl, quoted_list,
+    read_if_present, write_file,
 };
 use crate::ui::Ui;
 
@@ -26,6 +24,8 @@ pub(crate) struct DomainProvision {
     dir: PathBuf,
     src: PathBuf,
     manifest: CrateManifest,
+    /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace.
+    workspace: CrateManifest,
     additions: Vec<DomainAddition>,
 }
 
@@ -35,7 +35,7 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::DomainFeatureConflict`] for a feature the crate defines without an entry the
-    /// feature needs; [`CliError::Io`] or [`CliError::TomlParse`] when the crate's or the
+    /// feature needs; [`CliError::FileIo`] or [`CliError::TomlParse`] when the crate's or the
     /// workspace's `Cargo.toml`, or the crate root, cannot be read, or an entry of the crate's
     /// manifest that is to gain something is not a table.
     #[instrument(
@@ -55,20 +55,58 @@ impl DomainProvision {
     ) -> Result<Self, CliError> {
         let dir = domain.dir_under(root);
         let src = dir.join("src");
-        let workspace = CrateManifest::load(&root.join("Cargo.toml"))?;
         let mut provision = Self {
             package: domain.package().to_owned(),
             manifest: CrateManifest::load(&dir.join("Cargo.toml"))?,
+            workspace: CrateManifest::load(&root.join("Cargo.toml"))?,
             dir,
             src,
             additions: Vec::new(),
         };
         provision.plan_modules(contents)?;
         let (dependencies, features) = DomainContent::takes(contents, features.iter().copied());
-        provision.plan_dependencies(&workspace, &dependencies)?;
+        provision.plan_dependencies(&dependencies)?;
         provision.plan_features(&features)?;
         debug!(additions = ?provision.additions, "planned what the domain crate lacks");
         Ok(provision)
+    }
+
+    /// Stages, beside what [`Self::plan`] staged, what a generated model or slice row stored with
+    /// `engine` (`sql`, `cql`) needs: the `uuid` dependency its id is minted with, the engine's
+    /// feature forwarding `fundamental`'s, and the engine in the `server` feature, which is
+    /// written as it is defined when the crate lacks it. Each is staged only when the crate lacks
+    /// it, and [`Self::apply`] writes and reports it.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dependencies` or `features` entry is not a table.
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn plan_storage(&mut self, engine: &'static str) -> Result<(), CliError> {
+        self.plan_dependencies(&[DomainDependency::Uuid])?;
+        let forwarded = self
+            .manifest
+            .ensure_crate_feature(engine, &format!("fundamental/{engine}"))?;
+        if forwarded {
+            self.additions.push(DomainAddition::EngineFeature(engine));
+        }
+        let server = DomainCargoFeature::Server;
+        let has_server = self.manifest.feature_entries(server.name()).is_some();
+        if !has_server {
+            self.manifest.insert_feature(server)?;
+            self.additions.push(DomainAddition::Feature(server));
+        }
+        let joined = self.manifest.ensure_crate_feature(server.name(), engine)?;
+        if joined {
+            self.additions.push(DomainAddition::ServerEngine(engine));
+        }
+        debug!(
+            engine,
+            forwarded, has_server, joined, "planned the engine of the domain's stored types"
+        );
+        Ok(())
     }
 
     /// What [`Self::apply`] adds, in the order it adds them; empty when the crate lacks nothing.
@@ -82,26 +120,28 @@ impl DomainProvision {
     /// is logged and told to the developer on `ui`, one line each, once it is written.
     ///
     /// # Errors
-    /// [`CliError::Io`] when a file cannot be written.
+    /// [`CliError::FileIo`] when a file cannot be written.
     #[instrument(skip_all, fields(package = %self.package, additions = self.additions.len()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn apply(&self, ui: &Ui) -> Result<(), CliError> {
-        if self.additions.iter().any(|addition| {
-            matches!(
-                addition,
-                DomainAddition::Dependency(_) | DomainAddition::Feature(_)
-            )
-        }) {
+        if self
+            .additions
+            .iter()
+            .any(|addition| addition.edits_manifest())
+        {
             self.manifest.save()?;
         }
         for addition in &self.additions {
             match addition {
                 DomainAddition::Module(module) => self.write_module(*module)?,
                 DomainAddition::Messages(part) => DomainMessages::add(*part, &self.dir)?,
-                DomainAddition::Dependency(_) | DomainAddition::Feature(_) => {}
+                DomainAddition::Dependency(_)
+                | DomainAddition::Feature(_)
+                | DomainAddition::EngineFeature(_)
+                | DomainAddition::ServerEngine(_) => {}
             }
             addition.report(ui, &self.package);
         }
@@ -112,7 +152,7 @@ impl DomainProvision {
     /// and, for `messages`, each part of them the crate lacks.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the crate root exists but cannot be read, and
+    /// [`CliError::FileIo`] when the crate root exists but cannot be read, and
     /// [`CliError::BuildScriptTaken`] for messages in a crate whose `build.rs` builds something
     /// else.
     #[instrument(skip(self), fields(package = %self.package), err(Debug))]
@@ -151,16 +191,12 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the table a dependency belongs in is not a table.
-    #[instrument(skip(self, workspace), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    fn plan_dependencies(
-        &mut self,
-        workspace: &CrateManifest,
-        dependencies: &[DomainDependency],
-    ) -> Result<(), CliError> {
+    fn plan_dependencies(&mut self, dependencies: &[DomainDependency]) -> Result<(), CliError> {
         for &dependency in dependencies {
             if self.manifest.has_domain_dependency(dependency) {
                 debug!(
@@ -170,7 +206,9 @@ impl DomainProvision {
                 );
                 continue;
             }
-            let from_workspace = workspace.declares_workspace_dependency(dependency.name());
+            let from_workspace = self
+                .workspace
+                .declares_workspace_dependency(dependency.name());
             debug!(
                 dep = dependency.name(),
                 from_workspace, "the domain crate lacks a dependency"
@@ -249,7 +287,7 @@ impl DomainProvision {
     /// Gives `module` its `mod.rs` when it has none, and its declaration in the crate root.
     ///
     /// # Errors
-    /// [`CliError::Io`] when either cannot be written.
+    /// [`CliError::FileIo`] when either cannot be written.
     #[instrument(skip(self), fields(package = %self.package), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -263,14 +301,11 @@ impl DomainProvision {
             write_file(&mod_rs, module.stub())?;
         }
         let root = self.src.join("lib.rs");
-        match module.gate() {
-            Some(gate) => {
-                ensure_gated_module_decl(&root, gate.name(), &module.declaration())?;
-            }
-            None => {
-                ensure_module_decl(&root, &module.declaration())?;
-            }
-        }
+        ensure_module_decl(
+            &root,
+            module.gate().map(DomainCargoFeature::name),
+            &module.declaration(),
+        )?;
         Ok(())
     }
 }
@@ -278,28 +313,23 @@ impl DomainProvision {
 /// The text at `path`, or empty when there is no file yet (which is logged).
 ///
 /// # Errors
-/// [`CliError::Io`] when the file exists but cannot be read.
+/// [`CliError::FileIo`] when the file exists but cannot be read.
 #[instrument(skip_all, fields(path = %path.display()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
 fn read_or_empty(path: &Path) -> Result<String, CliError> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            debug!("no crate root yet; every module is to declare");
-            Ok(String::new())
-        }
-        Err(e) => Err(CliError::Io {
-            path: path.display().to_string(),
-            reason: e.to_string(),
-        }),
-    }
+    Ok(read_if_present(path)?.unwrap_or_else(|| {
+        debug!("no crate root yet; every module is to declare");
+        String::new()
+    }))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
 
     use super::*;
@@ -358,6 +388,128 @@ mod tests {
                 DomainAddition::Dependency(DomainDependency::MessagesBuild),
             ]
         );
+    }
+
+    /// What the shop's domain crate lacks to hold models stored with `engine`.
+    fn plan_storage(shop: &ShopProject, engine: &'static str) -> Result<DomainProvision, CliError> {
+        let mut provision = plan_shop(shop, &[], &[])?;
+        provision.plan_storage(engine)?;
+        Ok(provision)
+    }
+
+    #[test]
+    fn storage_stages_uuid_the_engine_feature_and_the_engine_in_server() {
+        let shop = ShopProject::new();
+        let provision = plan_storage(&shop, "sql").unwrap();
+        assert_eq!(
+            provision.additions(),
+            [
+                DomainAddition::Dependency(DomainDependency::Uuid),
+                DomainAddition::EngineFeature("sql"),
+                DomainAddition::ServerEngine("sql"),
+            ]
+        );
+    }
+
+    #[test]
+    fn storage_writes_server_as_it_is_defined_when_the_crate_lacks_it() {
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/shop/Cargo.toml",
+            "[package]\nname = \"domain_shop\"\n",
+        );
+        let provision = plan_storage(&shop, "cql").unwrap();
+        assert_eq!(
+            provision.additions()[1..],
+            [
+                DomainAddition::EngineFeature("cql"),
+                DomainAddition::Feature(DomainCargoFeature::Server),
+                DomainAddition::ServerEngine("cql"),
+            ]
+        );
+        provision.apply(&Ui::new(true)).unwrap();
+        let manifest = shop.read("domain/shop/Cargo.toml");
+        assert!(
+            manifest.contains("cql = [\"fundamental/cql\"]"),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("server = [\"fundamental/server\", \"cql\"]"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn storage_applied_writes_uuid_with_the_features_a_model_s_id_needs() {
+        let shop = ShopProject::new();
+        plan_storage(&shop, "sql")
+            .unwrap()
+            .apply(&Ui::new(true))
+            .unwrap();
+        let manifest = shop.read("domain/shop/Cargo.toml");
+        assert!(
+            manifest.contains("uuid = { version = \"1\", features = [\"v4\", \"js\"] }"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn storage_applied_reports_each_addition() {
+        let shop = ShopProject::new();
+        let provision = plan_storage(&shop, "sql").unwrap();
+        let (applied, logs) = logged(|| provision.apply(&Ui::new(true)));
+        applied.unwrap();
+        for addition in [
+            "the `uuid` dependency",
+            "the `sql` feature (`fundamental/sql`)",
+            "the `server` feature's `sql` entry",
+        ] {
+            assert!(
+                logs.contains("added to the domain crate") && logs.contains(addition),
+                "{addition}: {logs}"
+            );
+        }
+    }
+
+    #[test]
+    fn storage_a_crate_already_holds_stages_nothing() {
+        let shop = ShopProject::new();
+        plan_storage(&shop, "sql")
+            .unwrap()
+            .apply(&Ui::new(true))
+            .unwrap();
+        let again = plan_storage(&shop, "sql").unwrap();
+        assert!(again.additions().is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn storage_keeps_a_uuid_the_crate_already_takes_with_its_features() {
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/shop/Cargo.toml",
+            "[package]\nname = \"domain_shop\"\n\n[dependencies]\n\
+             uuid = { version = \"1\", features = [\"v4\", \"js\", \"serde\"] }\n\n\
+             [features]\nserver = [\"fundamental/server\"]\n",
+        );
+        let provision = plan_storage(&shop, "sql").unwrap();
+        assert!(
+            !provision
+                .additions()
+                .contains(&DomainAddition::Dependency(DomainDependency::Uuid)),
+            "{provision:?}"
+        );
+    }
+
+    #[test]
+    fn storage_is_refused_when_features_is_not_a_table() {
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/shop/Cargo.toml",
+            "features = \"x\"\n\n[package]\nname = \"domain_shop\"\n",
+        );
+        let error = plan_storage(&shop, "sql").expect_err("features is a string");
+        assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_011");
     }
 
     /// The shop, its root a one-line doc, once its messages are planned and applied.
@@ -537,7 +689,7 @@ mod tests {
         fs::create_dir_all(shop.path("domain/shop/src/lib.rs")).unwrap();
         let error = plan_shop(&shop, &[DomainContent::Models], &[]).expect_err("a directory");
         assert!(
-            matches!(&error, CliError::Io { path, .. } if path.ends_with("lib.rs")),
+            matches!(&error, CliError::FileIo { path, .. } if path.ends_with("lib.rs")),
             "{error:?}"
         );
     }

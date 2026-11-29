@@ -583,7 +583,7 @@ mod tests {
         assert!(
             logs.contains("WARN")
                 && logs.contains("workspace manifest unreadable")
-                && logs.contains("TomlParse {"),
+                && logs.contains("TomlSyntax {"),
             "{logs}"
         );
     }

@@ -24,14 +24,11 @@ impl CrateManifest {
     /// Load and parse the `Cargo.toml` at `path`.
     ///
     /// # Errors
-    /// [`CliError::Io`] if it cannot be read, [`CliError::TomlParse`] if it is not valid TOML.
+    /// [`CliError::FileIo`] if it cannot be read, [`CliError::TomlSyntax`] if it is not valid TOML.
     #[instrument(skip_all, fields(path = %path.display()), err(Debug))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn load(path: &Path) -> Result<Self, CliError> {
-        let text = fs::read_to_string(path).map_err(|e| CliError::Io {
-            path: path.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        let text = fs::read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
         Self::parse(path, &text)
     }
 
@@ -39,14 +36,11 @@ impl CrateManifest {
     /// whose text was already read and edited before this edit.
     ///
     /// # Errors
-    /// [`CliError::TomlParse`] if it is not valid TOML.
+    /// [`CliError::TomlSyntax`] if it is not valid TOML.
     pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, CliError> {
         let doc = text
             .parse::<DocumentMut>()
-            .map_err(|e| CliError::TomlParse {
-                path: path.display().to_string(),
-                reason: e.to_string(),
-            })?;
+            .map_err(|e| CliError::toml_syntax(path, e))?;
         Ok(Self {
             path: path.to_path_buf(),
             doc,
@@ -137,28 +131,6 @@ impl CrateManifest {
         features.push(feature);
         debug!(feature, "enabled fundamental feature");
         Ok(true)
-    }
-
-    /// Declare an engine feature forwarding `fundamental/<engine>`, listed by `server`, which is
-    /// written as [`DomainCargoFeature::Server`] defines it when the crate has none.
-    ///
-    /// `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]` of this crate.
-    ///
-    /// # Errors
-    /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
-    pub(crate) fn ensure_engine_capability(&mut self, engine: &str) -> Result<(), CliError> {
-        self.ensure_crate_feature(engine, &format!("fundamental/{engine}"))?;
-        let server = DomainCargoFeature::Server;
-        if self.feature_entries(server.name()).is_none() {
-            self.insert_feature(server)?;
-        }
-        self.ensure_crate_feature(server.name(), engine)?;
-        Ok(())
     }
 
     /// The entries the `[features]` table lists under `name`: `None` when it declares no such
@@ -551,12 +523,9 @@ impl CrateManifest {
     /// Write the document back to disk.
     ///
     /// # Errors
-    /// [`CliError::Io`] if the file cannot be written.
+    /// [`CliError::FileIo`] if the file cannot be written.
     pub(crate) fn save(&self) -> Result<(), CliError> {
-        fs::write(&self.path, self.doc.to_string()).map_err(|e| CliError::Io {
-            path: self.path.display().to_string(),
-            reason: e.to_string(),
-        })
+        fs::write(&self.path, self.doc.to_string()).map_err(|e| CliError::file_io(&self.path, e))
     }
 
     /// The `[dependencies]` table, created when absent.
@@ -939,10 +908,10 @@ mod tests {
         let err = CrateManifest::parse(Path::new("apps/main/Cargo.toml"), "[package")
             .expect_err("not TOML");
         assert!(
-            matches!(&err, CliError::TomlParse { path, .. } if path == "apps/main/Cargo.toml"),
+            matches!(&err, CliError::TomlSyntax { path, .. } if path == "apps/main/Cargo.toml"),
             "{err:?}"
         );
-        assert_eq!(err.error_code(), "CLI_011");
+        assert_eq!(err.error_code(), "CLI_103");
         assert_eq!(err.http_status_code(), 500);
     }
 
@@ -983,40 +952,6 @@ mod tests {
             .ensure_fundamental_feature("sql")
             .expect_err("no fundamental");
         assert!(matches!(err, CliError::TomlParse { .. }));
-    }
-
-    #[test]
-    fn an_engine_capability_declares_its_own_feature_and_joins_server() {
-        let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/server\"]\n");
-        m.ensure_engine_capability("sql").unwrap();
-        let out = m.doc.to_string();
-        assert!(out.contains("sql = [\"fundamental/sql\"]"), "{out}");
-        assert!(out.contains("\"fundamental/server\""), "{out}");
-        assert!(out.contains("\"sql\""), "{out}");
-    }
-
-    #[test]
-    fn an_engine_capability_creates_the_features_table_when_absent() {
-        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_engine_capability("cql").unwrap();
-        let out = m.doc.to_string();
-        assert!(out.contains("[features]"), "{out}");
-        assert!(out.contains("cql = [\"fundamental/cql\"]"), "{out}");
-        assert!(
-            out.contains("server = [\"fundamental/server\", \"cql\"]"),
-            "{out}"
-        );
-        assert!(!out.contains("target_arch"), "{out}");
-    }
-
-    #[test]
-    fn declaring_the_same_engine_twice_is_a_noop() {
-        let (_t, mut m) = manifest_with("[package]\nname = \"x\"\n");
-        m.ensure_engine_capability("sql").unwrap();
-        m.ensure_engine_capability("sql").unwrap();
-        let out = m.doc.to_string();
-        assert_eq!(out.matches("fundamental/sql").count(), 1, "{out}");
-        assert_eq!(out.matches("server = ").count(), 1, "{out}");
     }
 
     #[test]
@@ -1082,15 +1017,6 @@ mod tests {
         let error = m
             .insert_feature(DomainCargoFeature::Server)
             .expect_err("features is a list");
-        assert_not_a_table(&error, "features");
-    }
-
-    #[test]
-    fn an_engine_capability_is_refused_when_features_is_not_a_table() {
-        let (_t, mut m) = manifest_with("features = \"x\"\n");
-        let error = m
-            .ensure_engine_capability("sql")
-            .expect_err("features is a string");
         assert_not_a_table(&error, "features");
     }
 

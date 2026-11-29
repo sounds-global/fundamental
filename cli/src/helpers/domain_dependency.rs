@@ -24,6 +24,8 @@ pub(crate) enum DomainDependency {
     /// `fundamental_messages_build`, which the build script turns `locales/` into the messages
     /// module with.
     MessagesBuild,
+    /// `uuid` with `v4` and `js`, the id a generated model or slice row mints, on `wasm32` too.
+    Uuid,
 }
 
 impl DomainDependency {
@@ -35,13 +37,14 @@ impl DomainDependency {
             }
             Self::Serde => "serde",
             Self::MessagesBuild => "fundamental_messages_build",
+            Self::Uuid => "uuid",
         }
     }
 
     /// The table of the crate's manifest it is listed in.
     pub(crate) const fn table(self) -> DependencyTable {
         match self {
-            Self::Fundamental | Self::FundamentalMessages | Self::Serde => {
+            Self::Fundamental | Self::FundamentalMessages | Self::Serde | Self::Uuid => {
                 DependencyTable::Everywhere
             }
             Self::FundamentalServerOffWasm => DependencyTable::OffWasm,
@@ -55,6 +58,8 @@ impl DomainDependency {
             Self::Fundamental | Self::Serde | Self::MessagesBuild => &[],
             Self::FundamentalMessages => &["messages"],
             Self::FundamentalServerOffWasm => &["server"],
+            // `js` gives `v4`'s randomness on `wasm32`, where a model also compiles.
+            Self::Uuid => &["v4", "js"],
         }
     }
 
@@ -66,28 +71,36 @@ impl DomainDependency {
             | Self::FundamentalServerOffWasm
             | Self::MessagesBuild => DependencySource::Git(FUNDAMENTAL_GIT),
             Self::Serde => DependencySource::Version("1", &["derive"]),
+            Self::Uuid => DependencySource::Version("1", &[]),
         }
     }
 
     /// Whether the workspace `fun new` scaffolds declares it: every dependency but the build
-    /// script's, which a project needs only once a domain holds messages.
+    /// script's, which a project needs only once a domain holds messages, and `uuid`, which only
+    /// a generated model or slice takes.
     pub(crate) const fn is_declared_by_scaffolded_workspace(self) -> bool {
-        !matches!(self, Self::MessagesBuild)
+        !matches!(self, Self::MessagesBuild | Self::Uuid)
     }
 
     /// Its line in a domain crate `fun` scaffolds: through the workspace when the scaffolded
-    /// workspace declares it (`serde = { workspace = true }`), from the framework's git
-    /// repository otherwise (`fundamental_messages_build = { git = "…" }`), the one source an
-    /// undeclared dependency has.
+    /// workspace declares it (`serde = { workspace = true }`), from its [source](Self::source)
+    /// otherwise (`fundamental_messages_build = { git = "…" }`).
     pub(crate) fn line(self) -> String {
+        let mut features: Vec<&str> = Vec::new();
         let mut fields = vec![if self.is_declared_by_scaffolded_workspace() {
             "workspace = true".to_owned()
         } else {
-            format!("git = \"{FUNDAMENTAL_GIT}\"")
+            match self.source() {
+                DependencySource::Version(version, needed) => {
+                    features.extend(needed);
+                    format!("version = \"{version}\"")
+                }
+                DependencySource::Git(url) => format!("git = \"{url}\""),
+            }
         }];
-        let features = self.features();
+        features.extend(self.features());
         if !features.is_empty() {
-            fields.push(format!("features = [{}]", quoted_list(features)));
+            fields.push(format!("features = [{}]", quoted_list(&features)));
         }
         format!("{} = {{ {} }}", self.name(), fields.join(", "))
     }
@@ -122,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn every_dependency_the_scaffolded_workspace_does_not_declare_comes_from_the_framework_s_git() {
+    fn every_framework_dependency_the_scaffolded_workspace_does_not_declare_comes_from_its_git() {
         for dependency in [
             DomainDependency::Fundamental,
             DomainDependency::FundamentalMessages,
@@ -138,6 +151,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn uuid_is_a_crates_io_version_with_the_features_a_model_s_id_needs() {
+        assert!(!DomainDependency::Uuid.is_declared_by_scaffolded_workspace());
+        assert_eq!(
+            DomainDependency::Uuid.line(),
+            "uuid = { version = \"1\", features = [\"v4\", \"js\"] }"
+        );
+    }
+
+    #[test]
+    fn uuid_is_listed_for_every_target() {
+        assert_eq!(DomainDependency::Uuid.table(), DependencyTable::Everywhere);
     }
 
     #[test]

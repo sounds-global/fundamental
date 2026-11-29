@@ -17,7 +17,7 @@ use crate::helpers::ExistingFileRefusal;
 /// exists already exists too.
 ///
 /// # Errors
-/// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::Io`]
+/// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::FileIo`]
 /// if a parent directory or the file cannot be written.
 #[instrument(skip_all, fields(path = %path.display(), ?refusal), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
@@ -27,30 +27,23 @@ pub(crate) fn write_new_file(
     refusal: ExistingFileRefusal,
 ) -> Result<(), CliError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+        fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
     }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| open_error(path, &e, refusal))?;
+        .map_err(|e| open_error(path, e, refusal))?;
     file.write_all(contents.as_bytes())
-        .map_err(|e| io_error(path, &e))
+        .map_err(|e| CliError::file_io(path, e))
 }
 
 /// The error for a failed `create_new` open: `refusal` when the file exists, else an I/O error.
-fn open_error(path: &Path, error: &Error, refusal: ExistingFileRefusal) -> CliError {
+fn open_error(path: &Path, error: Error, refusal: ExistingFileRefusal) -> CliError {
     if error.kind() == ErrorKind::AlreadyExists {
         return refusal.error(path);
     }
-    io_error(path, error)
-}
-
-fn io_error(path: &Path, error: &Error) -> CliError {
-    CliError::Io {
-        path: path.display().to_string(),
-        reason: error.to_string(),
-    }
+    CliError::file_io(path, error)
 }
 
 #[cfg(test)]
@@ -128,8 +121,8 @@ mod tests {
         let err = write_new_file(&not_a_dir.join("post.rs"), "pub struct Post;\n", GENERATED)
             .expect_err("a file cannot be created under a regular file");
 
-        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
-        assert_eq!(err.error_code(), "CLI_007");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_102");
         assert_eq!(err.http_status_code(), 500);
     }
 }

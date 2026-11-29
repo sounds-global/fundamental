@@ -1,10 +1,14 @@
 //! The [`CliError`] type returned by `fun` command handlers.
 
+use std::io;
+use std::path::Path;
+
 use fundamental::Error;
 use fundamental::authz::AuthzError;
 use fundamental::core::validate::ValidationErrors;
 use fundamental::nats::NatsError;
 use fundamental::seed::SeedError;
+use toml_edit::TomlError;
 
 use crate::helpers::ExistingDomain;
 
@@ -238,6 +242,20 @@ pub(crate) enum CliError {
     )]
     Io { path: String, reason: String },
 
+    /// A file or directory could not be read or written, with the I/O error that says why.
+    /// Built with [`CliError::file_io`]; [`Self::Io`] is for a failure described in words.
+    #[error(
+        code = "CLI_102",
+        message = "Could not read or write {path}",
+        developer_message = "Failed to read or write {path}: {source}",
+        status = 500
+    )]
+    FileIo {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The command was run outside any Fundamental project.
     #[error(
         code = "CLI_008",
@@ -272,6 +290,20 @@ pub(crate) enum CliError {
         status = 500
     )]
     TomlParse { path: String, reason: String },
+
+    /// A TOML file is not valid TOML, with the parser's error that says where. Built with
+    /// [`CliError::toml_syntax`]; [`Self::TomlParse`] is for a valid file of the wrong shape.
+    #[error(
+        code = "CLI_103",
+        message = "{path} is not valid TOML",
+        developer_message = "Failed to parse {path}: {source}",
+        status = 500
+    )]
+    TomlSyntax {
+        path: String,
+        #[source]
+        source: toml_edit::TomlError,
+    },
 
     /// A supplied model name was not a valid Rust type identifier.
     #[error(
@@ -691,9 +723,56 @@ pub(crate) enum CliError {
     Dev(#[from] fundamental_dev::DevError),
 }
 
+impl CliError {
+    /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
+    /// as its cause.
+    pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
+        Self::FileIo {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
+    /// The [`Self::TomlSyntax`] for `source`, the parser's error on the file at `path`, which
+    /// it keeps as its cause.
+    pub(crate) fn toml_syntax(path: &Path, source: TomlError) -> Self {
+        Self::TomlSyntax {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_io_failure_keeps_its_cause() {
+        use std::error::Error as _;
+        let err = CliError::file_io(
+            Path::new("domain/shop/src/lib.rs"),
+            io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        );
+        assert_eq!(err.error_code(), "CLI_102");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if path == "domain/shop/src/lib.rs"),
+            "{err:?}"
+        );
+        let cause = err.source().expect("the I/O error is its cause");
+        assert_eq!(cause.to_string(), "denied");
+    }
+
+    #[test]
+    fn a_toml_syntax_error_keeps_its_cause() {
+        use std::error::Error as _;
+        let source = "not = [toml".parse::<toml_edit::DocumentMut>().unwrap_err();
+        let err = CliError::toml_syntax(Path::new("Cargo.toml"), source);
+        assert_eq!(err.error_code(), "CLI_103");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(err.source().is_some(), "{err:?}");
+    }
     use fundamental::config::{EnvironmentOrigin, resolve_environment};
     use fundamental::core::{BuildProfile, Environment};
     use fundamental::seed::guard_environment;

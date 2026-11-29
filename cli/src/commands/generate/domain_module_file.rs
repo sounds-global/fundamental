@@ -71,8 +71,8 @@ impl DomainModuleFile {
         write_new_file(&self.path, source, ExistingFileRefusal::Generated)?;
         provision.apply(ui)?;
         let module_mod = self.module_dir.join("mod.rs");
-        ensure_module_decl(&module_mod, &format!("mod {};", self.snake))?;
-        ensure_module_decl(&module_mod, &format!("pub use {}::*;", self.snake))?;
+        ensure_module_decl(&module_mod, None, &format!("mod {};", self.snake))?;
+        ensure_module_decl(&module_mod, None, &format!("pub use {}::*;", self.snake))?;
         let declared = provision
             .additions()
             .contains(&DomainAddition::Module(self.module));

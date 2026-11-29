@@ -320,7 +320,7 @@ fn an_added_domain_used_by_no_app_is_in_no_app_unattended() {
 #[test]
 fn an_app_named_with_app_depends_on_the_domain_as_on_its_other_domain() {
     let (_tmp, root) = worker_acme();
-    add_domain(&root, &["billing", "--app", "main"]);
+    add_domain(&root, &["billing", "--with", "events", "--app", "main"]);
 
     let app = read(&root.join("apps/main/Cargo.toml"));
     assert!(
@@ -330,9 +330,31 @@ fn an_app_named_with_app_depends_on_the_domain_as_on_its_other_domain() {
 }
 
 #[test]
-fn a_domain_added_to_a_worker_app_declares_the_events_feature_the_worker_asks_of_it() {
+fn a_worker_app_does_not_ask_a_domain_without_events_for_them() {
     let (_tmp, root) = worker_acme();
-    add_domain(&root, &["billing", "--app", "main"]);
+    add_domain(&root, &["billing", "--with", "actions", "--app", "main"]);
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app.contains("domain_billing = { workspace = true, features = [\"server\"] }"),
+        "{app}"
+    );
+}
+
+#[test]
+fn a_domain_added_to_a_worker_app_without_events_declares_no_events_feature() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["billing", "--with", "actions", "--app", "main"]);
+
+    let manifest = read(&root.join("domain/billing/Cargo.toml"));
+    assert!(!manifest.contains("events ="), "{manifest}");
+    assert!(!manifest.contains("fundamental/nats"), "{manifest}");
+}
+
+#[test]
+fn a_domain_with_events_added_to_a_worker_app_declares_the_events_feature() {
+    let (_tmp, root) = worker_acme();
+    add_domain(&root, &["billing", "--with", "events", "--app", "main"]);
 
     let manifest = read(&root.join("domain/billing/Cargo.toml"));
     assert!(

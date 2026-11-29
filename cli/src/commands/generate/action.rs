@@ -58,9 +58,9 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 
     // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.
     let actions_mod = src.join("actions").join("mod.rs");
-    ensure_module_decl(&actions_mod, &format!("mod {snake};"))?;
-    ensure_module_decl(&actions_mod, &format!("pub use {snake}::*;"))?;
-    ensure_module_decl(&src.join("lib.rs"), "pub use actions::*;")?;
+    ensure_module_decl(&actions_mod, None, &format!("mod {snake};"))?;
+    ensure_module_decl(&actions_mod, None, &format!("pub use {snake}::*;"))?;
+    ensure_module_decl(&src.join("lib.rs"), None, "pub use actions::*;")?;
 
     wiring.apply(&project, prompts.ui())?;
 

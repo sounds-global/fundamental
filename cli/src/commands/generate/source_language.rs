@@ -113,20 +113,12 @@ fn source_files(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
             return Ok(Vec::new());
         }
         Err(e) => {
-            return Err(CliError::Io {
-                path: dir.display().to_string(),
-                reason: e.to_string(),
-            });
+            return Err(CliError::file_io(dir, e));
         }
     };
     let mut files = Vec::new();
     for entry in entries {
-        let path = entry
-            .map_err(|e| CliError::Io {
-                path: dir.display().to_string(),
-                reason: e.to_string(),
-            })?
-            .path();
+        let path = entry.map_err(|e| CliError::file_io(dir, e))?.path();
         if path.extension().is_some_and(|extension| extension == "mf2") {
             files.push(path);
         }

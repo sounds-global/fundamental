@@ -26,10 +26,7 @@ impl Project {
     #[instrument(err(Debug))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn discover() -> Result<Self, CliError> {
-        let start = env::current_dir().map_err(|e| CliError::Io {
-            path: ".".to_string(),
-            reason: e.to_string(),
-        })?;
+        let start = env::current_dir().map_err(|e| CliError::file_io(Path::new("."), e))?;
         Self::discover_from(&start)
     }
 
@@ -766,7 +763,7 @@ mod tests {
         assert!(
             logs.contains("WARN")
                 && logs.contains("app manifest unreadable")
-                && logs.contains("TomlParse {"),
+                && logs.contains("TomlSyntax {"),
             "{logs}"
         );
     }

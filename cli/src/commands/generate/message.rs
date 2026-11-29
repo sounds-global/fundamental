@@ -17,7 +17,7 @@ use crate::{CliResult, CommandContext};
 /// app: an app says a domain's message by calling its function.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid id (`CLI_099`), no project, a project with no domain crate
+/// A [`CliError`](crate::CliError) for an invalid id (`CLI_099`), no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
 /// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
 /// cannot be read, a `build.rs` that builds something else (`CLI_101`), a source-language file

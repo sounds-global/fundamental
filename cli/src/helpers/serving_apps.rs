@@ -186,10 +186,10 @@ mod tests {
         let apps = ServingApps::read(project.project(), &["www".to_owned()], &shop(), |_| true);
         let err = apps.require_depending(vec!["www".to_owned()]).unwrap_err();
         assert!(
-            matches!(&err, CliError::Io { path, .. } if path.ends_with("Cargo.toml")),
+            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("Cargo.toml")),
             "{err:?}"
         );
-        assert_eq!(err.error_code(), "CLI_007");
+        assert_eq!(err.error_code(), "CLI_102");
     }
 
     #[test]
@@ -198,8 +198,8 @@ mod tests {
         project.put("apps/www/Cargo.toml", "[package\n");
         let apps = ServingApps::read(project.project(), &["www".to_owned()], &shop(), |_| true);
         let err = apps.require_depending(vec!["www".to_owned()]).unwrap_err();
-        assert!(matches!(&err, CliError::TomlParse { .. }), "{err:?}");
-        assert_eq!(err.error_code(), "CLI_011");
+        assert!(matches!(&err, CliError::TomlSyntax { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_103");
     }
 
     #[test]

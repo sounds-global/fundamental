@@ -9,8 +9,7 @@ use super::AddAuthzArgs;
 use super::authz_module_source::authz_module_source;
 use crate::helpers::{
     AppDomainFeatureEdit, CrateManifest, DomainCargoFeature, DomainCrate, ExistingFileRefusal,
-    Manifest, Project, domain_namespaces, ensure_gated_module_decl, ensure_module_decl,
-    refuse_existing_file, write_new_file,
+    Manifest, Project, domain_namespaces, ensure_module_decl, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -89,6 +88,11 @@ struct ContributingDomain {
 ///
 /// # Errors
 /// [`CliError::Io`] when a file of a domain's `authz` module cannot be read.
+#[instrument(skip(project), fields(root = %project.root().display()), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 fn contributing_domains(project: &Project, app: &str) -> CliResult<Vec<ContributingDomain>> {
     let mut contributing = Vec::new();
     for domain in project.app_domains(app).iter() {
@@ -138,10 +142,7 @@ impl<'a> AppManifestEdit<'a> {
         web: bool,
         contributing: &'a [ContributingDomain],
     ) -> CliResult<Self> {
-        let text = fs::read_to_string(cargo_path).map_err(|e| CliError::Io {
-            path: cargo_path.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        let text = fs::read_to_string(cargo_path).map_err(|e| CliError::file_io(cargo_path, e))?;
         let mut staged = text.clone();
         let mut asks = Vec::with_capacity(contributing.len());
         for ContributingDomain { domain, .. } in contributing {
@@ -225,11 +226,7 @@ impl<'a> AppManifestEdit<'a> {
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
 fn declare_module(lib: &Path, app: &str, web: bool, ui: &Ui) -> CliResult<()> {
-    let added = if web {
-        ensure_gated_module_decl(lib, "ssr", DECLARATION)?
-    } else {
-        ensure_module_decl(lib, DECLARATION)?
-    };
+    let added = ensure_module_decl(lib, web.then_some("ssr"), DECLARATION)?;
     debug!(
         app,
         web, added, "ensured the authz module in the app's library"
@@ -257,6 +254,8 @@ fn print_success(ui: &Ui, app: &str, namespaces: &[String]) {
     ui.command(format!("fun generate namespace document --app {app}"));
     ui.note("enable a database backend (sql / cql / offline) for the tuple store");
     ui.note("add an `[authz]` section to fun.toml to tune the engine");
-    ui.note("guard a route with `authorize(Document::Viewer)` (needs the `authz-server` feature)");
+    ui.note(
+        "guard a route with `authorize(…)`, naming a relation one of its namespaces declares (needs the `authz-server` feature)",
+    );
     ui.blank();
 }

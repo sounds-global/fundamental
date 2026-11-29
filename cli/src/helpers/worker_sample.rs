@@ -1,7 +1,6 @@
 //! [`WorkerSample`]: the message the worker template subscribes to, kept in a domain's `events`.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use syn::{Item, Visibility};
@@ -12,7 +11,7 @@ use crate::CliError;
 use crate::helpers::DomainProvision;
 use crate::helpers::{
     DomainContent, DomainCrate, DomainModule, ExistingFileRefusal, ensure_module_decl,
-    write_new_file,
+    read_if_present, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -84,7 +83,7 @@ impl WorkerSample {
     /// is not given a second one. The module itself is the caller's provision's to add.
     ///
     /// # Errors
-    /// [`CliError::Io`] when a file cannot be read or written.
+    /// [`CliError::FileIo`] when a file cannot be read or written.
     #[instrument(skip(root, ui), fields(package = domain.package()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -110,9 +109,9 @@ impl WorkerSample {
         if Self::declares_module(&module)? {
             debug!(path = %module.display(), "the events module already declares the sample; left");
         } else {
-            ensure_module_decl(&module, &format!("mod {SNAKE};"))?;
+            ensure_module_decl(&module, None, &format!("mod {SNAKE};"))?;
         }
-        ensure_module_decl(&module, &format!("pub use {SNAKE}::*;"))?;
+        ensure_module_decl(&module, None, &format!("pub use {SNAKE}::*;"))?;
         Ok(())
     }
 
@@ -120,7 +119,7 @@ impl WorkerSample {
     /// type the app's handler names; one that does not is a warning on `ui` too.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the file cannot be read.
+    /// [`CliError::FileIo`] when the file cannot be read.
     #[instrument(
         skip_all,
         fields(path = %file.display(), package = domain.package()),
@@ -131,10 +130,7 @@ impl WorkerSample {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     fn check_kept(file: &Path, domain: &DomainCrate, ui: &Ui) -> Result<(), CliError> {
-        let kept = fs::read_to_string(file).map_err(|e| CliError::Io {
-            path: file.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        let kept = fs::read_to_string(file).map_err(|e| CliError::file_io(file, e))?;
         if declares_type(&kept) {
             debug!(path = %file.display(), "the domain already has the sample message; kept");
         } else {
@@ -149,25 +145,16 @@ impl WorkerSample {
     /// [`ensure_module_decl`] decides.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the file exists but cannot be read.
+    /// [`CliError::FileIo`] when the file exists but cannot be read.
     #[instrument(skip_all, fields(path = %module.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     fn declares_module(module: &Path) -> Result<bool, CliError> {
-        let source = match fs::read_to_string(module) {
-            Ok(source) => source,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                debug!("no events module yet; the sample is not declared");
-                return Ok(false);
-            }
-            Err(e) => {
-                return Err(CliError::Io {
-                    path: module.display().to_string(),
-                    reason: e.to_string(),
-                });
-            }
+        let Some(source) = read_if_present(module)? else {
+            debug!("no events module yet; the sample is not declared");
+            return Ok(false);
         };
         match syn::parse_file(&source) {
             Ok(parsed) => {
@@ -374,7 +361,7 @@ mod tests {
         let (result, logs) =
             logged(|| WorkerSample::write_into(project.project().root(), &shop(), &Ui::new(true)));
         assert!(
-            matches!(&result, Err(CliError::Io { path, .. }) if path.ends_with("events/hello.rs")),
+            matches!(&result, Err(CliError::FileIo { path, .. }) if path.ends_with("events/hello.rs")),
             "{result:?}"
         );
         assert!(

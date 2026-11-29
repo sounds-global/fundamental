@@ -6,7 +6,7 @@ use super::SurfaceAddition;
 use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
-use crate::helpers::{DomainCargoFeature, DomainFeature, ask_domain_feature};
+use crate::helpers::{DomainFeature, ask_domain_feature};
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -89,25 +89,14 @@ pub(crate) fn add_feature(manifest: &str, kind: Surface, web: bool) -> Option<St
     Some(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
 }
 
-/// The feature an added `kind` of surface asks of each of the app's domains: `sync-server` for
-/// the slices a sync surface serves, `events` for the messages a worker subscribes to; `None`
-/// for a surface that asks none.
-pub(crate) const fn domain_feature_of(kind: Surface) -> Option<DomainCargoFeature> {
-    match kind {
-        Surface::Sync => Some(DomainCargoFeature::SyncServer),
-        Surface::Worker => Some(DomainCargoFeature::Events),
-        Surface::Api | Surface::Socket | Surface::Web | Surface::Native => None,
-    }
-}
-
 /// The app crate's manifest asking each of its domains for what the added surface serves
-/// ([`domain_feature_of`]).
+/// ([`Surface::domain_feature`]).
 ///
 /// [`DomainFeature::NoListToEdit`] when the manifest does not name one of the domains in its
 /// `[dependencies]` with a feature list (or, for a web app, has no `ssr` feature list): the
 /// feature is then asked of none, so the hint to enable it by hand holds for every domain.
 pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>) -> DomainFeature {
-    let Some(feature) = domain_feature_of(addition.kind) else {
+    let Some(feature) = addition.kind.domain_feature() else {
         return DomainFeature::NotNeeded;
     };
     let mut edited: Option<String> = None;

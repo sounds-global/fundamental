@@ -15,7 +15,7 @@ use crate::helpers::ExistingFileRefusal;
 /// the file, so a command that skips this check still never replaces a file.
 ///
 /// # Errors
-/// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::Io`]
+/// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::FileIo`]
 /// when whether it exists cannot be told.
 #[instrument(skip_all, fields(path = %path.display(), ?refusal), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
@@ -23,10 +23,7 @@ pub(crate) fn refuse_existing_file(
     path: &Path,
     refusal: ExistingFileRefusal,
 ) -> Result<(), CliError> {
-    let exists = path.try_exists().map_err(|e| CliError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let exists = path.try_exists().map_err(|e| CliError::file_io(path, e))?;
     if exists {
         return Err(refusal.error(path));
     }
@@ -87,8 +84,8 @@ mod tests {
         let err = refuse_existing_file(&not_a_dir.join("post.rs"), GENERATED)
             .expect_err("a path under a regular file cannot be checked");
 
-        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
-        assert_eq!(err.error_code(), "CLI_007");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_102");
         assert_eq!(err.http_status_code(), 500);
     }
 }

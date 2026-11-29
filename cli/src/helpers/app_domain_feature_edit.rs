@@ -47,10 +47,7 @@ impl AppDomainFeatureEdit {
         apps.map(|app| {
             let web = manifest.has_surface(app, Surface::Web);
             let path = project.app_dir(app).join("Cargo.toml");
-            let text = fs::read_to_string(&path).map_err(|e| CliError::Io {
-                path: path.display().to_string(),
-                reason: e.to_string(),
-            })?;
+            let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
             Ok(Self::plan_in(app, path, &text, web, domain, feature))
         })
         .collect()

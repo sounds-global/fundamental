@@ -89,10 +89,8 @@ impl DomainMessages {
         let build_script = dir.join("build.rs");
         let has_build_script = build_script.is_file();
         if has_build_script {
-            let script = fs::read_to_string(&build_script).map_err(|e| CliError::Io {
-                path: build_script.display().to_string(),
-                reason: e.to_string(),
-            })?;
+            let script = fs::read_to_string(&build_script)
+                .map_err(|e| CliError::file_io(&build_script, e))?;
             if !script.contains(Self::BUILD_CALL) {
                 return Err(CliError::BuildScriptTaken {
                     path: build_script.display().to_string(),
@@ -131,7 +129,8 @@ impl DomainMessages {
             MessagesPart::Directory => write_file(&Self::source_file(dir), Self::STARTING_SOURCE),
             MessagesPart::BuildScript => write_file(&dir.join("build.rs"), Self::BUILD_SCRIPT),
             MessagesPart::Module => {
-                let added = ensure_module_decl(&dir.join("src").join("lib.rs"), Self::ROOT_LINE)?;
+                let added =
+                    ensure_module_decl(&dir.join("src").join("lib.rs"), None, Self::ROOT_LINE)?;
                 debug!(added, "declared the messages module in the crate root");
                 Ok(())
             }

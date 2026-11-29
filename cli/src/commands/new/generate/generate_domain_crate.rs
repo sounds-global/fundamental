@@ -19,6 +19,20 @@ use crate::helpers::{
 ///
 /// # Errors
 /// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
+#[instrument(
+    skip_all,
+    fields(
+        root = %root.display(),
+        domain = %plan.scaffolded_domain().dir(),
+        contents = ?plan.contents,
+        worker = plan.worker,
+    ),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
     let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;

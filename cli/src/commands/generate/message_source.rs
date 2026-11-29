@@ -1,7 +1,5 @@
 //! [`MessageSource`]: one source-language file of a domain's messages, read to add a message to.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use fundamental_messages_build::signatures;
@@ -9,7 +7,7 @@ use tracing::{debug, instrument};
 
 use super::MessageId;
 use crate::CliError;
-use crate::helpers::DomainMessages;
+use crate::helpers::{DomainMessages, read_if_present};
 
 /// A source-language MessageFormat 2 file of a domain crate and the ids it declares, read before
 /// anything is written.
@@ -25,7 +23,7 @@ impl MessageSource {
     /// domain starts with, which declares no message.
     ///
     /// # Errors
-    /// [`CliError::Io`] when the file exists but cannot be read; [`CliError::MessagesUnreadable`]
+    /// [`CliError::FileIo`] when the file exists but cannot be read; [`CliError::MessagesUnreadable`]
     /// when it is not MessageFormat 2, with each problem.
     #[instrument(skip_all, fields(path = %path.display(), package), err(Debug))]
     #[expect(
@@ -33,19 +31,10 @@ impl MessageSource {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn read(path: &Path, package: &str) -> Result<Self, CliError> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                debug!("no source-language file yet; starting from an empty one");
-                DomainMessages::STARTING_SOURCE.to_owned()
-            }
-            Err(e) => {
-                return Err(CliError::Io {
-                    path: path.display().to_string(),
-                    reason: e.to_string(),
-                });
-            }
-        };
+        let text = read_if_present(path)?.unwrap_or_else(|| {
+            debug!("no source-language file yet; starting from an empty one");
+            DomainMessages::STARTING_SOURCE.to_owned()
+        });
         let ids = ids_of(&text).map_err(|problems| CliError::MessagesUnreadable {
             package: package.to_owned(),
             problems: format!("{}: {}", path.display(), problems.join("; ")),
@@ -171,6 +160,8 @@ fn with_line(source: &str, id: &MessageId, line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 

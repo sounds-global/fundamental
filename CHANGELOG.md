@@ -23,7 +23,10 @@ The first public release.
   generator.
 - A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
   that lacks their module, add the module, its dependencies and its Cargo features, and print
-  each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
+  each addition, as in: added the `actions` module to domain_acme. `fun generate model` and
+  `slice` also add, and print, the `uuid` dependency a row's id is minted with, the engine's
+  feature (`sql = ["fundamental/sql"]`) and the engine in the `server` feature, which is
+  written whole when the domain lacks it. The dependency is taken from the
   workspace when the workspace declares it (`serde = { workspace = true }`), and from a version
   or the framework's git repository otherwise. A domain manifest edited so that its `features`,
   `dependencies` or `target` entry is not a table is refused with `CLI_011` (`TomlParse`),
@@ -33,7 +36,8 @@ The first public release.
   (prompted for at a terminal, none unattended), lists it in the root `[workspace] members` and
   declares it in `[workspace.dependencies]` after the domains already there. `--app main,web`
   adds it to each of those apps' `Cargo.toml`, asking it for the features the app asks of its
-  first domain: on the dependency line of a worker or API app
+  first domain, except `events` and `authz`, which it asks only of a domain holding that
+  module: on the dependency line of a worker or API app
   (`domain_billing = { workspace = true, features = ["server"] }`), and beside each
   `domain_<other>/<feature>` entry of a web app's `ssr` and `hydrate` lists. The new domain is
   given each such feature, written as `fun new` writes it for an app that asks it, and the
@@ -49,6 +53,10 @@ The first public release.
   an invalid name with `CLI_086`; an unknown `--with` name with `CLI_090`; and an `--app`
   whose `Cargo.toml` has a `dependencies` or `features` entry that is not a table with
   `CLI_011`.
+- A file `fun` cannot read or write while it sets up or edits a domain fails with `CLI_102`
+  (`FileIo`), and a manifest that is not valid TOML with `CLI_103` (`TomlSyntax`); each keeps
+  the underlying error as its cause, so the log shows why. `CLI_007` and `CLI_011` remain for
+  the failures described without one, such as a `features` entry that is not a table.
 - `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
   domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
 - An app can depend on several domains. `fun add app` and `fun add surface web` take a list,

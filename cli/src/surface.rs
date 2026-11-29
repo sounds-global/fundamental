@@ -2,6 +2,8 @@
 
 use clap::ValueEnum;
 
+use crate::helpers::DomainCargoFeature;
+
 /// A runtime surface a generated app can expose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
 pub(crate) enum Surface {
@@ -39,6 +41,45 @@ impl Surface {
             Surface::Api => 16001,
             Surface::Web => 11001,
             Surface::Sync => 9100,
+        }
+    }
+
+    /// The feature this surface asks of each of its app's domains: `sync-server` for the slices
+    /// a sync surface serves, `events` for the messages a worker subscribes to; `None` for a
+    /// surface that asks none.
+    pub(crate) const fn domain_feature(self) -> Option<DomainCargoFeature> {
+        match self {
+            Surface::Sync => Some(DomainCargoFeature::SyncServer),
+            Surface::Worker => Some(DomainCargoFeature::Events),
+            Surface::Api | Surface::Socket | Surface::Web | Surface::Native => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sync_surface_asks_its_domains_for_the_sync_server() {
+        assert_eq!(
+            Surface::Sync.domain_feature(),
+            Some(DomainCargoFeature::SyncServer)
+        );
+    }
+
+    #[test]
+    fn a_worker_asks_its_domains_for_events() {
+        assert_eq!(
+            Surface::Worker.domain_feature(),
+            Some(DomainCargoFeature::Events)
+        );
+    }
+
+    #[test]
+    fn the_other_surfaces_ask_their_domains_for_nothing() {
+        for surface in [Surface::Api, Surface::Socket, Surface::Web, Surface::Native] {
+            assert_eq!(surface.domain_feature(), None, "{surface:?}");
         }
     }
 }

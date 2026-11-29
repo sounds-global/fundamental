@@ -317,7 +317,7 @@ impl AppEdit {
     /// Whether the feature `kind` needs of the domain is still to be enabled by hand.
     fn leaves_domain_feature(self, kind: Surface) -> bool {
         match self {
-            Self::LeftAlone => app_lib::domain_feature_of(kind).is_some(),
+            Self::LeftAlone => kind.domain_feature().is_some(),
             Self::Added => false,
             Self::AddedWithoutDomainFeature => true,
         }
@@ -358,10 +358,8 @@ fn add_to_app(project: &Project, addition: &SurfaceAddition<'_>) -> CliResult<Ap
         return Ok(AppEdit::LeftAlone);
     };
     let manifest_path = dir.join("Cargo.toml");
-    let manifest = fs::read_to_string(&manifest_path).map_err(|e| CliError::Io {
-        path: manifest_path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let manifest =
+        fs::read_to_string(&manifest_path).map_err(|e| CliError::file_io(&manifest_path, e))?;
     write_file(&lib_path, &added)?;
     let asked = app_lib::add_feature(&manifest, addition.kind, addition.web);
     let domain_feature =
@@ -498,7 +496,7 @@ fn print_app_guidance(ui: &Ui, addition: &SurfaceAddition<'_>, edit: AppEdit) ->
             }
         }
     }
-    if let Some(feature) = app_lib::domain_feature_of(kind)
+    if let Some(feature) = kind.domain_feature()
         && edit.leaves_domain_feature(kind)
     {
         for domain in domains.iter() {
@@ -862,8 +860,8 @@ mod tests {
         shop.remove("apps/www/Cargo.toml");
         let error = add_to_app(shop.project(), &sync(&AppDomains::single()))
             .expect_err("no manifest to edit");
-        assert!(matches!(error, CliError::Io { .. }), "{error:?}");
-        assert_eq!(error.error_code(), "CLI_007");
+        assert!(matches!(error, CliError::FileIo { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_102");
     }
 
     #[test]

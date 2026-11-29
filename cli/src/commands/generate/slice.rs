@@ -1,7 +1,5 @@
 //! `fun generate slice <NAME>`: a domain slice and its syncable base model.
 
-use std::path::Path;
-
 use console::user_attended;
 use dialoguer::Select;
 use tracing::{info, instrument};
@@ -14,7 +12,7 @@ use super::{
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainContent, DomainCrate, DomainModule, DomainProvision, Manifest, Project,
+    DomainContent, DomainCrate, DomainModule, DomainProvision, Manifest, Project,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -63,10 +61,11 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         args.app.as_deref(),
     )?;
     // Planned before the slice is written, so a conflicting feature leaves the domain untouched.
-    let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
+    let mut provision =
+        DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
+    provision.plan_storage(engine.feature())?;
     let slices_declared = file.write(&slice_source(&name, &engine), &provision, prompts.ui())?;
 
-    amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
     wiring.apply(&project, prompts.ui())?;
 
     info!(
@@ -140,14 +139,6 @@ fn engine_list(engines: &[Engine]) -> String {
         .map(engine_label)
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// The slice model's `uuid` and its engine capability; the sync features come with the module.
-fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
-    let mut manifest = CrateManifest::load(cargo_path)?;
-    manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
-    manifest.ensure_engine_capability(engine.feature())?;
-    manifest.save()
 }
 
 /// The summary; when `wiring` wires no app, the line to serve the slice is printed.

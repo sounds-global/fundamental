@@ -1,6 +1,6 @@
 //! `fun generate model <NAME>`: scaffold a domain model and its empty migration pair.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
 
@@ -88,7 +88,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         .join("models")
         .join(format!("{}.rs", name.snake()));
     // Planned first, so nothing is written for a domain whose manifest cannot be read.
-    let provision = models_provision(&project, &model_crate)?;
+    let provision = models_provision(&project, &model_crate, &engine)?;
     write_new_file(
         &model_path,
         &model_source(&name, &fields, &engine),
@@ -99,10 +99,12 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     }
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");
-    ensure_module_decl(&models_mod, &format!("pub mod {};", name.snake()))?;
-    ensure_module_decl(&model_crate.entry_file(), model_crate.models_decl())?;
+    ensure_module_decl(&models_mod, None, &format!("pub mod {};", name.snake()))?;
+    ensure_module_decl(&model_crate.entry_file(), None, model_crate.models_decl())?;
 
-    amend_cargo_toml(&model_crate, &engine)?;
+    if let ModelCrate::App { dir } = &model_crate {
+        amend_app_cargo_toml(dir, &engine)?;
+    }
 
     let (up_rel, down_rel, stem) =
         write_migration(&project, &args.app, &model_crate, &name, &engine)?;
@@ -125,13 +127,19 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     Ok(())
 }
 
-/// What a domain crate lacks to hold models; `None` for an app, which gets its module below.
+/// What a domain crate lacks to hold models stored with `engine`: the `models` module, its
+/// dependencies, `uuid` and the engine's features, each reported when it is added; `None` for an
+/// app, which gets its module and dependencies below.
 ///
 /// # Errors
-/// What [`DomainProvision::plan`] refuses.
+/// What [`DomainProvision::plan`] and [`DomainProvision::plan_storage`] refuse.
 #[instrument(
     skip_all,
-    fields(root = %project.root().display(), dir = %model_crate.dir().display()),
+    fields(
+        root = %project.root().display(),
+        dir = %model_crate.dir().display(),
+        engine = engine.feature(),
+    ),
     err(Debug)
 )]
 #[expect(
@@ -141,15 +149,19 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 fn models_provision(
     project: &Project,
     model_crate: &ModelCrate,
+    engine: &Engine,
 ) -> CliResult<Option<DomainProvision>> {
     match model_crate {
-        ModelCrate::Domain { domain, .. } => Ok(Some(DomainProvision::plan(
-            project.root(),
-            domain,
-            &[DomainContent::Models],
-            &[],
-        )?)),
-        ModelCrate::App { .. } => Ok(None),
+        ModelCrate::Domain { domain, .. } => {
+            let mut provision =
+                DomainProvision::plan(project.root(), domain, &[DomainContent::Models], &[])?;
+            provision.plan_storage(engine.feature())?;
+            Ok(Some(provision))
+        }
+        ModelCrate::App { .. } => {
+            debug!("the model goes into an app: its manifest is amended after the model");
+            Ok(None)
+        }
     }
 }
 
@@ -209,24 +221,17 @@ fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
     }
 }
 
-/// Add `uuid` and `serde`, and the engine: a capability feature on a domain crate, direct on an app.
+/// Add `uuid`, `serde` and the engine, as a feature of `fundamental`, to the app at `dir`, which
+/// holds the model; a domain crate gets these through its [`DomainProvision`].
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written.
-fn amend_cargo_toml(model_crate: &ModelCrate, engine: &Engine) -> CliResult<()> {
-    let cargo_path = model_crate.dir().join("Cargo.toml");
-    let mut manifest = CrateManifest::load(&cargo_path)?;
+fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
+    let mut manifest = CrateManifest::load(&dir.join("Cargo.toml"))?;
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.
     manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
     manifest.ensure_dependency("serde", "1", &["derive"])?;
-    match model_crate {
-        ModelCrate::Domain { .. } => {
-            manifest.ensure_engine_capability(engine.feature())?;
-        }
-        ModelCrate::App { .. } => {
-            manifest.ensure_fundamental_feature(engine.feature())?;
-        }
-    }
+    manifest.ensure_fundamental_feature(engine.feature())?;
     manifest.save()
 }
 

@@ -1263,6 +1263,47 @@ fn a_model_generated_into_a_bare_domain_adds_the_models_module_and_reports_it() 
 }
 
 #[test]
+fn a_model_generated_into_a_bare_domain_reports_uuid_and_the_engine_features() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    for addition in [
+        "added the `uuid` dependency to domain_acme",
+        "added the `sql` feature (`fundamental/sql`) to domain_acme",
+        "added the `server` feature to domain_acme",
+        "added the `server` feature's `sql` entry to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_second_model_in_the_same_domain_adds_and_reports_nothing() {
+    let (_tmp, root) = bare_project();
+    generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    let stdout = generated_stdout(&root, &["model", "Comment", "-f", "body:String"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_slice_generated_into_a_bare_domain_reports_uuid_and_the_engine_features() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+
+    for addition in [
+        "added the `uuid` dependency to domain_acme",
+        "added the `sql` feature (`fundamental/sql`) to domain_acme",
+        "added the `server` feature's `sql` entry to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
 fn a_model_generated_into_a_bare_domain_gives_server_its_whole_definition() {
     let (_tmp, root) = bare_project();
 

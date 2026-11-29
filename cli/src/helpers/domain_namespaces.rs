@@ -1,7 +1,5 @@
 //! [`domain_namespaces`]: the authorization namespaces a domain crate's `authz` module declares.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use syn::punctuated::Punctuated;
@@ -9,7 +7,7 @@ use syn::{Attribute, File, Item, ItemEnum, Token, UseTree, Visibility, parse_fil
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::{DomainCrate, DomainModule};
+use crate::helpers::{DomainCrate, DomainModule, read_if_present};
 
 /// The namespaces `domain`, under the workspace `root`, declares in its `authz` module, each by
 /// its path as an app names it (`domain_acme::authz::Document`), sorted by that path.
@@ -21,7 +19,7 @@ use crate::helpers::{DomainCrate, DomainModule};
 /// with a warning, so the app lists what can be read and the developer adds the rest.
 ///
 /// # Errors
-/// [`CliError::Io`] when a file of the module exists and cannot be read.
+/// [`CliError::FileIo`] when a file of the module exists and cannot be read.
 #[instrument(skip(root), fields(package = domain.package()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
@@ -64,9 +62,9 @@ pub(crate) fn domain_namespaces(
 /// warning naming the file and why).
 ///
 /// # Errors
-/// [`CliError::Io`] when it exists and cannot be read.
+/// [`CliError::FileIo`] when it exists and cannot be read.
 fn read_parsed(path: &Path) -> Result<Option<File>, CliError> {
-    let Some(source) = read_source(path)? else {
+    let Some(source) = read_if_present(path)? else {
         return Ok(None);
     };
     match parse_file(&source) {
@@ -79,24 +77,6 @@ fn read_parsed(path: &Path) -> Result<Option<File>, CliError> {
             );
             Ok(None)
         }
-    }
-}
-
-/// The text of the file at `path`: `None` when it does not exist, which is logged.
-///
-/// # Errors
-/// [`CliError::Io`] when it exists and cannot be read.
-fn read_source(path: &Path) -> Result<Option<String>, CliError> {
-    match fs::read_to_string(path) {
-        Ok(source) => Ok(Some(source)),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            debug!(path = %path.display(), "no such file");
-            Ok(None)
-        }
-        Err(e) => Err(CliError::Io {
-            path: path.display().to_string(),
-            reason: e.to_string(),
-        }),
     }
 }
 
@@ -290,7 +270,7 @@ mod tests {
         project.put("domain/shop/src/authz/mod.rs/inside", "");
         let error = domain_namespaces(project.project().root(), &shop()).unwrap_err();
         assert!(
-            matches!(&error, CliError::Io { path, .. } if path.ends_with("mod.rs")),
+            matches!(&error, CliError::FileIo { path, .. } if path.ends_with("mod.rs")),
             "{error:?}"
         );
     }

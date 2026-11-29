@@ -19,9 +19,25 @@ pub(crate) enum DomainAddition {
     /// A part of the crate's messages, which [`DomainMessages`](crate::helpers::DomainMessages)
     /// writes.
     Messages(MessagesPart),
+    /// The feature of a database engine (`sql`), forwarding `fundamental`'s of the same name,
+    /// or that entry an existing definition lacked.
+    EngineFeature(&'static str),
+    /// A database engine (`sql`) listed in the `server` feature, so a server build stores with it.
+    ServerEngine(&'static str),
 }
 
 impl DomainAddition {
+    /// Whether it is written in the crate's `Cargo.toml`, rather than a file of its own.
+    pub(crate) const fn edits_manifest(self) -> bool {
+        match self {
+            Self::Dependency(_)
+            | Self::Feature(_)
+            | Self::EngineFeature(_)
+            | Self::ServerEngine(_) => true,
+            Self::Module(_) | Self::Messages(_) => false,
+        }
+    }
+
     /// Logs that the addition was made to the domain crate `package`, and tells the developer on
     /// `ui`, in one line: added the `models` module to domain_shop.
     pub(crate) fn report(self, ui: &Ui, package: &str) {
@@ -46,6 +62,10 @@ impl fmt::Display for DomainAddition {
             Self::Dependency(dependency) => write!(f, "the `{}` dependency", dependency.name()),
             Self::Feature(feature) => write!(f, "the `{}` feature", feature.name()),
             Self::Messages(part) => part.fmt(f),
+            Self::EngineFeature(engine) => {
+                write!(f, "the `{engine}` feature (`fundamental/{engine}`)")
+            }
+            Self::ServerEngine(engine) => write!(f, "the `server` feature's `{engine}` entry"),
         }
     }
 }
@@ -106,6 +126,32 @@ mod tests {
             DomainAddition::Dependency(DomainDependency::MessagesBuild).to_string(),
             "the `fundamental_messages_build` build dependency"
         );
+    }
+
+    #[test]
+    fn an_engine_feature_names_what_it_forwards() {
+        assert_eq!(
+            DomainAddition::EngineFeature("sql").to_string(),
+            "the `sql` feature (`fundamental/sql`)"
+        );
+    }
+
+    #[test]
+    fn an_engine_in_the_server_feature_names_both() {
+        assert_eq!(
+            DomainAddition::ServerEngine("cql").to_string(),
+            "the `server` feature's `cql` entry"
+        );
+    }
+
+    #[test]
+    fn only_a_module_or_a_part_of_the_messages_is_written_outside_the_manifest() {
+        assert!(DomainAddition::EngineFeature("sql").edits_manifest());
+        assert!(DomainAddition::ServerEngine("sql").edits_manifest());
+        assert!(DomainAddition::Dependency(DomainDependency::Uuid).edits_manifest());
+        assert!(DomainAddition::Feature(DomainCargoFeature::Server).edits_manifest());
+        assert!(!DomainAddition::Module(DomainModule::Models).edits_manifest());
+        assert!(!DomainAddition::Messages(MessagesPart::Directory).edits_manifest());
     }
 
     #[test]

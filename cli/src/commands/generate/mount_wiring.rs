@@ -1,20 +1,18 @@
 //! [`MountWiring`]: the apps a generator adds its new item to, and the edit of their mount lists.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use console::user_attended;
 use tracing::{debug, info, instrument, warn};
 
 use super::{MountInsert, MountList, MountedItem};
+use crate::CliResult;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomainFeatureEdit, CrateManifest, DomainCargoFeature, DomainCrate, DomainModule, Manifest,
-    Project, ServingApps, write_file,
+    Project, ServingApps, read_if_present, write_file,
 };
 use crate::ui::Ui;
-use crate::{CliError, CliResult};
 
 /// How many directories the native crate, `apps/<app>/native/`, lies below the workspace root.
 const NATIVE_DEPTH: usize = 3;
@@ -47,10 +45,10 @@ impl MountWiring {
     /// not written yet is left to the command that writes it, as [`Self::apply`] says.
     ///
     /// # Errors
-    /// [`CliError::AppNotFound`] for an app in `flag` that `fun.toml` does not declare,
-    /// [`CliError::AppWithoutDomain`] for one that does not depend on `domain`,
-    /// [`CliError::Io`] or [`CliError::TomlParse`] for one whose `Cargo.toml` cannot be read,
-    /// [`CliError::PromptFailed`], or a `fun.toml` that cannot be read.
+    /// [`CliError::AppNotFound`](crate::CliError::AppNotFound) for an app in `flag` that `fun.toml` does not declare,
+    /// [`CliError::AppWithoutDomain`](crate::CliError::AppWithoutDomain) for one that does not depend on `domain`,
+    /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlParse`](crate::CliError::TomlParse) for one whose `Cargo.toml` cannot be read,
+    /// [`CliError::PromptFailed`](crate::CliError::PromptFailed), or a `fun.toml` that cannot be read.
     #[instrument(
         skip(prompts, project, domain, item),
         fields(package = domain.package(), item = item.path()),
@@ -126,7 +124,7 @@ impl MountWiring {
     /// Then each app planned to ask the domain for the item's feature is made to ask for it.
     ///
     /// # Errors
-    /// [`CliError::Io`] when a file cannot be read or written, or [`CliError::TomlParse`] when a
+    /// [`CliError::FileIo`](crate::CliError::FileIo) when a file cannot be read or written, or [`CliError::TomlParse`](crate::CliError::TomlParse) when a
     /// native crate's `Cargo.toml` cannot be read.
     #[instrument(skip_all, fields(item = self.item.path(), apps = self.apps.len()))]
     #[expect(
@@ -252,7 +250,7 @@ impl MountWiring {
     /// it is added.
     ///
     /// # Errors
-    /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read, edited
+    /// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlParse`](crate::CliError::TomlParse) when its `Cargo.toml` cannot be read, edited
     /// or written.
     #[instrument(
         skip(self, dir, ui),
@@ -300,23 +298,19 @@ fn names_the_item(dir: &Path, lists: &[MountList]) -> bool {
 /// declares no list, which is logged.
 ///
 /// # Errors
-/// [`CliError::Io`] when the file exists and cannot be read.
+/// [`CliError::FileIo`](crate::CliError::FileIo) when the file exists and cannot be read.
 #[instrument(fields(path = %path.display(), list = list.macro_name()), skip(path, list))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
 fn read_and_insert(path: &Path, list: MountList, item: &str) -> CliResult<MountInsert> {
-    match fs::read_to_string(path) {
-        Ok(source) => Ok(list.insert(&source, item)),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+    match read_if_present(path)? {
+        Some(source) => Ok(list.insert(&source, item)),
+        None => {
             debug!(path = %path.display(), "the file of the list does not exist");
             Ok(MountInsert::Absent)
         }
-        Err(error) => Err(CliError::Io {
-            path: path.display().to_string(),
-            reason: error.to_string(),
-        }),
     }
 }
 
@@ -326,6 +320,7 @@ mod tests {
 
     use super::super::MountKind;
     use super::*;
+    use crate::CliError;
     use crate::helpers::{ShopProject, logged};
 
     const LIB_WITH_ACTIONS: &str = "fundamental::mount_actions! {}\n";
@@ -568,10 +563,10 @@ mod tests {
         let (result, _logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
         let err = result.unwrap_err();
         assert!(
-            matches!(&err, CliError::Io { path, .. } if path.ends_with("lib.rs")),
+            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("lib.rs")),
             "{err:?}"
         );
-        assert_eq!(err.error_code(), "CLI_007");
+        assert_eq!(err.error_code(), "CLI_102");
     }
 
     /// The project with a native crate for `www` whose device list is empty.
@@ -635,10 +630,10 @@ mod tests {
         );
         let err = result.unwrap_err();
         assert!(
-            matches!(&err, CliError::Io { path, .. } if path.ends_with("Cargo.toml")),
+            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("Cargo.toml")),
             "{err:?}"
         );
-        assert_eq!(err.error_code(), "CLI_007");
+        assert_eq!(err.error_code(), "CLI_102");
     }
 
     #[test]
