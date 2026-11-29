@@ -650,6 +650,23 @@ fn generate_model_rejects_a_bad_field_spec() {
 }
 
 #[test]
+fn generate_model_refuses_a_db_that_names_no_backend() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "model", "Post", "--db", "duckdb"]);
+
+    assert!(!out.status.success(), "an unknown --db must fail: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_016"),
+        "expected InvalidDatabase: {stderr}"
+    );
+    assert!(stderr.contains("duckdb"), "names the value: {stderr}");
+    assert_eq!(snapshot(&root), before, "an unknown --db wrote something");
+}
+
+#[test]
 fn generate_model_outside_a_project_errors() {
     let tmp = TempDir::new().unwrap();
     let out = run_in(tmp.path(), &["generate", "model", "Post"]);

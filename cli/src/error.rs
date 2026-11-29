@@ -354,7 +354,8 @@ pub(crate) enum CliError {
     )]
     MissingProjectName,
 
-    /// An unknown `--db` value was supplied to `fun new`.
+    /// An unknown `--db` value was supplied to `fun new`, `fun generate model` or
+    /// `fun generate slice`.
     #[error(
         code = "CLI_016",
         message = "Unknown database '{value}'; expected none, sql, or cql",
