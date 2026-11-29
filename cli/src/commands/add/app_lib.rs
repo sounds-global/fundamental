@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use super::{DomainFeature, SurfaceAddition};
+use super::SurfaceAddition;
 use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
-use crate::helpers::DomainCargoFeature;
+use crate::helpers::{DomainCargoFeature, DomainFeature, ask_domain_feature};
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -120,51 +120,6 @@ pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>)
         }
     }
     edited.map_or(DomainFeature::AlreadyAsked, DomainFeature::Added)
-}
-
-/// `manifest` asking the domain it names `key` for `feature`: in the `ssr` feature of a web
-/// app, on the dependency line otherwise.
-pub(crate) fn ask_domain_feature(
-    manifest: &str,
-    key: &str,
-    web: bool,
-    feature: DomainCargoFeature,
-) -> DomainFeature {
-    let name = feature.name();
-    let quoted = if web {
-        format!("\"{key}/{name}\"")
-    } else {
-        format!("\"{name}\"")
-    };
-    let Some((at, end)) = domain_feature_list(manifest, key, web) else {
-        return DomainFeature::NoListToEdit;
-    };
-    if manifest[at..end].contains(&quoted) {
-        return DomainFeature::AlreadyAsked;
-    }
-    DomainFeature::Added(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
-}
-
-/// Where the entries of the list that asks the domain `key` for features start and end: the
-/// `ssr` feature of a web app, the `features` of the dependency line otherwise.
-fn domain_feature_list(manifest: &str, key: &str, web: bool) -> Option<(usize, usize)> {
-    let (start, list) = if web {
-        (0, "ssr = [")
-    } else {
-        let dependency = format!("{key} = {{");
-        let line = manifest
-            .find(&format!("\n{dependency}"))
-            .map(|at| at + 1)
-            .or_else(|| manifest.starts_with(&dependency).then_some(0))?;
-        (line, "features = [")
-    };
-    let line_end = start
-        + manifest[start..]
-            .find('\n')
-            .unwrap_or(manifest.len() - start);
-    let at = start + manifest[start..line_end].find(list)? + list.len();
-    let end = at + manifest[at..line_end].find(']')?;
-    Some((at, end))
 }
 
 #[cfg(test)]

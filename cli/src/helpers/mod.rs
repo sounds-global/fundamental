@@ -2,6 +2,7 @@
 
 mod app_bin;
 mod app_domains;
+mod ask_domain_feature;
 mod cargo_target_dir;
 mod command_entry;
 mod command_index;
@@ -15,6 +16,7 @@ mod domain_content;
 mod domain_crate;
 mod domain_dependency;
 mod domain_entry;
+mod domain_feature;
 mod domain_listing;
 mod domain_module;
 mod domain_name;
@@ -45,6 +47,7 @@ mod write_new_file;
 
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
 pub(crate) use app_domains::AppDomains;
+pub(crate) use ask_domain_feature::ask_domain_feature;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
 pub(crate) use command_index::CommandIndex;
@@ -58,6 +61,7 @@ pub(crate) use domain_content::DomainContent;
 pub(crate) use domain_crate::DomainCrate;
 pub(crate) use domain_dependency::{DomainDependency, FUNDAMENTAL_GIT, OFF_WASM};
 pub(crate) use domain_entry::DomainEntry;
+pub(crate) use domain_feature::DomainFeature;
 pub(crate) use domain_listing::DomainListing;
 pub(crate) use domain_module::DomainModule;
 pub(crate) use domain_name::DomainName;

@@ -6,11 +6,11 @@ use std::path::Path;
 use tracing::{debug, instrument, warn};
 
 use super::app_lib;
-use super::{AddSurfaceArgs, DomainFeature, SurfaceAddition};
+use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainContent, DomainProvision, Manifest, Project,
-    WorkerSample, write_file,
+    AppDomains, DomainCargoFeature, DomainContent, DomainFeature, DomainProvision, Manifest,
+    Project, WorkerSample, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};

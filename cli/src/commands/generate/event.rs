@@ -10,11 +10,10 @@ use super::{
     DomainModuleFile, EventSubject, GenerateEventArgs, ItemName, MountKind, MountWiring,
     MountedItem, target_domain,
 };
-use crate::commands::add::{DomainFeature, ask_domain_feature};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
-    DomainCargoFeature, DomainContent, DomainCrate, DomainModule, DomainProvision, Manifest,
-    Project, write_file,
+    DomainCargoFeature, DomainContent, DomainCrate, DomainFeature, DomainModule, DomainProvision,
+    Manifest, Project, ask_domain_feature, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
