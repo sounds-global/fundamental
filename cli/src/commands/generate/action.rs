@@ -7,7 +7,7 @@ use tracing::{info, instrument};
 use super::action_template::action_source;
 use super::{
     DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem,
-    target_domain,
+    generator_resolver,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
@@ -60,14 +60,15 @@ fn generate(
     project: &Project,
     prompts: &ScaffoldPrompts,
 ) -> CliResult<()> {
-    let domain = target_domain(prompts, project, args.domain.as_deref())?;
+    let resolver = generator_resolver(prompts);
+    let domain = resolver.domain_crate(args.domain.as_deref(), project)?;
     let src = domain.dir_under(project.root()).join("src");
 
     let file = DomainModuleFile::claim(&src, ACTIONS, name)?;
 
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
-        prompts,
+        &resolver,
         project,
         &domain,
         MountedItem::new(MountKind::Action, &domain, name.pascal()),
