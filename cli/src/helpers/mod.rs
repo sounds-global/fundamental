@@ -53,7 +53,7 @@ pub(crate) use main_bin::resolve_main_bin;
 pub(crate) use manifest::Manifest;
 pub(crate) use manifest_command::ManifestCommand;
 pub(crate) use migration_stub::{down_stub, up_stub};
-pub(crate) use module_decl::ensure_module_decl;
+pub(crate) use module_decl::{ensure_gated_module_decl, ensure_module_decl};
 pub(crate) use project::Project;
 pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use sanitize_crate_name::sanitize_crate_name;
