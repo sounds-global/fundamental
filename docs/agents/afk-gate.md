@@ -42,3 +42,8 @@ crate and misses the CLI.
 
 - `mdbook test` in any form: it links about 3 GB per core and freezes the machine.
 - `cargo nextest run --workspace` during the per-ticket gate: it belongs to parent completion only.
+- `cargo nextest run --profile ci` or `--profile release`, or any other run of the slow tests the
+  default profile filters out (generated-project builds, store-backed suites, the browser test):
+  they take tens of minutes and block every stage behind them. The one exception is a slow test
+  the ticket itself added: run that test alone, by its exact name, to see it work:
+  `cargo nextest run -p <crate> --ignore-default-filter -E 'test(=<name>)'`.
