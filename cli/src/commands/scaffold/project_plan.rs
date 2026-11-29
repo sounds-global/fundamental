@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::Surface;
+use crate::commands::new::AppSurfaces;
 use crate::engine::Engine;
 use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
@@ -202,6 +203,11 @@ impl ProjectPlan {
             members.push(format!("apps/{app}/native/hooks"));
         }
         members
+    }
+
+    /// The app's surfaces and domains, as its surface handlers are rendered from them.
+    pub(crate) fn app_surfaces(&self) -> AppSurfaces<'_> {
+        AppSurfaces::new(self.surfaces(), &self.domains)
     }
 
     pub(crate) fn surfaces(&self) -> Vec<Surface> {

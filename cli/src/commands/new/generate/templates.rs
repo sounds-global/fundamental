@@ -476,7 +476,7 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
         let gate = super::app_templates::ssr_gate();
         format!(
             "\n{}{}",
-            super::app_templates::surface_items(plan, gate),
+            super::app_templates::surface_items(&plan.app_surfaces(), gate),
             super::app_templates::app_fn(plan, gate)
         )
     } else {

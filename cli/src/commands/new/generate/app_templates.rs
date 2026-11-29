@@ -3,8 +3,8 @@
 use crate::Surface;
 use crate::helpers::{AppDomains, DomainModule, WorkerSample};
 
-use super::ProjectPlan;
 use super::templates::sync_uses_cql;
+use super::{AppSurfaces, ProjectPlan};
 
 /// The gate on a web app's server-only items; a non-web app's library needs none.
 const SSR: &str = "#[cfg(feature = \"ssr\")]\n";
@@ -80,22 +80,28 @@ pub(super) fn app_lib_rs(plan: &ProjectPlan) -> String {
          {surfaces}\n\
          {app_fn}",
         app = plan.app_name,
-        surfaces = surface_items(plan, ""),
+        surfaces = surface_items(&plan.app_surfaces(), ""),
         app_fn = app_fn(plan, ""),
     )
 }
 
 /// The imports and handlers of every surface but the pages, each item preceded by `gate`.
-pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
-    let both = plan.worker && plan.socket;
+pub(crate) fn surface_items(app: &AppSurfaces<'_>, gate: &str) -> String {
+    let (api, worker, socket, sync) = (
+        app.has(Surface::Api),
+        app.has(Surface::Worker),
+        app.has(Surface::Socket),
+        app.has(Surface::Sync),
+    );
+    let both = worker && socket;
     let mut imports = Vec::new();
     let mut defs = String::new();
-    if plan.api {
+    if api {
         imports.push("use fundamental::AnyError;".to_owned());
         imports.push("use fundamental::api::{HttpContext, Route, Router};".to_owned());
-        defs.push_str(&api_items(plan, gate));
+        defs.push_str(&api_items(app, gate));
     }
-    if plan.worker {
+    if worker {
         let (attr, alias) = if both {
             ("nats_subscribe", " as nats_subscribe")
         } else {
@@ -103,9 +109,9 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         };
         imports.push("use fundamental::nats::{NatsResult, ReceivedMessage};".to_owned());
         imports.push(format!("use fundamental::subscribe{alias};"));
-        defs.push_str(&worker_items(&plan.domains, attr, gate));
+        defs.push_str(&worker_items(app.domains(), attr, gate));
     }
-    if plan.socket {
+    if socket {
         let (attr, alias) = if both {
             ("ws_subscribe", " as ws_subscribe")
         } else {
@@ -115,11 +121,11 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
         imports.push(format!("use fundamental::subscribe{alias};"));
         defs.push_str(&socket_items(attr, gate));
     }
-    if plan.socket || plan.api {
+    if socket || api {
         imports.push("use serde::{Deserialize, Serialize};".to_owned());
     }
-    if plan.sync {
-        defs.push_str(&sync_items(&plan.domains, gate));
+    if sync {
+        defs.push_str(&sync_items(app.domains(), gate));
     }
     let imports: String = imports
         .iter()
@@ -129,15 +135,15 @@ pub(crate) fn surface_items(plan: &ProjectPlan, gate: &str) -> String {
 }
 
 /// The API's types, handler and routes; on a non-web app also its `mount_actions!`.
-fn api_items(plan: &ProjectPlan, gate: &str) -> String {
-    let (mount, actions) = if plan.web {
+fn api_items(app: &AppSurfaces<'_>, gate: &str) -> String {
+    let (mount, actions) = if app.web() {
         (String::new(), "router")
     } else {
         (
             format!(
                 "\n// List each {} this API serves.\n\
                  fundamental::mount_actions! {{}}\n",
-                plan.domains.paths("<Action>")
+                app.domains().paths("<Action>")
             ),
             "register_actions(router)?",
         )
@@ -339,4 +345,62 @@ pub(super) fn web_surface_features(plan: &ProjectPlan) -> Vec<&'static str> {
 /// The gate for a web app's server-only items.
 pub(crate) const fn ssr_gate() -> &'static str {
     SSR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_non_web_apis_items_mount_its_domains_actions() {
+        let domains = AppDomains::scaffolded_as(&["shop"]);
+        let items = surface_items(&AppSurfaces::new([Surface::Api], &domains), "");
+        assert!(
+            items.contains(
+                "// List each `domain_shop::<Action>` this API serves.\n\
+                 fundamental::mount_actions! {}\n"
+            ),
+            "{items}"
+        );
+        assert!(
+            items.contains("Ok(register_actions(router)?.route("),
+            "{items}"
+        );
+    }
+
+    #[test]
+    fn a_web_apps_api_items_leave_the_actions_to_its_pages() {
+        let domains = AppDomains::single();
+        let items = surface_items(
+            &AppSurfaces::new([Surface::Api, Surface::Web], &domains),
+            ssr_gate(),
+        );
+        assert!(!items.contains("mount_actions!"), "{items}");
+        assert!(items.contains("    Ok(router.route("), "{items}");
+        assert!(
+            items.starts_with("#[cfg(feature = \"ssr\")]\nuse fundamental::AnyError;\n"),
+            "{items}"
+        );
+    }
+
+    #[test]
+    fn a_worker_beside_a_socket_renames_each_subscribe_attribute() {
+        let domains = AppDomains::single();
+        let items = surface_items(
+            &AppSurfaces::new([Surface::Worker, Surface::Socket], &domains),
+            "",
+        );
+        assert!(items.contains("#[nats_subscribe]\n"), "{items}");
+        assert!(
+            items.contains("#[ws_subscribe(socket = \"ping\")]\n"),
+            "{items}"
+        );
+    }
+
+    #[test]
+    fn no_surface_beside_the_pages_has_no_items() {
+        let domains = AppDomains::single();
+        let items = surface_items(&AppSurfaces::new([Surface::Web], &domains), ssr_gate());
+        assert_eq!(items, "");
+    }
 }

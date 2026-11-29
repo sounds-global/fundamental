@@ -493,6 +493,8 @@ fn generate_native_tree(
     use crate::commands::scaffold::ProjectPlan;
     use crate::helpers::add_workspace_member;
 
+    // The native templates read the project's name, which the bundle identifier and the
+    // Android package derive from, besides the app's, so they still take a plan.
     let root = project.root().to_path_buf();
     let name = manifest.project_name().unwrap_or_else(|| {
         root.file_name()
