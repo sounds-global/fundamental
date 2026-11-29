@@ -91,8 +91,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let provision = models_provision(&project, &model_crate)?;
     write_new_file(&model_path, &model_source(&name, &fields, &engine))?;
     if let Some(provision) = &provision {
-        provision.apply()?;
-        provision.report(prompts.ui());
+        provision.apply(prompts.ui())?;
     }
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");

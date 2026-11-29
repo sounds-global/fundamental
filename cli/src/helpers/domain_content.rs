@@ -64,6 +64,41 @@ impl DomainContent {
         }
     }
 
+    /// The Cargo features a domain crate holding `contents` declares: theirs, and `requested`
+    /// (what its apps ask of it), with every feature those imply, each once, in the order
+    /// `[features]` lists them.
+    ///
+    /// `fun new` and every command that sets up an existing domain derive the features here, so
+    /// they cannot drift apart.
+    pub(crate) fn features_of(
+        contents: &[Self],
+        requested: impl IntoIterator<Item = DomainCargoFeature>,
+    ) -> Vec<DomainCargoFeature> {
+        DomainCargoFeature::closure(
+            contents
+                .iter()
+                .flat_map(|content| content.features().iter().copied())
+                .chain(requested),
+        )
+    }
+
+    /// The dependencies a domain crate holding `contents` takes: theirs, and `fundamental` when
+    /// it `declares_features`, since every feature forwards one of `fundamental`'s; each once,
+    /// in manifest order.
+    pub(crate) fn dependencies_of(
+        contents: &[Self],
+        declares_features: bool,
+    ) -> Vec<DomainDependency> {
+        let mut dependencies: Vec<DomainDependency> = contents
+            .iter()
+            .flat_map(|content| content.dependencies().iter().copied())
+            .chain(declares_features.then_some(DomainDependency::Fundamental))
+            .collect();
+        dependencies.sort();
+        dependencies.dedup();
+        dependencies
+    }
+
     /// What a prompt shows for the choice.
     pub(crate) const fn label(self) -> &'static str {
         match self {
@@ -175,6 +210,51 @@ mod tests {
                 .contains(&DomainDependency::FundamentalServerOffWasm);
             assert_eq!(off_wasm, content == DomainContent::Actions, "{content:?}");
         }
+    }
+
+    #[test]
+    fn no_contents_and_no_request_declare_no_feature() {
+        assert!(DomainContent::features_of(&[], []).is_empty());
+    }
+
+    #[test]
+    fn the_features_of_slices_are_the_sync_features_with_what_they_imply() {
+        use DomainCargoFeature::{Device, Sync, SyncServer};
+        assert_eq!(
+            DomainContent::features_of(&[DomainContent::Slices], []),
+            [Sync, Device, SyncServer]
+        );
+    }
+
+    #[test]
+    fn a_requested_feature_joins_the_contents_features_with_what_it_implies() {
+        use DomainCargoFeature::{Server, Sync, SyncServer};
+        assert_eq!(
+            DomainContent::features_of(&[DomainContent::Models], [SyncServer, Server]),
+            [Server, Sync, SyncServer]
+        );
+    }
+
+    #[test]
+    fn no_contents_and_no_feature_take_no_dependency() {
+        assert!(DomainContent::dependencies_of(&[], false).is_empty());
+    }
+
+    #[test]
+    fn a_crate_that_declares_features_takes_fundamental_even_with_no_contents() {
+        assert_eq!(
+            DomainContent::dependencies_of(&[], true),
+            [DomainDependency::Fundamental]
+        );
+    }
+
+    #[test]
+    fn the_dependencies_of_several_contents_are_each_listed_once_in_manifest_order() {
+        use DomainDependency::{Fundamental, FundamentalServerOffWasm, Serde};
+        assert_eq!(
+            DomainContent::dependencies_of(&DomainContent::ALL, true),
+            [Fundamental, Serde, FundamentalServerOffWasm]
+        );
     }
 
     #[test]

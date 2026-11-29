@@ -70,8 +70,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     for provision in &provisions {
-        provision.apply()?;
-        provision.report(prompts.ui());
+        provision.apply(prompts.ui())?;
     }
     generate_app_crate(&plan, &app_dir)?;
 

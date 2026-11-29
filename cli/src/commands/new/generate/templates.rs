@@ -3,9 +3,7 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
-use crate::helpers::{
-    DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT, OFF_WASM, quoted_list,
-};
+use crate::helpers::{DomainCargoFeature, DomainContent, FUNDAMENTAL_GIT, OFF_WASM, quoted_list};
 
 /// The generated `main`'s tracing setup: `RUST_LOG`, else `info`; the caller imports `EnvFilter`.
 pub(super) const TRACING_INIT: &str = "\x20   tracing_subscriber::fmt()\n\
@@ -225,17 +223,12 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
 /// features the app asks of it, and, with models, each engine as a feature `server` implies.
 pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
     let engines = domain_engines(plan);
-    let mut wanted: Vec<DomainCargoFeature> = plan
-        .contents
-        .iter()
-        .flat_map(|content| content.features().iter().copied())
-        .chain(plan.domain_features())
-        .collect();
+    let mut requested = plan.domain_features();
     if !engines.is_empty() {
-        wanted.push(DomainCargoFeature::Server);
+        requested.push(DomainCargoFeature::Server);
     }
-    let features = DomainCargoFeature::closure(wanted);
-    let dependencies = domain_dependencies(plan, !features.is_empty());
+    let features = DomainContent::features_of(&plan.contents, requested);
+    let dependencies = DomainContent::dependencies_of(&plan.contents, !features.is_empty());
 
     let mut out = format!(
         "[package]\n\
@@ -285,22 +278,6 @@ fn domain_engines(plan: &ProjectPlan) -> Vec<&'static str> {
             _ => "sql",
         })
         .collect()
-}
-
-/// The dependencies of the domain crate's contents, with `fundamental` when it declares a
-/// feature, each once, in manifest order.
-fn domain_dependencies(plan: &ProjectPlan, declares_features: bool) -> Vec<DomainDependency> {
-    let mut dependencies: Vec<DomainDependency> = plan
-        .contents
-        .iter()
-        .flat_map(|content| content.dependencies().iter().copied())
-        .collect();
-    if declares_features {
-        dependencies.push(DomainDependency::Fundamental);
-    }
-    dependencies.sort();
-    dependencies.dedup();
-    dependencies
 }
 
 /// The `[features]` body of a domain crate: `features`, with `engines` listed by `server` and

@@ -65,8 +65,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     }
     manifest.save()?;
     for provision in &provisions {
-        provision.apply()?;
-        provision.report(ui);
+        provision.apply(ui)?;
     }
 
     match route {

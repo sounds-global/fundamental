@@ -36,8 +36,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
     write_new_file(&action_path, &action_source(&snake, &pascal))?;
-    provision.apply()?;
-    provision.report(prompts.ui());
+    provision.apply(prompts.ui())?;
 
     // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.
     let actions_mod = src.join("actions").join("mod.rs");

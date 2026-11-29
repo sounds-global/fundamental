@@ -51,8 +51,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     // Planned before the slice is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
-    provision.apply()?;
-    provision.report(prompts.ui());
+    provision.apply(prompts.ui())?;
 
     let slices_mod = src.join(SLICES.name()).join("mod.rs");
     ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;

@@ -15,8 +15,8 @@ use crate::helpers::{
 use crate::ui::Ui;
 
 /// The modules, dependencies and Cargo features a domain crate lacks to hold some kinds of
-/// domain code and declare some features, staged in memory by [`Self::plan`] and written by
-/// [`Self::apply`].
+/// domain code and declare some features, staged in memory by [`Self::plan`] and written, and
+/// reported to the developer, by [`Self::apply`].
 ///
 /// A feature the crate already defines is kept when its definition lists every entry the
 /// feature needs; any other definition is a deliberate one, and refused rather than edited.
@@ -62,13 +62,9 @@ impl DomainProvision {
             additions: Vec::new(),
         };
         provision.plan_modules(contents)?;
-        let features = DomainCargoFeature::closure(
-            contents
-                .iter()
-                .flat_map(|content| content.features().iter().copied())
-                .chain(features.iter().copied()),
-        );
-        provision.plan_dependencies(&workspace, contents, !features.is_empty())?;
+        let features = DomainContent::features_of(contents, features.iter().copied());
+        let dependencies = DomainContent::dependencies_of(contents, !features.is_empty());
+        provision.plan_dependencies(&workspace, &dependencies)?;
         provision.plan_features(&features)?;
         debug!(additions = ?provision.additions, "planned what the domain crate lacks");
         Ok(provision)
@@ -80,7 +76,8 @@ impl DomainProvision {
     }
 
     /// Writes what [`Self::plan`] staged: the manifest when it gained anything, each module's
-    /// `mod.rs` when it has none, and each module's declaration in the crate root.
+    /// `mod.rs` when it has none, and each module's declaration in the crate root. Each addition
+    /// is logged and told to the developer on `ui`, one line each, once it is written.
     ///
     /// # Errors
     /// [`CliError::Io`] when a file cannot be written.
@@ -89,7 +86,7 @@ impl DomainProvision {
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    pub(crate) fn apply(&self) -> Result<(), CliError> {
+    pub(crate) fn apply(&self, ui: &Ui) -> Result<(), CliError> {
         if self
             .additions
             .iter()
@@ -102,15 +99,9 @@ impl DomainProvision {
                 self.write_module(*module)?;
             }
             info!(package = %self.package, %addition, "added to the domain crate");
-        }
-        Ok(())
-    }
-
-    /// Tells the developer each thing [`Self::apply`] added, one line each.
-    pub(crate) fn report(&self, ui: &Ui) {
-        for addition in &self.additions {
             ui.status(format!("added {addition} to {}", self.package));
         }
+        Ok(())
     }
 
     /// Stages each module of `contents` the crate root does not declare or that has no `mod.rs`.
@@ -140,9 +131,8 @@ impl DomainProvision {
         Ok(())
     }
 
-    /// Stages each dependency of `contents` the crate lacks, and `fundamental` when it is to
-    /// declare a feature, each from the workspace when the workspace declares it; one the crate
-    /// already takes is kept, which is logged.
+    /// Stages each of `dependencies` the crate lacks, each from the workspace when the workspace
+    /// declares it; one the crate already takes is kept, which is logged.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the table a dependency belongs in is not a table.
@@ -154,19 +144,9 @@ impl DomainProvision {
     fn plan_dependencies(
         &mut self,
         workspace: &CrateManifest,
-        contents: &[DomainContent],
-        declares_features: bool,
+        dependencies: &[DomainDependency],
     ) -> Result<(), CliError> {
-        let mut needed: Vec<DomainDependency> = contents
-            .iter()
-            .flat_map(|content| content.dependencies().iter().copied())
-            .collect();
-        if declares_features {
-            needed.push(DomainDependency::Fundamental);
-        }
-        needed.sort();
-        needed.dedup();
-        for dependency in needed {
+        for &dependency in dependencies {
             if self.manifest.has_domain_dependency(dependency) {
                 debug!(
                     dep = dependency.name(),
@@ -388,7 +368,7 @@ mod tests {
     fn applying_writes_the_manifest_and_the_module_behind_its_gate() {
         let shop = ShopProject::new();
         let provision = plan_shop(&shop, &[DomainContent::Slices], &[]).unwrap();
-        provision.apply().unwrap();
+        provision.apply(&Ui::new(true)).unwrap();
         let manifest = shop.read("domain/shop/Cargo.toml");
         assert!(
             manifest.contains(&DomainCargoFeature::SyncServer.line()),
@@ -409,7 +389,7 @@ mod tests {
     fn each_addition_is_logged_once_it_is_applied() {
         let shop = ShopProject::new();
         let provision = plan_shop(&shop, &[DomainContent::Models], &[]).unwrap();
-        let (result, logs) = logged(|| provision.apply());
+        let (result, logs) = logged(|| provision.apply(&Ui::new(true)));
         result.unwrap();
         assert!(
             logs.contains("added to the domain crate")
