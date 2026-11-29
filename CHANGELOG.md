@@ -727,7 +727,8 @@ The first public release.
   `#[cfg(feature = "sync")] pub mod slices;` when the crate root lacks it, and prints
   `mount_slices! { domain_acme::slices::Mine }`; the comments beside an app's `mount_slices!`
   and `mount_projections!` name `<domain>::slices::<Slice>` and
-  `<domain>::projections::<Projection>`. The generator writes to `slices` even in a project
+  `<domain>::projections::<Projection>`, and the comment beside a native sync app's
+  `mount_device_slices!` names `<domain>::slices::<Slice>`. The generator writes to `slices` even in a project
   that has a `sync` module, which it leaves untouched. An existing project moves each slice
   file from `src/sync/` to `src/slices/`, renames `pub mod sync;` to `pub mod slices;` in the
   crate root (keeping its `#[cfg(feature = "sync")]`), moves any projection into a

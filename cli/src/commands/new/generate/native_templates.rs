@@ -2,6 +2,7 @@
 
 use super::ProjectPlan;
 use super::templates::TRACING_INIT;
+use crate::helpers::DomainModule;
 
 /// The neutral starter icon set from `cargo tauri icon`, so `fun build --bundle` packages as is.
 pub(super) const ICON_FILES: &[(&str, &[u8])] = &[
@@ -122,7 +123,7 @@ pub(super) fn native_lib_rs(plan: &ProjectPlan) -> String {
              \x20   config\n\
              }}\n",
             sync_port = plan.sync_port,
-            slices = plan.domains.paths("sync::*"),
+            slices = plan.domains.paths(&DomainModule::Slices.item_path()),
         )
     } else {
         String::new()
@@ -720,6 +721,15 @@ mod tests {
         assert!(
             toml.contains("features = [\"native\", \"native-sync-host\"]"),
             "{toml}"
+        );
+    }
+
+    #[test]
+    fn the_device_slices_comment_names_the_slices_module() {
+        let lib = native_lib_rs(&sync_plan());
+        assert!(
+            lib.contains("// List the same `domain_acme_shop::slices::<Slice>` markers"),
+            "{lib}"
         );
     }
 

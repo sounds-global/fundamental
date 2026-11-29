@@ -1,7 +1,7 @@
 //! The app crate's `App`: each surface's handlers and one builder line in `pub fn app()`.
 
 use crate::Surface;
-use crate::helpers::AppDomains;
+use crate::helpers::{AppDomains, DomainModule};
 
 use super::ProjectPlan;
 use super::templates::sync_uses_cql;
@@ -209,8 +209,8 @@ fn sync_items(domains: &AppDomains, gate: &str) -> String {
          {gate}fundamental::mount_slices! {{}}\n\n\
          // List each {projections} this surface keeps fresh.\n\
          {gate}fundamental::mount_projections! {{}}\n",
-        slices = domains.paths("slices::<Slice>"),
-        projections = domains.paths("projections::<Projection>"),
+        slices = domains.paths(&DomainModule::Slices.item_path()),
+        projections = domains.paths(&DomainModule::Projections.item_path()),
     )
 }
 

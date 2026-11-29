@@ -3,6 +3,7 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
+use crate::helpers::DomainModule;
 
 const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
 
@@ -265,11 +266,10 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
         "//! Domain types and logic for the `{name}` project, compiled into every surface.\n\n\
          pub mod actions;\n\
          pub mod models;\n\
-         #[cfg(feature = \"sync-server\")]\n\
-         pub mod projections;\n\
-         #[cfg(feature = \"sync\")]\n\
-         pub mod slices;\n",
-        name = plan.name
+         {projections}{slices}",
+        name = plan.name,
+        projections = DomainModule::Projections.gated_declaration(),
+        slices = DomainModule::Slices.gated_declaration(),
     )
 }
 

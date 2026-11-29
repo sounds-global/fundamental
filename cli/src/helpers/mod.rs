@@ -11,6 +11,7 @@ mod crate_name_problems;
 mod domain_crate;
 mod domain_entry;
 mod domain_listing;
+mod domain_module;
 mod domain_name;
 #[cfg(test)]
 mod domains_project;
@@ -43,6 +44,7 @@ pub(crate) use crate_name_problems::crate_name_problems;
 pub(crate) use domain_crate::DomainCrate;
 pub(crate) use domain_entry::DomainEntry;
 pub(crate) use domain_listing::DomainListing;
+pub(crate) use domain_module::DomainModule;
 pub(crate) use domain_name::DomainName;
 #[cfg(test)]
 pub(crate) use domains_project::DomainsProject;

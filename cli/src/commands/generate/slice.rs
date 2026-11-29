@@ -11,14 +11,14 @@ use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainCrate, Manifest, Project, ensure_gated_module_decl, ensure_module_decl,
-    refuse_existing_file, write_new_file,
+    CrateManifest, DomainCrate, DomainModule, Manifest, Project, ensure_gated_module_decl,
+    ensure_module_decl, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
-/// The domain module a slice is written into, compiled under the `sync` feature.
-const SLICES: &str = "slices";
+/// The domain module a slice is written into.
+const SLICES: DomainModule = DomainModule::Slices;
 
 /// Write the slice into the domain crate's `src/slices/`, wire the `slices` module gated on the
 /// `sync` feature, and the feature matrix. A `sync` module an older project has is left untouched.
@@ -42,17 +42,18 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
-    let slice_path = src.join(SLICES).join(format!("{snake}.rs"));
+    let slice_path = src.join(SLICES.name()).join(format!("{snake}.rs"));
     refuse_existing_file(&slice_path)?;
 
     let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
 
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
 
-    let slices_mod = src.join(SLICES).join("mod.rs");
+    let slices_mod = src.join(SLICES.name()).join("mod.rs");
     ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;
     ensure_module_decl(&slices_mod, &format!("pub use {snake}::*;"))?;
-    let slices_declared = ensure_gated_module_decl(&src.join("lib.rs"), "sync", "pub mod slices;")?;
+    let slices_declared =
+        ensure_gated_module_decl(&src.join("lib.rs"), SLICES.gate(), &SLICES.declaration())?;
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
@@ -150,13 +151,14 @@ fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &D
         engine_label(engine),
         domain.package()
     ));
-    ui.detail(format!("{}/src/{SLICES}/{snake}.rs", domain.dir()));
+    ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), SLICES.name()));
     ui.blank();
     ui.section("Next steps");
     ui.note("serve it — list its marker type in a sync surface's `mount_slices!`:");
     ui.code(format!(
-        "mount_slices! {{ {}::{SLICES}::{pascal} }}",
-        domain.crate_name()
+        "mount_slices! {{ {}::{}::{pascal} }}",
+        domain.crate_name(),
+        SLICES.name()
     ));
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");
     ui.code(format!("slices::{snake}(local_table, params, strategy)?"));

@@ -17,6 +17,7 @@ use super::templates::{
     tailwind_input_css, web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs,
     web_live_boot_rs, web_page_index_rs, workspace_cargo_toml,
 };
+use crate::helpers::DomainModule;
 
 use super::islands_templates::{islands_cargo_toml, islands_lib_rs};
 use crate::CliResult;
@@ -49,11 +50,17 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     )?;
     // Both modules are feature-gated, so each `mod.rs` must exist for a sync build.
     write_file(
-        &domain.join("src").join("slices").join("mod.rs"),
+        &domain
+            .join("src")
+            .join(DomainModule::Slices.name())
+            .join("mod.rs"),
         &domain_slices_mod_rs(),
     )?;
     write_file(
-        &domain.join("src").join("projections").join("mod.rs"),
+        &domain
+            .join("src")
+            .join(DomainModule::Projections.name())
+            .join("mod.rs"),
         &domain_projections_mod_rs(),
     )?;
 
