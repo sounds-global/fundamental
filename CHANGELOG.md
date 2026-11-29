@@ -702,6 +702,9 @@ The first public release.
   project's domains. It was reported as `CLI_053`, "several domain crates", even in a project
   with one domain: a script that matches `CLI_053` for a mistyped name matches `CLI_087`
   instead. `CLI_053` still means several domains and no `--domain`.
+- **Breaking:** `fun generate model --domain <name>` in a project with no `domain/` directory
+  fails with `CLI_052` (no domain crate) and writes nothing. The flag was ignored there, as
+  `--crate` was, and the model went into the app: leave the flag out to write into the app.
 - A YCQL page read (`CqlQuery::execute`) reads its records' translations in one companion
   query instead of one per record: two round trips for a page, where there were one plus one
   per row. The page comes from one partition, so the read is by that partition, bounded to the

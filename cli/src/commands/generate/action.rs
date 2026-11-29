@@ -1,11 +1,10 @@
 //! `fun generate action <NAME>`: a domain action and its request/response types.
 
-use console::user_attended;
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{GenerateActionArgs, ModelName, pascalize};
-use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
+use super::{GenerateActionArgs, ModelName, pascalize, target_domain};
+use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{CrateManifest, DomainCrate, Project, ensure_module_decl, write_new_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -13,8 +12,10 @@ use crate::{CliResult, CommandContext};
 /// Write the action into the domain crate's `src/actions/`, wire its re-exports, and ensure `serde`.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name, no project, an action file that already
-/// exists, or an unwritable file.
+/// A [`CliError`](crate::CliError) for an invalid name, no project, a project with no domain crate
+/// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
+/// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
+/// cannot be read, an action file that already exists, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
@@ -24,8 +25,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, user_attended());
-    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
+    let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 

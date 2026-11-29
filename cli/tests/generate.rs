@@ -236,7 +236,8 @@ fn generate_refuses_a_domain_flag_naming_no_domain() {
     assert!(stderr.contains("CLI_087"), "{stderr}");
     assert!(stderr.contains("no domain named `typo`"), "{stderr}");
     assert!(!stderr.contains("several domain crates"), "{stderr}");
-    assert!(!root.join("domain/src/actions/greet.rs").exists());
+    assert!(root.join("domain/acme/src").is_dir());
+    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
 }
 
 #[test]

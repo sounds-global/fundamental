@@ -10,6 +10,7 @@ pub(crate) struct DomainEntry {
 }
 
 impl DomainEntry {
+    /// The domain crate `--domain <name>` names, which lies at `dir`.
     pub(crate) fn new(name: impl Into<String>, dir: impl Into<PathBuf>) -> Self {
         Self {
             name: name.into(),

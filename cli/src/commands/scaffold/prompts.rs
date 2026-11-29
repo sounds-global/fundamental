@@ -221,13 +221,10 @@ fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEnt
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use fundamental::core::Error as _;
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{Project, logged};
+    use crate::helpers::{DomainsProject, logged};
 
     fn acme() -> DomainName {
         DomainName::parse("acme").expect("a valid domain name")
@@ -306,27 +303,19 @@ mod tests {
     }
 
     /// The listing of a project with one crate under `domain/` for each name.
-    fn listing(names: &[&str]) -> (TempDir, DomainListing) {
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
-        for name in names {
-            let dir = tmp.path().join("domain").join(name);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
-        }
-        let crates = Project::discover_from(tmp.path()).unwrap().domain_crates();
-        (tmp, crates)
+    fn listing(names: &[&str]) -> DomainListing {
+        DomainsProject::new(names).project().domain_crates()
     }
 
     #[test]
     fn the_select_answers_the_domain_at_its_position_in_name_order() {
-        let (_tmp, crates) = listing(&["shared", "billing"]);
+        let crates = listing(&["shared", "billing"]);
         assert_eq!(selected_domain(&crates, 1).unwrap().name(), "shared");
     }
 
     #[test]
     fn a_position_outside_the_listing_is_a_prompt_failure() {
-        let (_tmp, crates) = listing(&["billing", "shared"]);
+        let crates = listing(&["billing", "shared"]);
         let err = selected_domain(&crates, 2).unwrap_err();
         assert!(
             matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices"))
@@ -336,7 +325,7 @@ mod tests {
 
     #[test]
     fn any_position_in_an_empty_listing_is_a_prompt_failure() {
-        let (_tmp, crates) = listing(&[]);
+        let crates = listing(&[]);
         let err = selected_domain(&crates, 0).unwrap_err();
         assert!(matches!(err, CliError::PromptFailed { .. }));
     }

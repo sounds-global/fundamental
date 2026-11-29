@@ -8,8 +8,8 @@ use dialoguer::Select;
 use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
-use super::{GenerateSliceArgs, ModelName, pascalize};
-use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
+use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
+use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainCrate, Manifest, Project, ensure_module_decl, refuse_existing_file,
@@ -21,8 +21,10 @@ use crate::{CliError, CliResult, CommandContext};
 /// Write the slice into the domain crate's `src/sync/`, wire the gated `sync` module, and the feature matrix.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid name, no project, a slice file that already exists, or an
-/// unwritable file.
+/// A [`CliError`] for an invalid name, no project, a project with no domain crate
+/// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
+/// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
+/// cannot be read, a slice file that already exists, an unknown or ambiguous database, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
@@ -32,8 +34,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, user_attended());
-    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
+    let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 

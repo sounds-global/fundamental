@@ -1,7 +1,5 @@
 //! [`PlanResolver`]: each scaffold choice from its flag, else a prompt when attended, else a default.
 
-use std::path::PathBuf;
-
 use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
@@ -160,32 +158,36 @@ impl<'a> PlanResolver<'a> {
     /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
     /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when the
     /// crate's `Cargo.toml` cannot be read or names no package.
+    #[instrument(skip_all, fields(domain = flag, interactive = self.interactive))]
     pub(crate) fn domain_crate(
         &self,
         flag: Option<&str>,
         project: &Project,
     ) -> CliResult<DomainCrate> {
-        let dir = self.domain_dir_or_ask(flag, project, |crates| self.prompts.domain(crates))?;
-        DomainCrate::read(project.root(), &dir)
+        project.domain_chosen(|crates| {
+            self.domain_entry_or_ask(flag, crates, |shown| self.prompts.domain(shown))
+        })
     }
 
-    /// The directory [`Self::domain_crate`] reads, with the select given as `ask`, which returns the entry chosen among those it is shown.
+    /// The entry of `crates` that [`Self::domain_crate`] reads, with the select given as `ask`,
+    /// which returns the entry chosen among those it is shown.
     ///
-    /// The one span of the resolution: it decides between the select and [`DomainListing::pick`].
-    #[instrument(skip_all, fields(domain = flag, interactive = self.interactive))]
-    fn domain_dir_or_ask(
+    /// The step that decides between the select and [`DomainListing::pick`], under a span of its own.
+    ///
+    /// # Errors
+    /// What [`DomainListing::pick`] refuses, or what `ask` returns.
+    #[instrument(skip_all, fields(domain = flag, interactive = self.interactive, domains = crates.len()))]
+    fn domain_entry_or_ask<'c>(
         &self,
         flag: Option<&str>,
-        project: &Project,
-        ask: impl FnOnce(&DomainListing) -> CliResult<&DomainEntry>,
-    ) -> CliResult<PathBuf> {
-        let crates = project.domain_crates();
-        let entry = if self.asks_which_domain(flag, crates.len()) {
-            entry_from_select(&crates, ask)?
+        crates: &'c DomainListing,
+        ask: impl FnOnce(&'c DomainListing) -> CliResult<&'c DomainEntry>,
+    ) -> CliResult<&'c DomainEntry> {
+        if self.asks_which_domain(flag, crates.len()) {
+            entry_from_select(crates, ask)
         } else {
-            entry_without_select(&crates, flag)?
-        };
-        Ok(entry.dir().to_path_buf())
+            entry_without_select(crates, flag)
+        }
     }
 
     /// Whether the select runs: only attended, with no flag and more than one domain to choose from.
@@ -315,13 +317,9 @@ fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use tempfile::TempDir;
-
     use super::*;
     use crate::CommandContext;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{DomainsProject, ShopProject, logged};
     use fundamental::core::Error as _;
     use fundamental::core::validate::ValidationError;
 
@@ -329,17 +327,11 @@ mod tests {
         ScaffoldPrompts::new(CommandContext::new(true))
     }
 
-    /// A project with one crate under `domain/` for each name.
-    fn project_with_domains(names: &[&str]) -> (TempDir, Project) {
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
-        for name in names {
-            let dir = tmp.path().join("domain").join(name);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
-        }
-        let project = Project::discover_from(tmp.path()).unwrap();
-        (tmp, project)
+    /// The listing of a project with one crate under `domain/` for each name, and where it lies.
+    fn listing(names: &[&str]) -> (DomainsProject, DomainListing) {
+        let fixture = DomainsProject::new(names);
+        let crates = fixture.project().domain_crates();
+        (fixture, crates)
     }
 
     fn never_selected(_: &DomainListing) -> CliResult<&DomainEntry> {
@@ -385,44 +377,46 @@ mod tests {
     #[test]
     fn domain_takes_the_flag_over_the_select() {
         let p = non_interactive();
-        let (tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
-        let dir = r
-            .domain_dir_or_ask(Some("shared"), &project, never_selected)
+        let entry = r
+            .domain_entry_or_ask(Some("shared"), &crates, never_selected)
             .unwrap();
-        assert_eq!(dir, tmp.path().join("domain/shared"));
+        assert_eq!(entry.dir(), fixture.path("domain/shared"));
     }
 
     #[test]
     fn domain_is_the_only_one_without_a_select() {
         let p = non_interactive();
-        let (tmp, project) = project_with_domains(&["shared"]);
+        let (fixture, crates) = listing(&["shared"]);
         let r = PlanResolver::new(&p, true);
-        let dir = r.domain_dir_or_ask(None, &project, never_selected).unwrap();
-        assert_eq!(dir, tmp.path().join("domain/shared"));
+        let entry = r
+            .domain_entry_or_ask(None, &crates, never_selected)
+            .unwrap();
+        assert_eq!(entry.dir(), fixture.path("domain/shared"));
     }
 
     #[test]
     fn domain_is_selected_among_several_when_attended() {
         let p = non_interactive();
-        let (tmp, project) = project_with_domains(&["shared", "billing"]);
+        let (fixture, crates) = listing(&["shared", "billing"]);
         let r = PlanResolver::new(&p, true);
-        let dir = r
-            .domain_dir_or_ask(None, &project, |crates| {
+        let entry = r
+            .domain_entry_or_ask(None, &crates, |crates| {
                 assert_eq!(crates.names().collect::<Vec<_>>(), ["billing", "shared"]);
                 Ok(crates.get(1).expect("two domains are shown"))
             })
             .unwrap();
-        assert_eq!(dir, tmp.path().join("domain/shared"));
+        assert_eq!(entry.dir(), fixture.path("domain/shared"));
     }
 
     #[test]
     fn domain_among_several_is_an_error_when_unattended() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, false);
         let err = r
-            .domain_dir_or_ask(None, &project, never_selected)
+            .domain_entry_or_ask(None, &crates, never_selected)
             .unwrap_err();
         assert!(
             matches!(&err, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shared")
@@ -434,10 +428,10 @@ mod tests {
     #[test]
     fn domain_rejects_a_flag_naming_no_domain() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
         let err = r
-            .domain_dir_or_ask(Some("nope"), &project, never_selected)
+            .domain_entry_or_ask(Some("nope"), &crates, never_selected)
             .unwrap_err();
         assert!(
             matches!(&err, CliError::UnknownDomain { name, domains } if name == "nope" && domains == "billing, shared")
@@ -448,10 +442,10 @@ mod tests {
     #[test]
     fn domain_select_failing_is_a_prompt_failure() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
         let err = r
-            .domain_dir_or_ask(None, &project, |_| {
+            .domain_entry_or_ask(None, &crates, |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_string(),
                 })
@@ -464,10 +458,10 @@ mod tests {
     #[test]
     fn domain_with_no_domain_crate_is_an_error() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&[]);
+        let (_fixture, crates) = listing(&[]);
         let r = PlanResolver::new(&p, true);
         let err = r
-            .domain_dir_or_ask(None, &project, never_selected)
+            .domain_entry_or_ask(None, &crates, never_selected)
             .unwrap_err();
         assert!(matches!(err, CliError::NoDomainCrate { .. }));
         assert_eq!(err.error_code(), "CLI_052");
@@ -476,13 +470,13 @@ mod tests {
     #[test]
     fn domain_spans_the_flag_and_logs_that_no_select_ran() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
         let ((), text) = logged(|| {
-            r.domain_dir_or_ask(Some("shared"), &project, never_selected)
+            r.domain_entry_or_ask(Some("shared"), &crates, never_selected)
                 .unwrap();
         });
-        assert!(text.contains("domain_dir_or_ask{"), "{text}");
+        assert!(text.contains("domain_entry_or_ask{"), "{text}");
         assert!(text.contains("domain=\"shared\""), "{text}");
         assert!(text.contains("interactive=true"), "{text}");
         assert!(text.contains("no select"), "{text}");
@@ -492,10 +486,10 @@ mod tests {
     #[test]
     fn domain_logs_the_select_and_the_domain_it_answered() {
         let p = non_interactive();
-        let (tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
         let ((), text) = logged(|| {
-            r.domain_dir_or_ask(None, &project, |crates| {
+            r.domain_entry_or_ask(None, &crates, |crates| {
                 Ok(crates.get(0).expect("two domains are shown"))
             })
             .unwrap();
@@ -504,7 +498,7 @@ mod tests {
         assert!(text.contains("domains=2"), "{text}");
         assert!(text.contains("domain chosen at the prompt"), "{text}");
         assert!(text.contains("domain=\"billing\""), "{text}");
-        let dir = tmp.path().join("domain/billing");
+        let dir = fixture.path("domain/billing");
         assert!(text.contains(&format!("dir={}", dir.display())), "{text}");
         assert!(!text.contains("pick{"), "{text}");
     }
@@ -512,14 +506,14 @@ mod tests {
     #[test]
     fn domain_unattended_among_several_logs_the_refusal_under_its_span() {
         let p = non_interactive();
-        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, false);
         let ((), text) = logged(|| {
-            r.domain_dir_or_ask(None, &project, never_selected)
+            r.domain_entry_or_ask(None, &crates, never_selected)
                 .unwrap_err();
         });
         assert!(text.contains("interactive=false"), "{text}");
-        assert!(text.contains("domain_dir_or_ask{"), "{text}");
+        assert!(text.contains("domain_entry_or_ask{"), "{text}");
         assert!(text.contains("several domains and none named"), "{text}");
         assert!(text.contains("domains=\"billing, shared\""), "{text}");
     }
