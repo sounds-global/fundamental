@@ -136,37 +136,42 @@ impl Project {
     /// When the manifest cannot be read or names none of the project's domain crates, the
     /// project's only domain crate stands in, so a hint names a crate that exists; a project
     /// with none or several falls back to the single `domain`, never read. Each fallback is a
-    /// warning carrying what chose it.
+    /// warning carrying what chose it. Every domain crate is read at most once.
     #[instrument(skip(self), fields(root = %self.root.display()))]
     pub(crate) fn app_domain(&self, app: &str) -> DomainCrate {
         let named = self.app_dependency_names(app);
         let crates = self.domain_crates();
-        let found = crates
-            .iter()
-            .filter_map(|(name, dir)| self.read_domain(name, dir))
-            .find(|domain| named.contains(domain.dependency_key()));
-        found.unwrap_or_else(|| self.unnamed_domain(&crates, named.len()))
+        let mut read = Vec::with_capacity(crates.len());
+        for (name, dir) in &crates {
+            match self.read_domain(name, dir) {
+                Some(domain) if named.contains(domain.dependency_key()) => return domain,
+                unnamed => read.push((name.as_str(), dir.as_path(), unnamed)),
+            }
+        }
+        self.unnamed_domain(read, named.len())
     }
 
     /// The domain crate that stands in for an app whose manifest names none of `crates`.
     ///
-    /// The only crate of the project when it has exactly one: read, or named after its directory
-    /// when it cannot be read. The single `domain`, never read, otherwise.
-    fn unnamed_domain(&self, crates: &[(String, PathBuf)], dependencies: usize) -> DomainCrate {
+    /// `crates` holds each domain crate of the project with what reading it gave. The only crate
+    /// of the project when it has exactly one: as it was read, or named after its directory when
+    /// it could not be read. The single `domain`, never read, otherwise.
+    fn unnamed_domain(
+        &self,
+        crates: Vec<(&str, &Path, Option<DomainCrate>)>,
+        dependencies: usize,
+    ) -> DomainCrate {
+        let domains = crates.len();
         let only = only_crate(crates);
         warn!(
             dependencies,
-            domains = crates.len(),
-            only = only.map(|(name, _)| name),
+            domains,
+            only = only.as_ref().map(|(name, _, _)| *name),
             "the app names none of the project's domain crates; falling back to the only one, or to the single `domain`"
         );
-        only.map_or_else(DomainCrate::single, |(name, dir)| self.stand_in(name, dir))
-    }
-
-    /// The project's only domain crate, at `dir`: read, or named after where it lies.
-    fn stand_in(&self, name: &str, dir: &Path) -> DomainCrate {
-        self.read_domain(name, dir)
-            .unwrap_or_else(|| self.unread_domain(name, dir))
+        only.map_or_else(DomainCrate::single, |(name, dir, domain)| {
+            domain.unwrap_or_else(|| self.unread_domain(name, dir))
+        })
     }
 
     /// The crate at `dir` that could not be read: named after its directory, or the single `domain`.
@@ -195,7 +200,7 @@ impl Project {
             .unwrap_or_default()
     }
 
-    /// The domain crate at `dir`; one that cannot be read is logged and skipped.
+    /// The domain crate at `dir`; one that cannot be read is logged, here and nowhere else.
     #[instrument(skip(self), fields(dir = %dir.display()))]
     fn read_domain(&self, name: &str, dir: &Path) -> Option<DomainCrate> {
         DomainCrate::read(&self.root, dir)
@@ -205,7 +210,13 @@ impl Project {
                     "read a domain crate of the project"
                 )
             })
-            .inspect_err(|error| warn!(domain = name, ?error, "unreadable domain crate; skipped"))
+            .inspect_err(|error| {
+                warn!(
+                    domain = name,
+                    ?error,
+                    "unreadable domain crate; nothing is read from it"
+                )
+            })
             .ok()
     }
 
@@ -247,12 +258,9 @@ impl Project {
     }
 }
 
-/// The one crate of `crates`, as its name and directory; none when there are no crates or several.
-fn only_crate(crates: &[(String, PathBuf)]) -> Option<(&str, &Path)> {
-    match crates {
-        [(name, dir)] => Some((name.as_str(), dir.as_path())),
-        _ => None,
-    }
+/// The one item of `crates`; none when there are no crates or several.
+fn only_crate<T>(crates: Vec<T>) -> Option<T> {
+    <[T; 1]>::try_from(crates).ok().map(|[only]| only)
 }
 
 #[cfg(test)]
@@ -604,8 +612,30 @@ mod tests {
         let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
             logs.contains("WARN")
-                && logs.contains("unreadable domain crate; skipped")
+                && logs.contains("unreadable domain crate; nothing is read from it")
                 && logs.contains("domain=\"shop\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_only_domain_that_cannot_be_read_is_warned_about_once() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("domain/shop/Cargo.toml", "[package\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(logs.matches("unreadable domain crate").count(), 1, "{logs}");
+    }
+
+    #[test]
+    fn an_only_domain_that_stands_in_for_an_app_is_read_once() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(
+            logs.matches("read a domain crate of the project").count(),
+            1,
             "{logs}"
         );
     }
