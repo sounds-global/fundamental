@@ -1939,7 +1939,7 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
         let before = text_of(&m);
         let domain = DomainCrate::scaffolded_as("shop");
         let (added, logs) = logged(|| m.ensure_domain_dependency(&domain, 3, &["sync"]));
-        added.unwrap();
+        assert!(!added.unwrap());
         assert_eq!(text_of(&m), before);
         assert!(
             logs.contains("the crate already takes the dependency; kept"),
@@ -2079,6 +2079,8 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
 
     #[test]
     fn listing_workspace_members_leaves_the_root_manifest_as_it_was_when_one_is_refused() {
+        use fundamental::core::Error as _;
+
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("Cargo.toml");
         let body = "[workspace]\nmembers = \"apps/*\"\n";
@@ -2086,16 +2088,20 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
         let error = CrateManifest::list_workspace_members(&path, &["apps/main"])
             .expect_err("members is a string");
         assert!(matches!(&error, CliError::TomlParse { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_011");
         assert_eq!(fs::read_to_string(&path).unwrap(), body);
     }
 
     #[test]
     fn listing_workspace_members_in_a_missing_root_manifest_is_a_file_error() {
+        use fundamental::core::Error as _;
+
         let tmp = TempDir::new().unwrap();
         let error =
             CrateManifest::list_workspace_members(&tmp.path().join("Cargo.toml"), &["apps/main"])
                 .expect_err("no file");
         assert!(matches!(&error, CliError::FileIo { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_102");
     }
 
     #[test]
