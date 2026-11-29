@@ -87,11 +87,10 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
     manifest.save()?;
 
-    let mut workspace = CrateManifest::load(&project.workspace_manifest_path())?;
-    for member in plan.workspace_members() {
-        workspace.ensure_workspace_member(&member)?;
-    }
-    workspace.save()?;
+    CrateManifest::list_workspace_members(
+        &project.workspace_manifest_path(),
+        &plan.workspace_members(),
+    )?;
 
     print_success(prompts.ui(), &plan);
     Ok(())

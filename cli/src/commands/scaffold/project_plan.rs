@@ -2,8 +2,6 @@
 
 use std::path::PathBuf;
 
-use tracing::debug;
-
 use super::AppSurfaces;
 use crate::Surface;
 use crate::engine::Engine;
@@ -50,8 +48,8 @@ pub(crate) struct ProjectPlan {
     /// The features apps outside the plan ask of the scaffolded domain: those of the apps
     /// `fun add domain --app` adds it to. The domain is written with them, as with the plan's own.
     pub asked_features: Vec<DomainCargoFeature>,
-    /// The domains the scaffolded domain depends on, each once: those `fun add domain --on`
-    /// names. Its `Cargo.toml` is written taking each through the workspace.
+    /// The domains the scaffolded domain depends on: those `fun add domain --on` names, each
+    /// once. Its `Cargo.toml` is written taking each through the workspace.
     pub bases: Vec<DomainCrate>,
 }
 
@@ -140,21 +138,13 @@ impl ProjectPlan {
         self
     }
 
-    /// Set the domains the scaffolded domain depends on; one named again is kept once, which is
-    /// logged.
+    /// Set the domains the scaffolded domain depends on, as given: [`PlanResolver::domain_bases`]
+    /// already names each once.
+    ///
+    /// [`PlanResolver::domain_bases`]: super::PlanResolver::domain_bases
     #[must_use]
     pub(crate) fn with_bases(mut self, bases: Vec<DomainCrate>) -> Self {
-        self.bases = Vec::with_capacity(bases.len());
-        for base in bases {
-            if self.bases.contains(&base) {
-                debug!(
-                    package = base.package(),
-                    "a domain to depend on was named again; kept once"
-                );
-            } else {
-                self.bases.push(base);
-            }
-        }
+        self.bases = bases;
         self
     }
 
@@ -253,7 +243,6 @@ impl ProjectPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::logged;
 
     fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
         ProjectPlan::new(name, PathBuf::from(name), surfaces, AppDomains::single())
@@ -340,14 +329,11 @@ mod tests {
     }
 
     #[test]
-    fn a_domain_named_twice_to_depend_on_is_a_base_once_which_is_logged() {
+    fn a_plan_carries_the_bases_it_is_given_in_their_order() {
         let shared = DomainCrate::scaffolded_as("shared");
         let ledger = DomainCrate::scaffolded_as("ledger");
-        let (plan, logs) = logged(|| {
-            plan("acme", &[]).with_bases(vec![shared.clone(), ledger.clone(), shared.clone()])
-        });
+        let plan = plan("acme", &[]).with_bases(vec![shared.clone(), ledger.clone()]);
         assert_eq!(plan.bases, [shared, ledger]);
-        assert!(logs.contains("named again"), "{logs}");
     }
 
     #[test]

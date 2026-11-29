@@ -474,9 +474,10 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
         &islands.join("src").join("lib.rs"),
         &islands_lib_rs(app, &app_crate, domains),
     )?;
-    let mut workspace = CrateManifest::load(&root.join("Cargo.toml"))?;
-    workspace.ensure_workspace_member(&format!("apps/{app}/islands"))?;
-    workspace.save()?;
+    CrateManifest::list_workspace_members(
+        &root.join("Cargo.toml"),
+        &[format!("apps/{app}/islands")],
+    )?;
     Ok(true)
 }
 
@@ -504,10 +505,13 @@ fn generate_native_tree(
         .unwrap_or_else(|| fallback_project_name(&root));
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
-    let mut workspace = CrateManifest::load(&project.workspace_manifest_path())?;
-    workspace.ensure_workspace_member(&format!("apps/{app}/native"))?;
-    workspace.ensure_workspace_member(&format!("apps/{app}/native/hooks"))?;
-    workspace.save()?;
+    CrateManifest::list_workspace_members(
+        &project.workspace_manifest_path(),
+        &[
+            format!("apps/{app}/native"),
+            format!("apps/{app}/native/hooks"),
+        ],
+    )?;
     Ok(())
 }
 

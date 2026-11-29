@@ -647,8 +647,8 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
-    use crate::helpers::{AppDomains, DomainCrate, DomainName};
-    use std::path::PathBuf;
+    use crate::helpers::{AppDomains, CrateManifest, DomainCrate, DomainName};
+    use std::path::{Path, PathBuf};
     use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
@@ -1340,21 +1340,31 @@ mod tests {
             ],
             "{domain}"
         );
-        assert!(
-            dependencies.contains("fundamental = { workspace = true"),
+    }
+
+    #[test]
+    fn a_domain_on_another_keeps_its_own_dependencies() {
+        let domain = domain_cargo_toml(
+            &plan(&[])
+                .with_contents(vec![DomainContent::Models])
+                .with_bases(vec![DomainCrate::scaffolded_as("shared")]),
+        );
+        let parsed: Table = domain.parse().expect("valid TOML");
+        assert_eq!(
+            parsed["dependencies"]["fundamental"]["workspace"].as_bool(),
+            Some(true),
             "{domain}"
         );
     }
 
     #[test]
     fn a_domain_on_another_is_written_as_the_manifest_editor_would_add_it() {
-        let path = std::path::Path::new("domain/demo/Cargo.toml");
+        let path = Path::new("domain/demo/Cargo.toml");
         for surfaces in [&[][..], &[Surface::Api][..]] {
             for content in DomainContent::ALL {
                 let alone = plan(surfaces).with_contents(vec![content]);
                 let mut edited =
-                    crate::helpers::CrateManifest::parse(path, &domain_cargo_toml(&alone))
-                        .expect("valid TOML");
+                    CrateManifest::parse(path, &domain_cargo_toml(&alone)).expect("valid TOML");
                 edited
                     .ensure_workspace_dependency("domain_shared")
                     .expect("a dependencies table");
