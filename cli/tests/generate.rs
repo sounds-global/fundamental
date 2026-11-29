@@ -1345,7 +1345,7 @@ fn a_native_app_given_a_slice_depends_on_its_domain() {
 
     let manifest = read(&root.join("apps/main/native/Cargo.toml"));
     assert!(
-        manifest.contains("domain_acme = { workspace = true }"),
+        manifest.contains("domain_acme = { workspace = true, features = [\"sync\"] }"),
         "{manifest}"
     );
 }

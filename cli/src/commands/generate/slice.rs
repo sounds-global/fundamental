@@ -24,14 +24,21 @@ const SLICES: DomainModule = DomainModule::Slices;
 
 /// Write the slice into the domain crate's `src/slices/`, adding the `slices` module gated on the
 /// `sync` feature and the sync features to a domain that lacks them, each reported. A `sync`
-/// module an older project has is left untouched.
+/// module an older project has is left untouched. Then add it to the `mount_slices!` list of
+/// each sync app `--app` names that runs a server, and to the `mount_device_slices!` list of each
+/// that is native, making its native crate depend on the domain; at a terminal without the
+/// flag, the apps are chosen from those that depend on the domain and serve slices. Each edit is
+/// reported, and a list that cannot be edited is left with a warning and the line to paste.
 ///
 /// # Errors
 /// A [`CliError`] for an invalid name, no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
-/// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
-/// cannot be read, a slice file that already exists, an unknown or ambiguous database, a sync
-/// feature the domain defines differently (`CLI_091`), or an unwritable file.
+/// in an unattended run (`CLI_053`), an `--app` that names no app (`CLI_009`) or one that does
+/// not depend on the domain (`CLI_094`), a select that cannot run, a `fun.toml` that cannot be
+/// read, a domain crate, named app or native crate whose `Cargo.toml` cannot be read, a slice
+/// file that already exists, an unknown or ambiguous database, a sync feature the domain defines
+/// differently (`CLI_091`), an app's `src/lib.rs` or `native/src/lib.rs` that cannot be read, or
+/// an unwritable file. An `--app` is refused before anything is written.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {

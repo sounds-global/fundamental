@@ -83,17 +83,18 @@ The first public release.
   `fundamental::mount_actions! { domain_acme::CreateInvoice }` in the `src/lib.rs` of an API,
   web or native app, `fundamental::mount_slices! { domain_acme::slices::Mine }` in a sync app's,
   and, for a native sync app, the same slice in `mount_device_slices!` in
-  `native/src/lib.rs`, whose `Cargo.toml` then depends on the domain
-  (`domain_acme = { workspace = true }`). Each edit is printed. An item the list already names
+  `native/src/lib.rs`, whose `Cargo.toml` then depends on the domain with the `sync` feature
+  its `slices` module is built under (`domain_acme = { workspace = true, features = ["sync"] }`).
+  Each edit is printed. An item the list already names
   is not added again. A run at a terminal without the flag offers the apps that have a surface
   that serves the item and depend on the domain, none ticked; an unattended run without it edits
   no app and prints the line to paste, as before; once an app is wired, the line is no longer
   printed. Only a plain braced list on one line, as `fun new` writes it, is edited: when the list
   is missing, declared twice, spread over several lines or holds anything but paths, or the app
   has no surface that serves the item, the file is left as it is, and a warning says why and
-  prints the line to paste. An `--app` naming no app is refused with `CLI_009`, and one that does
-  not depend on the domain with the new `CLI_094` (`AppWithoutDomain`); both before anything is
-  written.
+  prints the line to paste. An `--app` naming no app is refused with `CLI_009`, one that does
+  not depend on the domain with the new `CLI_094` (`AppWithoutDomain`), and one whose
+  `Cargo.toml` cannot be read with that read error; all before anything is written.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against

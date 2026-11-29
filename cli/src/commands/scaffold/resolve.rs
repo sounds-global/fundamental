@@ -334,14 +334,14 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::AppNotFound`] for a name in the flag that is no app,
-    /// [`CliError::AppWithoutDomain`] for one that does not depend on the domain, or
-    /// [`CliError::PromptFailed`].
+    /// [`CliError::AppWithoutDomain`] for one that does not depend on the domain, the error
+    /// the manifest of one could not be read with, or [`CliError::PromptFailed`].
     #[instrument(skip(self, apps), fields(apps = ?flag, interactive = self.interactive))]
     pub(crate) fn serving_apps(
         &self,
         item: &str,
         flag: Option<&[String]>,
-        apps: &ServingApps,
+        apps: ServingApps,
     ) -> CliResult<Vec<String>> {
         self.serving_apps_or_ask(flag, apps, |offered| {
             self.prompts.serving_apps(item, offered)
@@ -356,15 +356,15 @@ impl<'a> PlanResolver<'a> {
     fn serving_apps_or_ask(
         &self,
         flag: Option<&[String]>,
-        apps: &ServingApps,
+        apps: ServingApps,
         ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
     ) -> CliResult<Vec<String>> {
         let offered = apps.offered();
         let (chosen, source) = match flag {
-            Some(names) => (
-                apps.require_depending(apps_named(names, &apps.names())?)?,
-                ValueSource::Flag,
-            ),
+            Some(names) => {
+                let named = apps_named(names, &apps.names())?;
+                (apps.require_depending(named)?, ValueSource::Flag)
+            }
             None if self.interactive && !offered.is_empty() => {
                 (ask(&offered)?, ValueSource::Prompt)
             }
@@ -924,7 +924,7 @@ mod tests {
         let r = PlanResolver::new(&p, true);
         let flag = strings(&["admin", " main", "main"]);
         let chosen = r
-            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .serving_apps_or_ask(Some(&flag), serving(), never_asked_for_apps)
             .unwrap();
         assert_eq!(chosen, ["admin", "main"]);
     }
@@ -935,7 +935,7 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let flag = strings(&["nope"]);
         let err = r
-            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .serving_apps_or_ask(Some(&flag), serving(), never_asked_for_apps)
             .unwrap_err();
         assert!(
             matches!(&err, CliError::AppNotFound { app } if app == "nope"),
@@ -950,7 +950,7 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let flag = strings(&["main", "www"]);
         let err = r
-            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .serving_apps_or_ask(Some(&flag), serving(), never_asked_for_apps)
             .unwrap_err();
         assert!(
             matches!(&err, CliError::AppWithoutDomain { app, package } if app == "www" && package == "domain_shop"),
@@ -965,7 +965,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
         let chosen = r
-            .serving_apps_or_ask(None, &serving(), |shown| {
+            .serving_apps_or_ask(None, serving(), |shown| {
                 assert_eq!(shown, ["main"]);
                 Ok(vec!["main".to_owned()])
             })
@@ -978,7 +978,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let chosen = r
-            .serving_apps_or_ask(None, &serving(), never_asked_for_apps)
+            .serving_apps_or_ask(None, serving(), never_asked_for_apps)
             .unwrap();
         assert!(chosen.is_empty(), "{chosen:?}");
     }
@@ -992,7 +992,7 @@ mod tests {
             &[("admin", true, false), ("www", false, true)],
         );
         let chosen = r
-            .serving_apps_or_ask(None, &apps, never_asked_for_apps)
+            .serving_apps_or_ask(None, apps, never_asked_for_apps)
             .unwrap();
         assert!(chosen.is_empty(), "{chosen:?}");
     }
@@ -1002,7 +1002,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
         let err = r
-            .serving_apps_or_ask(None, &serving(), |_| {
+            .serving_apps_or_ask(None, serving(), |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_owned(),
                 })
@@ -1017,7 +1017,7 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (chosen, logs) =
-            logged(|| r.serving_apps_or_ask(None, &serving(), never_asked_for_apps));
+            logged(|| r.serving_apps_or_ask(None, serving(), never_asked_for_apps));
         assert!(chosen.unwrap().is_empty());
         assert!(
             logs.contains("resolved the apps that serve the new item")

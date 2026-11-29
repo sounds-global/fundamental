@@ -341,10 +341,10 @@ impl CrateManifest {
         self.insert_dependency_unless_taken(name, workspace_dependency(&[]))
     }
 
-    /// Adds a dependency on `domain`, with no feature, to a crate `depth` directories below the
-    /// workspace root: through the workspace when it is a workspace dependency, by path under
-    /// the alias `domain` otherwise. One the crate already takes, in any shape, is kept, which
-    /// is logged. Whether it was added.
+    /// Adds a dependency on `domain` asking for `features` to a crate `depth` directories below
+    /// the workspace root, as [`DomainCrate::dependency_entry`] spells it: through the workspace
+    /// when it is a workspace dependency, by path under the alias `domain` otherwise. One the
+    /// crate already takes, in any shape, is kept, which is logged. Whether it was added.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
@@ -353,21 +353,10 @@ impl CrateManifest {
         &mut self,
         domain: &DomainCrate,
         depth: usize,
+        features: &[&str],
     ) -> Result<bool, CliError> {
-        let line = if domain.is_workspace_dependency() {
-            workspace_dependency(&[])
-        } else {
-            let mut inline = InlineTable::new();
-            if domain.package() != domain.dependency_key() {
-                inline.insert("package", Value::from(domain.package()));
-            }
-            inline.insert(
-                "path",
-                Value::from(format!("{}{}", "../".repeat(depth), domain.dir())),
-            );
-            inline
-        };
-        self.insert_dependency_unless_taken(domain.dependency_key(), line)
+        let entry = domain.dependency_entry(depth, features);
+        self.insert_dependency_unless_taken(domain.dependency_key(), entry)
     }
 
     /// Depends on `added` through the workspace as the crate depends on `beside`: with the
@@ -831,7 +820,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{FUNDAMENTAL_GIT, logged};
+    use crate::helpers::{FUNDAMENTAL_GIT, ShopProject, logged};
 
     fn manifest_with(body: &str) -> (TempDir, CrateManifest) {
         let tmp = TempDir::new().unwrap();
@@ -1454,5 +1443,70 @@ domain_b = { workspace = true, features = [\"server\", \"own\"] }
             Some(vec!["sync".to_owned()])
         );
         assert_eq!(text_of(&m), before);
+    }
+
+    #[test]
+    fn a_domain_the_workspace_declares_is_added_through_the_workspace_with_its_features() {
+        let (_t, mut m) = manifest_with("[dependencies]\nserde = \"1\"\n");
+        let domain = DomainCrate::scaffolded_as("shop");
+        assert!(m.ensure_domain_dependency(&domain, 3, &["sync"]).unwrap());
+        assert!(
+            text_of(&m).contains("domain_shop = { workspace = true, features = [\"sync\"] }"),
+            "{}",
+            text_of(&m)
+        );
+    }
+
+    #[test]
+    fn a_domain_the_workspace_does_not_declare_is_added_by_path_under_the_alias() {
+        let shop = ShopProject::beside_an_undeclared_billing();
+        let billing =
+            DomainCrate::read(shop.project().root(), &shop.path("domain/billing")).unwrap();
+        let (_t, mut m) = manifest_with("[dependencies]\n");
+        assert!(m.ensure_domain_dependency(&billing, 3, &["sync"]).unwrap());
+        assert!(
+            text_of(&m).contains(
+                "domain = { package = \"domain_billing\", path = \"../../../domain/billing\", features = [\"sync\"] }"
+            ),
+            "{}",
+            text_of(&m)
+        );
+    }
+
+    #[test]
+    fn the_single_domain_is_added_by_path_under_the_alias_without_a_package() {
+        let (_t, mut m) = manifest_with("[dependencies]\n");
+        assert!(
+            m.ensure_domain_dependency(&DomainCrate::single(), 3, &[])
+                .unwrap()
+        );
+        assert!(
+            text_of(&m).contains("domain = { path = \"../../../domain\" }"),
+            "{}",
+            text_of(&m)
+        );
+    }
+
+    #[test]
+    fn a_domain_the_crate_already_takes_is_kept_as_it_is() {
+        let (_t, mut m) = manifest_with("[dependencies]\ndomain_shop = { path = \"x\" }\n");
+        let before = text_of(&m);
+        let domain = DomainCrate::scaffolded_as("shop");
+        let (added, logs) = logged(|| m.ensure_domain_dependency(&domain, 3, &["sync"]));
+        assert!(!added.unwrap());
+        assert_eq!(text_of(&m), before);
+        assert!(
+            logs.contains("the crate already takes the dependency; kept"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_domain_dependency_is_refused_when_dependencies_is_not_a_table() {
+        let (_t, mut m) = manifest_with("dependencies = []\n");
+        let error = m
+            .ensure_domain_dependency(&DomainCrate::scaffolded_as("shop"), 3, &[])
+            .expect_err("dependencies is a list");
+        assert_not_a_table(&error, "dependencies");
     }
 }

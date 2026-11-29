@@ -14,13 +14,19 @@ use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
 /// Write the action into the domain crate's `src/actions/` and wire its re-exports, adding the
-/// `actions` module and its dependencies to a domain that lacks them, each reported.
+/// `actions` module and its dependencies to a domain that lacks them, each reported. Then add it
+/// to the `mount_actions!` list of each app `--app` names, or, at a terminal without the flag,
+/// of each app chosen from those that depend on the domain and serve actions; each edit is
+/// reported, and a list that cannot be edited is left with a warning and the line to paste.
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
-/// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
-/// cannot be read, an action file that already exists, or an unwritable file.
+/// in an unattended run (`CLI_053`), an `--app` that names no app (`CLI_009`) or one that does
+/// not depend on the domain (`CLI_094`), a select that cannot run, a `fun.toml` that cannot be
+/// read, a domain crate or named app whose `Cargo.toml` cannot be read, an action file that
+/// already exists, an app's `src/lib.rs` that cannot be read, or an unwritable file. An `--app`
+/// is refused before anything is written.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {

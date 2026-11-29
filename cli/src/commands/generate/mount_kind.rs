@@ -59,3 +59,113 @@ impl MountKind {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// The manifest of a project whose apps each declare the surfaces `(app, surfaces)` names.
+    fn manifest_of(apps: &[(&str, &[&str])]) -> (TempDir, Manifest) {
+        let tmp = TempDir::new().unwrap();
+        let mut body = String::from("[project]\nname = \"acme\"\n");
+        for (app, surfaces) in apps {
+            body.push_str(&format!("\n[apps.{app}]\n"));
+            for (port, surface) in (9100..).zip(surfaces.iter()) {
+                body.push_str(&format!("{surface} = {{ port = {port} }}\n"));
+            }
+        }
+        let path = tmp.path().join("fun.toml");
+        fs::write(&path, body).unwrap();
+        let manifest = Manifest::load(&path).unwrap();
+        (tmp, manifest)
+    }
+
+    fn lists_of(kind: MountKind, surfaces: &[&str]) -> Vec<MountList> {
+        let (_tmp, manifest) = manifest_of(&[("main", surfaces)]);
+        kind.lists(&manifest, "main")
+    }
+
+    #[test]
+    fn an_action_is_listed_in_an_api_app() {
+        assert_eq!(lists_of(MountKind::Action, &["api"]), [MountList::Actions]);
+    }
+
+    #[test]
+    fn an_action_is_listed_in_a_web_app() {
+        assert_eq!(lists_of(MountKind::Action, &["web"]), [MountList::Actions]);
+    }
+
+    #[test]
+    fn an_action_is_listed_in_a_native_app() {
+        assert_eq!(
+            lists_of(MountKind::Action, &["native"]),
+            [MountList::Actions]
+        );
+    }
+
+    #[test]
+    fn an_action_is_listed_once_in_an_app_with_several_surfaces_that_serve_it() {
+        assert_eq!(
+            lists_of(MountKind::Action, &["api", "web", "native"]),
+            [MountList::Actions]
+        );
+    }
+
+    #[test]
+    fn an_action_is_listed_nowhere_in_a_worker_only_app() {
+        assert!(lists_of(MountKind::Action, &["worker"]).is_empty());
+    }
+
+    #[test]
+    fn an_action_is_listed_nowhere_in_an_app_the_manifest_does_not_declare() {
+        let (_tmp, manifest) = manifest_of(&[("main", &["api"])]);
+        assert!(MountKind::Action.lists(&manifest, "other").is_empty());
+    }
+
+    #[test]
+    fn a_slice_is_listed_in_the_server_list_of_a_sync_app_without_native() {
+        assert_eq!(lists_of(MountKind::Slice, &["sync"]), [MountList::Slices]);
+    }
+
+    #[test]
+    fn a_slice_is_listed_in_both_lists_of_a_web_and_native_sync_app() {
+        assert_eq!(
+            lists_of(MountKind::Slice, &["web", "native", "sync"]),
+            [MountList::Slices, MountList::DeviceSlices]
+        );
+    }
+
+    #[test]
+    fn a_slice_is_listed_only_in_the_device_list_of_a_native_only_sync_app() {
+        assert_eq!(
+            lists_of(MountKind::Slice, &["native", "sync"]),
+            [MountList::DeviceSlices]
+        );
+    }
+
+    #[test]
+    fn a_slice_is_listed_nowhere_in_an_app_without_sync() {
+        assert!(lists_of(MountKind::Slice, &["web", "native"]).is_empty());
+    }
+
+    #[test]
+    fn a_slice_is_listed_nowhere_in_a_worker_only_app() {
+        assert!(lists_of(MountKind::Slice, &["worker"]).is_empty());
+    }
+
+    #[test]
+    fn each_kind_is_named_by_its_noun() {
+        assert_eq!(MountKind::Action.noun(), "action");
+        assert_eq!(MountKind::Slice.noun(), "slice");
+    }
+
+    #[test]
+    fn each_kind_names_the_list_a_server_serves_it_from() {
+        assert_eq!(MountKind::Action.server_list(), MountList::Actions);
+        assert_eq!(MountKind::Slice.server_list(), MountList::Slices);
+    }
+}

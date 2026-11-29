@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use toml_edit::{Array, InlineTable, Value};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
@@ -134,29 +135,38 @@ impl DomainCrate {
 
     /// Its `[dependencies]` line in a crate `depth` directories below the workspace root.
     pub(crate) fn dependency(&self, depth: usize, features: &[&str]) -> String {
-        let features = if features.is_empty() {
-            String::new()
-        } else {
-            let listed: Vec<String> = features
-                .iter()
-                .map(|feature| format!("\"{feature}\""))
-                .collect();
-            format!(", features = [{}]", listed.join(", "))
-        };
+        format!(
+            "{} = {}",
+            self.dependency_key(),
+            self.dependency_entry(depth, features)
+        )
+    }
+
+    /// The inline table of its `[dependencies]` line in a crate `depth` directories below the
+    /// workspace root, keyed by [`Self::dependency_key`]: `{ workspace = true }` through the
+    /// workspace, else `{ package = "…", path = "…" }` by path under the alias, with `features`
+    /// when there are any.
+    pub(crate) fn dependency_entry(&self, depth: usize, features: &[&str]) -> InlineTable {
+        let mut entry = InlineTable::new();
         match self.form {
             DependencyForm::Workspace => {
-                format!("{} = {{ workspace = true{features} }}", self.package)
+                entry.insert("workspace", Value::from(true));
             }
             DependencyForm::Alias => {
+                if self.package != ALIAS {
+                    entry.insert("package", Value::from(self.package.as_str()));
+                }
                 let path = format!("{}{}", "../".repeat(depth), self.dir);
-                let package = if self.package == ALIAS {
-                    String::new()
-                } else {
-                    format!("package = \"{}\", ", self.package)
-                };
-                format!("{ALIAS} = {{ {package}path = \"{path}\"{features} }}")
+                entry.insert("path", Value::from(path));
             }
         }
+        if !features.is_empty() {
+            entry.insert(
+                "features",
+                Value::Array(features.iter().copied().collect::<Array>()),
+            );
+        }
+        entry
     }
 }
 
