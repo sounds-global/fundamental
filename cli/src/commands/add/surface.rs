@@ -9,8 +9,8 @@ use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
-    AppDomains, CrateManifest, DomainCargoFeature, DomainContent, DomainFeature, DomainProvision,
-    FeatureListEdit, Manifest, Project, WorkerSample, write_file,
+    AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
+    Project, StagedDomains, WorkerSample, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -59,7 +59,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let resolver = PlanResolver::new(&prompts, console::user_attended());
     let tailwind = resolver.tailwind(args.tailwind, &[args.kind])?;
     let ui = prompts.ui();
-    let (route, provisions) = surface_route(&resolver, &args, &project, ui)?;
+    let (route, staged) = surface_route(&resolver, &args, &project, ui)?;
 
     // Matches the `fun new` defaults (worker ignores it).
     manifest.add_surface(&args.app, args.kind, args.kind.default_port())?;
@@ -67,9 +67,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
         manifest.set_web_css_command(&args.app, TAILWIND_CSS_COMMAND)?;
     }
     manifest.save()?;
-    for provision in &provisions {
-        provision.apply(ui)?;
-    }
+    staged.apply(ui)?;
 
     match route {
         SurfaceRoute::Web(domains) => {
@@ -77,12 +75,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
             print_web_guidance(ui, &args.app, tailwind, &domains);
         }
         SurfaceRoute::Native => add_native(&project, &manifest, &args, ui)?,
-        SurfaceRoute::BuilderLine => {
-            if args.kind == Surface::Worker {
-                write_worker_sample(&project, &args.app, ui)?;
-            }
-            add_builder_line(&project, &manifest, &args, ui)?;
-        }
+        SurfaceRoute::BuilderLine => add_builder_line(&project, &manifest, &args, ui)?,
     }
     ui.blank();
     Ok(())
@@ -101,91 +94,56 @@ enum SurfaceRoute {
     BuilderLine,
 }
 
-/// The way the surface of `args` is added, with what its domains lack for it, decided before
+/// The way the surface of `args` is added, with what its domains lack for it, staged before
 /// anything is written.
 ///
 /// The web surface resolves its domains and stages the `server` feature each lacks. The sync
-/// surface stages the `sync-server` feature each of the app's domains lacks, and a worker the
-/// `events` feature, with the `events` module of the first, where its sample message lives. Every
+/// surface stages the `sync-server` feature each of the app's domains lacks, and a worker what
+/// [`WorkerSample::stage`] stages: the `events` feature, the `events` module of the first domain
+/// and its sample message. A domain with no manifest is skipped by
+/// [`AppDomains::provision_holding`], with a warning. Every
 /// other surface reads the app's domains from its manifest once it is added; a `--domain` given
 /// to a surface other than web is reported as ignored, in the output and as a warning.
 ///
 /// # Errors
 /// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web, sync and worker
 /// surfaces, [`CliError::DomainFeatureConflict`] for a domain that defines the feature
-/// differently.
+/// differently, or a manifest that cannot be read.
 #[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str(), domains = ?args.domain))]
 fn surface_route(
     resolver: &PlanResolver<'_>,
     args: &AddSurfaceArgs,
     project: &Project,
     ui: &Ui,
-) -> CliResult<(SurfaceRoute, Vec<DomainProvision>)> {
+) -> CliResult<(SurfaceRoute, StagedDomains)> {
+    let root = project.root();
     match args.kind {
         Surface::Web => {
             let domains = resolver.app_domains(args.domain.as_deref(), project)?;
-            let provisions =
-                domains.provision(project.root(), &[], &[DomainCargoFeature::Server])?;
-            Ok((SurfaceRoute::Web(domains), provisions))
+            let provisions = domains.provision(root, &[DomainCargoFeature::Server])?;
+            Ok((SurfaceRoute::Web(domains), provisions.into()))
         }
         Surface::Native => Ok((
             reading_the_apps_domains(SurfaceRoute::Native, args, ui),
-            Vec::new(),
+            Vec::new().into(),
         )),
         Surface::Sync => {
             let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
-            let feature = DomainCargoFeature::SyncServer;
-            Ok((route, feature_provisions(project, &args.app, feature, &[])?))
+            let domains = project.app_domains(&args.app);
+            let provisions = domains.provision(root, &[DomainCargoFeature::SyncServer])?;
+            Ok((route, provisions.into()))
         }
         Surface::Worker => {
             let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
-            let feature = DomainCargoFeature::Events;
-            let provisions =
-                feature_provisions(project, &args.app, feature, &WorkerSample::CONTENTS)?;
-            Ok((route, provisions))
+            let domains = project.app_domains(&args.app);
+            let staged = WorkerSample::stage(root, &domains, &[DomainCargoFeature::Events], true)?;
+            Ok((route, staged))
         }
         Surface::Socket | Surface::Api => Ok((
             reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui),
-            Vec::new(),
+            Vec::new().into(),
         )),
     }
-}
-
-/// What each domain of `app` that has a manifest lacks to declare `feature`, which the added
-/// surface asks of it, and the first of them to hold `first_contents` too; one with no manifest
-/// to edit is left, with a warning.
-///
-/// # Errors
-/// [`CliError::DomainFeatureConflict`] for a domain that defines the feature differently, or a
-/// manifest that cannot be read.
-#[instrument(skip(project), fields(root = %project.root().display(), feature = feature.name()), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
-fn feature_provisions(
-    project: &Project,
-    app: &str,
-    feature: DomainCargoFeature,
-    first_contents: &[DomainContent],
-) -> CliResult<Vec<DomainProvision>> {
-    let root = project.root();
-    let domains = project.app_domains(app);
-    domains
-        .with_first_contents(first_contents)
-        .filter(|(domain, _)| {
-            let present = domain.has_manifest_under(root);
-            if !present {
-                warn!(
-                    package = domain.package(),
-                    feature = feature.name(),
-                    "no manifest for the domain; its feature is left to declare by hand"
-                );
-            }
-            present
-        })
-        .map(|(domain, contents)| DomainProvision::plan(root, domain, contents, &[feature]))
-        .collect()
 }
 
 /// `route`, a way that reads the app's domains from its manifest and so resolves none here; a
@@ -217,30 +175,6 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
         "`--domain` is ignored: it chooses the domains of the web surface only, and the {} surface uses the domains the app already depends on",
         kind.as_str()
     )
-}
-
-/// Writes the worker's sample message into the app's first domain, whose `events` module the
-/// surface's provision has added; a domain with no manifest was left alone, and so is its sample,
-/// which is logged.
-///
-/// # Errors
-/// [`CliError::FileIo`] when a file cannot be read or written.
-#[instrument(skip(project, ui), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
-fn write_worker_sample(project: &Project, app: &str, ui: &Ui) -> CliResult<()> {
-    let domains = project.app_domains(app);
-    let first = domains.first();
-    if !first.has_manifest_under(project.root()) {
-        warn!(
-            package = first.package(),
-            "no manifest for the domain; the worker's sample message is left to write by hand"
-        );
-        return Ok(());
-    }
-    WorkerSample::write_into(project.root(), first, ui)
 }
 
 /// The native surface: a sibling crate of all-new files, so it is generated outright.
@@ -716,7 +650,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{DomainAddition, DomainDependency, ShopProject, logged};
+    use crate::helpers::{
+        DomainAddition, DomainCrate, DomainDependency, DomainProvision, ShopProject, logged,
+    };
 
     fn workspace() -> TempDir {
         let root = TempDir::new().expect("a project");
@@ -746,57 +682,45 @@ mod tests {
         shop
     }
 
-    #[test]
-    fn a_domain_with_no_manifest_is_given_no_feature() {
-        let shop = with_no_domain_manifest();
-        let provisions = feature_provisions(
-            shop.project(),
-            "www",
-            DomainCargoFeature::Events,
-            &WorkerSample::CONTENTS,
-        )
-        .expect("planned");
-        assert!(provisions.is_empty(), "{provisions:?}");
+    /// What [`surface_route`] stages for adding the surface `kind` to `www`, with what it logged.
+    fn staged_of(shop: &ShopProject, kind: Surface) -> (StagedDomains, String) {
+        let prompts = ScaffoldPrompts::new(CommandContext::new(true));
+        let resolver = PlanResolver::new(&prompts, false);
+        let (staged, logs) =
+            logged(|| surface_route(&resolver, &args_of(kind), shop.project(), prompts.ui()));
+        (staged.expect("staged").1, logs)
     }
 
     #[test]
-    fn a_domain_with_no_manifest_is_a_warning_naming_it_and_the_feature() {
-        let shop = with_no_domain_manifest();
-        let (_planned, logs) = logged(|| {
-            feature_provisions(
-                shop.project(),
-                "www",
-                DomainCargoFeature::Events,
-                &WorkerSample::CONTENTS,
-            )
-        });
-        assert!(
-            logs.contains("WARN")
-                && logs
-                    .contains("no manifest for the domain; its feature is left to declare by hand")
-                && logs.contains("package=\"domain\"")
-                && logs.contains("feature=\"events\""),
-            "{logs}"
-        );
+    fn a_domain_with_no_manifest_is_given_nothing_by_the_sync_or_worker_surface() {
+        for kind in [Surface::Sync, Surface::Worker] {
+            let shop = with_no_domain_manifest();
+            let (staged, logs) = staged_of(&shop, kind);
+            assert!(staged.provisions().is_empty(), "{kind:?}: {staged:?}");
+            assert_eq!(staged.sampled_domain(), None, "{kind:?}");
+            assert!(
+                logs.contains("no manifest for the domain; skipped")
+                    && logs.contains("package=\"domain\""),
+                "{kind:?}: {logs}"
+            );
+        }
     }
 
     #[test]
-    fn a_worker_sample_for_a_domain_with_no_manifest_is_not_written() {
+    fn a_worker_surface_writes_no_sample_into_a_domain_with_no_manifest() {
         let shop = with_no_domain_manifest();
-        write_worker_sample(shop.project(), "www", &Ui::new(true)).expect("left alone");
+        let (staged, _logs) = staged_of(&shop, Surface::Worker);
+        staged.apply(&Ui::new(true)).expect("left alone");
         assert!(!shop.path("domain/src/events/hello.rs").exists());
     }
 
     #[test]
-    fn a_worker_sample_for_a_domain_with_no_manifest_is_a_warning_naming_it() {
-        let shop = with_no_domain_manifest();
-        let (_written, logs) =
-            logged(|| write_worker_sample(shop.project(), "www", &Ui::new(true)));
-        assert!(
-            logs.contains("WARN")
-                && logs.contains("the worker's sample message is left to write by hand")
-                && logs.contains("package=\"domain\""),
-            "{logs}"
+    fn a_worker_surface_samples_the_apps_first_domain() {
+        let shop = ShopProject::new();
+        let (staged, _logs) = staged_of(&shop, Surface::Worker);
+        assert_eq!(
+            staged.sampled_domain().map(DomainCrate::package),
+            Some("domain_shop")
         );
     }
 
@@ -1076,16 +1000,20 @@ mod tests {
         let shop = ShopProject::beside_a_bare_billing();
         let prompts = ScaffoldPrompts::new(CommandContext::new(true));
         let resolver = PlanResolver::new(&prompts, false);
-        let (_route, provisions) = surface_route(
+        let (_route, staged) = surface_route(
             &resolver,
             &web_args(Some(&["shop", "billing"])),
             shop.project(),
             prompts.ui(),
         )
         .expect("billing gains the feature");
-        let staged: Vec<_> = provisions.iter().map(DomainProvision::additions).collect();
+        let additions: Vec<_> = staged
+            .provisions()
+            .iter()
+            .map(DomainProvision::additions)
+            .collect();
         assert_eq!(
-            staged,
+            additions,
             [
                 &[][..],
                 &[

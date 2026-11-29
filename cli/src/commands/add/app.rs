@@ -62,10 +62,11 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
     // Staged before the review, so a conflicting definition is refused before anything is written.
-    let provisions = plan.domains.provision(
+    let staged = WorkerSample::stage(
         project.root(),
-        plan.first_domain_contents(),
+        &plan.domains,
         &plan.domain_features(),
+        plan.worker,
     )?;
 
     if !confirm(&prompts, &plan, interactive)? {
@@ -73,12 +74,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         return Ok(());
     }
 
-    for provision in &provisions {
-        provision.apply(prompts.ui())?;
-    }
-    if plan.worker {
-        WorkerSample::write_into(project.root(), plan.domains.first(), prompts.ui())?;
-    }
+    staged.apply(prompts.ui())?;
     generate_app_crate(&plan, &app_dir)?;
 
     manifest.add_app(&args.name, &surfaces, port)?;

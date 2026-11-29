@@ -10,8 +10,8 @@ use crate::CliError;
 #[cfg(doc)]
 use crate::helpers::DomainProvision;
 use crate::helpers::{
-    DomainContent, DomainCrate, DomainModule, ExistingFileRefusal, ensure_module_decl,
-    read_if_present, write_new_file,
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, DomainModule, ExistingFileRefusal,
+    StagedDomains, ensure_module_decl, read_if_present, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -41,15 +41,110 @@ const SOURCE: &str = "//! The `Hello` event the worker template subscribes to.\n
 /// app's first domain, as every message a publisher and a subscriber share does, and its handler
 /// and mount lists in the app.
 ///
-/// The domain is given the `events` module and feature by the caller's [`DomainProvision`],
-/// planned with [`Self::CONTENTS`] beside whatever else the command asks of it, so one staged
-/// manifest holds every addition; [`Self::write_into`] then writes the sample itself.
+/// The one owner of the rule "a worker needs the `events` module and feature, and its first
+/// domain holds the sample": [`Self::stage`] serves a command that edits domains on disk
+/// (`fun add app`, `fun add surface worker`), staging each domain's [`DomainProvision`] with
+/// the first's `events` module beside whatever else the command asks of it, so one staged
+/// manifest holds every addition, and the sample write to run after them.
+/// [`Self::scaffolded_contents`] and [`Self::scaffolded_module`] serve `fun new`, which writes its
+/// domain from memory.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WorkerSample;
 
 impl WorkerSample {
     /// What a domain must hold for the sample: the `events` module, with its feature.
-    pub(crate) const CONTENTS: [DomainContent; 1] = [DomainContent::Events];
+    const CONTENTS: [DomainContent; 1] = [DomainContent::Events];
+
+    /// The name of the sample's file in the `events` module.
+    const FILE_NAME: &str = "hello.rs";
+
+    /// What each of `domains`, crates of the workspace at `root`, lacks to declare `features`,
+    /// staged, and, for a `worker`, the first's `events` module and the sample to write into it
+    /// once the provisions are applied. A domain with no manifest is skipped by
+    /// [`AppDomains::provision_holding`]; when it is the first, no sample is written either.
+    /// Nothing is written until the result is applied.
+    ///
+    /// # Errors
+    /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
+    #[instrument(skip(root, domains), fields(domains = %domains.packages()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn stage(
+        root: &Path,
+        domains: &AppDomains,
+        features: &[DomainCargoFeature],
+        worker: bool,
+    ) -> Result<StagedDomains, CliError> {
+        let first = domains.first();
+        let provisions = domains.provision_holding(root, features, |domain| {
+            if worker && domain == first {
+                &Self::CONTENTS
+            } else {
+                &[]
+            }
+        })?;
+        let first_staged = provisions
+            .first()
+            .is_some_and(|provision| provision.package() == first.package());
+        let sampled = worker && first_staged;
+        debug!(
+            worker,
+            first_staged,
+            sampled,
+            package = first.package(),
+            "decided whether the first domain receives the worker's sample message"
+        );
+        Ok(if sampled {
+            StagedDomains::sampled(provisions, root.to_path_buf(), first.clone())
+        } else {
+            StagedDomains::from(provisions)
+        })
+    }
+
+    /// `contents`, what `fun new`'s domain is set up for, with what a `worker`'s sample needs:
+    /// the `events` module, kept in module order. Whether it was added is logged.
+    pub(crate) fn scaffolded_contents(
+        mut contents: Vec<DomainContent>,
+        worker: bool,
+    ) -> Vec<DomainContent> {
+        let needed = worker && !contents.contains(&DomainContent::Events);
+        debug!(
+            worker,
+            needed, "the worker's sample message needs the domain's `events` module"
+        );
+        if needed {
+            contents.extend(Self::CONTENTS);
+            contents.sort();
+        }
+        contents
+    }
+
+    /// The files `module` of a domain `fun new` writes from memory starts with, each a file name
+    /// in the module's directory with its source: the sample, declared in `mod.rs`, for the
+    /// `events` module of a project with a `worker`; the module's stub otherwise. Which was
+    /// chosen is logged.
+    pub(crate) fn scaffolded_module(
+        module: DomainModule,
+        worker: bool,
+    ) -> Vec<(&'static str, String)> {
+        let sampled = worker && module == DomainModule::Events;
+        debug!(
+            module = module.name(),
+            worker,
+            sampled,
+            "chose what the domain module starts with: the worker's sample or the stub"
+        );
+        if sampled {
+            vec![
+                ("mod.rs", Self::module_source()),
+                (Self::FILE_NAME, SOURCE.to_owned()),
+            ]
+        } else {
+            vec![("mod.rs", module.stub().to_owned())]
+        }
+    }
 
     /// The path an app names the sample by, in `domain`: `domain_shop::events::Hello`.
     pub(crate) fn path_in(domain: &DomainCrate) -> String {
@@ -60,14 +155,8 @@ impl WorkerSample {
         )
     }
 
-    /// The name of the sample's file in the `events` module.
-    pub(crate) const FILE_NAME: &str = "hello.rs";
-
-    /// The sample's source file, as `fun new` writes it.
-    pub(crate) const SOURCE: &str = SOURCE;
-
     /// The `events/mod.rs` of a domain that holds only the sample, as `fun new` writes it.
-    pub(crate) fn module_source() -> String {
+    fn module_source() -> String {
         format!(
             "{}\nmod {SNAKE};\npub use {SNAKE}::*;\n",
             DomainModule::Events.stub()
@@ -80,7 +169,8 @@ impl WorkerSample {
     /// `mod.rs`; a kept file that does not declare `pub struct Hello` is a warning on `ui` and in
     /// the log, since the app's handler names that type. A `mod.rs` that already declares
     /// `mod hello` in any form (`pub mod hello;`, `pub(crate) mod hello;`, behind an attribute)
-    /// is not given a second one. The module itself is the caller's provision's to add.
+    /// is not given a second one. The module itself is the staged provision's to add, so
+    /// [`StagedDomains::apply`] calls this once the provisions are applied.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be read or written.
@@ -214,7 +304,7 @@ fn declares_type(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{DomainAddition, ShopProject, logged};
 
     fn shop() -> DomainCrate {
         DomainCrate::scaffolded_as("shop")
@@ -223,6 +313,165 @@ mod tests {
     fn sampled(project: &ShopProject) -> String {
         WorkerSample::write_into(project.project().root(), &shop(), &Ui::new(true)).unwrap();
         project.read("domain/shop/src/events/hello.rs")
+    }
+
+    /// The domains of `www` in `project`, staged with `features` for a worker.
+    fn staged_for_a_worker(
+        project: &ShopProject,
+        features: &[DomainCargoFeature],
+    ) -> StagedDomains {
+        let domains = project.project().app_domains("www");
+        WorkerSample::stage(project.project().root(), &domains, features, true).expect("staged")
+    }
+
+    #[test]
+    fn a_worker_stages_the_events_module_and_feature_in_the_first_domain() {
+        let project = ShopProject::beside_a_bare_billing();
+        project.put(
+            "apps/www/Cargo.toml",
+            "[package]\nname = \"www\"\n\n[dependencies]\n\
+             domain_shop = { workspace = true }\ndomain_billing = { workspace = true }\n",
+        );
+        let staged = staged_for_a_worker(&project, &[DomainCargoFeature::Events]);
+        let held: Vec<_> = staged
+            .provisions()
+            .iter()
+            .map(|provision| {
+                (
+                    provision.package(),
+                    provision
+                        .additions()
+                        .contains(&DomainAddition::Module(DomainModule::Events)),
+                    provision
+                        .additions()
+                        .contains(&DomainAddition::Feature(DomainCargoFeature::Events)),
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [("domain_shop", true, true), ("domain_billing", false, true)]
+        );
+        assert_eq!(staged.sampled_domain(), Some(&shop()));
+    }
+
+    #[test]
+    fn a_staged_worker_writes_its_sample_once_the_module_is_added() {
+        let project = ShopProject::new();
+        staged_for_a_worker(&project, &[DomainCargoFeature::Events])
+            .apply(&Ui::new(true))
+            .expect("applied");
+        assert_eq!(project.read("domain/shop/src/events/hello.rs"), SOURCE);
+        assert!(
+            project
+                .read("domain/shop/src/lib.rs")
+                .contains("pub mod events;"),
+            "{}",
+            project.read("domain/shop/src/lib.rs")
+        );
+    }
+
+    #[test]
+    fn no_worker_stages_no_module_and_no_sample() {
+        let project = ShopProject::new();
+        let domains = project.project().app_domains("www");
+        let staged = WorkerSample::stage(
+            project.project().root(),
+            &domains,
+            &[DomainCargoFeature::Server],
+            false,
+        )
+        .expect("staged");
+        assert_eq!(staged.sampled_domain(), None);
+        assert!(
+            !staged.provisions()[0]
+                .additions()
+                .contains(&DomainAddition::Module(DomainModule::Events))
+        );
+    }
+
+    #[test]
+    fn a_first_domain_with_no_manifest_gets_no_sample_and_one_warning() {
+        let project = ShopProject::new();
+        project.remove("domain/shop/Cargo.toml");
+        let domains = project.project().app_domains("www");
+        let root = project.project().root();
+        let (staged, logs) = logged(|| {
+            WorkerSample::stage(root, &domains, &[DomainCargoFeature::Events], true)
+                .expect("staged")
+        });
+        assert!(staged.provisions().is_empty());
+        assert_eq!(staged.sampled_domain(), None);
+        assert_eq!(logs.matches("WARN").count(), 1, "{logs}");
+        assert!(
+            logs.contains("no manifest for the domain; skipped"),
+            "{logs}"
+        );
+        assert!(logs.contains("package=\"domain\""), "{logs}");
+    }
+
+    #[test]
+    fn the_three_commands_get_the_same_contents_and_sample_for_the_same_domain() {
+        // `fun new`, from memory.
+        let contents = WorkerSample::scaffolded_contents(vec![DomainContent::Models], true);
+        assert_eq!(contents, [DomainContent::Models, DomainContent::Events]);
+        let files = WorkerSample::scaffolded_module(DomainModule::Events, true);
+        let new_sample = files
+            .iter()
+            .find(|(name, _)| *name == "hello.rs")
+            .map(|(_, source)| source.clone());
+        // `fun add app` asks its plan's features, `fun add surface worker` the worker's one.
+        let app_features = [DomainCargoFeature::Server, DomainCargoFeature::Events];
+        let surface_features = [DomainCargoFeature::Events];
+        for features in [&app_features[..], &surface_features[..]] {
+            let project = ShopProject::new();
+            let staged = staged_for_a_worker(&project, features);
+            assert_eq!(staged.sampled_domain(), Some(&shop()), "{features:?}");
+            assert!(
+                staged.provisions()[0]
+                    .additions()
+                    .contains(&DomainAddition::Module(DomainModule::Events)),
+                "{features:?}"
+            );
+            staged.apply(&Ui::new(true)).expect("applied");
+            assert_eq!(
+                Some(project.read("domain/shop/src/events/hello.rs")),
+                new_sample,
+                "{features:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fun_new_keeps_events_it_was_asked_for_once() {
+        assert_eq!(
+            WorkerSample::scaffolded_contents(vec![DomainContent::Events], true),
+            [DomainContent::Events]
+        );
+    }
+
+    #[test]
+    fn fun_new_without_a_worker_keeps_its_contents() {
+        assert_eq!(
+            WorkerSample::scaffolded_contents(vec![DomainContent::Models], false),
+            [DomainContent::Models]
+        );
+    }
+
+    #[test]
+    fn fun_new_without_a_worker_writes_the_events_stub() {
+        assert_eq!(
+            WorkerSample::scaffolded_module(DomainModule::Events, false),
+            [("mod.rs", DomainModule::Events.stub().to_owned())]
+        );
+    }
+
+    #[test]
+    fn fun_new_with_a_worker_writes_other_modules_as_stubs() {
+        assert_eq!(
+            WorkerSample::scaffolded_module(DomainModule::Models, true),
+            [("mod.rs", DomainModule::Models.stub().to_owned())]
+        );
     }
 
     #[test]
