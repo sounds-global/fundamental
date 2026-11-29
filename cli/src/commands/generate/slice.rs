@@ -29,8 +29,9 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let pascal = pascalize(&snake);
 
     let project = Project::discover()?;
-    let domain = project.resolve_domain_crate(args.crate_name.as_deref())?;
-    let src = domain.join("src");
+    let domain = project.domain(args.crate_name.as_deref())?;
+    let dir = project.root().join(domain.dir());
+    let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
     let slice_path = src.join("sync").join(format!("{snake}.rs"));
@@ -45,10 +46,9 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     ensure_module_decl(&sync_mod, &format!("pub use {snake}::*;"))?;
     ensure_gated_sync_module(&src.join("lib.rs"))?;
 
-    amend_cargo_toml(&domain.join("Cargo.toml"), &engine)?;
+    amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
     info!(slice = %snake, engine = engine.feature(), "generated slice");
-    let domain = DomainCrate::read(project.root(), &domain)?;
     print_success(ctx.ui(), &snake, &pascal, &engine, &domain);
     Ok(())
 }

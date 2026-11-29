@@ -44,22 +44,25 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
     #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
-        self.domain_from(flag, project)
-    }
-
-    /// The domain's name, logged with where it came from: the `flag`, the `prompt` or the `default`.
-    fn domain_from(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
-        let (domain, source) = if let Some(name) = flag {
-            (DomainName::parse(name)?, "flag")
-        } else if self.interactive {
-            let default = DomainName::parse(project)?;
-            (self.prompts.domain_name(&default)?, "prompt")
-        } else {
-            (DomainName::parse(project)?, "default")
+        let (domain, source) = match flag {
+            Some(name) => (DomainName::parse(name)?, "flag"),
+            None => self.unflagged_domain(project)?,
         };
         debug!(domain = domain.as_str(), source, "resolved the domain name");
         Ok(domain)
+    }
+
+    /// The domain's name when no flag gives it, with its source: the `prompt`'s answer when
+    /// attended, else the `default`, the project's name.
+    fn unflagged_domain(&self, project: &str) -> CliResult<(DomainName, &'static str)> {
+        let default = DomainName::parse(project)?;
+        if self.interactive {
+            Ok((self.prompts.domain_name(&default)?, "prompt"))
+        } else {
+            Ok((default, "default"))
+        }
     }
 
     /// The surfaces from the flag, a prompt, or none.
@@ -191,6 +194,7 @@ mod tests {
     use super::*;
     use crate::CommandContext;
     use fundamental::core::Error as _;
+    use fundamental::core::validate::ValidationError;
 
     fn non_interactive() -> ScaffoldPrompts {
         ScaffoldPrompts::new(CommandContext::new(true))
@@ -248,56 +252,71 @@ mod tests {
         );
     }
 
-    /// The refusal of `--domain <flag>`, checked to be the validation failure of the contract.
-    fn refused_domain(flag: &str) -> String {
+    /// The one rule `--domain <flag>` broke, as the validation failure of the contract reports it.
+    fn refused_domain(flag: &str) -> ValidationError {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let err = r.domain(Some(flag), "acme").unwrap_err();
-        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
         assert_eq!(err.error_code(), "CLI_004");
         assert_eq!(err.http_status_code(), 400);
-        format!("{err:?}")
+        let CliError::Validation(errors) = err else {
+            panic!("not a validation failure: {err:?}");
+        };
+        let [broken] = errors.errors() else {
+            panic!("not one broken rule: {errors:?}");
+        };
+        broken.clone()
+    }
+
+    #[test]
+    fn domain_reports_a_refused_flag_under_the_domain_name_code() {
+        assert_eq!(refused_domain("1bad").code, "CLI_085");
     }
 
     #[test]
     fn domain_rejects_a_flag_that_starts_with_a_digit() {
         let refusal = refused_domain("1bad");
-        assert!(
-            refusal.contains("name must start with a letter or underscore"),
-            "{refusal}"
+        assert_eq!(
+            refusal.message,
+            "Invalid domain name: name must start with a letter or underscore"
         );
     }
 
     #[test]
     fn domain_rejects_a_flag_with_a_space() {
         let refusal = refused_domain("has space");
-        assert!(refusal.contains("invalid character ' '"), "{refusal}");
+        assert!(
+            refusal.message.contains("invalid character ' '"),
+            "{refusal:?}"
+        );
     }
 
     #[test]
     fn domain_rejects_a_reserved_flag() {
         let refusal = refused_domain("core");
-        assert!(refusal.contains("this name is reserved"), "{refusal}");
+        assert!(
+            refusal.message.contains("this name is reserved"),
+            "{refusal:?}"
+        );
     }
 
     #[test]
     fn domain_rejects_an_empty_flag() {
         let refusal = refused_domain("");
-        assert!(refusal.contains("name cannot be empty"), "{refusal}");
+        assert!(
+            refusal.message.contains("name cannot be empty"),
+            "{refusal:?}"
+        );
     }
 
     #[test]
     fn domain_resolution_is_a_span_naming_the_flag_and_the_project() {
-        use fundamental_observability::testing::CapturedLogs;
-        use tracing::subscriber::with_default;
-        use tracing_subscriber::layer::SubscriberExt;
+        use crate::helpers::logged;
 
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::registry().with(captured.layer());
-        with_default(subscriber, || r.domain(Some("shop"), "acme")).unwrap();
-        let logs = captured.text();
+        let (domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        domain.unwrap();
         assert!(logs.contains("domain{"), "{logs}");
         assert!(logs.contains("project=\"acme\""), "{logs}");
         assert!(logs.contains("source=\"flag\""), "{logs}");

@@ -1,5 +1,6 @@
 //! The [`CrateManifest`]: a format-preserving editor for a member crate's `Cargo.toml`.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -53,6 +54,29 @@ impl CrateManifest {
             .and_then(|features| features.as_table_like())
             .map(|features| features.iter().map(|(name, _)| name.to_owned()).collect())
             .unwrap_or_default()
+    }
+
+    /// The names the `[dependencies]` table gives its entries, none when it has no such table.
+    pub(crate) fn dependency_names(&self) -> BTreeSet<String> {
+        self.doc
+            .get("dependencies")
+            .and_then(|dependencies| dependencies.as_table_like())
+            .map(|dependencies| {
+                dependencies
+                    .iter()
+                    .map(|(name, _)| name.to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether this manifest, read as a workspace root, declares `name` under `[workspace.dependencies]`.
+    pub(crate) fn declares_workspace_dependency(&self, name: &str) -> bool {
+        self.doc
+            .get("workspace")
+            .and_then(|workspace| workspace.get("dependencies"))
+            .and_then(|dependencies| dependencies.get(name))
+            .is_some()
     }
 
     /// Add `dep = { version, features }` unless a dependency of that name exists in any shape.
@@ -193,6 +217,40 @@ mod tests {
         fs::write(&path, body).unwrap();
         let m = CrateManifest::load(&path).unwrap();
         (tmp, m)
+    }
+
+    #[test]
+    fn the_dependency_names_are_the_keys_of_the_dependencies_table() {
+        let (_t, m) =
+            manifest_with("[dependencies]\nserde = \"1\"\ndomain_shop = { workspace = true }\n");
+        let names: Vec<String> = m.dependency_names().into_iter().collect();
+        assert_eq!(names, ["domain_shop", "serde"]);
+    }
+
+    #[test]
+    fn a_manifest_with_no_dependencies_table_names_none() {
+        let (_t, m) = manifest_with("[package]\nname = \"x\"\n");
+        assert!(m.dependency_names().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_dependency_the_root_lists_is_declared() {
+        let (_t, m) =
+            manifest_with("[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n");
+        assert!(m.declares_workspace_dependency("domain_shop"));
+    }
+
+    #[test]
+    fn a_workspace_dependency_the_root_does_not_list_is_not_declared() {
+        let (_t, m) =
+            manifest_with("[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n");
+        assert!(!m.declares_workspace_dependency("domain_billing"));
+    }
+
+    #[test]
+    fn a_manifest_with_no_workspace_table_declares_no_workspace_dependency() {
+        let (_t, m) = manifest_with("[package]\nname = \"x\"\n");
+        assert!(!m.declares_workspace_dependency("domain_shop"));
     }
 
     #[test]

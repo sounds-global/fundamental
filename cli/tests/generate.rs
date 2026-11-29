@@ -265,6 +265,19 @@ fn a_generated_slices_hints_name_the_domain_by_its_package() {
     );
 }
 
+#[test]
+fn a_generated_models_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Generated model Post (domain_acme)"),
+        "{stdout}"
+    );
+}
+
 /// A project as `fun new` wrote it before `domain/<name>/`: one crate directly at `domain/`.
 fn single_domain_project() -> (TempDir, PathBuf) {
     let (tmp, root) = new_project("acme", &["--surfaces", "worker"]);
@@ -282,6 +295,15 @@ fn a_model_is_generated_into_the_single_domain_crate_of_an_older_project() {
     assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
     let _up = find_with_suffix(&root.join("domain/migrations/sql"), "_create_post.up.sql");
     assert!(!root.join("domain/acme").exists());
+}
+
+#[test]
+fn a_generated_models_hint_names_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Generated model Post (domain)"), "{stdout}");
 }
 
 #[test]

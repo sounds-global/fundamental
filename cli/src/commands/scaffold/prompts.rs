@@ -154,6 +154,7 @@ impl ScaffoldPrompts {
 }
 
 /// The answer to the domain-name prompt, which asks again until it is a valid crate name.
+#[instrument(skip_all, fields(default = default.as_str()))]
 fn ask_domain_name(default: &DomainName) -> CliResult<String> {
     Input::with_theme(&Ui::prompt_theme())
         .with_prompt("Domain name")

@@ -1,11 +1,13 @@
 //! The [`Project`] handle: the root of the Fundamental project a command operates on.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
+use crate::helpers::{CrateManifest, DomainCrate};
 
 const MARKER: &str = fundamental_manifest::Manifest::FILE;
 
@@ -118,6 +120,65 @@ impl Project {
         }
     }
 
+    /// The domain crate a command works on, read: `wanted`, or the only one the project has.
+    ///
+    /// # Errors
+    /// What [`Self::resolve_domain_crate`] refuses, and [`CliError::Io`] or [`CliError::TomlParse`]
+    /// when the crate's `Cargo.toml` cannot be read or names no package.
+    #[instrument(skip(self), fields(root = %self.root.display()))]
+    pub(crate) fn domain(&self, wanted: Option<&str>) -> Result<DomainCrate, CliError> {
+        let dir = self.resolve_domain_crate(wanted)?;
+        DomainCrate::read(&self.root, &dir)
+    }
+
+    /// The project's domain crate that the app's `Cargo.toml` depends on.
+    ///
+    /// The single `domain`, never read, when the manifest cannot be read or names none of the
+    /// project's domain crates, so a hint still reads as a path; that fallback is a warning
+    /// carrying what chose it.
+    #[instrument(skip(self), fields(root = %self.root.display()))]
+    pub(crate) fn app_domain(&self, app: &str) -> DomainCrate {
+        let named = self.app_dependency_names(app);
+        let found = self
+            .domain_crates()
+            .into_iter()
+            .filter_map(|(name, dir)| self.read_domain(&name, &dir))
+            .find(|domain| named.contains(domain.dependency_key()));
+        found.unwrap_or_else(|| {
+            warn!(
+                dependencies = named.len(),
+                "the app names none of the project's domain crates; falling back to the single `domain`"
+            );
+            DomainCrate::single()
+        })
+    }
+
+    /// The names the app's `Cargo.toml` gives its dependencies; none, with a warning, when it cannot be read.
+    #[instrument(skip(self))]
+    fn app_dependency_names(&self, app: &str) -> BTreeSet<String> {
+        let path = self.app_dir(app).join("Cargo.toml");
+        CrateManifest::load(&path)
+            .inspect_err(|error| {
+                warn!(path = %path.display(), ?error, "app manifest unreadable; no domain crate is read from it");
+            })
+            .map(|manifest| manifest.dependency_names())
+            .unwrap_or_default()
+    }
+
+    /// The domain crate at `dir`; one that cannot be read is logged and skipped.
+    #[instrument(skip(self), fields(dir = %dir.display()))]
+    fn read_domain(&self, name: &str, dir: &Path) -> Option<DomainCrate> {
+        DomainCrate::read(&self.root, dir)
+            .inspect(|domain| {
+                debug!(
+                    key = domain.dependency_key(),
+                    "read a domain crate of the project"
+                )
+            })
+            .inspect_err(|error| warn!(domain = name, ?error, "unreadable domain crate; skipped"))
+            .ok()
+    }
+
     /// The apps that define a `seeds/` directory, sorted.
     pub(crate) fn apps_with_seeds(&self) -> Vec<String> {
         self.apps_matching(|dir| dir.join("seeds").is_dir())
@@ -159,6 +220,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::logged;
     use std::fs;
     use tempfile::TempDir;
 
@@ -302,5 +364,166 @@ mod tests {
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
         assert!(project.apps_with_commands().is_empty());
+    }
+
+    const WORKSPACE: &str = "[workspace]\nmembers = [\"domain/shop\", \"apps/www\"]\n\n\
+        [workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n";
+    const SHOP: &str = "[package]\nname = \"domain_shop\"\n[features]\nserver = []\n";
+    const APP: &str = "[package]\nname = \"www\"\n\n[dependencies]\n\
+        fundamental = { workspace = true, features = [\"app\"] }\n\
+        domain_shop = { workspace = true, features = [\"server\"] }\n";
+
+    fn put(root: &Path, file: &str, text: &str) {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("a file under the root")).expect("its directory");
+        fs::write(path, text).expect("the file");
+    }
+
+    /// A project whose app `www` depends on `domain/shop` through the workspace.
+    fn shop_project() -> (TempDir, Project) {
+        let root = TempDir::new().expect("a project");
+        put(root.path(), MARKER, "[project]\n");
+        put(root.path(), "Cargo.toml", WORKSPACE);
+        put(root.path(), "domain/shop/Cargo.toml", SHOP);
+        put(root.path(), "apps/www/Cargo.toml", APP);
+        let project = Project::discover_from(root.path()).expect("the project");
+        (root, project)
+    }
+
+    #[test]
+    fn the_only_domain_crate_is_read_when_none_is_named() {
+        let (_root, project) = shop_project();
+        let domain = project.domain(None).expect("the only crate");
+        assert_eq!(
+            (domain.package(), domain.dir()),
+            ("domain_shop", "domain/shop")
+        );
+    }
+
+    #[test]
+    fn a_project_with_no_domain_crate_has_none_to_read() {
+        use fundamental::core::Error as _;
+
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        let error = project.domain(None).expect_err("no domain crate");
+        assert!(matches!(error, CliError::NoDomainCrate { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_052");
+    }
+
+    #[test]
+    fn a_domain_crate_that_names_no_package_cannot_be_read() {
+        use fundamental::core::Error as _;
+
+        let (root, project) = shop_project();
+        put(root.path(), "domain/shop/Cargo.toml", "[features]\n");
+        let error = project.domain(None).expect_err("no package name");
+        assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_011");
+    }
+
+    #[test]
+    fn reading_the_domain_crate_is_a_span_naming_what_was_asked_for() {
+        let (_root, project) = shop_project();
+        let (_domain, logs) = logged(|| project.domain(Some("shop")));
+        assert!(logs.contains("domain{wanted=Some(\"shop\")"), "{logs}");
+    }
+
+    #[test]
+    fn an_apps_domain_is_the_project_crate_its_manifest_names() {
+        let (_root, project) = shop_project();
+        let domain = project.app_domain("www");
+        assert_eq!(domain.dependency_key(), "domain_shop");
+    }
+
+    #[test]
+    fn finding_an_apps_domain_is_a_span_naming_the_app_and_the_choice() {
+        let (_root, project) = shop_project();
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        assert!(logs.contains("app_domain{app=\"www\""), "{logs}");
+        assert!(logs.contains("key=\"domain_shop\""), "{logs}");
+    }
+
+    #[test]
+    fn an_app_manifest_that_cannot_be_read_is_logged_and_names_domain() {
+        let (root, project) = shop_project();
+        fs::remove_file(root.path().join("apps/www/Cargo.toml")).expect("removed");
+        let (domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(domain, DomainCrate::single());
+        assert!(
+            logs.contains("WARN") && logs.contains("app manifest unreadable"),
+            "{logs}"
+        );
+        assert!(logs.contains("Io {"), "{logs}");
+    }
+
+    #[test]
+    fn an_app_manifest_that_is_not_toml_is_logged_and_names_domain() {
+        let (root, project) = shop_project();
+        put(root.path(), "apps/www/Cargo.toml", "[dependencies\n");
+        let (domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(domain, DomainCrate::single());
+        assert!(
+            logs.contains("WARN") && logs.contains("app manifest unreadable"),
+            "{logs}"
+        );
+        assert!(logs.contains("TomlParse {"), "{logs}");
+    }
+
+    #[test]
+    fn a_warning_about_an_app_manifest_names_its_path() {
+        let (root, project) = shop_project();
+        put(root.path(), "apps/www/Cargo.toml", "[dependencies\n");
+        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let path = root.path().join("apps/www/Cargo.toml");
+        assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
+    }
+
+    #[test]
+    fn an_app_manifest_with_no_dependencies_falls_back_to_domain_with_a_warning() {
+        let (root, project) = shop_project();
+        put(
+            root.path(),
+            "apps/www/Cargo.toml",
+            "[package]\nname = \"www\"\n",
+        );
+        let (domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(domain, DomainCrate::single());
+        assert!(
+            logs.contains("WARN") && logs.contains("dependencies=0"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_app_that_names_none_of_the_projects_domains_falls_back_with_a_warning() {
+        let (root, project) = shop_project();
+        put(
+            root.path(),
+            "apps/www/Cargo.toml",
+            "[dependencies]\nserde = \"1\"\n",
+        );
+        let (domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(domain, DomainCrate::single());
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("the app names none of the project's domain crates")
+                && logs.contains("dependencies=1"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_domain_crate_that_cannot_be_read_is_logged_and_skipped() {
+        let (root, project) = shop_project();
+        put(root.path(), "domain/shop/Cargo.toml", "[package\n");
+        let (domain, logs) = logged(|| project.app_domain("www"));
+        assert_eq!(domain, DomainCrate::single());
+        assert!(
+            logs.contains("WARN") && logs.contains("unreadable domain crate; skipped"),
+            "{logs}"
+        );
+        assert!(logs.contains("domain=\"shop\""), "{logs}");
     }
 }

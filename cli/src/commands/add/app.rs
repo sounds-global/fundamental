@@ -4,7 +4,7 @@ use super::AddAppArgs;
 use crate::commands::new::generate_app_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{DomainCrate, Manifest, Project, add_workspace_member};
+use crate::helpers::{Manifest, Project, add_workspace_member};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
@@ -43,8 +43,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     let tailwind = resolver.tailwind(args.tailwind, &surfaces)?;
 
     let app_dir = project.app_dir(&args.name);
-    let domain_dir = project.resolve_domain_crate(args.domain.as_deref())?;
-    let domain = DomainCrate::read(project.root(), &domain_dir)?;
+    let domain = project.domain(args.domain.as_deref())?;
     let plan = ProjectPlan::new(&args.name, app_dir.clone(), &surfaces, domain)
         .with_app(&args.name)
         .with_socket_port(port)

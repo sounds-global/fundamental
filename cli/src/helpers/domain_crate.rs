@@ -1,10 +1,8 @@
 //! [`DomainCrate`]: a domain crate an app depends on, wherever it lives.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
-use toml_edit::DocumentMut;
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
@@ -13,6 +11,9 @@ use crate::helpers::{CrateManifest, DomainName, sanitize_crate_name};
 /// The features the domain crate `fun new` writes declares for an app to ask for.
 const SCAFFOLDED_FEATURES: [&str; 2] = ["server", "sync-server"];
 
+/// The name a member gives a domain crate it depends on by path, and the single crate's package.
+const ALIAS: &str = "domain";
+
 /// A domain crate a generated app depends on: `domain/<name>/`, or the single crate at `domain/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DomainCrate {
@@ -20,41 +21,31 @@ pub(crate) struct DomainCrate {
     /// Relative to the workspace root, with `/` separators.
     dir: String,
     features: BTreeSet<String>,
-    reference: Reference,
-}
-
-/// How a member crate's manifest names the domain crate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reference {
-    /// Under the domain's own package name, through `[workspace.dependencies]`.
-    Workspace,
-    /// Under the fixed alias `domain`, by path: the single layout, or a workspace that does not declare it.
-    Alias,
+    form: DependencyForm,
 }
 
 impl DomainCrate {
     /// The crate `fun new` scaffolds at `domain/<name>/` as the package `domain_<name>`.
     pub(crate) fn scaffolded(name: &DomainName) -> Self {
         let name = name.as_str();
-        Self::as_scaffolded(
-            format!("domain_{name}"),
-            format!("domain/{name}"),
-            Reference::Workspace,
-        )
+        Self {
+            package: format!("{ALIAS}_{name}"),
+            dir: format!("domain/{name}"),
+            features: SCAFFOLDED_FEATURES.map(str::to_owned).into(),
+            form: DependencyForm::Workspace,
+        }
     }
 
     /// The single crate at `domain/`, as a project created before `domain/<name>/` has it.
+    ///
+    /// It stands in for a crate that was never read, so it claims no feature: [`Self::require`]
+    /// refuses every one.
     pub(crate) fn single() -> Self {
-        Self::as_scaffolded("domain".to_owned(), "domain".to_owned(), Reference::Alias)
-    }
-
-    /// A crate with the features `fun new` gives a domain crate.
-    fn as_scaffolded(package: String, dir: String, reference: Reference) -> Self {
         Self {
-            package,
-            dir,
-            features: SCAFFOLDED_FEATURES.map(str::to_owned).into(),
-            reference,
+            package: ALIAS.to_owned(),
+            dir: "domain".to_owned(),
+            features: BTreeSet::new(),
+            form: DependencyForm::Alias,
         }
     }
 
@@ -65,6 +56,8 @@ impl DomainCrate {
     ///
     /// # Errors
     /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read or names no package.
+    #[instrument(fields(root = %root.display(), dir = %dir.display()))]
+    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn read(root: &Path, dir: &Path) -> Result<Self, CliError> {
         let path = dir.join("Cargo.toml");
         let manifest = CrateManifest::load(&path)?;
@@ -75,30 +68,13 @@ impl DomainCrate {
                 reason: "no [package] name".to_owned(),
             })?
             .to_owned();
-        let features = manifest.feature_names().into_iter().collect();
-        let dir = dir
-            .strip_prefix(root)
-            .unwrap_or(dir)
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/");
-        let reference = if workspace_declares(root, &package) {
-            Reference::Workspace
-        } else {
-            Reference::Alias
-        };
-        debug!(
-            package,
-            dir,
-            ?reference,
-            "read a domain crate an app depends on"
-        );
+        let form = DependencyForm::of(root, &package);
+        debug!(package, ?form, "read a domain crate an app depends on");
         Ok(Self {
             package,
-            dir,
-            features,
-            reference,
+            dir: relative_dir(root, dir),
+            features: manifest.feature_names().into_iter().collect(),
+            form,
         })
     }
 
@@ -114,9 +90,9 @@ impl DomainCrate {
 
     /// The key a member's `[dependencies]` names it by, which also prefixes its features (`<key>/server`).
     pub(crate) fn dependency_key(&self) -> &str {
-        match self.reference {
-            Reference::Workspace => &self.package,
-            Reference::Alias => "domain",
+        match self.form {
+            DependencyForm::Workspace => &self.package,
+            DependencyForm::Alias => ALIAS,
         }
     }
 
@@ -158,21 +134,52 @@ impl DomainCrate {
                 .collect();
             format!(", features = [{}]", listed.join(", "))
         };
-        match self.reference {
-            Reference::Workspace => {
+        match self.form {
+            DependencyForm::Workspace => {
                 format!("{} = {{ workspace = true{features} }}", self.package)
             }
-            Reference::Alias => {
+            DependencyForm::Alias => {
                 let path = format!("{}{}", "../".repeat(depth), self.dir);
-                let package = if self.package == "domain" {
+                let package = if self.package == ALIAS {
                     String::new()
                 } else {
                     format!("package = \"{}\", ", self.package)
                 };
-                format!("domain = {{ {package}path = \"{path}\"{features} }}")
+                format!("{ALIAS} = {{ {package}path = \"{path}\"{features} }}")
             }
         }
     }
+}
+
+/// The form a member crate's manifest gives its dependency on the domain crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DependencyForm {
+    /// Under the domain's own package name, through `[workspace.dependencies]`.
+    Workspace,
+    /// Under the fixed alias `domain`, by path: the single layout, or a workspace that does not declare it.
+    Alias,
+}
+
+impl DependencyForm {
+    /// The form for `package` under the workspace `root`: through the workspace when the root
+    /// manifest declares it, by path otherwise.
+    fn of(root: &Path, package: &str) -> Self {
+        if workspace_declares(root, package) {
+            Self::Workspace
+        } else {
+            Self::Alias
+        }
+    }
+}
+
+/// `dir` relative to the workspace `root`, with `/` separators; `dir` itself when it is not under it.
+fn relative_dir(root: &Path, dir: &Path) -> String {
+    dir.strip_prefix(root)
+        .unwrap_or(dir)
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Whether the root manifest's `[workspace.dependencies]` declares `package`.
@@ -181,37 +188,22 @@ impl DomainCrate {
 /// path dependency, which needs no workspace table.
 #[instrument(skip_all, fields(root = %root.display(), package))]
 fn workspace_declares(root: &Path, package: &str) -> bool {
-    workspace_manifest(&root.join("Cargo.toml"))
-        .as_ref()
-        .and_then(|doc| doc.get("workspace"))
-        .and_then(|workspace| workspace.get("dependencies"))
-        .and_then(|dependencies| dependencies.get(package))
-        .is_some()
-}
-
-/// The root manifest at `path`; one that cannot be read or parsed is logged and answers `None`.
-#[instrument(skip_all, fields(path = %path.display()))]
-fn workspace_manifest(path: &Path) -> Option<DocumentMut> {
-    let text = fs::read_to_string(path)
+    let path = root.join("Cargo.toml");
+    CrateManifest::load(&path)
         .inspect_err(|error| {
-            warn!(path = %path.display(), %error, "workspace manifest unreadable; depending on the domain by path");
+            warn!(path = %path.display(), ?error, "workspace manifest unreadable; depending on the domain by path");
         })
-        .ok()?;
-    text.parse::<DocumentMut>()
-        .inspect_err(|error| {
-            warn!(path = %path.display(), %error, "workspace manifest is not TOML; depending on the domain by path");
-        })
-        .ok()
+        .is_ok_and(|manifest| manifest.declares_workspace_dependency(package))
 }
 
 #[cfg(test)]
 mod tests {
-    use fundamental_observability::testing::CapturedLogs;
+    use std::fs;
+
     use tempfile::TempDir;
-    use tracing::subscriber::with_default;
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+    use crate::helpers::logged;
 
     const SHARED: &str = "[package]\nname = \"domain_shared\"\n[features]\nserver = []\n";
 
@@ -228,10 +220,8 @@ mod tests {
 
     /// The crate read at `dir`, with everything logged while reading it.
     fn read_logged(root: &Path, dir: &Path) -> (DomainCrate, String) {
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::registry().with(captured.layer());
-        let domain = with_default(subscriber, || DomainCrate::read(root, dir)).expect("read");
-        (domain, captured.text())
+        let (domain, logs) = logged(|| DomainCrate::read(root, dir));
+        (domain.expect("read"), logs)
     }
 
     #[test]
@@ -273,13 +263,30 @@ mod tests {
     }
 
     #[test]
-    fn the_scaffolded_and_the_single_crate_declare_the_same_features() {
+    fn the_scaffolded_crate_declares_the_features_fun_new_writes() {
         assert!(scaffolded("acme").require(&SCAFFOLDED_FEATURES).is_ok());
-        assert!(DomainCrate::single().require(&SCAFFOLDED_FEATURES).is_ok());
     }
 
     #[test]
-    fn the_single_crate_at_domain_keeps_its_alias_and_its_path() {
+    fn the_single_crate_that_was_never_read_claims_no_feature() {
+        use fundamental::core::Error as _;
+
+        let refused = DomainCrate::single()
+            .require(&["server"])
+            .expect_err("no evidence of the feature");
+        assert!(
+            matches!(
+                &refused,
+                CliError::DomainFeatureMissing { package, feature }
+                    if package == "domain" && feature == "server"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.error_code(), "CLI_054");
+    }
+
+    /// The crate of a single-layout project, read at `domain/`.
+    fn single_read() -> DomainCrate {
         let root = TempDir::new().unwrap();
         fs::write(
             root.path().join("Cargo.toml"),
@@ -291,17 +298,38 @@ mod tests {
             "domain",
             "[package]\nname = \"domain\"\n[features]\nserver = []\n",
         );
-        let domain = DomainCrate::read(root.path(), &dir).unwrap();
-        assert_eq!(domain.crate_name(), "domain");
-        assert_eq!(domain.dependency_key(), "domain");
+        DomainCrate::read(root.path(), &dir).unwrap()
+    }
+
+    #[test]
+    fn the_single_crate_at_domain_is_called_domain_in_rust_code() {
+        assert_eq!(single_read().crate_name(), "domain");
+    }
+
+    #[test]
+    fn the_single_crate_at_domain_keeps_its_alias_as_the_dependency_key() {
+        assert_eq!(single_read().dependency_key(), "domain");
+    }
+
+    #[test]
+    fn the_single_crate_at_domain_is_depended_on_by_its_path() {
         assert_eq!(
-            domain.dependency(2, &["server"]),
+            single_read().dependency(2, &["server"]),
             "domain = { path = \"../../domain\", features = [\"server\"] }"
         );
+    }
+
+    #[test]
+    fn the_path_to_the_single_crate_climbs_as_deep_as_the_member_lies() {
         assert_eq!(
-            domain.dependency(3, &[]),
+            single_read().dependency(3, &[]),
             "domain = { path = \"../../../domain\" }"
         );
+    }
+
+    #[test]
+    fn the_single_crate_read_declares_the_features_its_manifest_lists() {
+        assert!(single_read().require(&["server"]).is_ok());
     }
 
     #[test]
@@ -345,6 +373,7 @@ mod tests {
             logs.contains("WARN") && logs.contains("workspace manifest unreadable"),
             "{logs}"
         );
+        assert!(logs.contains("Io {"), "{logs}");
     }
 
     #[test]
@@ -355,9 +384,10 @@ mod tests {
         let (domain, logs) = read_logged(root.path(), &dir);
         assert_eq!(domain.dependency_key(), "domain");
         assert!(
-            logs.contains("WARN") && logs.contains("workspace manifest is not TOML"),
+            logs.contains("WARN") && logs.contains("workspace manifest unreadable"),
             "{logs}"
         );
+        assert!(logs.contains("TomlParse {"), "{logs}");
     }
 
     #[test]
@@ -367,7 +397,7 @@ mod tests {
         let (_domain, logs) = read_logged(root.path(), &dir);
         assert!(logs.contains("workspace_declares{"), "{logs}");
         assert!(logs.contains("package=\"domain_shared\""), "{logs}");
-        assert!(logs.contains("workspace_manifest{path="), "{logs}");
+        assert!(logs.contains("read{root="), "{logs}");
     }
 
     #[test]

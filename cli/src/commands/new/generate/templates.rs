@@ -835,38 +835,58 @@ mod tests {
         assert!(!web_app_cargo_toml(&web).contains("web-live"));
     }
 
+    /// A web and sync app beside the single crate at `domain/`.
+    fn beside_the_single_domain() -> ProjectPlan {
+        plan_beside(&[Surface::Web, Surface::Sync], DomainCrate::single())
+    }
+
     #[test]
-    fn an_app_beside_the_single_domain_crate_keeps_the_domain_alias() {
-        let websync = plan_beside(&[Surface::Web, Surface::Sync], DomainCrate::single());
-        let toml = web_app_cargo_toml(&websync);
+    fn an_app_beside_the_single_domain_crate_depends_on_it_by_path_as_domain() {
+        let toml = web_app_cargo_toml(&beside_the_single_domain());
         assert!(
             toml.contains("domain = { path = \"../../domain\" }"),
             "{toml}"
         );
+    }
+
+    #[test]
+    fn an_app_beside_the_single_domain_crate_asks_domain_for_its_features() {
+        let toml = web_app_cargo_toml(&beside_the_single_domain());
         assert!(toml.contains("\"domain/sync-server\""), "{toml}");
         assert!(toml.contains("\"domain/server\""), "{toml}");
         assert!(toml.contains("\"domain/device\""), "{toml}");
-        let lib = web_lib_rs(&websync);
+    }
+
+    #[test]
+    fn comments_beside_the_single_domain_crate_name_it_domain() {
+        let lib = web_lib_rs(&beside_the_single_domain());
         assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
         assert!(lib.contains("`domain::sync::<Slice>`"), "{lib}");
     }
 
     #[test]
-    fn comments_in_generated_code_name_the_domain_by_its_package() {
-        let websync = plan(&[Surface::Web, Surface::Sync]);
-        let lib = web_lib_rs(&websync);
+    fn comments_in_a_web_library_name_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(
             lib.contains("// List each `domain_demo::<Action>`"),
             "{lib}"
         );
         assert!(lib.contains("`domain_demo::sync::<Slice>`"), "{lib}");
         assert!(lib.contains("`domain_demo::sync::<Projection>`"), "{lib}");
+    }
+
+    #[test]
+    fn comments_in_an_api_library_name_the_domain_by_its_package() {
         let api = app_lib_rs(&plan(&[Surface::Api]));
         assert!(
             api.contains("// List each `domain_demo::<Action>`"),
             "{api}"
         );
-        let toml = web_app_cargo_toml(&websync);
+    }
+
+    #[test]
+    fn a_web_apps_features_name_the_domain_by_its_package() {
+        let toml = web_app_cargo_toml(&plan(&[Surface::Web, Surface::Sync]));
         assert!(toml.contains("\"domain_demo/sync-server\""), "{toml}");
         assert!(toml.contains("\"domain_demo/device\""), "{toml}");
         assert!(!toml.contains("\"domain/"), "{toml}");

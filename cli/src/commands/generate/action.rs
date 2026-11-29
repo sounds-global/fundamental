@@ -21,8 +21,9 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let pascal = pascalize(&snake);
 
     let project = Project::discover()?;
-    let domain = project.resolve_domain_crate(args.crate_name.as_deref())?;
-    let src = domain.join("src");
+    let domain = project.domain(args.crate_name.as_deref())?;
+    let dir = project.root().join(domain.dir());
+    let src = dir.join("src");
 
     let action_path = src.join("actions").join(format!("{snake}.rs"));
     write_new_file(&action_path, &action_source(&snake, &pascal))?;
@@ -35,13 +36,12 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     ensure_module_decl(&lib, "pub mod actions;")?;
     ensure_module_decl(&lib, "pub use actions::*;")?;
 
-    let cargo = domain.join("Cargo.toml");
+    let cargo = dir.join("Cargo.toml");
     let mut manifest = CrateManifest::load(&cargo)?;
     manifest.ensure_dependency("serde", "1", &["derive"]);
     manifest.save()?;
 
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    let domain = DomainCrate::read(project.root(), &domain)?;
     print_success(ctx.ui(), &snake, &pascal, &domain);
     Ok(())
 }

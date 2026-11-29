@@ -1,14 +1,12 @@
 //! `fun add surface <kind>`: add a runtime surface to an existing app.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use toml_edit::DocumentMut;
-use tracing::{debug, instrument, warn};
+use tracing::{instrument, warn};
 
-use super::AddSurfaceArgs;
 use super::app_lib;
+use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{DomainCrate, Manifest, Project, write_file};
 use crate::ui::Ui;
@@ -20,6 +18,8 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 ///
 /// # Errors
 /// A [`CliError`] if the project or app cannot be found, or the surface is already declared.
+#[instrument(skip(args, ctx), fields(app = %args.app, kind = args.kind.as_str()), err(Debug))]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let mut manifest = Manifest::load(&project.manifest_path())?;
@@ -49,39 +49,72 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
 
     let ui = prompts.ui();
     match args.kind {
-        // The native surface is a sibling crate of all-new files, so it is generated outright.
-        Surface::Native => {
-            let domain = app_domain(&project, &args.app);
-            generate_native_tree(&project, &manifest, &args.app, domain)?;
-            print_added(ui, &args);
-            print_native_guidance(ui, &args.app);
-        }
-        // Only the web surface asks which domain crate, so a worker needs no `--domain`.
-        Surface::Web => {
-            let dir = project.resolve_domain_crate(args.domain.as_deref())?;
-            let domain = DomainCrate::read(project.root(), &dir)?;
-            domain.require(&["server"])?;
-            let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
-                || manifest.has_surface(&args.app, Surface::Native);
-            if !app_crate_bundle && write_islands_crate(project.root(), &args.app, &domain)? {
-                ui.status(format!(
-                    "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
-                    args.app
-                ));
-            }
-            print_added(ui, &args);
-            print_web_guidance(ui, &args.app, tailwind, &domain);
-        }
-        kind @ (Surface::Worker | Surface::Socket | Surface::Api | Surface::Sync) => {
-            let web = manifest.has_surface(&args.app, Surface::Web);
-            let domain = app_domain(&project, &args.app);
-            let added = add_to_app(&project, &args.app, kind, web, &domain)?;
-            print_added(ui, &args);
-            print_app_guidance(ui, &args.app, kind, added, &domain)?;
+        Surface::Native => add_native(&project, &manifest, &args, ui)?,
+        Surface::Web => add_web(&project, &manifest, &args, tailwind, ui)?,
+        Surface::Worker | Surface::Socket | Surface::Api | Surface::Sync => {
+            add_builder_line(&project, &manifest, &args, ui)?;
         }
     }
     ui.blank();
     Ok(())
+}
+
+/// The native surface: a sibling crate of all-new files, so it is generated outright.
+fn add_native(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    ui: &Ui,
+) -> CliResult<()> {
+    let domain = project.app_domain(&args.app);
+    generate_native_tree(project, manifest, &args.app, domain)?;
+    print_added(ui, args);
+    print_native_guidance(ui, &args.app);
+    Ok(())
+}
+
+/// The web surface: its islands crate, and the setup to wire by hand.
+///
+/// It alone asks which domain crate (`--domain`), so the other surfaces need no such flag.
+fn add_web(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    tailwind: bool,
+    ui: &Ui,
+) -> CliResult<()> {
+    let domain = project.domain(args.domain.as_deref())?;
+    domain.require(&["server"])?;
+    let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
+        || manifest.has_surface(&args.app, Surface::Native);
+    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, &domain)? {
+        ui.status(format!(
+            "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
+            args.app
+        ));
+    }
+    print_added(ui, args);
+    print_web_guidance(ui, &args.app, tailwind, &domain);
+    Ok(())
+}
+
+/// A surface that is one builder line on the app's `App`, with its handlers and features.
+fn add_builder_line(
+    project: &Project,
+    manifest: &Manifest,
+    args: &AddSurfaceArgs,
+    ui: &Ui,
+) -> CliResult<()> {
+    let domain = project.app_domain(&args.app);
+    let addition = SurfaceAddition {
+        app: &args.app,
+        kind: args.kind,
+        web: manifest.has_surface(&args.app, Surface::Web),
+        domain: &domain,
+    };
+    let added = add_to_app(project, &addition)?;
+    print_added(ui, args);
+    print_app_guidance(ui, &addition, added)
 }
 
 fn print_added(ui: &Ui, args: &AddSurfaceArgs) {
@@ -94,24 +127,26 @@ fn print_added(ui: &Ui, args: &AddSurfaceArgs) {
     ui.blank();
 }
 
-/// Adds `kind` to the app's `App` and its features to the manifest, answering whether it could.
+/// Adds the surface to the app's `App` and its features to the manifest, answering whether it could.
 ///
 /// `Ok(false)` leaves the app untouched: its library cannot be read, or has no `app()` built by
 /// `fundamental::app!()`. Both files are read before either is written.
 ///
 /// # Errors
 /// [`CliError::Io`] if the manifest cannot be read, or either file cannot be written.
-#[instrument(skip(project, domain), fields(kind = kind.as_str(), domain = domain.dependency_key()))]
-fn add_to_app(
-    project: &Project,
-    app: &str,
-    kind: Surface,
-    web: bool,
-    domain: &DomainCrate,
-) -> CliResult<bool> {
-    let dir = project.app_dir(app);
+#[instrument(
+    skip_all,
+    fields(
+        app = addition.app,
+        kind = addition.kind.as_str(),
+        web = addition.web,
+        domain = addition.domain.dependency_key()
+    )
+)]
+fn add_to_app(project: &Project, addition: &SurfaceAddition<'_>) -> CliResult<bool> {
+    let dir = project.app_dir(addition.app);
     let lib_path = dir.join("src").join("lib.rs");
-    let Some(added) = with_surface(&lib_path, app, kind, web, domain) else {
+    let Some(added) = with_surface(&lib_path, addition) else {
         return Ok(false);
     };
     let manifest_path = dir.join("Cargo.toml");
@@ -120,100 +155,30 @@ fn add_to_app(
         reason: e.to_string(),
     })?;
     write_file(&lib_path, &added)?;
-    let asked = app_lib::add_feature(&manifest, kind, web);
+    let asked = app_lib::add_feature(&manifest, addition.kind, addition.web);
     let manifest = asked.as_deref().unwrap_or(&manifest);
-    let with_domain = app_lib::add_domain_feature(manifest, kind, web, domain);
+    let with_domain = app_lib::add_domain_feature(manifest, addition);
     if let Some(manifest) = with_domain.or(asked) {
         write_file(&manifest_path, &manifest)?;
     }
     Ok(true)
 }
 
-/// The library at `path` with `kind` added to its `App`.
+/// The library at `path` with the surface added to its `App`.
 ///
-/// `None`, and logged, when it cannot be read or has no `app()` built by `fundamental::app!()`.
-fn with_surface(
-    path: &Path,
-    app: &str,
-    kind: Surface,
-    web: bool,
-    domain: &DomainCrate,
-) -> Option<String> {
+/// `None`, with a warning, when it cannot be read or has no `app()` built by `fundamental::app!()`:
+/// the surface is then left for the developer to add by hand.
+#[instrument(skip_all, fields(path = %path.display(), kind = addition.kind.as_str()))]
+fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
     let lib = fs::read_to_string(path)
         .inspect_err(|error| {
-            warn!(path = %path.display(), %error, "app library unreadable; the surface is left to add by hand");
+            warn!(path = %path.display(), ?error, "app library unreadable; the surface is left to add by hand");
         })
         .ok()?;
-    app_lib::add_surface(&lib, app, kind, web, domain).or_else(|| {
-        debug!(path = %path.display(), "no `app()` built by `fundamental::app!()`; the surface is left to add by hand");
+    app_lib::add_surface(&lib, addition).or_else(|| {
+        warn!(path = %path.display(), "no `app()` built by `fundamental::app!()`; the surface is left to add by hand");
         None
     })
-}
-
-/// The project's domain crate that the app's `Cargo.toml` depends on.
-///
-/// The single `domain` when the manifest cannot be read or names none of them, so a hint still
-/// reads as a path; each of those cases is logged apart.
-#[instrument(skip(project), fields(root = %project.root().display()))]
-fn app_domain(project: &Project, app: &str) -> DomainCrate {
-    let keys = manifest_dependency_keys(&project.app_dir(app).join("Cargo.toml"));
-    named_domain(project, &keys)
-}
-
-/// The first of the project's domain crates that `keys`, an app's dependency names, holds; the
-/// single `domain` when they hold none. Which of the two it was is logged.
-fn named_domain(project: &Project, keys: &BTreeSet<String>) -> DomainCrate {
-    let found = project
-        .domain_crates()
-        .into_iter()
-        .filter_map(|(name, dir)| read_domain(project, &name, &dir))
-        .find(|domain| keys.contains(domain.dependency_key()));
-    let named = found.is_some();
-    let domain = found.unwrap_or_else(DomainCrate::single);
-    debug!(
-        key = domain.dependency_key(),
-        named,
-        dependencies = keys.len(),
-        "the domain crate the app's hints name; `domain` when its manifest names none"
-    );
-    domain
-}
-
-/// The names the manifest at `path` gives its `[dependencies]`; none, and logged, when it cannot be read.
-fn manifest_dependency_keys(path: &Path) -> BTreeSet<String> {
-    fs::read_to_string(path)
-        .inspect_err(|error| {
-            warn!(path = %path.display(), %error, "app manifest unreadable; its hints name `domain`");
-        })
-        .map(|manifest| dependency_keys(&manifest))
-        .unwrap_or_default()
-}
-
-/// The names `manifest` gives its `[dependencies]`; none, and logged, when it is not TOML or has no such table.
-fn dependency_keys(manifest: &str) -> BTreeSet<String> {
-    let Some(doc) = manifest
-        .parse::<DocumentMut>()
-        .inspect_err(|error| warn!(%error, "app manifest is not TOML; its hints name `domain`"))
-        .ok()
-    else {
-        return BTreeSet::new();
-    };
-    doc.get("dependencies")
-        .and_then(|dependencies| dependencies.as_table_like())
-        .or_else(|| {
-            debug!("app manifest has no [dependencies] table");
-            None
-        })
-        .map(|table| table.iter().map(|(key, _)| key.to_owned()).collect())
-        .unwrap_or_default()
-}
-
-/// The domain crate at `dir`; one that cannot be read is logged and skipped.
-#[instrument(skip(project), fields(dir = %dir.display()))]
-fn read_domain(project: &Project, name: &str, dir: &Path) -> Option<DomainCrate> {
-    DomainCrate::read(project.root(), dir)
-        .inspect_err(|error| warn!(domain = name, ?error, "unreadable domain crate; skipped"))
-        .ok()
 }
 
 /// Write `apps/<app>/islands` and register it; one already there is left alone (`Ok(false)`).
@@ -271,13 +236,10 @@ fn generate_native_tree(
 ///
 /// # Errors
 /// [`CliError::Internal`] for a surface that is not one builder line (web, native).
-fn print_app_guidance(
-    ui: &Ui,
-    app: &str,
-    kind: Surface,
-    added: bool,
-    domain: &DomainCrate,
-) -> CliResult<()> {
+fn print_app_guidance(ui: &Ui, addition: &SurfaceAddition<'_>, added: bool) -> CliResult<()> {
+    let SurfaceAddition {
+        app, kind, domain, ..
+    } = *addition;
     let line =
         crate::commands::new::surface_line(kind, false).ok_or_else(|| CliError::Internal {
             detail: format!("{} surface has no builder line", kind.as_str()),
@@ -422,12 +384,10 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domain: &DomainCrate) 
 
 #[cfg(test)]
 mod tests {
-    use fundamental_observability::testing::CapturedLogs;
     use tempfile::TempDir;
-    use tracing::subscriber::with_default;
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+    use crate::helpers::logged;
 
     const WORKSPACE: &str = "[workspace]\nmembers = [\"domain/shop\", \"apps/www\"]\n\n\
         [workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n";
@@ -465,103 +425,21 @@ mod tests {
         (root, project)
     }
 
-    /// What `run` answered, with everything it logged.
-    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
-        let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::registry().with(captured.layer());
-        let answer = with_default(subscriber, run);
-        (answer, captured.text())
-    }
-
-    #[test]
-    fn an_apps_domain_is_the_project_crate_its_manifest_names() {
-        let (_root, project) = project();
-        let domain = app_domain(&project, "www");
-        assert_eq!(domain.dependency_key(), "domain_shop");
-    }
-
-    #[test]
-    fn finding_an_apps_domain_is_a_span_naming_the_app_and_the_choice() {
-        let (_root, project) = project();
-        let (_domain, logs) = logged(|| app_domain(&project, "www"));
-        assert!(logs.contains("app_domain{app=\"www\""), "{logs}");
-        assert!(logs.contains("key=\"domain_shop\" named=true"), "{logs}");
-    }
-
-    #[test]
-    fn an_app_manifest_that_cannot_be_read_is_logged_and_names_domain() {
-        let (root, project) = project();
-        fs::remove_file(root.path().join("apps/www/Cargo.toml")).expect("removed");
-        let (domain, logs) = logged(|| app_domain(&project, "www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("WARN") && logs.contains("app manifest unreadable"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn an_app_manifest_that_is_not_toml_is_logged_and_names_domain() {
-        let (root, project) = project();
-        put(root.path(), "apps/www/Cargo.toml", "[dependencies\n");
-        let (domain, logs) = logged(|| app_domain(&project, "www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("WARN") && logs.contains("app manifest is not TOML"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn an_app_manifest_with_no_dependencies_is_logged_and_names_domain() {
-        let (root, project) = project();
-        put(
-            root.path(),
-            "apps/www/Cargo.toml",
-            "[package]\nname = \"www\"\n",
-        );
-        let (domain, logs) = logged(|| app_domain(&project, "www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("app manifest has no [dependencies] table"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn an_app_that_names_none_of_the_projects_domains_is_logged_and_names_domain() {
-        let (root, project) = project();
-        put(
-            root.path(),
-            "apps/www/Cargo.toml",
-            "[dependencies]\nserde = \"1\"\n",
-        );
-        let (domain, logs) = logged(|| app_domain(&project, "www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("key=\"domain\" named=false dependencies=1"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn a_domain_crate_that_cannot_be_read_is_logged_and_skipped() {
-        let (root, project) = project();
-        put(root.path(), "domain/shop/Cargo.toml", "[package\n");
-        let (domain, logs) = logged(|| app_domain(&project, "www"));
-        assert_eq!(domain, DomainCrate::single());
-        assert!(
-            logs.contains("WARN") && logs.contains("unreadable domain crate; skipped"),
-            "{logs}"
-        );
-        assert!(logs.contains("domain=\"shop\""), "{logs}");
+    /// The sync surface being added to `www`, which depends on `domain`.
+    fn sync(domain: &DomainCrate) -> SurfaceAddition<'_> {
+        SurfaceAddition {
+            app: "www",
+            kind: Surface::Sync,
+            web: false,
+            domain,
+        }
     }
 
     #[test]
     fn a_sync_surface_is_added_to_the_library_and_asked_of_the_domain() {
         let (root, project) = project();
-        let domain = app_domain(&project, "www");
-        let added = add_to_app(&project, "www", Surface::Sync, false, &domain).expect("added");
+        let domain = project.app_domain("www");
+        let added = add_to_app(&project, &sync(&domain)).expect("added");
         assert!(added);
         let manifest =
             fs::read_to_string(root.path().join("apps/www/Cargo.toml")).expect("the manifest");
@@ -576,7 +454,7 @@ mod tests {
         let (root, project) = project();
         fs::remove_file(root.path().join("apps/www/src/lib.rs")).expect("removed");
         let single = DomainCrate::single();
-        let (added, logs) = logged(|| add_to_app(&project, "www", Surface::Sync, false, &single));
+        let (added, logs) = logged(|| add_to_app(&project, &sync(&single)));
         assert!(!added.expect("left alone"));
         assert!(
             logs.contains("WARN") && logs.contains("app library unreadable"),
@@ -589,9 +467,12 @@ mod tests {
         let (root, project) = project();
         put(root.path(), "apps/www/src/lib.rs", "pub fn nothing() {}\n");
         let single = DomainCrate::single();
-        let (added, logs) = logged(|| add_to_app(&project, "www", Surface::Sync, false, &single));
+        let (added, logs) = logged(|| add_to_app(&project, &sync(&single)));
         assert!(!added.expect("left alone"));
-        assert!(logs.contains("no `app()` built by"), "{logs}");
+        assert!(
+            logs.contains("WARN") && logs.contains("no `app()` built by"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -600,18 +481,27 @@ mod tests {
 
         let (root, project) = project();
         fs::remove_file(root.path().join("apps/www/Cargo.toml")).expect("removed");
-        let error = add_to_app(
-            &project,
-            "www",
-            Surface::Sync,
-            false,
-            &DomainCrate::single(),
-        )
-        .expect_err("no manifest to edit");
+        let error =
+            add_to_app(&project, &sync(&DomainCrate::single())).expect_err("no manifest to edit");
         assert!(matches!(error, CliError::Io { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_007");
         let lib = fs::read_to_string(root.path().join("apps/www/src/lib.rs")).expect("the lib");
         assert_eq!(lib, LIB);
+    }
+
+    #[test]
+    fn adding_to_the_library_is_a_span_naming_its_path_and_the_surface() {
+        let (root, project) = project();
+        let single = DomainCrate::single();
+        let (_added, logs) = logged(|| add_to_app(&project, &sync(&single)));
+        let lib = root.path().join("apps/www/src/lib.rs");
+        assert!(
+            logs.contains(&format!(
+                "with_surface{{path={} kind=\"sync\"",
+                lib.display()
+            )),
+            "{logs}"
+        );
     }
 
     #[test]

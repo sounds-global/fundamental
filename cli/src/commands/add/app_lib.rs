@@ -2,24 +2,24 @@
 
 use std::path::PathBuf;
 
+use super::SurfaceAddition;
 use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
-use crate::helpers::DomainCrate;
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
 
-/// `lib` with `kind` added to its `App`; `None` without an `app()` built by `fundamental::app!()`.
+/// `lib` with the surface added to its `App`; `None` without an `app()` built by `fundamental::app!()`.
 ///
-/// The comments beside the new mount lists name `domain`, the domain crate the app depends on.
-pub(crate) fn add_surface(
-    lib: &str,
-    app: &str,
-    kind: Surface,
-    web: bool,
-    domain: &DomainCrate,
-) -> Option<String> {
+/// The comments beside the new mount lists name the domain crate the app depends on.
+pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<String> {
+    let SurfaceAddition {
+        app,
+        kind,
+        web,
+        domain,
+    } = *addition;
     let line = surface_line(kind, web)?;
     let start = lib.find("pub fn app() -> fundamental::App<")?;
     let at = start + lib[start..].find(APP_START)? + APP_START.len();
@@ -88,21 +88,16 @@ pub(crate) fn add_feature(manifest: &str, kind: Surface, web: bool) -> Option<St
     Some(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
 }
 
-/// The app crate's manifest asking `domain` for what `kind` serves (`sync-server`).
+/// The app crate's manifest asking its domain for what the added surface serves (`sync-server`).
 ///
-/// `None` when `kind` needs nothing of the domain, or the manifest already asks for it or does
-/// not name `domain` in its `[dependencies]`.
-pub(crate) fn add_domain_feature(
-    manifest: &str,
-    kind: Surface,
-    web: bool,
-    domain: &DomainCrate,
-) -> Option<String> {
-    if kind != Surface::Sync {
+/// `None` when the surface needs nothing of the domain, or the manifest already asks for it or
+/// does not name the domain in its `[dependencies]`.
+pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>) -> Option<String> {
+    if addition.kind != Surface::Sync {
         return None;
     }
-    let key = domain.dependency_key();
-    let (start, list, quoted) = if web {
+    let key = addition.domain.dependency_key();
+    let (start, list, quoted) = if addition.web {
         (0, "ssr = [", format!("\"{key}/sync-server\""))
     } else {
         let dependency = format!("{key} = {{");
@@ -127,10 +122,20 @@ pub(crate) fn add_domain_feature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::DomainName;
+    use crate::helpers::{DomainCrate, DomainName};
 
     fn shop() -> DomainCrate {
         DomainCrate::scaffolded(&DomainName::parse("shop").expect("a valid domain name"))
+    }
+
+    /// `kind` being added to the app `main`, which depends on `domain`.
+    fn adding(kind: Surface, web: bool, domain: &DomainCrate) -> SurfaceAddition<'_> {
+        SurfaceAddition {
+            app: "main",
+            kind,
+            web,
+            domain,
+        }
     }
 
     const WORKER: &str = "use fundamental::nats::{Message, NatsResult, ReceivedMessage};\n\
@@ -146,10 +151,7 @@ mod tests {
     fn a_surface_adds_its_one_line_after_the_app() {
         let added = add_surface(
             WORKER,
-            "main",
-            Surface::Socket,
-            false,
-            &DomainCrate::single(),
+            &adding(Surface::Socket, false, &DomainCrate::single()),
         )
         .expect("an app() to add to");
         assert!(
@@ -170,7 +172,7 @@ mod tests {
 
     #[test]
     fn an_api_added_to_a_worker_serves_over_a_state() {
-        let added = add_surface(WORKER, "main", Surface::Api, false, &DomainCrate::single())
+        let added = add_surface(WORKER, &adding(Surface::Api, false, &DomainCrate::single()))
             .expect("an app() to add to");
         assert!(added.contains("        .api(register_api)\n"), "{added}");
         assert!(added.contains(".state(|_| Ok(()))\n}"), "{added}");
@@ -181,7 +183,7 @@ mod tests {
     #[test]
     fn a_web_apps_surface_is_gated_to_its_server_build() {
         let web = "#[cfg(feature = \"ssr\")]\npub fn app() -> fundamental::App<()> {\n    fundamental::app!()\n        .state(|_| Ok(()))\n}\n";
-        let added = add_surface(web, "main", Surface::Worker, true, &DomainCrate::single())
+        let added = add_surface(web, &adding(Surface::Worker, true, &DomainCrate::single()))
             .expect("an app() to add to");
         assert!(
             added.contains("#[cfg(feature = \"ssr\")]\nfundamental::mount_workers! { on_hello }"),
@@ -195,20 +197,14 @@ mod tests {
         assert!(
             add_surface(
                 "fn main() {}\n",
-                "main",
-                Surface::Worker,
-                false,
-                &DomainCrate::single()
+                &adding(Surface::Worker, false, &DomainCrate::single())
             )
             .is_none()
         );
         assert!(
             add_surface(
                 WORKER,
-                "main",
-                Surface::Native,
-                false,
-                &DomainCrate::single()
+                &adding(Surface::Native, false, &DomainCrate::single())
             )
             .is_none()
         );
@@ -238,8 +234,11 @@ mod tests {
 
     #[test]
     fn a_sync_surface_asks_the_single_domain_for_its_slices() {
-        let added = add_domain_feature(SINGLE_APP, Surface::Sync, false, &DomainCrate::single())
-            .expect("a list to add to");
+        let added = add_domain_feature(
+            SINGLE_APP,
+            &adding(Surface::Sync, false, &DomainCrate::single()),
+        )
+        .expect("a list to add to");
         assert!(
             added.contains(
                 "domain = { path = \"../../domain\", features = [\"sync-server\", \"server\"] }"
@@ -251,26 +250,29 @@ mod tests {
     #[test]
     fn a_sync_surface_asks_the_domain_once() {
         let single = DomainCrate::single();
-        let added = add_domain_feature(SINGLE_APP, Surface::Sync, false, &single)
+        let added = add_domain_feature(SINGLE_APP, &adding(Surface::Sync, false, &single))
             .expect("a list to add to");
-        assert!(add_domain_feature(&added, Surface::Sync, false, &single).is_none());
+        assert!(add_domain_feature(&added, &adding(Surface::Sync, false, &single)).is_none());
     }
 
     #[test]
     fn a_surface_that_serves_no_slices_asks_the_domain_for_nothing() {
         let single = DomainCrate::single();
-        assert!(add_domain_feature(SINGLE_APP, Surface::Worker, false, &single).is_none());
+        assert!(add_domain_feature(SINGLE_APP, &adding(Surface::Worker, false, &single)).is_none());
     }
 
     #[test]
     fn a_manifest_that_does_not_name_the_domain_is_left_alone() {
-        assert!(add_domain_feature(SINGLE_APP, Surface::Sync, false, &shop()).is_none());
+        assert!(add_domain_feature(SINGLE_APP, &adding(Surface::Sync, false, &shop())).is_none());
     }
 
     #[test]
     fn a_web_apps_sync_surface_asks_the_single_domain_in_its_server_build() {
-        let added = add_domain_feature(SINGLE_WEB, Surface::Sync, true, &DomainCrate::single())
-            .expect("a list to add to");
+        let added = add_domain_feature(
+            SINGLE_WEB,
+            &adding(Surface::Sync, true, &DomainCrate::single()),
+        )
+        .expect("a list to add to");
         assert!(
             added.contains("ssr = [\"domain/sync-server\", \"fundamental/web\""),
             "{added}"
@@ -281,8 +283,8 @@ mod tests {
     fn a_sync_surface_asks_a_named_domain_for_its_slices() {
         let app = "fundamental = { workspace = true, features = [\"app\"] }\n\
                    domain_shop = { workspace = true, features = [\"server\"] }\n";
-        let added =
-            add_domain_feature(app, Surface::Sync, false, &shop()).expect("a list to add to");
+        let added = add_domain_feature(app, &adding(Surface::Sync, false, &shop()))
+            .expect("a list to add to");
         assert!(
             added.contains(
                 "domain_shop = { workspace = true, features = [\"sync-server\", \"server\"] }"
@@ -294,8 +296,8 @@ mod tests {
     #[test]
     fn a_web_apps_sync_surface_asks_a_named_domain_in_its_server_build() {
         let web = "ssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
-        let added =
-            add_domain_feature(web, Surface::Sync, true, &shop()).expect("a list to add to");
+        let added = add_domain_feature(web, &adding(Surface::Sync, true, &shop()))
+            .expect("a list to add to");
         assert!(
             added.contains("ssr = [\"domain_shop/sync-server\", \"fundamental/web\""),
             "{added}"
@@ -304,8 +306,8 @@ mod tests {
 
     #[test]
     fn an_added_sync_surface_names_the_apps_domain_in_its_comments() {
-        let added =
-            add_surface(WORKER, "main", Surface::Sync, false, &shop()).expect("an app() to add to");
+        let added = add_surface(WORKER, &adding(Surface::Sync, false, &shop()))
+            .expect("an app() to add to");
         assert!(
             added.contains("// List each `domain_shop::sync::<Slice>` this surface serves."),
             "{added}"

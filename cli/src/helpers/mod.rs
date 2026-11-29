@@ -10,6 +10,8 @@ mod crate_name_problems;
 mod domain_crate;
 mod domain_name;
 mod git;
+#[cfg(test)]
+mod logged;
 mod main_bin;
 mod manifest;
 mod manifest_command;
@@ -33,6 +35,8 @@ pub(crate) use crate_name_problems::crate_name_problems;
 pub(crate) use domain_crate::DomainCrate;
 pub(crate) use domain_name::DomainName;
 pub(crate) use git::git;
+#[cfg(test)]
+pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;
 pub(crate) use manifest::Manifest;
 pub(crate) use manifest_command::ManifestCommand;

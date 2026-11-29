@@ -10,9 +10,12 @@ mod migrations;
 mod run;
 mod seeds;
 mod surface;
+mod surface_addition;
 
 pub(crate) use input::AddArgs;
 pub(crate) use run::run;
+
+use surface_addition::SurfaceAddition;
 
 use input::{
     AddAppArgs, AddAuthzArgs, AddCommand, AddCommandArgs, AddCommandsArgs, AddMigrationsArgs,

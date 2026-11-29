@@ -16,8 +16,14 @@ use crate::{CliResult, CommandContext};
 
 /// Where a generated model lives: a domain crate under `domain/`, or a single app.
 enum ModelCrate {
-    Domain { dir: PathBuf },
-    App { dir: PathBuf },
+    /// The domain crate at `dir`, whose `Cargo.toml` names it `package`.
+    Domain {
+        dir: PathBuf,
+        package: String,
+    },
+    App {
+        dir: PathBuf,
+    },
 }
 
 impl ModelCrate {
@@ -27,7 +33,7 @@ impl ModelCrate {
 
     fn dir(&self) -> &PathBuf {
         match self {
-            ModelCrate::Domain { dir } | ModelCrate::App { dir } => dir,
+            ModelCrate::Domain { dir, .. } | ModelCrate::App { dir } => dir,
         }
     }
 
@@ -46,10 +52,11 @@ impl ModelCrate {
         }
     }
 
-    fn label(&self) -> &'static str {
+    /// What the success line calls it: a domain crate by its package name, an app as `app crate`.
+    fn label(&self) -> &str {
         match self {
-            ModelCrate::Domain { .. } => "domain",
-            ModelCrate::App { .. } => "app",
+            ModelCrate::Domain { package, .. } => package,
+            ModelCrate::App { .. } => "app crate",
         }
     }
 }
@@ -109,15 +116,18 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 /// A domain crate when `domain/` exists (resolved or asked for), else the named app.
 ///
 /// # Errors
-/// [`CliError`](crate::CliError) when `domain/` holds no crate, or several and none was named.
+/// [`CliError`](crate::CliError) when `domain/` holds no crate, several and none was named, or
+/// one whose `Cargo.toml` cannot be read.
 fn resolve_model_crate(
     project: &Project,
     app: &str,
     wanted: Option<&str>,
 ) -> CliResult<ModelCrate> {
     if project.domain_dir().is_dir() {
+        let domain = project.domain(wanted)?;
         return Ok(ModelCrate::Domain {
-            dir: project.resolve_domain_crate(wanted)?,
+            dir: project.root().join(domain.dir()),
+            package: domain.package().to_owned(),
         });
     }
     Ok(ModelCrate::App {
@@ -159,7 +169,7 @@ fn write_migration(
 ) -> CliResult<(String, String, String)> {
     let base = match model_crate {
         ModelCrate::App { .. } => project.app_dir(app),
-        ModelCrate::Domain { dir } => dir.clone(),
+        ModelCrate::Domain { dir, .. } => dir.clone(),
     };
     let engine_dir = base.join("migrations").join(engine.dir_name());
 
@@ -195,7 +205,7 @@ fn print_success(
 ) {
     ui.blank();
     ui.section(format!(
-        "Generated model {} ({} crate)",
+        "Generated model {} ({})",
         name.type_name(),
         model_crate.label()
     ));
@@ -226,10 +236,27 @@ mod tests {
     fn domain_crate_uses_a_pub_models_decl_and_lib_entry() {
         let mc = ModelCrate::Domain {
             dir: PathBuf::from("/x/domain"),
+            package: "domain".to_owned(),
         };
         assert_eq!(mc.models_decl(), "pub mod models;");
         assert!(mc.entry_file().ends_with("src/lib.rs"));
-        assert_eq!(mc.label(), "domain");
+    }
+
+    #[test]
+    fn a_domain_crate_is_labelled_by_its_package() {
+        let mc = ModelCrate::Domain {
+            dir: PathBuf::from("/x/domain/acme"),
+            package: "domain_acme".to_owned(),
+        };
+        assert_eq!(mc.label(), "domain_acme");
+    }
+
+    #[test]
+    fn an_app_crate_is_labelled_as_the_app_crate() {
+        let mc = ModelCrate::App {
+            dir: PathBuf::from("/x/apps/main"),
+        };
+        assert_eq!(mc.label(), "app crate");
     }
 
     #[test]
@@ -239,6 +266,5 @@ mod tests {
         };
         assert_eq!(mc.models_decl(), "mod models;");
         assert!(mc.entry_file().ends_with("src/main.rs"));
-        assert_eq!(mc.label(), "app");
     }
 }

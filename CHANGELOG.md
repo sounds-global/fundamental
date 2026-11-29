@@ -683,7 +683,10 @@ The first public release.
   its own name (`domain_acme = { workspace = true, features = ["server"] }`) instead of the
   fixed alias `domain`, so its features read `domain_acme/server` and code names its items
   `domain_acme::…`. Comments in generated code and the hints `fun generate` and `fun add
-  surface` print use that name and the crate's real path. A project whose `domain/` is itself a
+  surface` print use that name and the crate's real path (`fun generate model` says
+  `Generated model Post (domain_acme)` where it said `(domain crate)`), and a generator reads
+  the domain crate before it writes anything, so one it cannot read fails with nothing
+  generated. A project whose `domain/` is itself a
   crate keeps working with every command, and keeps its `domain` alias: `fun add app`,
   `fun add surface` and `fun generate` read which layout a project has. A script that reads
   `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
