@@ -1271,6 +1271,22 @@ fn assert_workspace_resolves(root: &Path) {
 }
 
 #[test]
+fn a_project_with_an_added_domain_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = worker_project();
+    let web = fun_in(&root, &["add", "app", "web", "--surfaces", "web", "--yes"]);
+    assert!(web.status.success(), "add app failed: {web:?}");
+    let added = fun_in(
+        &root,
+        &[
+            "add", "domain", "billing", "--with", "models", "--app", "main,web", "--on", "app",
+        ],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+
+    assert_workspace_resolves(&root);
+}
+
+#[test]
 fn an_app_added_to_a_new_project_depends_on_the_domain_by_name() {
     let (_tmp, root) = worker_project();
     add_billing_app(&root);
