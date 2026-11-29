@@ -1,6 +1,8 @@
 //! [`ItemName`]: the validated name of a generated action, slice or projection, in both the
 //! forms the generated code takes.
 
+use tracing::instrument;
+
 use super::{ModelName, pascalize};
 use crate::CliError;
 
@@ -18,6 +20,11 @@ impl ItemName {
     /// # Errors
     /// [`CliError::InvalidModelName`] unless `value` is an ASCII letter then letters, digits and
     /// underscores.
+    #[instrument(level = "debug", err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
         let snake = ModelName::parse(value)?.snake().to_owned();
         let pascal = pascalize(&snake);
@@ -40,6 +47,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
+    use crate::helpers::logged;
 
     #[test]
     fn a_snake_name_gives_both_forms() {
@@ -61,5 +69,15 @@ mod tests {
         assert!(matches!(error, CliError::InvalidModelName { .. }));
         assert_eq!(error.error_code(), "CLI_012");
         assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn the_refused_value_is_recorded_on_the_span() {
+        let (result, logs) = logged(|| ItemName::parse("Bad-Name"));
+        result.expect_err("hyphen");
+        assert!(
+            logs.contains("parse") && logs.contains("value=\"Bad-Name\""),
+            "{logs}"
+        );
     }
 }
