@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use syn::{Ident, Item, ItemMod, parse_file, parse_str};
+use syn::{File, Ident, Item, ItemMod, parse_file, parse_str};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
@@ -37,10 +37,11 @@ pub(crate) fn ensure_module_decl(
 /// the file). `true` when a line was added, `false` when the file already has both.
 ///
 /// The file is read and parsed once. The module counts as declared by any top-level
-/// `mod <module>`, as [`ensure_module_decl`] decides, and as re-exported by any public `use`
-/// item that is a glob of it, as [`glob_of`] decides, so `pub use hello :: *; // greeting`
-/// counts. A file that does not parse (which is logged as a warning with its error) counts only
-/// the two whole lines.
+/// `mod <module>`, decided by the same function [`ensure_module_decl`] uses, and as
+/// re-exported by any top-level public `use` item that is a glob of it, as [`glob_of`] decides,
+/// so `pub use hello :: *; // greeting` counts, while a glob inside an inline `mod` or a
+/// comment does not. A file that does not parse (which is logged as a warning with its error)
+/// counts only the two whole lines.
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
@@ -50,25 +51,19 @@ pub(crate) fn ensure_re_exported_module(path: &Path, module: &str) -> Result<boo
     let mod_line = format!("mod {module};");
     let glob_line = format!("pub use {module}::*;");
     let existing = read_or_empty(path)?;
-    let (check, declared, re_exported) = match parse_file(&existing) {
-        Ok(file) => (
+    let (check, declared, re_exported) = match parsed(&existing) {
+        Some(file) => (
             Check::ItemScan,
-            file.items
-                .iter()
-                .any(|item| matches!(item, Item::Mod(declared) if declared.ident == module)),
+            declares_module(&file, module),
             file.items
                 .iter()
                 .any(|item| glob_of(item).is_some_and(|globbed| globbed == module)),
         ),
-        Err(e) => {
-            warn!(
-                error = %e,
-                module,
-                "the module file does not parse; falling back to the whole-line check"
-            );
-            let has = |wanted: &str| existing.lines().any(|line| line.trim() == wanted);
-            (Check::WholeLine, has(&mod_line), has(&glob_line))
-        }
+        None => (
+            Check::WholeLine,
+            has_line(&existing, &mod_line),
+            has_line(&existing, &glob_line),
+        ),
     };
     let missing: Vec<&str> = [(!declared, &mod_line), (!re_exported, &glob_line)]
         .into_iter()
@@ -135,26 +130,42 @@ impl Check {
 /// that does not parse (which is logged as a warning with its error), counts only as the whole
 /// line.
 fn declares(source: &str, decl: &str) -> (Check, bool) {
-    let whole_line = || source.lines().any(|line| line.trim() == decl);
     let Some(name) = declared_module(decl) else {
-        return (Check::WholeLine, whole_line());
+        return (Check::WholeLine, has_line(source, decl));
     };
-    match parse_file(source) {
-        Ok(file) => (
-            Check::ItemScan,
-            file.items
-                .iter()
-                .any(|item| matches!(item, Item::Mod(module) if module.ident == name)),
-        ),
-        Err(e) => {
+    match parsed(source) {
+        Some(file) => (Check::ItemScan, declares_module(&file, &name.to_string())),
+        None => (Check::WholeLine, has_line(source, decl)),
+    }
+}
+
+/// Whether `file` has a top-level `mod <name>`, whatever its visibility, attributes or `cfg`
+/// gate, inline or not. The one decision both [`declares`] and [`ensure_re_exported_module`]
+/// make about a module.
+fn declares_module(file: &File, name: &str) -> bool {
+    file.items
+        .iter()
+        .any(|item| matches!(item, Item::Mod(module) if module.ident == name))
+}
+
+/// `source` parsed as a Rust file, or `None` when it does not parse, which is logged as a
+/// warning with its error inside the caller's span, since the caller then falls back to
+/// [`has_line`].
+fn parsed(source: &str) -> Option<File> {
+    parse_file(source)
+        .inspect_err(|e| {
             warn!(
                 error = %e,
-                decl,
                 "the module file does not parse; falling back to the whole-line check"
             );
-            (Check::WholeLine, whole_line())
-        }
-    }
+        })
+        .ok()
+}
+
+/// Whether some line of `source`, trimmed, is exactly `wanted`: the check for a line that is not
+/// a module declaration, and for every line of a file that does not parse.
+fn has_line(source: &str, wanted: &str) -> bool {
+    source.lines().any(|line| line.trim() == wanted)
 }
 
 /// The module name `decl` declares when it is a bare `[vis] mod <name>;` line, with no
@@ -599,6 +610,30 @@ mod tests {
             re_exported(Some(before)),
             (true, format!("{before}pub use hello::*;\n"))
         );
+    }
+
+    #[test]
+    fn a_glob_inside_an_inline_module_is_not_the_top_level_re_export() {
+        let before = "mod hello;\nmod inner {\n    pub use hello::*;\n}\n";
+        assert_eq!(
+            re_exported(Some(before)),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_glob_inside_a_block_comment_is_not_the_re_export() {
+        let before = "mod hello;\n/*\npub use hello::*;\n*/\n";
+        assert_eq!(
+            re_exported(Some(before)),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_module_declared_in_another_form_counts_for_the_re_exported_module() {
+        let before = "#[cfg(feature = \"events\")]\npub(crate) mod hello;\npub use hello::*;\n";
+        assert_eq!(re_exported(Some(before)), (false, before.to_owned()));
     }
 
     #[test]

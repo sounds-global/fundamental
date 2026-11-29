@@ -1244,8 +1244,10 @@ The first public release.
   `pub use hello :: *;` or `pub use hello::*; // greeting`, which `fun add authz` already reads
   as a re-export, got a second glob line. Any public glob `use` of the module now counts, read
   the way `fun add authz` reads it; a named re-export (`pub use hello::Hello;`) or a glob that
-  is not `pub` still does not. A `mod.rs` that does not parse is still matched line by line,
-  with a warning carrying the parse error.
+  is not `pub` still does not. Only a top-level glob counts, as for `fun add authz`, so a
+  `pub use hello::*;` line inside an inline `mod` or a `/* ... */` comment, which used to count,
+  now gets a top-level glob appended. A `mod.rs` that does not parse is still matched line by
+  line, with a warning carrying the parse error.
 - `fun add domain` writes the root `Cargo.toml` once, listing the domain in `[workspace] members`
   and declaring it in `[workspace.dependencies]` together, so a failure between the two can no
   longer leave a member listed with no workspace dependency. The new domain's `Cargo.toml` holds
