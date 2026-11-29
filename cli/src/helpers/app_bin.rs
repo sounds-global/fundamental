@@ -10,15 +10,13 @@ use crate::{CliError, CliResult};
 /// Resolve the `[[bin]]` carrying `role` for `app`: `<app>-<role>`, which cannot collide, else `<role>`.
 ///
 /// # Errors
-/// [`CliError::Io`] if the package manifest cannot be read, [`CliError::AppBinMissing`] for neither.
+/// [`CliError::FileIo`] if the package manifest cannot be read, [`CliError::AppBinMissing`] for neither.
 #[instrument(skip(project), fields(app, role), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn resolve_app_bin(project: &Project, app: &str, role: &str) -> CliResult<String> {
     let manifest_path = project.app_dir(app).join("Cargo.toml");
-    let text = fs::read_to_string(&manifest_path).map_err(|e| CliError::Io {
-        path: manifest_path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let text =
+        fs::read_to_string(&manifest_path).map_err(|e| CliError::file_io(&manifest_path, e))?;
 
     let declared = bin_names(&text);
     let prefixed = format!("{app}-{role}");
@@ -120,10 +118,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_manifest_is_an_io_error_naming_the_path() {
+    fn a_missing_manifest_is_a_file_io_error_naming_the_path() {
+        use fundamental::core::Error as _;
         let (_t, project) = project_with("layer0", "[package]\nname = \"layer0\"\n");
         let err = resolve_app_bin(&project, "absent", "migrate").expect_err("no such app");
-        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_102");
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if path.ends_with("apps/absent/Cargo.toml")),
+            "{err:?}"
+        );
     }
 
     #[test]

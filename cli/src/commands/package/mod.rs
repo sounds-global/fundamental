@@ -28,8 +28,9 @@ pub struct PackageArgs {
 /// Build the app, pack it, and say where the package is and its digest.
 ///
 /// # Errors
-/// [`CliError::PackageFromChangedTree`] (`CLI_072`), what `fun build --release` refuses, or a
-/// package refused by its bounds, paths or files (`PKG_0xx`).
+/// [`CliError::PackageFromChangedTree`] (`CLI_072`), what `fun build --release` refuses,
+/// [`CliError::FileIo`] (`CLI_102`) when the app's files or the package's directory cannot be read
+/// or created, or a package refused by its bounds, paths or files (`PKG_0xx`).
 pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let ui = ctx.ui();
@@ -50,10 +51,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
         None => default_out(&project, &app, profile, &commit)?,
     };
     if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| CliError::Io {
-            path: parent.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        std::fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
     }
     let written = write_package(&packed, &entries, &out, profile.bounds())?;
 
@@ -85,7 +83,7 @@ fn refuse_a_changed_tree(project: &Project) -> CliResult<()> {
 /// The app's binaries, browser bundle and migrations; never the project's settings.
 ///
 /// # Errors
-/// [`CliError::Io`] for an unreadable package directory, or a name a package cannot hold.
+/// [`CliError::FileIo`] for an unreadable package directory, or a name a package cannot hold.
 fn entries(project: &Project, app: &str) -> CliResult<Vec<PackageEntry>> {
     let release = cargo_target_dir(project.root())?.join("release");
     let mut entries = Vec::new();
@@ -108,13 +106,10 @@ fn entries(project: &Project, app: &str) -> CliResult<Vec<PackageEntry>> {
 /// The app crate's `[[bin]]`s, or the one named for the crate.
 ///
 /// # Errors
-/// [`CliError::Io`] when the app's `Cargo.toml` cannot be read.
+/// [`CliError::FileIo`] when the app's `Cargo.toml` cannot be read.
 fn app_bins(project: &Project, app: &str) -> CliResult<Vec<String>> {
     let path = project.app_dir(app).join("Cargo.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| CliError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let text = std::fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
     let bins = bin_names(&text);
     Ok(if bins.is_empty() {
         vec![app.replace('-', "_")]

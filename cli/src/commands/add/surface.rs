@@ -413,7 +413,8 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
 /// Write `apps/<app>/islands` and register it; one already there is left alone (`Ok(false)`).
 ///
 /// # Errors
-/// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
+/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
+/// [`CliError::TomlParse`] if the workspace manifest is not TOML.
 #[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
 fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
@@ -439,7 +440,8 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
 /// Generate `apps/<app>/native` and register it and its hooks crate in the workspace.
 ///
 /// # Errors
-/// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
+/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
+/// [`CliError::TomlParse`] if the workspace manifest is not TOML.
 #[instrument(skip_all, fields(app = app, domains = %domains.packages()))]
 fn generate_native_tree(
     project: &Project,

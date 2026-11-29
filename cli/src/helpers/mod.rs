@@ -10,6 +10,7 @@ mod command_index;
 mod command_source;
 mod crate_manifest;
 mod crate_name_problems;
+mod create_parent_dirs;
 mod dependency_source;
 mod dependency_table;
 mod domain_addition;

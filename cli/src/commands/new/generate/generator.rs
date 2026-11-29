@@ -25,7 +25,7 @@ use crate::helpers::{write_binary_file, write_file};
 /// Write the project described by `plan` to disk and initialize a git repo (skipped on failure).
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if any directory or file cannot be written.
 pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     let root = plan.path.as_path();
 
@@ -50,7 +50,7 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
 /// Write one app crate into `app_dir`, as `fun new` and `fun add app` both do.
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if either file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if either file cannot be written.
 pub(crate) fn generate_app_crate(plan: &ProjectPlan, app_dir: &Path) -> CliResult<()> {
     if plan.is_web_shaped() {
         generate_web_app_crate(plan, app_dir)?;
@@ -65,7 +65,7 @@ pub(crate) fn generate_app_crate(plan: &ProjectPlan, app_dir: &Path) -> CliResul
 /// Write the web app crate: server binary, wasm library, build script, and `pages/`.
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if any file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if any file cannot be written.
 fn generate_web_app_crate(plan: &ProjectPlan, app_dir: &Path) -> CliResult<()> {
     write_file(&app_dir.join("Cargo.toml"), &web_app_cargo_toml(plan))?;
     write_file(&app_dir.join("build.rs"), &web_build_rs(plan))?;
@@ -113,7 +113,7 @@ fn generate_web_app_crate(plan: &ProjectPlan, app_dir: &Path) -> CliResult<()> {
 /// Write the native crate tree under `native_dir`: host crate, hooks plugin and `platforms/`.
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if any file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if any file cannot be written.
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
 pub(crate) fn generate_native_crate(plan: &ProjectPlan, native_dir: &Path) -> CliResult<()> {
     write_file(&native_dir.join("Cargo.toml"), &native_cargo_toml(plan))?;

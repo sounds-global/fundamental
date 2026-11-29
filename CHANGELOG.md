@@ -839,6 +839,18 @@ The first public release.
 
 ### Changed
 
+- A file or directory `fun` cannot read, write, create, list or copy now fails with `CLI_102`
+  (`FileIo`), which names the path and keeps the I/O error as its cause, where it failed with
+  `CLI_007` ("Could not write project files") and the cause flattened into text, even for a
+  failed read. This covers `fun build` copying public assets and the native stylesheet and
+  rewriting a wasm `package.json`, `fun package` reading the app and creating the package's
+  directory, `fun add migrations` creating its directory, `fun run --list` reading command
+  sources, resolving an app's binaries, and adding a workspace member. A migrations tree that
+  cannot be read, in `fun add migrations` and `fun migrate list`, and a pinned `tailwindcss`
+  that cannot be found or fetched now forward their `BUILD_0xx` code with its cause, where they
+  failed with `CLI_007`. `CLI_007` remains for a failure with no file path, such as a process
+  that cannot be started. A script that matched `CLI_007` for these failures matches `CLI_102`
+  or `BUILD_0xx`.
 - **Breaking:** `fun add app` adds a Cargo feature its surfaces need from a domain when the
   domain lacks it, and prints each addition, where it refused with `CLI_054`
   (`DomainFeatureMissing`, now removed): `server` for any app, `sync-server` for a sync server

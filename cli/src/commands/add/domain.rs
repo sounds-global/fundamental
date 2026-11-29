@@ -213,7 +213,7 @@ fn depend_on_bases(
 /// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
 ///
 /// # Errors
-/// [`CliError::Io`] or [`CliError::TomlParse`] when the member cannot be listed in the root
+/// [`CliError::FileIo`] or [`CliError::TomlParse`] when the member cannot be listed in the root
 /// `Cargo.toml`; [`CliError::FileIo`] or [`CliError::TomlSyntax`] when it cannot then be read,
 /// written or parsed, or [`CliError::TomlParse`] when its `workspace` or `dependencies` entry is
 /// not a table.

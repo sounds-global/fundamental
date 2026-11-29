@@ -22,7 +22,8 @@ impl CommandIndex {
     ///
     /// # Errors
     /// [`CliError::ManifestCommandShape`] for an unreadable entry, [`CliError::DuplicateCommandAddress`]
-    /// when two sources claim one address.
+    /// when two sources claim one address, [`CliError::FileIo`] when an app's command sources or
+    /// their directory cannot be read.
     #[instrument(skip_all, fields(root = %project.root().display()), err(Debug))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn build(project: &Project, manifest: &Manifest) -> Result<Self, CliError> {
@@ -118,10 +119,7 @@ fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
     let directory = bin.join("commands");
     if directory.is_dir() {
         let mut listing = std::fs::read_dir(&directory)
-            .map_err(|e| CliError::Io {
-                path: directory.display().to_string(),
-                reason: e.to_string(),
-            })?
+            .map_err(|e| CliError::file_io(&directory, e))?
             .filter_map(Result::ok)
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
@@ -137,16 +135,9 @@ fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
     Ok(entries)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
-    reason = "readability baseline"
-)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Vec<CommandEntry>, CliError> {
-    let text = std::fs::read_to_string(path).map_err(|e| CliError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let text = std::fs::read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
     // An unparseable file is cargo's to report; listing must not fail on unrelated mid-edit sources.
     let Ok(file) = syn::parse_file(&text) else {
         debug!(path = %path.display(), "skipped a file that does not parse");
@@ -323,6 +314,20 @@ mod tests {
         assert_eq!(
             index.addresses_for_app("layer0"),
             vec!["mint:operator-token"]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_command_source_is_a_file_io_error_naming_it() {
+        use fundamental::core::Error as _;
+        let (tmp, p, m) = project("[project]\n", Some(("layer0", "")));
+        let unreadable = tmp.path().join("apps/layer0/src/bin/commands/broken.rs");
+        fs::create_dir(&unreadable).unwrap();
+        let err = CommandIndex::build(&p, &m).expect_err("a directory cannot be read as a source");
+        assert_eq!(err.error_code(), "CLI_102");
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if *path == unreadable.display().to_string()),
+            "{err:?}"
         );
     }
 

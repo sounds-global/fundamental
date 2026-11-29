@@ -1,6 +1,9 @@
 //! The public-assets step of the bundle build: the project's `assets/`, then the app's over it.
 
+use std::fs;
 use std::path::Path;
+
+use tracing::instrument;
 
 use crate::ui::Ui;
 use crate::{CliError, CliResult};
@@ -8,7 +11,7 @@ use crate::{CliError, CliResult};
 /// Copy `<project_root>/assets/`, then `<app_dir>/assets/` over it, into `<out_dir>/assets/`.
 ///
 /// # Errors
-/// [`CliError::Io`] if a directory or file cannot be read or written.
+/// [`CliError::FileIo`] naming the directory or file that cannot be read or written.
 pub(crate) fn copy_assets(
     project_root: &Path,
     app_dir: &Path,
@@ -33,30 +36,22 @@ pub(crate) fn copy_assets(
 }
 
 /// Recursively copy `source` into `target`, overwriting, and answer how many files were copied.
+///
+/// # Errors
+/// [`CliError::FileIo`] naming the directory or file that cannot be created, read or copied.
+#[instrument(level = "debug", skip_all, fields(source = %source.display(), target = %target.display()))]
 fn copy_dir(source: &Path, target: &Path) -> CliResult<u64> {
-    std::fs::create_dir_all(target).map_err(|e| CliError::Io {
-        path: target.display().to_string(),
-        reason: format!("could not create the assets directory: {e}"),
-    })?;
-    let entries = std::fs::read_dir(source).map_err(|e| CliError::Io {
-        path: source.display().to_string(),
-        reason: format!("could not read the assets directory: {e}"),
-    })?;
+    fs::create_dir_all(target).map_err(|e| CliError::file_io(target, e))?;
+    let entries = fs::read_dir(source).map_err(|e| CliError::file_io(source, e))?;
     let mut copied = 0;
     for entry in entries {
-        let entry = entry.map_err(|e| CliError::Io {
-            path: source.display().to_string(),
-            reason: format!("could not read an assets directory entry: {e}"),
-        })?;
+        let entry = entry.map_err(|e| CliError::file_io(source, e))?;
         let path = entry.path();
         let destination = target.join(entry.file_name());
         if path.is_dir() {
             copied += copy_dir(&path, &destination)?;
         } else {
-            std::fs::copy(&path, &destination).map_err(|e| CliError::Io {
-                path: path.display().to_string(),
-                reason: format!("could not copy the asset: {e}"),
-            })?;
+            fs::copy(&path, &destination).map_err(|e| CliError::file_io(&path, e))?;
             copied += 1;
         }
     }
@@ -66,6 +61,7 @@ fn copy_dir(source: &Path, target: &Path) -> CliResult<u64> {
 #[cfg(test)]
 mod tests {
     use super::copy_assets;
+    use crate::CliError;
     use crate::ui::Ui;
 
     fn write_asset(dir: &std::path::Path, relative: &str, contents: &[u8]) {
@@ -116,6 +112,31 @@ mod tests {
             b"font-bytes"
         );
         assert!(out_dir.path().join("assets").join("favicon.svg").exists());
+    }
+
+    #[test]
+    fn an_unwritable_target_is_a_file_io_error_naming_it() {
+        use fundamental::core::Error as _;
+        let project = tempfile::tempdir().expect("tempdir");
+        let app_dir = tempfile::tempdir().expect("tempdir");
+        let out_dir = tempfile::tempdir().expect("tempdir");
+        write_asset(app_dir.path(), "favicon.svg", b"<svg/>");
+        let target = out_dir.path().join("assets");
+        std::fs::write(&target, b"a file where the directory goes").expect("write blocker");
+
+        let err = copy_assets(
+            project.path(),
+            app_dir.path(),
+            out_dir.path(),
+            &Ui::new(true),
+        )
+        .expect_err("the target is a file");
+
+        assert_eq!(err.error_code(), "CLI_102");
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if *path == target.display().to_string()),
+            "{err:?}"
+        );
     }
 
     #[test]

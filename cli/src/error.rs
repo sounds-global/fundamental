@@ -233,7 +233,8 @@ pub(crate) enum CliError {
     )]
     MigrateFailed { code: i32 },
 
-    /// A file or directory could not be written while scaffolding a project.
+    /// A failure described in words with no file path, such as a process that cannot be started;
+    /// a file or directory that cannot be read or written is [`Self::FileIo`].
     #[error(
         code = "CLI_007",
         message = "Could not write project files",
