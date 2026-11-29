@@ -1,5 +1,5 @@
-//! The [`create_parent_dirs`] step [`write_file`](fn@super::write_file) and
-//! [`write_binary_file`](fn@super::write_binary_file) share: create the directories a file goes in.
+//! [`create_parent_dirs`]: the one create-the-parents step every file `fun` writes goes through,
+//! which names the parent directory, not the file, when it cannot be created.
 
 use std::fs;
 use std::path::Path;
@@ -13,7 +13,7 @@ use crate::CliError;
 /// # Errors
 /// [`CliError::FileIo`] naming the parent directory when it cannot be created.
 #[instrument(level = "debug", skip_all, fields(path = %path.display()))]
-pub(super) fn create_parent_dirs(path: &Path) -> Result<(), CliError> {
+pub(crate) fn create_parent_dirs(path: &Path) -> Result<(), CliError> {
     match path.parent() {
         Some(parent) => fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e)),
         None => Ok(()),

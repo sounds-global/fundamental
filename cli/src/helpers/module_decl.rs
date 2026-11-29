@@ -7,7 +7,7 @@ use std::path::Path;
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::read_if_present;
+use crate::helpers::{create_parent_dirs, read_if_present};
 
 /// Ensure the Rust source at `path` declares the whole line `decl`, appending it (or creating
 /// the file); behind `#[cfg(feature = "<gate>")]` when `gate` names one. `true` when the lines
@@ -59,9 +59,7 @@ fn read_or_empty(path: &Path) -> Result<String, CliError> {
 /// # Errors
 /// [`CliError::FileIo`] when the parent directory cannot be created or the file cannot be written.
 fn append(path: &Path, mut existing: String, lines: &str) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
-    }
+    create_parent_dirs(path)?;
     if !existing.is_empty() && !existing.ends_with('\n') {
         existing.push('\n');
     }
@@ -75,6 +73,19 @@ mod tests {
     use super::*;
     use crate::helpers::logged;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_parent_that_is_a_file_is_a_file_io_error_naming_it() {
+        use crate::helpers::assert_file_io;
+        let tmp = TempDir::new().unwrap();
+        let blocker = tmp.path().join("src");
+        fs::write(&blocker, "a file where the directory goes\n").unwrap();
+
+        let err = append(&blocker.join("lib.rs"), String::new(), "mod post;")
+            .expect_err("the parent is a file");
+
+        assert_file_io(&err, &blocker);
+    }
 
     #[test]
     fn appends_to_an_existing_file() {

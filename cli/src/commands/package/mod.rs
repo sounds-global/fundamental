@@ -2,7 +2,7 @@
 
 mod tree_entries;
 
-use std::fs::{create_dir_all, read_to_string};
+use std::fs::read_to_string;
 use std::path::PathBuf;
 
 use clap::Args;
@@ -12,7 +12,7 @@ use fundamental_package::{
 use tracing::instrument;
 
 use crate::commands::build::BuildArgs;
-use crate::helpers::{Manifest, Project, bin_names, cargo_target_dir, git};
+use crate::helpers::{Manifest, Project, bin_names, cargo_target_dir, create_parent_dirs, git};
 use crate::{CliError, CliResult, CommandContext};
 use tree_entries::tree_entries;
 
@@ -52,9 +52,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
         Some(out) => out,
         None => default_out(&project, &app, profile, &commit)?,
     };
-    if let Some(parent) = out.parent() {
-        create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
-    }
+    create_parent_dirs(&out)?;
     let written = write_package(&packed, &entries, &out, profile.bounds())?;
 
     ui.detail(format!("package: {}", written.path.display()));

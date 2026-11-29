@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tracing::instrument;
 
-use super::create_parent_dirs::create_parent_dirs;
+use super::create_parent_dirs;
 use crate::CliError;
 
 /// Write `bytes` to `path`, creating any missing parent directories.

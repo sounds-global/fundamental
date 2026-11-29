@@ -68,6 +68,7 @@ pub(crate) use command_index::CommandIndex;
 pub(crate) use command_source::CommandSource;
 pub(crate) use crate_manifest::CrateManifest;
 pub(crate) use crate_name_problems::crate_name_problems;
+pub(crate) use create_parent_dirs::create_parent_dirs;
 pub(crate) use dependency_source::DependencySource;
 pub(crate) use dependency_table::DependencyTable;
 pub(crate) use domain_addition::DomainAddition;

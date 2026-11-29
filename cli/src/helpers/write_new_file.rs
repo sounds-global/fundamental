@@ -1,13 +1,13 @@
 //! The [`write_new_file`] helper: create a file that must not exist yet, and never replace one.
 
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Error, ErrorKind, Write as _};
 use std::path::Path;
 
 use tracing::instrument;
 
 use crate::CliError;
-use crate::helpers::ExistingFileRefusal;
+use crate::helpers::{ExistingFileRefusal, create_parent_dirs};
 
 /// Create `path` with `contents`, creating any missing parent directories, and refuse when the
 /// file already exists, as `refusal` says.
@@ -26,9 +26,7 @@ pub(crate) fn write_new_file(
     contents: &str,
     refusal: ExistingFileRefusal,
 ) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| CliError::file_io(parent, e))?;
-    }
+    create_parent_dirs(path)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -48,6 +46,8 @@ fn open_error(path: &Path, error: Error, refusal: ExistingFileRefusal) -> CliErr
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 
