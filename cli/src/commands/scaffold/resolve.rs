@@ -13,7 +13,8 @@ use crate::helpers::{
 };
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
-use tracing::{debug, instrument};
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 pub(crate) struct PlanResolver<'a> {
     prompts: &'a ScaffoldPrompts,
@@ -34,6 +35,7 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::Validation`], [`CliError::MissingProjectName`] when non-interactive, or
     /// [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn name(&self, flag: Option<&str>) -> CliResult<String> {
         self.resolve(
             "the project name",
@@ -60,17 +62,19 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::Validation`] for a flag, or a project's name, that cannot name a domain (the
     /// project's name is refused before asking), or what `ask` returns.
+    #[instrument(skip(self, ask), fields(interactive = self.interactive))]
     fn domain_or_ask(
         &self,
         flag: Option<&str>,
         project: &str,
         ask: impl FnOnce(&DomainName) -> CliResult<DomainName>,
     ) -> CliResult<DomainName> {
+        let default = || DomainName::parse(project);
         self.resolve(
             "the domain name",
             flag.map(DomainName::parse),
-            Some(|| ask(&DomainName::parse(project)?)),
-            || DomainName::parse(project),
+            Some(|| ask(&default()?)),
+            default,
         )
     }
 
@@ -107,6 +111,7 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::PromptFailed`] if the prompt cannot run.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn surfaces(&self, flag: Option<&[Surface]>) -> CliResult<Vec<Surface>> {
         self.resolve(
             "the surfaces",
@@ -120,6 +125,11 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::Validation`] or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn app(&self, flag: Option<&str>, surfaces: &[Surface]) -> CliResult<String> {
         if surfaces.is_empty() {
             debug!(
@@ -142,6 +152,8 @@ impl<'a> PlanResolver<'a> {
             debug!(port = default, "no socket surface: the port is inert");
             return default;
         }
+        // The port has no prompt and cannot fail, so the shared step runs with no `ask` and an
+        // `Infallible` error, which the irrefutable `Ok` pattern unwraps.
         let Ok(port) = self.resolve::<_, Infallible>(
             "the socket port",
             flag.map(Ok),
@@ -155,13 +167,18 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn databases(
         &self,
         flag: Option<&[String]>,
         surfaces: &[Surface],
     ) -> CliResult<Vec<Engine>> {
         if surfaces.is_empty() {
-            debug!("no surface: no database");
+            debug!(surfaces = ?surfaces, "no surface: no database");
             return Ok(Vec::new());
         }
         let engines = self.resolve(
@@ -387,6 +404,7 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// What [`Self::serving_apps`] refuses for the flag, or what `ask` returns.
+    #[instrument(skip_all, fields(offered = Empty))]
     fn serving_apps_or_ask(
         &self,
         flag: Option<&[String]>,
@@ -394,10 +412,7 @@ impl<'a> PlanResolver<'a> {
         ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
     ) -> CliResult<Vec<String>> {
         let offered = apps.offered();
-        debug!(
-            offered = offered.join(", "),
-            "the apps that depend on the domain and can serve the new item"
-        );
+        Span::current().record("offered", offered.join(", "));
         self.resolve(
             "the apps that serve the new item",
             flag.map(|names| {
@@ -447,9 +462,14 @@ impl<'a> PlanResolver<'a> {
     ///
     /// # Errors
     /// [`CliError::PromptFailed`] if the prompt cannot run.
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     pub(crate) fn tailwind(&self, flag: bool, surfaces: &[Surface]) -> CliResult<bool> {
         if !surfaces.contains(&Surface::Web) {
-            debug!("no web surface: no Tailwind");
+            debug!(surfaces = ?surfaces, "no web surface: no Tailwind");
             return Ok(false);
         }
         self.resolve(
@@ -468,7 +488,12 @@ impl<'a> PlanResolver<'a> {
     /// list that is not empty, an app that serves the item) rules the prompt out.
     ///
     /// # Errors
-    /// What the parsed `flag`, `ask` or `default` returns.
+    /// What the parsed `flag`, `ask` or `default` returns, under the span naming the `choice`.
+    #[instrument(skip(self, flag, ask, default), fields(interactive = self.interactive))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
     fn resolve<T: Debug, E>(
         &self,
         choice: &'static str,
@@ -503,7 +528,13 @@ enum DomainChoice<F> {
 }
 
 /// Where a choice [`PlanResolver::resolve`] made came from: a flag, a prompt, or the default.
-/// Every choice that has a flag, a prompt or a default is resolved and logged this way.
+///
+/// The project, domain and app names, the domain's contents, the surfaces, the databases,
+/// Tailwind, the socket port and the apps a new domain or item is added to are resolved and
+/// logged this way. The domain crate a generator writes into, the domains an app depends on and
+/// the slice store's backend are decided by steps of their own, and so are the slice model's
+/// engine, whose select depends on `fun.toml`, read only without `--db`, and the domains a new
+/// domain depends on, which have no prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueSource {
     /// The choice's flag, such as `--domain <name>` or `--with <contents>`.
@@ -1137,10 +1168,14 @@ mod tests {
         let (chosen, logs) =
             logged(|| r.serving_apps_or_ask(None, serving(), never_asked_for_apps));
         assert!(chosen.unwrap().is_empty());
+        let resolved = logs
+            .lines()
+            .find(|line| {
+                line.contains("resolved a choice choice=\"the apps that serve the new item\"")
+            })
+            .unwrap_or_else(|| panic!("no resolved event: {logs}"));
         assert!(
-            logs.contains("choice=\"the apps that serve the new item\"")
-                && logs.contains("source=\"default\"")
-                && logs.contains("offered=\"main\""),
+            resolved.contains("source=\"default\"") && resolved.contains("offered=\"main\""),
             "{logs}"
         );
     }
@@ -1505,15 +1540,16 @@ mod tests {
     }
 
     #[test]
-    fn resolving_the_domain_is_one_span_naming_the_flag_and_the_project() {
+    fn resolving_the_domain_is_logged_under_the_span_naming_the_flag_and_the_project() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        let resolved = logs
+            .lines()
+            .find(|line| line.contains("resolved a choice choice=\"the domain name\""))
+            .unwrap_or_else(|| panic!("no resolved event: {logs}"));
         assert!(
-            logs.contains(
-                "domain{flag=Some(\"shop\") project=\"acme\" interactive=false}: \
-                 fun::commands::scaffold::resolve: resolved a choice choice=\"the domain name\""
-            ),
+            resolved.contains("domain{flag=Some(\"shop\") project=\"acme\" interactive=false}:"),
             "{logs}"
         );
     }
@@ -1694,6 +1730,17 @@ mod tests {
     }
 
     #[test]
+    fn resolving_an_unflagged_domain_is_a_span_naming_the_project_and_attendance() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_domain, logs) = logged(|| r.domain_or_ask(None, "acme", never_asked));
+        assert!(
+            logs.contains("domain_or_ask{flag=None project=\"acme\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn a_project_name_that_cannot_name_a_domain_is_refused_before_asking() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
@@ -1778,15 +1825,77 @@ mod tests {
     fn a_choice_whose_flag_fails_to_parse_resolves_nothing() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
-        let err = r
-            .resolve(
+        let (value, logs) = logged(|| {
+            r.resolve(
                 "the count",
                 Some(Err(CliError::MissingProjectName)),
                 Some(never_prompted),
                 no_default,
             )
-            .unwrap_err();
+        });
+        let err = value.unwrap_err();
         assert!(matches!(err, CliError::MissingProjectName), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_015");
+        assert!(!logs.contains("resolved a choice"), "{logs}");
+    }
+
+    #[test]
+    fn a_choice_that_fails_is_logged_under_a_span_naming_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_value, logs) = logged(|| {
+            r.resolve("the count", None, Some(never_prompted), || {
+                Err(CliError::MissingProjectName)
+            })
+        });
+        assert!(
+            logs.contains("resolve{choice=\"the count\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn each_rewritten_choice_is_a_span_carrying_its_flag_and_attendance() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_logged, logs) = logged(|| {
+            let _ = r.name(Some("acme"));
+            let _ = r.surfaces(None);
+            let _ = r.app(None, &[Surface::Web]);
+            let _ = r.databases(None, &[Surface::Api]);
+            let _ = r.tailwind(false, &[Surface::Web]);
+        });
+        for span in [
+            "name{flag=Some(\"acme\") interactive=false}",
+            "surfaces{flag=None interactive=false}",
+            "app{flag=None surfaces=[Web] interactive=false}",
+            "databases{flag=None surfaces=[Api] interactive=false}",
+            "tailwind{flag=false surfaces=[Web] interactive=false}",
+        ] {
+            assert!(logs.contains(span), "{span} missing: {logs}");
+        }
+    }
+
+    #[test]
+    fn no_surface_logs_the_surfaces_that_left_no_database() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_dbs, logs) = logged(|| r.databases(None, &[]));
+        assert!(
+            logs.contains("no surface: no database surfaces=[]"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn no_web_surface_logs_the_surfaces_that_left_no_tailwind() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_tailwind, logs) = logged(|| r.tailwind(true, &[Surface::Api]));
+        assert!(
+            logs.contains("no web surface: no Tailwind surfaces=[Api]"),
+            "{logs}"
+        );
     }
 
     /// Whether `logs` hold the one event of `choice` resolving to `value` from `source`.
