@@ -6,6 +6,7 @@ use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
 use crate::helpers::{
     AppDomains, DomainContent, DomainCrate, DomainEntry, DomainListing, DomainName, Project,
+    ServingApps,
 };
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
@@ -319,6 +320,61 @@ impl<'a> PlanResolver<'a> {
             ?chosen,
             source = source.as_str(),
             "resolved the apps that use the domain"
+        );
+        Ok(chosen)
+    }
+
+    /// The apps whose mount lists gain a new `item` (`action`, `slice`): the flag's list, each
+    /// of which must depend on the domain, else a multi-select with none ticked of the apps
+    /// that depend on the domain and have a surface that serves the item when attended and
+    /// there is one, else none.
+    ///
+    /// Each name is taken without the whitespace around it, and a name given again is taken
+    /// once.
+    ///
+    /// # Errors
+    /// [`CliError::AppNotFound`] for a name in the flag that is no app,
+    /// [`CliError::AppWithoutDomain`] for one that does not depend on the domain, or
+    /// [`CliError::PromptFailed`].
+    #[instrument(skip(self, apps), fields(apps = ?flag, interactive = self.interactive))]
+    pub(crate) fn serving_apps(
+        &self,
+        item: &str,
+        flag: Option<&[String]>,
+        apps: &ServingApps,
+    ) -> CliResult<Vec<String>> {
+        self.serving_apps_or_ask(flag, apps, |offered| {
+            self.prompts.serving_apps(item, offered)
+        })
+    }
+
+    /// The apps [`Self::serving_apps`] resolves, with the multi-select given as `ask`; where
+    /// they came from is logged.
+    ///
+    /// # Errors
+    /// What [`Self::serving_apps`] refuses for the flag, or what `ask` returns.
+    fn serving_apps_or_ask(
+        &self,
+        flag: Option<&[String]>,
+        apps: &ServingApps,
+        ask: impl FnOnce(&[String]) -> CliResult<Vec<String>>,
+    ) -> CliResult<Vec<String>> {
+        let offered = apps.offered();
+        let (chosen, source) = match flag {
+            Some(names) => (
+                apps.require_depending(apps_named(names, &apps.names())?)?,
+                ValueSource::Flag,
+            ),
+            None if self.interactive && !offered.is_empty() => {
+                (ask(&offered)?, ValueSource::Prompt)
+            }
+            None => (Vec::new(), ValueSource::Default),
+        };
+        debug!(
+            ?chosen,
+            offered = offered.join(", "),
+            source = source.as_str(),
+            "resolved the apps that serve the new item"
         );
         Ok(chosen)
     }
@@ -847,6 +903,128 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
         assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    /// `main` serves and depends, `admin` depends but cannot serve, `www` serves but does not
+    /// depend on the domain.
+    fn serving() -> ServingApps {
+        ServingApps::of(
+            "domain_shop",
+            &[
+                ("main", true, true),
+                ("admin", true, false),
+                ("www", false, true),
+            ],
+        )
+    }
+
+    #[test]
+    fn serving_apps_take_the_flag_over_the_multi_select_in_the_order_named() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let flag = strings(&["admin", " main", "main"]);
+        let chosen = r
+            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .unwrap();
+        assert_eq!(chosen, ["admin", "main"]);
+    }
+
+    #[test]
+    fn serving_apps_reject_a_flag_naming_no_app() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["nope"]);
+        let err = r
+            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::AppNotFound { app } if app == "nope"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_009");
+    }
+
+    #[test]
+    fn serving_apps_reject_a_flag_naming_an_app_that_does_not_depend_on_the_domain() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["main", "www"]);
+        let err = r
+            .serving_apps_or_ask(Some(&flag), &serving(), never_asked_for_apps)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::AppWithoutDomain { app, package } if app == "www" && package == "domain_shop"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_094");
+        assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn serving_apps_offer_only_the_apps_that_serve_and_depend_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let chosen = r
+            .serving_apps_or_ask(None, &serving(), |shown| {
+                assert_eq!(shown, ["main"]);
+                Ok(vec!["main".to_owned()])
+            })
+            .unwrap();
+        assert_eq!(chosen, ["main"]);
+    }
+
+    #[test]
+    fn serving_apps_are_none_when_unattended_without_the_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let chosen = r
+            .serving_apps_or_ask(None, &serving(), never_asked_for_apps)
+            .unwrap();
+        assert!(chosen.is_empty(), "{chosen:?}");
+    }
+
+    #[test]
+    fn serving_apps_are_not_asked_for_when_no_app_can_serve() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let apps = ServingApps::of(
+            "domain_shop",
+            &[("admin", true, false), ("www", false, true)],
+        );
+        let chosen = r
+            .serving_apps_or_ask(None, &apps, never_asked_for_apps)
+            .unwrap();
+        assert!(chosen.is_empty(), "{chosen:?}");
+    }
+
+    #[test]
+    fn serving_apps_multi_select_failing_is_a_prompt_failure() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .serving_apps_or_ask(None, &serving(), |_| {
+                Err(CliError::PromptFailed {
+                    reason: "no terminal".to_owned(),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn serving_apps_log_where_they_came_from() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (chosen, logs) =
+            logged(|| r.serving_apps_or_ask(None, &serving(), never_asked_for_apps));
+        assert!(chosen.unwrap().is_empty());
+        assert!(
+            logs.contains("resolved the apps that serve the new item")
+                && logs.contains("source=\"default\"")
+                && logs.contains("offered=\"main\""),
+            "{logs}"
+        );
     }
 
     #[test]

@@ -1,0 +1,164 @@
+//! [`ServingApps`]: the project's apps, as a generator chooses which of them serve a new item.
+
+use tracing::{debug, instrument, warn};
+
+use crate::helpers::{CrateManifest, DomainCrate, Project};
+use crate::{CliError, CliResult};
+
+/// The project's apps, each with whether it depends on the domain a generator writes into and
+/// whether it has a surface that serves what the generator makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServingApps {
+    /// The domain's package, as a refusal names it.
+    package: String,
+    apps: Vec<ServingApp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServingApp {
+    name: String,
+    depends: bool,
+    serves: bool,
+}
+
+impl ServingApps {
+    /// Each of `apps`, read from its `Cargo.toml` for a dependency on `domain`, with `serves`
+    /// answering whether it has a surface that serves the item.
+    ///
+    /// An app whose manifest cannot be read counts as not depending on the domain, which is
+    /// logged with the cause.
+    #[instrument(skip(project, apps, serves), fields(package = domain.package(), apps = apps.len()))]
+    pub(crate) fn read(
+        project: &Project,
+        apps: &[String],
+        domain: &DomainCrate,
+        serves: impl Fn(&str) -> bool,
+    ) -> Self {
+        let key = domain.dependency_key();
+        let apps = apps
+            .iter()
+            .map(|app| {
+                let path = project.app_dir(app).join("Cargo.toml");
+                let depends = CrateManifest::load(&path)
+                    .inspect_err(|error| {
+                        warn!(app, path = %path.display(), ?error, "app manifest unreadable; the app counts as not depending on the domain");
+                    })
+                    .is_ok_and(|manifest| manifest.dependency_names().iter().any(|name| name == key));
+                let serves = serves(app);
+                debug!(app, depends, serves, "read whether the app can serve the item");
+                ServingApp {
+                    name: app.clone(),
+                    depends,
+                    serves,
+                }
+            })
+            .collect();
+        Self {
+            package: domain.package().to_owned(),
+            apps,
+        }
+    }
+
+    /// The apps given as `(name, depends, serves)`, for a test.
+    #[cfg(test)]
+    pub(crate) fn of(package: &str, apps: &[(&str, bool, bool)]) -> Self {
+        Self {
+            package: package.to_owned(),
+            apps: apps
+                .iter()
+                .map(|&(name, depends, serves)| ServingApp {
+                    name: name.to_owned(),
+                    depends,
+                    serves,
+                })
+                .collect(),
+        }
+    }
+
+    /// Every app's name, in the project's order.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.apps.iter().map(|app| app.name.clone()).collect()
+    }
+
+    /// The apps a prompt offers: those that depend on the domain and have a surface that
+    /// serves the item.
+    pub(crate) fn offered(&self) -> Vec<String> {
+        self.apps
+            .iter()
+            .filter(|app| app.depends && app.serves)
+            .map(|app| app.name.clone())
+            .collect()
+    }
+
+    /// `chosen`, once each depends on the domain.
+    ///
+    /// # Errors
+    /// [`CliError::AppWithoutDomain`] for the first of `chosen` that does not depend on it.
+    pub(crate) fn require_depending(&self, chosen: Vec<String>) -> CliResult<Vec<String>> {
+        let lacking = chosen.iter().find(|name| {
+            !self
+                .apps
+                .iter()
+                .any(|app| app.name == **name && app.depends)
+        });
+        match lacking {
+            None => Ok(chosen),
+            Some(app) => {
+                debug!(
+                    app,
+                    package = self.package,
+                    "refused: the app does not depend on the domain"
+                );
+                Err(CliError::AppWithoutDomain {
+                    app: app.clone(),
+                    package: self.package.clone(),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+    use crate::helpers::{ShopProject, logged};
+
+    fn shop() -> DomainCrate {
+        DomainCrate::scaffolded_as("shop")
+    }
+
+    #[test]
+    fn an_app_that_names_the_domain_in_its_manifest_depends_on_it() {
+        let project = ShopProject::new();
+        let apps = ServingApps::read(project.project(), &["www".to_owned()], &shop(), |_| true);
+        assert_eq!(apps.offered(), ["www"]);
+    }
+
+    #[test]
+    fn an_app_without_a_serving_surface_is_not_offered() {
+        let project = ShopProject::new();
+        let apps = ServingApps::read(project.project(), &["www".to_owned()], &shop(), |_| false);
+        assert!(apps.offered().is_empty());
+        assert_eq!(
+            apps.require_depending(vec!["www".to_owned()]).unwrap(),
+            ["www"]
+        );
+    }
+
+    #[test]
+    fn an_app_whose_manifest_cannot_be_read_counts_as_not_depending_and_says_why() {
+        let project = ShopProject::new();
+        project.remove("apps/www/Cargo.toml");
+        let (apps, logs) =
+            logged(|| ServingApps::read(project.project(), &["www".to_owned()], &shop(), |_| true));
+        assert!(logs.contains("app manifest unreadable"), "{logs}");
+        let err = apps.require_depending(vec!["www".to_owned()]).unwrap_err();
+        assert!(
+            matches!(&err, CliError::AppWithoutDomain { app, package } if app == "www" && package == "domain_shop"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_094");
+    }
+}

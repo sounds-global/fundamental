@@ -204,27 +204,26 @@ impl ScaffoldPrompts {
     /// outside `apps`.
     #[instrument(skip_all, fields(apps = apps.len()))]
     pub(crate) fn apps(&self, apps: &[String]) -> CliResult<Vec<String>> {
-        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
-            .with_prompt(
-                "Which apps use the domain? (space to toggle, enter to confirm — none is fine)",
-            )
-            .items(apps)
-            .defaults(&vec![false; apps.len()])
-            .interact()
-            .map_err(prompt_failed)?;
-        ticked
-            .into_iter()
-            .map(|index| {
-                apps.get(index)
-                    .cloned()
-                    .ok_or_else(|| CliError::PromptFailed {
-                        reason: format!(
-                            "the apps multi-select answered {index}, outside its {} choices",
-                            apps.len()
-                        ),
-                    })
-            })
-            .collect()
+        ticked_apps(
+            "Which apps use the domain? (space to toggle, enter to confirm — none is fine)",
+            apps,
+        )
+    }
+
+    /// Multi-select of `apps` that serve a new `item` (`action`, `slice`), none ticked,
+    /// returning those ticked.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside `apps`.
+    #[instrument(skip_all, fields(item, apps = apps.len()))]
+    pub(crate) fn serving_apps(&self, item: &str, apps: &[String]) -> CliResult<Vec<String>> {
+        ticked_apps(
+            &format!(
+                "Which apps serve the new {item}? Each gains it in its mount list (space to toggle, enter to confirm — none is fine)"
+            ),
+            apps,
+        )
     }
 
     /// Ask whether to set up Tailwind CSS for the web surface.
@@ -280,6 +279,33 @@ fn domain_name_answer(input: &str) -> Result<(), String> {
     DomainName::parse(input)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Multi-select of `apps` under `prompt`, none ticked, returning those ticked.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+/// outside `apps`.
+fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
+    let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+        .with_prompt(prompt)
+        .items(apps)
+        .defaults(&vec![false; apps.len()])
+        .interact()
+        .map_err(prompt_failed)?;
+    ticked
+        .into_iter()
+        .map(|index| {
+            apps.get(index)
+                .cloned()
+                .ok_or_else(|| CliError::PromptFailed {
+                    reason: format!(
+                        "the apps multi-select answered {index}, outside its {} choices",
+                        apps.len()
+                    ),
+                })
+        })
+        .collect()
 }
 
 pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {

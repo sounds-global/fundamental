@@ -34,6 +34,7 @@ mod project;
 mod quoted_list;
 mod refuse_existing_file;
 mod sanitize_crate_name;
+mod serving_apps;
 #[cfg(test)]
 mod shop_project;
 mod workspace_members;
@@ -75,6 +76,7 @@ pub(crate) use project::Project;
 pub(crate) use quoted_list::quoted_list;
 pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use sanitize_crate_name::sanitize_crate_name;
+pub(crate) use serving_apps::ServingApps;
 #[cfg(test)]
 pub(crate) use shop_project::ShopProject;
 pub(crate) use workspace_members::add_workspace_member;

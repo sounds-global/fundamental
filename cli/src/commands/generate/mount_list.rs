@@ -1,0 +1,201 @@
+//! [`MountList`]: a mount list in an app's source that a generator adds a new item to.
+
+use super::MountInsert;
+
+/// A mount list an app declares in its source, as `fun new` and `fun add app` write it: one
+/// `fundamental::<macro>! { … }` line that names each item the app serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MountList {
+    /// `mount_actions!` in the app crate's `src/lib.rs`: the actions an API or web app serves.
+    Actions,
+    /// `mount_slices!` in the app crate's `src/lib.rs`: the slices a sync server serves.
+    Slices,
+    /// `mount_device_slices!` in the native crate's `src/lib.rs`: the slices a native host syncs.
+    DeviceSlices,
+}
+
+impl MountList {
+    /// The macro that declares the list.
+    pub(crate) fn macro_name(self) -> &'static str {
+        match self {
+            Self::Actions => "mount_actions",
+            Self::Slices => "mount_slices",
+            Self::DeviceSlices => "mount_device_slices",
+        }
+    }
+
+    /// The file that holds the list, relative to the app's directory, with `/` separators.
+    pub(crate) fn file(self) -> &'static str {
+        match self {
+            Self::Actions | Self::Slices => "src/lib.rs",
+            Self::DeviceSlices => "native/src/lib.rs",
+        }
+    }
+
+    /// The list naming `item` alone, as a developer pastes it.
+    pub(crate) fn line(self, item: &str) -> String {
+        format!("fundamental::{}! {{ {item} }}", self.macro_name())
+    }
+
+    /// `source` with `item` added to the end of the list, or why it is not.
+    ///
+    /// Only a plain braced list is edited: one line, the only one in `source` that starts with
+    /// `fundamental::<macro>!`, holding nothing but the braces around paths separated by commas.
+    /// Every other shape is left to the developer.
+    pub(crate) fn insert(self, source: &str, item: &str) -> MountInsert {
+        let invocation = format!("fundamental::{}!", self.macro_name());
+        let mut lines = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.trim_start().starts_with(&invocation));
+        let Some((at, line)) = lines.next() else {
+            return MountInsert::Absent;
+        };
+        if lines.next().is_some() {
+            return MountInsert::Unplain {
+                why: "the list is declared more than once",
+            };
+        }
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let rest = line.trim_start()[invocation.len()..].trim();
+        let items = match plain_items(rest) {
+            Ok(items) => items,
+            Err(why) => return MountInsert::Unplain { why },
+        };
+        if items.contains(&item) {
+            return MountInsert::AlreadyListed;
+        }
+        let listed: Vec<&str> = items.into_iter().chain([item]).collect();
+        let edited = format!("{indent}{invocation} {{ {} }}", listed.join(", "));
+        let mut out: Vec<&str> = source.lines().collect();
+        out[at] = &edited;
+        let mut text = out.join("\n");
+        if source.ends_with('\n') {
+            text.push('\n');
+        }
+        MountInsert::Added(text)
+    }
+}
+
+/// The items of `rest`, what follows the macro's `!` on its line, when it is a plain braced
+/// list; why it is not otherwise.
+fn plain_items(rest: &str) -> Result<Vec<&str>, &'static str> {
+    let inner = rest
+        .strip_prefix('{')
+        .ok_or("the list does not open with a brace on its line")?;
+    let (body, after) = inner
+        .split_once('}')
+        .ok_or("the list does not close on the line it opens")?;
+    if !after.trim().is_empty() {
+        return Err("something follows the list's closing brace");
+    }
+    let items: Vec<&str> = body
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect();
+    if items.iter().all(|item| is_path(item)) {
+        Ok(items)
+    } else {
+        Err("the list holds something other than paths")
+    }
+}
+
+/// Whether `item` is a Rust path such as `domain_shop::slices::Mine`.
+fn is_path(item: &str) -> bool {
+    item.split("::").all(|segment| {
+        let mut chars = segment.chars();
+        chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ITEM: &str = "domain_shop::Greet";
+
+    fn unplain(source: &str) -> &'static str {
+        match MountList::Actions.insert(source, ITEM) {
+            MountInsert::Unplain { why } => why,
+            other => panic!("expected an unplain list: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_item_is_added_after_those_listed_keeping_the_indent_and_the_rest() {
+        let source = "// a\n  fundamental::mount_actions! { a::B, }\nfn x() {}\n";
+        assert_eq!(
+            MountList::Actions.insert(source, ITEM),
+            MountInsert::Added(
+                "// a\n  fundamental::mount_actions! { a::B, domain_shop::Greet }\nfn x() {}\n"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_gated_list_is_edited_under_its_gate() {
+        let source = "#[cfg(feature = \"ssr\")]\nfundamental::mount_slices! {}\n";
+        assert_eq!(
+            MountList::Slices.insert(source, "s::Mine"),
+            MountInsert::Added(
+                "#[cfg(feature = \"ssr\")]\nfundamental::mount_slices! { s::Mine }\n".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_list_named_only_in_a_comment_is_absent() {
+        let source = "// fundamental::mount_actions! {}\n";
+        assert_eq!(MountList::Actions.insert(source, ITEM), MountInsert::Absent);
+    }
+
+    #[test]
+    fn the_device_list_is_not_taken_for_the_server_list() {
+        let source = "fundamental::mount_device_slices! {}\n";
+        assert_eq!(MountList::Slices.insert(source, ITEM), MountInsert::Absent);
+    }
+
+    #[test]
+    fn a_list_declared_twice_is_not_edited() {
+        let source = "fundamental::mount_actions! {}\nfundamental::mount_actions! {}\n";
+        assert_eq!(unplain(source), "the list is declared more than once");
+    }
+
+    #[test]
+    fn a_list_followed_by_more_on_its_line_is_not_edited() {
+        assert_eq!(
+            unplain("fundamental::mount_actions! {} // served\n"),
+            "something follows the list's closing brace"
+        );
+    }
+
+    #[test]
+    fn a_list_holding_more_than_paths_is_not_edited() {
+        assert_eq!(
+            unplain("fundamental::mount_actions! { #[cfg(x)] a::B }\n"),
+            "the list holds something other than paths"
+        );
+    }
+
+    #[test]
+    fn a_list_in_parentheses_is_not_edited() {
+        assert_eq!(
+            unplain("fundamental::mount_actions!(a::B);\n"),
+            "the list does not open with a brace on its line"
+        );
+    }
+
+    #[test]
+    fn a_listed_item_is_reported_as_listed() {
+        let source = "fundamental::mount_actions! { domain_shop::Greet }\n";
+        assert_eq!(
+            MountList::Actions.insert(source, ITEM),
+            MountInsert::AlreadyListed
+        );
+    }
+}

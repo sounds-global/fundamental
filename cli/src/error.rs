@@ -433,6 +433,14 @@ pub(crate) enum CliError {
     )]
     SingleDomainLayout { package: String },
 
+    /// A generator's `--app` named an app that does not depend on the domain it writes into.
+    #[error(
+        code = "CLI_094",
+        message = "the app `{app}` does not depend on `{package}`, so it cannot serve what is generated there; leave it out of `--app`, or make it depend on the domain first (`fun add domain --app` does this for a new domain)",
+        status = 400
+    )]
+    AppWithoutDomain { app: String, package: String },
+
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
         code = "CLI_026",

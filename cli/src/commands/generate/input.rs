@@ -32,6 +32,11 @@ pub(crate) struct GenerateSliceArgs {
     /// The domain to scaffold into, when the project has several
     #[arg(long)]
     pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new slice, e.g. `--app main,web` (prompted for when
+    /// omitted, among the apps that serve sync and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]
@@ -42,6 +47,11 @@ pub(crate) struct GenerateActionArgs {
     /// The domain to scaffold into, when the project has several
     #[arg(long)]
     pub domain: Option<String>,
+
+    /// The apps whose mount lists gain the new action, e.g. `--app main,web` (prompted for when
+    /// omitted, among the apps that serve actions and depend on the domain; unattended, none)
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub app: Option<Vec<String>>,
 }
 
 #[derive(Debug, Args)]

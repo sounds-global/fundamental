@@ -9,7 +9,9 @@ use toml_edit::{
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::{DependencySource, DomainCargoFeature, DomainDependency, OFF_WASM};
+use crate::helpers::{
+    DependencySource, DomainCargoFeature, DomainCrate, DomainDependency, OFF_WASM,
+};
 
 /// A loaded, editable member-crate `Cargo.toml`, keeping comments, order and whitespace.
 #[derive(Debug)]
@@ -337,6 +339,35 @@ impl CrateManifest {
     #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn ensure_workspace_dependency(&mut self, name: &str) -> Result<bool, CliError> {
         self.insert_dependency_unless_taken(name, workspace_dependency(&[]))
+    }
+
+    /// Adds a dependency on `domain`, with no feature, to a crate `depth` directories below the
+    /// workspace root: through the workspace when it is a workspace dependency, by path under
+    /// the alias `domain` otherwise. One the crate already takes, in any shape, is kept, which
+    /// is logged. Whether it was added.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display(), package = domain.package()))]
+    pub(crate) fn ensure_domain_dependency(
+        &mut self,
+        domain: &DomainCrate,
+        depth: usize,
+    ) -> Result<bool, CliError> {
+        let line = if domain.is_workspace_dependency() {
+            workspace_dependency(&[])
+        } else {
+            let mut inline = InlineTable::new();
+            if domain.package() != domain.dependency_key() {
+                inline.insert("package", Value::from(domain.package()));
+            }
+            inline.insert(
+                "path",
+                Value::from(format!("{}{}", "../".repeat(depth), domain.dir())),
+            );
+            inline
+        };
+        self.insert_dependency_unless_taken(domain.dependency_key(), line)
     }
 
     /// Depends on `added` through the workspace as the crate depends on `beside`: with the

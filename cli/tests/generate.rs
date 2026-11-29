@@ -1287,3 +1287,260 @@ fn a_refused_slice_writes_nothing() {
 
     assert_eq!(snapshot(&root.join("domain")), before);
 }
+
+/// An API project `acme` whose app `main` serves actions from `fun new`.
+fn api_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "api", "--yes"])
+}
+
+#[test]
+fn an_action_generated_for_an_app_is_added_to_its_action_mount_list() {
+    let (_tmp, root) = api_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+        "{lib}"
+    );
+}
+
+/// A project `acme` whose app `main` is a web app with a native shell, synced.
+fn native_sync_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "web,native,sync", "--yes"])
+}
+
+#[test]
+fn a_slice_generated_for_an_app_is_added_to_its_server_mount_list() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_slices! { domain_acme::slices::Mine }\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_slice_generated_for_a_native_app_is_added_to_its_device_mount_list() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/native/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_device_slices! { domain_acme::slices::Mine }\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_native_app_given_a_slice_depends_on_its_domain() {
+    let (_tmp, root) = native_sync_project();
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let manifest = read(&root.join("apps/main/native/Cargo.toml"));
+    assert!(
+        manifest.contains("domain_acme = { workspace = true }"),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn an_action_wired_into_an_app_is_not_left_to_paste() {
+    let (_tmp, root) = api_project();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert!(
+        stdout.contains(
+            "added domain_acme::CreateInvoice to `mount_actions!` in apps/main/src/lib.rs"
+        ) && !stdout.contains("serve it"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() {
+    let (_tmp, root) = api_project();
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_generated_for_several_apps_is_added_to_each() {
+    let (_tmp, root) = api_project();
+    let added = run_in(
+        &root,
+        &["add", "app", "admin", "--surfaces", "api", "--yes"],
+    );
+    assert!(added.status.success(), "add app failed: {added:?}");
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main,admin"]);
+
+    for app in ["main", "admin"] {
+        let lib = read(&root.join(format!("apps/{app}/src/lib.rs")));
+        assert!(
+            lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+            "{app}: {lib}"
+        );
+    }
+}
+
+#[test]
+fn an_action_already_in_an_apps_mount_list_is_not_added_twice() {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let listed = read(&lib_path).replace(
+        "fundamental::mount_actions! {}",
+        "fundamental::mount_actions! { domain_acme::CreateInvoice }",
+    );
+    fs::write(&lib_path, &listed).unwrap();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&lib_path), listed);
+    assert!(
+        stdout.contains("already lists domain_acme::CreateInvoice"),
+        "{stdout}"
+    );
+}
+
+/// Generates the action `create_invoice` for `main` after its `lib.rs` is rewritten by `edit`;
+/// the file as it was rewritten and what the run printed.
+fn action_beside_an_edited_mount_list(edit: impl Fn(&str) -> String) -> (String, String, String) {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let edited = edit(&read(&lib_path));
+    fs::write(&lib_path, &edited).unwrap();
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    (edited, read(&lib_path), stdout)
+}
+
+#[test]
+fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warning() {
+    let (edited, after, stdout) = action_beside_an_edited_mount_list(|lib| {
+        lib.replace(
+            "fundamental::mount_actions! {}",
+            "fundamental::mount_actions! {\n    domain_acme::Other,\n}",
+        )
+    });
+
+    assert_eq!(after, edited);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("the list does not close on the line it opens")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
+    let (edited, after, stdout) =
+        action_beside_an_edited_mount_list(|lib| lib.replace("fundamental::mount_actions! {}", ""));
+
+    assert_eq!(after, edited);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("it declares no such list")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_for_an_app_that_does_not_exist_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "action", "create_invoice", "--app", "nope"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_009]"), "{stderr}");
+    assert!(!root.join("domain/acme/src/actions").exists());
+}
+
+#[test]
+fn an_action_for_an_app_that_does_not_depend_on_its_domain_is_refused_and_writes_nothing() {
+    let (_tmp, root) = api_project();
+    let added = run_in(&root, &["add", "domain", "billing", "--yes"]);
+    assert!(added.status.success(), "add domain failed: {added:?}");
+
+    let out = run_in(
+        &root,
+        &[
+            "generate", "action", "charge", "--domain", "billing", "--app", "main",
+        ],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_094]")
+            && stderr.contains("`main` does not depend on `domain_billing`"),
+        "{stderr}"
+    );
+    assert!(!root.join("domain/billing/src/actions").exists());
+}
+
+#[test]
+fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "worker", "--yes"]);
+    let before = read(&root.join("apps/main/src/lib.rs"));
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("no surface that serves the new action")
+            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_wired_into_an_api_app_builds() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    point_at_local_repo(&root);
+
+    let checked = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        checked.status.success(),
+        "the API app serving the generated action must compile:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn an_action_is_wired_into_an_app_of_an_older_project_by_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+    let added = run_in(&root, &["add", "surface", "api"]);
+    assert!(added.status.success(), "add surface failed: {added:?}");
+
+    generated_stdout(&root, &["action", "greet", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("fundamental::mount_actions! { domain::Greet }\n"),
+        "{lib}"
+    );
+}

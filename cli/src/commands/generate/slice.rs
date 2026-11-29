@@ -7,7 +7,9 @@ use dialoguer::Select;
 use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
-use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
+use super::{
+    GenerateSliceArgs, ModelName, MountKind, MountWiring, MountedItem, pascalize, target_domain,
+};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
@@ -30,7 +32,7 @@ const SLICES: DomainModule = DomainModule::Slices;
 /// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
 /// cannot be read, a slice file that already exists, an unknown or ambiguous database, a sync
 /// feature the domain defines differently (`CLI_091`), or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -48,6 +50,14 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     refuse_existing_file(&slice_path)?;
 
     let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
+    // Resolved before anything is written, so a refused `--app` leaves the project as it was.
+    let wiring = MountWiring::resolve(
+        &prompts,
+        &project,
+        &domain,
+        MountedItem::new(MountKind::Slice, &domain, &pascal),
+        args.app.as_deref(),
+    )?;
     // Planned before the slice is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
@@ -61,6 +71,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         .contains(&DomainAddition::Module(SLICES));
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
+    wiring.apply(&project, prompts.ui())?;
 
     info!(
         slice = %snake,
@@ -68,7 +79,13 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         slices_declared,
         "generated slice"
     );
-    print_success(prompts.ui(), &snake, &pascal, &engine, &domain);
+    print_success(
+        prompts.ui(),
+        &snake,
+        &engine,
+        &domain,
+        wiring.wires_nothing(),
+    );
     Ok(())
 }
 
@@ -143,7 +160,9 @@ fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
     manifest.save()
 }
 
-fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &DomainCrate) {
+/// The summary; with `unwired`, no app was chosen, and the line to serve the slice is printed.
+fn print_success(ui: &Ui, snake: &str, engine: &Engine, domain: &DomainCrate, unwired: bool) {
+    let pascal = pascalize(snake);
     ui.blank();
     ui.section(format!(
         "Generated slice {snake} ({} model, {})",
@@ -153,12 +172,16 @@ fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &D
     ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), SLICES.name()));
     ui.blank();
     ui.section("Next steps");
-    ui.note("serve it — list its marker type in a sync surface's `mount_slices!`:");
-    ui.code(format!(
-        "mount_slices! {{ {}::{}::{pascal} }}",
-        domain.crate_name(),
-        SLICES.name()
-    ));
+    if unwired {
+        ui.note(
+            "serve it — list its marker type in a sync surface's `mount_slices!`, or pass `--app`:",
+        );
+        ui.code(format!(
+            "mount_slices! {{ {}::{}::{pascal} }}",
+            domain.crate_name(),
+            SLICES.name()
+        ));
+    }
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");
     ui.code(format!("slices::{snake}(local_table, params, strategy)?"));
     ui.note("pull-only by default; add `#[model(bidirectional)]` to accept device writes");

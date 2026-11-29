@@ -3,7 +3,9 @@
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{GenerateActionArgs, ModelName, pascalize, target_domain};
+use super::{
+    GenerateActionArgs, ModelName, MountKind, MountWiring, MountedItem, pascalize, target_domain,
+};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
     DomainContent, DomainCrate, DomainProvision, Project, ensure_module_decl, write_new_file,
@@ -19,7 +21,7 @@ use crate::{CliResult, CommandContext};
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
 /// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
 /// cannot be read, an action file that already exists, or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -33,6 +35,14 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let src = dir.join("src");
 
     let action_path = src.join("actions").join(format!("{snake}.rs"));
+    // Resolved before anything is written, so a refused `--app` leaves the project as it was.
+    let wiring = MountWiring::resolve(
+        &prompts,
+        &project,
+        &domain,
+        MountedItem::new(MountKind::Action, &domain, &pascal),
+        args.app.as_deref(),
+    )?;
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
     write_new_file(&action_path, &action_source(&snake, &pascal))?;
@@ -44,24 +54,35 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     ensure_module_decl(&actions_mod, &format!("pub use {snake}::*;"))?;
     ensure_module_decl(&src.join("lib.rs"), "pub use actions::*;")?;
 
+    wiring.apply(&project, prompts.ui())?;
+
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    print_success(prompts.ui(), &snake, &pascal, &domain);
+    print_success(
+        prompts.ui(),
+        &snake,
+        &pascal,
+        &domain,
+        wiring.wires_nothing(),
+    );
     Ok(())
 }
 
-fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate) {
+/// The summary; with `unwired`, no app was chosen, and the line to serve the action is printed.
+fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate, unwired: bool) {
     ui.blank();
     ui.section(format!("Generated action {snake} ({})", domain.package()));
     ui.detail(format!("{}/src/actions/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
-    ui.note(
-        "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`):",
-    );
-    ui.code(format!(
-        "mount_actions! {{ {}::{pascal} }}",
-        domain.crate_name()
-    ));
+    if unwired {
+        ui.note(
+            "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`), or pass `--app`:",
+        );
+        ui.code(format!(
+            "mount_actions! {{ {}::{pascal} }}",
+            domain.crate_name()
+        ));
+    }
     ui.note("call it from an island — `mount_actions!` generates the typed stub:");
     ui.code(format!("actions::{snake}(req).await"));
     ui.blank();
