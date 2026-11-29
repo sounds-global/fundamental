@@ -49,6 +49,7 @@ mod quoted_list;
 mod read_if_present;
 mod refuse_existing_file;
 mod sanitize_crate_name;
+mod scaffolded_contents;
 mod serving_apps;
 #[cfg(test)]
 mod shop_project;
@@ -107,6 +108,7 @@ pub(crate) use quoted_list::quoted_list;
 pub(crate) use read_if_present::read_if_present;
 pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use sanitize_crate_name::sanitize_crate_name;
+pub(crate) use scaffolded_contents::ScaffoldedContents;
 pub(crate) use serving_apps::ServingApps;
 #[cfg(test)]
 pub(crate) use shop_project::ShopProject;

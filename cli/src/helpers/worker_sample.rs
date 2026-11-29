@@ -12,7 +12,7 @@ use crate::CliError;
 use crate::helpers::DomainProvision;
 use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, DomainModule, ExistingFileRefusal,
-    StagedDomains, ensure_module_decl, read_if_present, write_new_file,
+    ScaffoldedContents, StagedDomains, ensure_module_decl, read_if_present, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -47,10 +47,10 @@ const SOURCE: &str = "//! The `Hello` event the worker template subscribes to.\n
 /// disk (`fun add app`, `fun add surface worker`), staging each domain's [`DomainProvision`]
 /// with the `events` feature and the first's `events` module beside whatever else the command
 /// asks of it, so one staged manifest holds every addition, and the sample write to run after
-/// them. `fun new` writes its domain from memory, at two moments: what the domain holds is
-/// decided when its plan is made, so the review shows it before anything is written, which
-/// [`Self::scaffolded_contents`] does for the plan; the files are written later, which
-/// [`Self::scaffolded_module`] does for the generator.
+/// them. [`Self::scaffold`] serves `fun new`, which writes its domain from memory: it decides
+/// in one call what the domain holds and whether its `events` module starts with the sample,
+/// and the [`ScaffoldedContents`] it returns gives the plan's review the contents and the
+/// generator each module's files, so the two moments cannot disagree.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WorkerSample;
 
@@ -122,13 +122,13 @@ impl WorkerSample {
         asked
     }
 
-    /// `contents`, what the domain `fun new` writes from memory is set up for, with what a
-    /// `worker`'s sample needs: the `events` module, kept in module order. Whether it was added is
-    /// logged.
-    pub(crate) fn scaffolded_contents(
-        mut contents: Vec<DomainContent>,
-        worker: bool,
-    ) -> Vec<DomainContent> {
+    /// What the domain `fun new` writes from memory holds: `contents`, with what a `worker`'s
+    /// sample needs, the `events` module, kept in module order, and whether that module starts
+    /// with the sample. The one call `fun new` makes: the plan keeps the result, so its review
+    /// lists the contents before anything is written, and the generator later writes each
+    /// module's files from it with [`ScaffoldedContents::module_files`]. Whether the module was
+    /// added is logged.
+    pub(crate) fn scaffold(mut contents: Vec<DomainContent>, worker: bool) -> ScaffoldedContents {
         let needed = worker && !contents.contains(&DomainContent::Events);
         debug!(
             worker,
@@ -138,25 +138,26 @@ impl WorkerSample {
             contents.extend(Self::CONTENTS);
             contents.sort();
         }
-        contents
+        ScaffoldedContents::new(contents, worker)
     }
 
-    /// The files `module` of a domain `fun new` writes from memory starts with, each a file name
-    /// in the module's directory with its source: the sample, declared in `mod.rs`, for the
-    /// `events` module of a project with a `worker`; the module's stub otherwise. Which was
-    /// chosen is logged.
-    pub(crate) fn scaffolded_module(
+    /// The files `module` of a domain written from memory starts with, each a file name in the
+    /// module's directory with its source: the sample, declared in `mod.rs`, for the `events`
+    /// module of a `sampled` domain; the module's stub otherwise. Which was chosen is logged.
+    /// [`ScaffoldedContents::module_files`] is its one caller, so the choice of `sampled` stays
+    /// with [`Self::scaffold`].
+    pub(super) fn scaffolded_files(
         module: DomainModule,
-        worker: bool,
+        sampled: bool,
     ) -> Vec<(&'static str, Cow<'static, str>)> {
-        let sampled = worker && module == DomainModule::Events;
+        let sample = sampled && module == DomainModule::Events;
         debug!(
             module = module.name(),
-            worker,
             sampled,
+            sample,
             "chose what the domain module starts with: the worker's sample or the stub"
         );
-        if sampled {
+        if sample {
             vec![
                 ("mod.rs", Cow::Owned(Self::module_source())),
                 (Self::FILE_NAME, Cow::Borrowed(SOURCE)),
@@ -468,9 +469,12 @@ mod tests {
     #[test]
     fn the_three_commands_get_the_same_contents_and_sample_for_the_same_domain() {
         // `fun new`, from memory.
-        let contents = WorkerSample::scaffolded_contents(vec![DomainContent::Models], true);
-        assert_eq!(contents, [DomainContent::Models, DomainContent::Events]);
-        let files = WorkerSample::scaffolded_module(DomainModule::Events, true);
+        let scaffolded = WorkerSample::scaffold(vec![DomainContent::Models], true);
+        assert_eq!(
+            scaffolded.as_slice(),
+            [DomainContent::Models, DomainContent::Events]
+        );
+        let files = scaffolded.module_files(DomainModule::Events);
         let new_sample = files
             .iter()
             .find(|(name, _)| *name == "hello.rs")
@@ -500,7 +504,7 @@ mod tests {
     #[test]
     fn fun_new_keeps_events_it_was_asked_for_once() {
         assert_eq!(
-            WorkerSample::scaffolded_contents(vec![DomainContent::Events], true),
+            WorkerSample::scaffold(vec![DomainContent::Events], true).as_slice(),
             [DomainContent::Events]
         );
     }
@@ -508,7 +512,7 @@ mod tests {
     #[test]
     fn fun_new_without_a_worker_keeps_its_contents() {
         assert_eq!(
-            WorkerSample::scaffolded_contents(vec![DomainContent::Models], false),
+            WorkerSample::scaffold(vec![DomainContent::Models], false).as_slice(),
             [DomainContent::Models]
         );
     }
@@ -516,7 +520,8 @@ mod tests {
     #[test]
     fn fun_new_without_a_worker_writes_the_events_stub() {
         assert_eq!(
-            WorkerSample::scaffolded_module(DomainModule::Events, false),
+            WorkerSample::scaffold(vec![DomainContent::Events], false)
+                .module_files(DomainModule::Events),
             [("mod.rs", Cow::Borrowed(DomainModule::Events.stub()))]
         );
     }
@@ -524,7 +529,8 @@ mod tests {
     #[test]
     fn fun_new_with_a_worker_writes_other_modules_as_stubs() {
         assert_eq!(
-            WorkerSample::scaffolded_module(DomainModule::Models, true),
+            WorkerSample::scaffold(vec![DomainContent::Models], true)
+                .module_files(DomainModule::Models),
             [("mod.rs", Cow::Borrowed(DomainModule::Models.stub()))]
         );
     }

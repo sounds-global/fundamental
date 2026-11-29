@@ -122,10 +122,11 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
 
 /// What the domain holds, as the review lists it: the chosen contents, or that it is bare.
 fn contents_label(plan: &ProjectPlan) -> String {
-    if plan.contents.is_empty() {
+    if plan.contents.as_slice().is_empty() {
         return "nothing yet (a bare crate; generators add what they need)".to_owned();
     }
     plan.contents
+        .as_slice()
         .iter()
         .map(|content| content.name())
         .collect::<Vec<_>>()

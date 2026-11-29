@@ -95,6 +95,18 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 /// # Errors
 /// What [`DomainProvision::plan`](crate::helpers::DomainProvision::plan) refuses for the first
 /// domain it refuses, which it logs.
+#[instrument(
+    skip_all,
+    fields(
+        root = %project.root().display(),
+        domains = %plan.domains.packages(),
+        worker = plan.worker,
+    )
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `tracing` span and event expand past the threshold whatever the body holds"
+)]
 fn stage_domains(project: &Project, plan: &ProjectPlan) -> CliResult<StagedDomains> {
     let root = project.root();
     let features = plan.domain_features();

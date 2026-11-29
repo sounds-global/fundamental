@@ -212,7 +212,7 @@ fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<(
 /// contents for no app would lack.
 fn report_given_for_apps(ui: &Ui, plan: &ProjectPlan) {
     let package = plan.scaffolded_domain().package();
-    for addition in given_for_apps(&plan.contents, &plan.asked_features) {
+    for addition in given_for_apps(plan.contents.as_slice(), &plan.asked_features) {
         addition.report(ui, package);
     }
 }
@@ -370,7 +370,10 @@ impl DomainAdditionPlan {
             domain.dir(),
             domain.package()
         ));
-        ui.detail(format!("holds     {}", contents_label(&self.plan.contents)));
+        ui.detail(format!(
+            "holds     {}",
+            contents_label(self.plan.contents.as_slice())
+        ));
         ui.detail(format!("on        {}", bases_label(&self.plan.bases)));
         ui.detail(format!("apps      {}", apps_label(&self.apps)));
         ui.blank();

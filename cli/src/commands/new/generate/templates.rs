@@ -233,7 +233,7 @@ pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
     if !engines.is_empty() {
         requested.push(DomainCargoFeature::Server);
     }
-    let (dependencies, features) = DomainContent::takes(&plan.contents, requested);
+    let (dependencies, features) = DomainContent::takes(plan.contents.as_slice(), requested);
 
     let mut out = format!(
         "[package]\n\
@@ -290,7 +290,7 @@ fn bases_lines(plan: &ProjectPlan) -> String {
 
 /// The engine features of the domain crate: one per database, when it holds models.
 fn domain_engines(plan: &ProjectPlan) -> Vec<&'static str> {
-    if !plan.contents.contains(&DomainContent::Models) {
+    if !plan.contents.as_slice().contains(&DomainContent::Models) {
         return Vec::new();
     }
     // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
@@ -360,10 +360,10 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
         "//! Domain types and logic for the `{name}` project, compiled into every surface.\n",
         name = plan.name,
     );
-    if !plan.contents.is_empty() {
+    if !plan.contents.as_slice().is_empty() {
         out.push('\n');
     }
-    for content in &plan.contents {
+    for content in plan.contents.as_slice() {
         out.push_str(&content.root_lines());
     }
     out

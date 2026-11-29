@@ -6,7 +6,8 @@ use super::AppSurfaces;
 use crate::Surface;
 use crate::engine::Engine;
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, ScaffoldedContents, WorkerSample,
+    sanitize_crate_name,
 };
 
 pub(crate) const DEFAULT_APP: &str = "main";
@@ -43,8 +44,9 @@ pub(crate) struct ProjectPlan {
     pub sync_store: Option<Engine>,
     /// The domain crates the app depends on; `fun new` scaffolds the first.
     pub domains: AppDomains,
-    /// What the domain `fun new` scaffolds is set up for, each once, in module order.
-    pub contents: Vec<DomainContent>,
+    /// What the domain `fun new` scaffolds is set up for, each once, in module order, with
+    /// whether its `events` module starts with the worker's sample.
+    pub contents: ScaffoldedContents,
     /// The features apps outside the plan ask of the scaffolded domain: those of the apps
     /// `fun add domain --app` adds it to. The domain is written with them, as with the plan's own.
     pub asked_features: Vec<DomainCargoFeature>,
@@ -81,7 +83,7 @@ impl ProjectPlan {
             databases: Vec::new(),
             sync_store: None,
             domains,
-            contents: Vec::new(),
+            contents: ScaffoldedContents::default(),
             asked_features: Vec::new(),
             bases: Vec::new(),
         }
@@ -139,10 +141,10 @@ impl ProjectPlan {
     }
 
     /// Set what the scaffolded domain is set up for: `contents`, with what the plan's worker
-    /// needs of it, as [`WorkerSample::scaffolded_contents`] says.
+    /// needs of it, as [`WorkerSample::scaffold`] says.
     #[must_use]
     pub(crate) fn with_contents(mut self, contents: Vec<DomainContent>) -> Self {
-        self.contents = WorkerSample::scaffolded_contents(contents, self.worker);
+        self.contents = WorkerSample::scaffold(contents, self.worker);
         self
     }
 

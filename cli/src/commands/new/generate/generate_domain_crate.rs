@@ -7,7 +7,7 @@ use tracing::{debug, instrument};
 use super::ProjectPlan;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
-use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, WorkerSample, write_file};
+use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, write_file};
 
 /// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
 /// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
@@ -22,7 +22,7 @@ use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, WorkerSamp
     fields(
         root = %root.display(),
         domain = %plan.scaffolded_domain().dir(),
-        contents = ?plan.contents,
+        contents = ?plan.contents.as_slice(),
         worker = plan.worker,
     ),
     err(Debug)
@@ -35,7 +35,7 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
-    for content in &plan.contents {
+    for content in plan.contents.as_slice() {
         match content.home() {
             DomainContentHome::Module(module) => write_module(plan, &domain, module)?,
             DomainContentHome::Messages => {
@@ -50,9 +50,9 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     Ok(())
 }
 
-/// Writes the files `module` starts with into the domain crate at `domain`, as
-/// [`WorkerSample::scaffolded_module`] gives them for the plan: the worker's sample for the
-/// events of a plan with a worker, the module's stub otherwise.
+/// Writes the files `module` starts with into the domain crate at `domain`, as the plan's
+/// [`ScaffoldedContents::module_files`](crate::helpers::ScaffoldedContents::module_files) gives
+/// them: the worker's sample for the events of a plan with a worker, the module's stub otherwise.
 ///
 /// # Errors
 /// [`CliError::FileIo`](crate::CliError::FileIo) if a directory or file cannot be written.
@@ -67,7 +67,7 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
 )]
 fn write_module(plan: &ProjectPlan, domain: &Path, module: DomainModule) -> CliResult<()> {
     let dir = domain.join("src").join(module.name());
-    for (name, source) in WorkerSample::scaffolded_module(module, plan.worker) {
+    for (name, source) in plan.contents.module_files(module) {
         write_file(&dir.join(name), &source)?;
     }
     Ok(())
