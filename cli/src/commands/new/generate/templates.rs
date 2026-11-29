@@ -1306,10 +1306,14 @@ mod tests {
         assert!(lib.contains("pub mod models;"), "{lib}");
         assert!(lib.contains("pub mod actions;"), "{lib}");
         assert!(!lib.contains("target_arch"), "{lib}");
-        // The only gate is that of the slices module.
-        assert_eq!(lib.matches("#[cfg(feature").count(), 1, "{lib}");
+        // The only gates are those of the slices and projections modules.
+        assert_eq!(lib.matches("#[cfg(feature").count(), 2, "{lib}");
         assert!(
             lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;"),
             "{lib}"
         );
     }
