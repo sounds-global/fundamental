@@ -187,6 +187,12 @@ fn the_domain_flag_names_the_domain_crate() {
         domain_toml.contains("name = \"domain_shop\""),
         "{domain_toml}"
     );
+}
+
+#[test]
+fn the_domain_flag_leaves_no_domain_named_after_the_project() {
+    let (_tmp, root, _stdout) = shop_project("worker");
+
     assert!(!root.join("domain/acme").exists());
 }
 
@@ -213,15 +219,21 @@ fn the_workspace_declares_the_domain_the_flag_names() {
 }
 
 #[test]
-fn fun_new_prints_the_domain_by_its_path_and_its_package() {
+fn fun_new_prints_the_domain_by_its_path() {
     let (_tmp, _root, stdout) = shop_project("worker");
 
     assert!(stdout.contains("domain/shop"), "{stdout}");
-    assert!(stdout.contains("domain_shop"), "{stdout}");
 }
 
 #[test]
-fn an_invalid_domain_name_is_refused_by_the_rules_of_a_project_name() {
+fn fun_new_prints_the_domain_by_its_package() {
+    let (_tmp, _root, stdout) = shop_project("worker");
+
+    assert!(stdout.contains("domain_shop"), "{stdout}");
+}
+
+/// `fun new acme --yes --domain 1bad`: where it would have scaffolded, and how it ended.
+fn refused_domain_run() -> (TempDir, PathBuf, std::process::Output) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
     let out = Command::new(env!("CARGO_BIN_EXE_fun"))
@@ -232,14 +244,45 @@ fn an_invalid_domain_name_is_refused_by_the_rules_of_a_project_name() {
         .args(["--yes", "--domain", "1bad"])
         .output()
         .expect("spawn fun");
+    (tmp, root, out)
+}
+
+/// What `fun new acme --yes --domain 1bad` printed to stderr.
+fn refused_domain_stderr() -> String {
+    let (_tmp, _root, out) = refused_domain_run();
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn an_invalid_domain_name_fails_the_run() {
+    let (_tmp, _root, out) = refused_domain_run();
     assert!(!out.status.success(), "an invalid --domain must fail");
-    let stderr = String::from_utf8_lossy(&out.stderr);
+}
+
+#[test]
+fn an_invalid_domain_name_is_a_validation_failure() {
+    let stderr = refused_domain_stderr();
     assert!(stderr.contains("CLI_004"), "{stderr}");
+}
+
+#[test]
+fn an_invalid_domain_name_is_reported_as_one() {
+    let stderr = refused_domain_stderr();
     assert!(stderr.contains("Invalid domain name"), "{stderr}");
+}
+
+#[test]
+fn an_invalid_domain_name_is_refused_by_the_rules_of_a_project_name() {
+    let stderr = refused_domain_stderr();
     assert!(
         stderr.contains("name must start with a letter or underscore"),
         "{stderr}"
     );
+}
+
+#[test]
+fn an_invalid_domain_name_scaffolds_nothing() {
+    let (_tmp, root, _out) = refused_domain_run();
     assert!(!root.exists(), "a refused run must not scaffold anything");
 }
 
@@ -252,11 +295,18 @@ fn generated_comments_name_the_domain_by_its_package() {
         lib.contains("// List each `domain_shop::<Action>` this app serves"),
         "{lib}"
     );
+}
+
+#[test]
+fn generated_comments_never_name_the_fixed_domain_alias() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(!lib.contains("`domain::"), "{lib}");
 }
 
 #[test]
-fn a_web_apps_features_name_the_domain_by_its_package() {
+fn a_web_app_depends_on_the_domain_through_the_workspace_without_features() {
     let (_tmp, root, _stdout) = shop_project("web,api");
 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
@@ -264,7 +314,21 @@ fn a_web_apps_features_name_the_domain_by_its_package() {
         app_toml.contains("domain_shop = { workspace = true }"),
         "{app_toml}"
     );
+}
+
+#[test]
+fn a_web_apps_features_name_the_domain_by_its_package() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(app_toml.contains("\"domain_shop/server\""), "{app_toml}");
+}
+
+#[test]
+fn a_web_apps_features_never_name_the_fixed_domain_alias() {
+    let (_tmp, root, _stdout) = shop_project("web,api");
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(!app_toml.contains("\"domain/"), "{app_toml}");
 }
 
@@ -1139,11 +1203,18 @@ fn the_islands_entry_of_a_web_surface_added_to_a_new_project_links_the_named_dom
 }
 
 #[test]
-fn the_hints_for_a_web_surface_added_to_a_new_project_name_the_domain_by_its_package() {
+fn the_feature_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_its_package() {
     let (_tmp, root) = worker_project();
 
     let stdout = add_web_surface(&root);
     assert!(stdout.contains("\"domain_app/server\""), "{stdout}");
+}
+
+#[test]
+fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_web_surface(&root);
     assert!(
         stdout.contains("mount_actions! { domain_app::actions::create_thing }"),
         "{stdout}"

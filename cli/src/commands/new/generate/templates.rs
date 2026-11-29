@@ -859,20 +859,35 @@ mod tests {
     }
 
     #[test]
-    fn comments_beside_the_single_domain_crate_name_it_domain() {
+    fn the_actions_comment_beside_the_single_domain_crate_names_it_domain() {
         let lib = web_lib_rs(&beside_the_single_domain());
         assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
+    }
+
+    #[test]
+    fn the_slices_comment_beside_the_single_domain_crate_names_it_domain() {
+        let lib = web_lib_rs(&beside_the_single_domain());
         assert!(lib.contains("`domain::sync::<Slice>`"), "{lib}");
     }
 
     #[test]
-    fn comments_in_a_web_library_name_the_domain_by_its_package() {
+    fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(
             lib.contains("// List each `domain_demo::<Action>`"),
             "{lib}"
         );
+    }
+
+    #[test]
+    fn the_slices_comment_in_a_web_library_names_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(lib.contains("`domain_demo::sync::<Slice>`"), "{lib}");
+    }
+
+    #[test]
+    fn the_projections_comment_in_a_web_library_names_the_domain_by_its_package() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(lib.contains("`domain_demo::sync::<Projection>`"), "{lib}");
     }
 
@@ -890,6 +905,11 @@ mod tests {
         let toml = web_app_cargo_toml(&plan(&[Surface::Web, Surface::Sync]));
         assert!(toml.contains("\"domain_demo/sync-server\""), "{toml}");
         assert!(toml.contains("\"domain_demo/device\""), "{toml}");
+    }
+
+    #[test]
+    fn a_web_apps_features_never_name_the_fixed_domain_alias() {
+        let toml = web_app_cargo_toml(&plan(&[Surface::Web, Surface::Sync]));
         assert!(!toml.contains("\"domain/"), "{toml}");
     }
 

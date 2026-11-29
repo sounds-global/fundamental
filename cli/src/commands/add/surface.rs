@@ -545,12 +545,19 @@ mod tests {
     }
 
     #[test]
-    fn a_library_that_cannot_be_read_is_logged_and_left_alone() {
+    fn a_library_that_cannot_be_read_is_left_alone() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/src/lib.rs");
+        let edit = add_to_app(shop.project(), &sync(&DomainCrate::single()));
+        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_is_a_warning() {
         let shop = ShopProject::new();
         shop.remove("apps/www/src/lib.rs");
         let single = DomainCrate::single();
-        let (edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
-        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
         assert!(
             logs.contains("WARN") && logs.contains("app library unreadable"),
             "{logs}"
@@ -558,12 +565,19 @@ mod tests {
     }
 
     #[test]
-    fn a_library_with_no_app_is_logged_and_left_alone() {
+    fn a_library_with_no_app_is_left_alone() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", "pub fn nothing() {}\n");
+        let edit = add_to_app(shop.project(), &sync(&DomainCrate::single()));
+        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+    }
+
+    #[test]
+    fn a_library_with_no_app_is_a_warning() {
         let shop = ShopProject::new();
         shop.put("apps/www/src/lib.rs", "pub fn nothing() {}\n");
         let single = DomainCrate::single();
-        let (edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
-        assert_eq!(edit.expect("left alone"), AppEdit::LeftAlone);
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
         assert!(
             logs.contains("WARN") && logs.contains("no `app()` built by"),
             "{logs}"
@@ -571,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_manifest_fails_before_the_library_is_written() {
+    fn an_unreadable_manifest_is_an_io_failure() {
         use fundamental::core::Error as _;
 
         let shop = ShopProject::new();
@@ -580,6 +594,13 @@ mod tests {
             .expect_err("no manifest to edit");
         assert!(matches!(error, CliError::Io { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_007");
+    }
+
+    #[test]
+    fn an_unreadable_manifest_fails_before_the_library_is_written() {
+        let shop = ShopProject::new();
+        shop.remove("apps/www/Cargo.toml");
+        let _error = add_to_app(shop.project(), &sync(&DomainCrate::single()));
         assert_eq!(shop.read("apps/www/src/lib.rs"), ShopProject::LIB);
     }
 

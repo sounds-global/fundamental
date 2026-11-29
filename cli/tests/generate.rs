@@ -234,17 +234,34 @@ fn generate_model_routes_into_the_shared_domain_even_with_a_surface() {
     let _down = find_with_suffix(&migrations, "_create_widget.down.sql");
 }
 
+/// What `fun generate <args>` printed, run in the project at `root`.
+///
+/// # Panics
+/// If the run fails.
+fn generated_stdout(root: &Path, args: &[&str]) -> String {
+    let mut command = vec!["generate"];
+    command.extend_from_slice(args);
+    let out = run_in(root, &command);
+    assert!(out.status.success(), "generate {args:?} failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 #[test]
-fn a_generated_actions_hints_name_the_domain_by_its_package() {
+fn a_generated_action_is_printed_by_its_path_in_the_named_domain() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
-    let out = run_in(&root, &["generate", "action", "greet"]);
-    assert!(out.status.success(), "generate action failed: {out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
         stdout.contains("domain/acme/src/actions/greet.rs"),
         "{stdout}"
     );
+}
+
+#[test]
+fn a_generated_actions_mount_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
         stdout.contains("mount_actions! { domain_acme::Greet }"),
         "{stdout}"
@@ -252,13 +269,18 @@ fn a_generated_actions_hints_name_the_domain_by_its_package() {
 }
 
 #[test]
-fn a_generated_slices_hints_name_the_domain_by_its_package() {
+fn a_generated_slice_is_printed_by_its_path_in_the_named_domain() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
-    let out = run_in(&root, &["generate", "slice", "mine"]);
-    assert!(out.status.success(), "generate slice failed: {out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
     assert!(stdout.contains("domain/acme/src/sync/mine.rs"), "{stdout}");
+}
+
+#[test]
+fn a_generated_slices_mount_hint_names_the_domain_by_its_package() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
     assert!(
         stdout.contains("mount_slices! { domain_acme::sync::Mine }"),
         "{stdout}"
@@ -269,9 +291,7 @@ fn a_generated_slices_hints_name_the_domain_by_its_package() {
 fn a_generated_models_hint_names_the_domain_by_its_package() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
-    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
-    assert!(out.status.success(), "generate model failed: {out:?}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
     assert!(
         stdout.contains("Generated model Post (domain_acme)"),
         "{stdout}"
@@ -318,28 +338,39 @@ fn a_model_generated_into_the_single_domain_crate_makes_no_named_domain() {
 fn a_generated_models_hint_names_the_single_domain_crate() {
     let (_tmp, root) = single_domain_project();
 
-    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
     assert!(stdout.contains("Generated model Post (domain)"), "{stdout}");
 }
 
 #[test]
 fn an_action_is_generated_into_the_single_domain_crate_of_an_older_project() {
     let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["action", "greet"]);
 
-    let out = run_in(&root, &["generate", "action", "greet"]);
-    assert!(out.status.success(), "generate action failed: {out:?}");
     assert!(root.join("domain/src/actions/greet.rs").exists());
+}
+
+#[test]
+fn an_action_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["action", "greet"]);
+
     assert!(!root.join("domain").join(SINGLE).exists());
 }
 
 #[test]
-fn a_generated_actions_hints_name_the_single_domain_crate() {
+fn a_generated_action_is_printed_by_its_path_in_the_single_domain_crate() {
     let (_tmp, root) = single_domain_project();
 
-    let out = run_in(&root, &["generate", "action", "greet"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(stdout.contains("domain/src/actions/greet.rs"), "{stdout}");
+}
+
+#[test]
+fn a_generated_actions_mount_hint_names_the_single_domain_crate() {
+    let (_tmp, root) = single_domain_project();
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
         stdout.contains("mount_actions! { domain::Greet }"),
         "{stdout}"
@@ -349,10 +380,16 @@ fn a_generated_actions_hints_name_the_single_domain_crate() {
 #[test]
 fn a_slice_is_generated_into_the_single_domain_crate_of_an_older_project() {
     let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["slice", "mine"]);
 
-    let out = run_in(&root, &["generate", "slice", "mine"]);
-    assert!(out.status.success(), "generate slice failed: {out:?}");
     assert!(root.join("domain/src/sync/mine.rs").exists());
+}
+
+#[test]
+fn a_slice_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project();
+    generated_stdout(&root, &["slice", "mine"]);
+
     assert!(!root.join("domain").join(SINGLE).exists());
 }
 
@@ -360,8 +397,7 @@ fn a_slice_is_generated_into_the_single_domain_crate_of_an_older_project() {
 fn a_generated_slices_hint_names_the_single_domain_crate() {
     let (_tmp, root) = single_domain_project();
 
-    let out = run_in(&root, &["generate", "slice", "mine"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
     assert!(
         stdout.contains("mount_slices! { domain::sync::Mine }"),
         "{stdout}"

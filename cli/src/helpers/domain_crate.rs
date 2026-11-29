@@ -490,10 +490,15 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_under_the_root_is_spelled_relative_to_it_without_a_warning() {
-        let (dir, logs) =
-            logged(|| relative_dir(Path::new("/work"), Path::new("/work/domain/shop")));
+    fn a_directory_under_the_root_is_spelled_relative_to_it() {
+        let dir = relative_dir(Path::new("/work"), Path::new("/work/domain/shop"));
         assert_eq!(dir, "domain/shop");
+    }
+
+    #[test]
+    fn a_directory_under_the_root_is_no_warning() {
+        let (_dir, logs) =
+            logged(|| relative_dir(Path::new("/work"), Path::new("/work/domain/shop")));
         assert!(!logs.contains("WARN"), "{logs}");
     }
 
@@ -517,42 +522,68 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_path_part_that_is_not_utf8_is_spelled_with_replacement_characters() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        assert_eq!(utf8_part(OsStr::from_bytes(b"sh\xffop")), "sh\u{fffd}op");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_path_part_that_is_not_utf8_is_a_warning_naming_how_it_was_spelled() {
         use std::os::unix::ffi::OsStrExt as _;
 
-        let (part, logs) = logged(|| utf8_part(OsStr::from_bytes(b"sh\xffop")));
-        assert_eq!(part, "sh\u{fffd}op");
+        let (_part, logs) = logged(|| utf8_part(OsStr::from_bytes(b"sh\xffop")));
         assert!(
-            logs.contains("WARN") && logs.contains("path part is not UTF-8"),
+            logs.contains("WARN")
+                && logs.contains("path part is not UTF-8")
+                && logs.contains("part=\"sh\u{fffd}op\""),
             "{logs}"
         );
     }
 
     #[test]
-    fn a_workspace_with_no_root_manifest_is_logged_and_depended_on_by_path() {
+    fn a_workspace_with_no_root_manifest_is_depended_on_by_path() {
         let root = TempDir::new().unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
-        let (domain, logs) = read_logged(root.path(), &dir);
+        let (domain, _logs) = read_logged(root.path(), &dir);
         assert_eq!(domain.dependency_key(), "domain");
-        assert!(
-            logs.contains("WARN") && logs.contains("workspace manifest unreadable"),
-            "{logs}"
-        );
-        assert!(logs.contains("Io {"), "{logs}");
     }
 
     #[test]
-    fn a_root_manifest_that_is_not_toml_is_logged_and_depended_on_by_path() {
+    fn a_workspace_with_no_root_manifest_is_a_warning_carrying_the_io_error() {
+        let root = TempDir::new().unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let (_domain, logs) = read_logged(root.path(), &dir);
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("workspace manifest unreadable")
+                && logs.contains("Io {"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_root_manifest_that_is_not_toml_is_depended_on_by_path() {
         let root = TempDir::new().unwrap();
         fs::write(root.path().join("Cargo.toml"), "[workspace\n").unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
-        let (domain, logs) = read_logged(root.path(), &dir);
+        let (domain, _logs) = read_logged(root.path(), &dir);
         assert_eq!(domain.dependency_key(), "domain");
+    }
+
+    #[test]
+    fn a_root_manifest_that_is_not_toml_is_a_warning_carrying_the_parse_error() {
+        let root = TempDir::new().unwrap();
+        fs::write(root.path().join("Cargo.toml"), "[workspace\n").unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let (_domain, logs) = read_logged(root.path(), &dir);
         assert!(
-            logs.contains("WARN") && logs.contains("workspace manifest unreadable"),
+            logs.contains("WARN")
+                && logs.contains("workspace manifest unreadable")
+                && logs.contains("TomlParse {"),
             "{logs}"
         );
-        assert!(logs.contains("TomlParse {"), "{logs}");
     }
 
     #[test]
