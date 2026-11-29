@@ -48,22 +48,17 @@ pub(crate) fn islands_lib_rs(app: &str, app_crate: &str, domains: &AppDomains) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::DomainCrate;
 
     fn shop() -> AppDomains {
-        AppDomains::one(DomainCrate::scaffolded_as("shop"))
+        AppDomains::scaffolded_as(&["shop"])
     }
 
     fn single() -> AppDomains {
-        AppDomains::one(DomainCrate::single())
+        AppDomains::single()
     }
 
     fn shared_and_billing() -> AppDomains {
-        AppDomains::from_crates([
-            DomainCrate::scaffolded_as("shared"),
-            DomainCrate::scaffolded_as("billing"),
-        ])
-        .expect("two domains")
+        AppDomains::scaffolded_as(&["shared", "billing"])
     }
 
     #[test]

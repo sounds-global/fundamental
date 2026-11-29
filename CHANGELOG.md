@@ -18,8 +18,19 @@ The first public release.
   ticked, and an unattended run fails with `CLI_053`, which lists them. Confirming the
   multi-select with none ticked fails with `CLI_088` (`NoDomainChosen`), since an app depends
   on at least one domain. A name in the list that is no domain of the project is refused with
-  `CLI_087`, and a domain named twice is taken once. `fun add app` prints the chosen domains
-  in its review.
+  `CLI_087`, and a domain named twice is taken once; a name is taken without the spaces around
+  it. `fun add app` prints the chosen domains in its review. Several domains are each depended
+  on through the root `[workspace.dependencies]`: when it does not declare one of them the
+  command fails with `CLI_089` (`UndeclaredDomain`), which prints the line to add there. One
+  undeclared domain chosen alone is still depended on by path as `domain`. `fun add surface web`
+  resolves and checks its domains before it writes anything, so a refusal leaves `fun.toml` as
+  it was and the corrected command can be run again. A surface added later to an app that
+  depends on several domains (`fun add surface api|sync|native|…`) names each of them: the sync
+  surface asks each for `sync-server`, and the comments and the native crate name each. The
+  web setup `fun add surface web` prints names every chosen domain in its `server` feature
+  comment and its `mount_actions!` example. `CLI_053` now also says that `fun add app` and
+  `fun add surface web` take a list, and `CLI_087` lists the project's domains without
+  saying the flag takes one.
 - `fun bench`: the workspace's benchmarks, one layer at a time, each a bench target of the
   layer's name in any member (so an app's own benches run the same way): `fun bench` counts
   instructions (`instructions`) under callgrind and checks them against

@@ -183,16 +183,22 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<&'c DomainEntry>,
     ) -> CliResult<&'c DomainEntry> {
-        if self.asks_which_domain(flag, crates.len()) {
-            entry_from_select(crates, ask)
-        } else {
-            entry_without_select(crates, flag)
+        match self.domain_choice(flag, crates.len()) {
+            DomainChoice::Named(name) => entry_without_select(crates, Some(name)),
+            DomainChoice::Asked => entry_from_select(crates, ask),
+            DomainChoice::Only => entry_without_select(crates, None),
         }
     }
 
-    /// Whether the select runs: only attended, with no flag and more than one domain to choose from.
-    fn asks_which_domain(&self, flag: Option<&str>, domains: usize) -> bool {
-        flag.is_none() && self.interactive && domains > 1
+    /// The one place the precedence of a choice among `domains` domains is decided, for one
+    /// domain or several: the flag, else a prompt when attended with more than one domain to
+    /// choose from, else the only domain.
+    fn domain_choice<F>(&self, flag: Option<F>, domains: usize) -> DomainChoice<F> {
+        match flag {
+            Some(named) => DomainChoice::Named(named),
+            None if self.interactive && domains > 1 => DomainChoice::Asked,
+            None => DomainChoice::Only,
+        }
     }
 
     /// The domain crates an app depends on, each read: the flag's list, else the only domain,
@@ -202,6 +208,7 @@ impl<'a> PlanResolver<'a> {
     /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
     /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
     /// [`CliError::NoDomainChosen`] for a multi-select confirmed with none ticked,
+    /// [`CliError::UndeclaredDomain`] for several where one is not a workspace dependency,
     /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when a
     /// crate's `Cargo.toml` cannot be read or names no package.
     #[instrument(skip_all, fields(domains = ?flag, interactive = self.interactive))]
@@ -230,10 +237,10 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<Vec<&'c DomainEntry>>,
     ) -> CliResult<Vec<&'c DomainEntry>> {
-        match flag {
-            Some(names) => entries_named(crates, names),
-            None if self.asks_which_domain(None, crates.len()) => entries_from_select(crates, ask),
-            None => entry_without_select(crates, None).map(|only| vec![only]),
+        match self.domain_choice(flag, crates.len()) {
+            DomainChoice::Named(names) => entries_named(crates, names),
+            DomainChoice::Asked => entries_from_select(crates, ask),
+            DomainChoice::Only => entry_without_select(crates, None).map(|only| vec![only]),
         }
     }
 
@@ -270,6 +277,17 @@ impl<'a> PlanResolver<'a> {
         }
         Ok(false)
     }
+}
+
+/// What decides which of a project's domains a command uses, in the order of precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DomainChoice<F> {
+    /// What `--domain` named.
+    Named(F),
+    /// A prompt: an attended run with no flag and more than one domain to choose from.
+    Asked,
+    /// The project's only domain, or the refusal of none or several unnamed.
+    Only,
 }
 
 /// Where a domain's name came from.
@@ -334,6 +352,9 @@ fn entry_without_select<'c>(
 }
 
 /// The entry of `crates` each of `names` picks, in the order named, with the branch taken logged.
+///
+/// A name is taken without the whitespace around it, so `--domain "shared, billing"` names two
+/// domains. An empty item (`--domain shared,`) names no domain and is refused like any other.
 ///
 /// # Errors
 /// What [`DomainListing::pick`] refuses for a name: [`CliError::NoDomainCrate`] or
@@ -681,6 +702,120 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_decides_the_domains_even_when_attended_among_several() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        assert_eq!(
+            r.domain_choice(Some("shop"), 3),
+            DomainChoice::Named("shop")
+        );
+    }
+
+    #[test]
+    fn an_attended_run_among_several_domains_and_no_flag_asks() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Asked);
+    }
+
+    #[test]
+    fn an_attended_run_with_one_domain_and_no_flag_does_not_ask() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        assert_eq!(r.domain_choice(None::<&str>, 1), DomainChoice::Only);
+    }
+
+    #[test]
+    fn an_unattended_run_among_several_domains_and_no_flag_does_not_ask() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Only);
+    }
+
+    #[test]
+    fn app_domains_take_a_name_without_the_whitespace_around_it() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["shared", " billing "]);
+        let entries = r
+            .domain_entries_or_ask(Some(&flag), &crates, never_multi_selected)
+            .unwrap();
+        assert_eq!(names(&entries), ["shared", "billing"]);
+    }
+
+    #[test]
+    fn app_domains_reject_an_empty_item_of_the_flag() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["shared", ""]);
+        let err = r
+            .domain_entries_or_ask(Some(&flag), &crates, never_multi_selected)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::UnknownDomain { name, domains } if name.is_empty() && domains == "billing, shared"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_087");
+    }
+
+    #[test]
+    fn app_domains_reject_a_flag_that_is_only_whitespace() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["shared"]);
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["  "]);
+        let err = r
+            .domain_entries_or_ask(Some(&flag), &crates, never_multi_selected)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::UnknownDomain { name, .. } if name.is_empty()),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_087");
+    }
+
+    #[test]
+    fn app_domains_ticked_as_none_are_refused_once_read() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n",
+        );
+        let r = PlanResolver::new(&p, true);
+        let err = shop
+            .project()
+            .domains_chosen(|crates| r.domain_entries_or_ask(None, crates, |_| Ok(Vec::new())))
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::NoDomainChosen { domains } if domains == "billing, shop"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_088");
+        assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn app_domains_named_by_the_flag_are_refused_when_the_workspace_declares_one_of_them_not() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n",
+        );
+        let r = PlanResolver::new(&p, false);
+        let flag = strings(&["shop", "billing"]);
+        let err = r.app_domains(Some(&flag), shop.project()).unwrap_err();
+        assert!(
+            matches!(&err, CliError::UndeclaredDomain { package, .. } if package == "domain_billing"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_089");
+    }
+
+    #[test]
     fn app_domains_with_no_domain_crate_are_an_error() {
         let p = non_interactive();
         let (_fixture, crates) = listing(&[]);
@@ -745,6 +880,11 @@ mod tests {
         shop.put(
             "domain/billing/Cargo.toml",
             "[package]\nname = \"domain_billing\"\n",
+        );
+        shop.put(
+            "Cargo.toml",
+            "[workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n\
+             domain_billing = { path = \"domain/billing\" }\n",
         );
         let r = PlanResolver::new(&p, false);
         let flag = strings(&["shop", "billing"]);

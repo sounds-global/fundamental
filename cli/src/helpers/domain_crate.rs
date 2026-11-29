@@ -125,6 +125,12 @@ impl DomainCrate {
         }
     }
 
+    /// Whether a member depends on it under its own package name, through the root manifest's
+    /// `[workspace.dependencies]`, and not by path under the alias `domain`.
+    pub(crate) fn is_workspace_dependency(&self) -> bool {
+        self.form == DependencyForm::Workspace
+    }
+
     /// The name Rust code in a member calls it by: the dependency key as an identifier.
     pub(crate) fn crate_name(&self) -> String {
         sanitize_crate_name(self.dependency_key())
@@ -294,6 +300,25 @@ mod tests {
     fn read_logged(root: &Path, dir: &Path) -> (DomainCrate, String) {
         let (domain, logs) = logged(|| DomainCrate::read(root, dir));
         (domain.expect("read"), logs)
+    }
+
+    #[test]
+    fn the_scaffolded_crate_is_a_workspace_dependency() {
+        assert!(scaffolded("acme").is_workspace_dependency());
+    }
+
+    #[test]
+    fn the_single_crate_is_no_workspace_dependency() {
+        assert!(!DomainCrate::single().is_workspace_dependency());
+    }
+
+    #[test]
+    fn a_crate_the_workspace_does_not_declare_is_no_workspace_dependency() {
+        let root = TempDir::new().unwrap();
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let domain = DomainCrate::read(root.path(), &dir).expect("read");
+        assert!(!domain.is_workspace_dependency());
     }
 
     #[test]

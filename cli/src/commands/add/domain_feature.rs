@@ -1,14 +1,15 @@
-//! [`DomainFeature`]: what an added surface asks of the app's dependency on its domain.
+//! [`DomainFeature`]: what an added surface asks of the app's dependencies on its domains.
 
-/// What became of the feature an added surface needs from the app's domain crate.
+/// What became of the feature an added surface needs from each of the app's domain crates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DomainFeature {
-    /// The surface serves nothing the domain keeps behind a feature.
+    /// The surface serves nothing a domain keeps behind a feature.
     NotNeeded,
-    /// The app's manifest already asks the domain for the feature.
+    /// The app's manifest already asks every domain for the feature.
     AlreadyAsked,
-    /// The app's manifest, edited to ask the domain for the feature.
+    /// The app's manifest, edited to ask every domain for the feature.
     Added(String),
-    /// The app's manifest has no feature list under the domain's name to add the feature to.
+    /// The app's manifest has no feature list under the name of one of the domains to add the
+    /// feature to; it is then asked of none.
     NoListToEdit,
 }

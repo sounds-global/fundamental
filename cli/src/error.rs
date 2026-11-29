@@ -356,7 +356,7 @@ pub(crate) enum CliError {
     /// A command found several domain crates and was not told which to use.
     #[error(
         code = "CLI_053",
-        message = "several domain crates ({crates}) — name one with `--domain <name>`",
+        message = "several domain crates ({crates}) — name one with `--domain <name>`; `fun add app` and `fun add surface web` also take a list, `--domain <name>,<name>`",
         status = 400
     )]
     AmbiguousDomainCrate { crates: String },
@@ -372,7 +372,7 @@ pub(crate) enum CliError {
     /// `--domain` named a domain the project does not have.
     #[error(
         code = "CLI_087",
-        message = "no domain named `{name}` — `--domain` takes one of: {domains}",
+        message = "no domain named `{name}` — the project's domains are: {domains}",
         status = 400
     )]
     UnknownDomain { name: String, domains: String },
@@ -384,6 +384,14 @@ pub(crate) enum CliError {
         status = 400
     )]
     NoDomainChosen { domains: String },
+
+    /// One of an app's several domains is not declared in the root `[workspace.dependencies]`.
+    #[error(
+        code = "CLI_089",
+        message = "the domain crate `{package}` is not in the root [workspace.dependencies], so an app with several domains cannot depend on it under its own name — add `{line}` there",
+        status = 400
+    )]
+    UndeclaredDomain { package: String, line: String },
 
     /// A generated app asks its domain crate for a feature the crate does not declare.
     #[error(

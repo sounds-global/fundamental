@@ -35,6 +35,23 @@ impl AppDomains {
         Some(domains)
     }
 
+    /// The crates `fun new` scaffolds for the domains `names`, in their order, for a test that
+    /// needs an app's domains.
+    ///
+    /// # Panics
+    /// If `names` is empty, or one of them is not a domain name.
+    #[cfg(test)]
+    pub(crate) fn scaffolded_as(names: &[&str]) -> Self {
+        Self::from_crates(names.iter().map(|name| DomainCrate::scaffolded_as(name)))
+            .expect("at least one domain name")
+    }
+
+    /// The domains of an app beside the single crate at `domain/`, for a test that needs them.
+    #[cfg(test)]
+    pub(crate) fn single() -> Self {
+        Self::one(DomainCrate::single())
+    }
+
     /// Adds `domain` after the others, unless the app already depends on that package.
     fn push(&mut self, domain: DomainCrate) {
         if self.iter().any(|held| held.package() == domain.package()) {
@@ -63,6 +80,33 @@ impl AppDomains {
     /// [`CliError::DomainFeatureMissing`] naming the first crate that lacks one, and the feature.
     pub(crate) fn require(&self, features: &[&str]) -> Result<(), CliError> {
         self.iter().try_for_each(|domain| domain.require(features))
+    }
+
+    /// Refuses several domains when one of them is not a workspace dependency: such a crate is
+    /// depended on by path under the fixed alias `domain`, which names it apart from no other.
+    ///
+    /// A single domain is never refused: it keeps the alias, as an app beside it already has.
+    ///
+    /// # Errors
+    /// [`CliError::UndeclaredDomain`] naming the first such crate, with the line that declares it.
+    pub(crate) fn require_own_names(&self) -> Result<(), CliError> {
+        if self.rest.is_empty() {
+            return Ok(());
+        }
+        match self.iter().find(|domain| !domain.is_workspace_dependency()) {
+            None => Ok(()),
+            Some(undeclared) => {
+                debug!(
+                    package = undeclared.package(),
+                    domains = self.iter().count(),
+                    "refused: one of several domains is not a workspace dependency"
+                );
+                Err(CliError::UndeclaredDomain {
+                    package: undeclared.package().to_owned(),
+                    line: undeclared.workspace_dependency(),
+                })
+            }
+        }
     }
 
     /// One `[dependencies]` line for each domain, in a crate `depth` directories below the
@@ -101,7 +145,10 @@ impl AppDomains {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::helpers::logged;
@@ -111,7 +158,68 @@ mod tests {
     }
 
     fn shared_and_billing() -> AppDomains {
-        AppDomains::from_crates([scaffolded("shared"), scaffolded("billing")]).expect("two domains")
+        AppDomains::scaffolded_as(&["shared", "billing"])
+    }
+
+    /// The crate at `domain/billing` of a workspace that does not declare it: read, so depended
+    /// on by path under the alias `domain`.
+    fn undeclared_billing() -> (TempDir, DomainCrate) {
+        let root = TempDir::new().expect("a workspace");
+        let dir = root.path().join("domain/billing");
+        fs::create_dir_all(&dir).expect("its directory");
+        fs::write(root.path().join("Cargo.toml"), "[workspace]\n").expect("the workspace");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"domain_billing\"\n",
+        )
+        .expect("its manifest");
+        let billing = DomainCrate::read(root.path(), &dir).expect("read");
+        (root, billing)
+    }
+
+    #[test]
+    fn the_scaffolded_domains_are_one_crate_for_each_name_in_order() {
+        assert_eq!(
+            Some(AppDomains::scaffolded_as(&["shared", "billing"])),
+            AppDomains::from_crates([scaffolded("shared"), scaffolded("billing")])
+        );
+    }
+
+    #[test]
+    fn several_workspace_dependencies_are_each_named_apart() {
+        assert!(shared_and_billing().require_own_names().is_ok());
+    }
+
+    #[test]
+    fn one_undeclared_domain_alone_keeps_its_alias() {
+        let (_root, billing) = undeclared_billing();
+        assert!(AppDomains::one(billing).require_own_names().is_ok());
+    }
+
+    #[test]
+    fn an_undeclared_domain_among_several_is_refused_with_the_line_that_declares_it() {
+        let (_root, billing) = undeclared_billing();
+        let domains = AppDomains::from_crates([scaffolded("shared"), billing]).expect("two");
+        let error = domains
+            .require_own_names()
+            .expect_err("billing has no own name");
+        assert!(
+            matches!(&error, CliError::UndeclaredDomain { package, line }
+                if package == "domain_billing"
+                    && line == "domain_billing = { path = \"domain/billing\" }"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_089");
+        assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn an_undeclared_domain_among_several_is_logged_as_the_refusal() {
+        let (_root, billing) = undeclared_billing();
+        let domains = AppDomains::from_crates([scaffolded("shared"), billing]).expect("two");
+        let (_refused, logs) = logged(|| domains.require_own_names());
+        assert!(logs.contains("is not a workspace dependency"), "{logs}");
+        assert!(logs.contains("package=\"domain_billing\""), "{logs}");
     }
 
     #[test]
@@ -165,7 +273,7 @@ mod tests {
     #[test]
     fn the_single_domain_keeps_its_one_path_dependency_line() {
         assert_eq!(
-            AppDomains::one(DomainCrate::single()).dependencies(2, &[]),
+            AppDomains::single().dependencies(2, &[]),
             "domain = { path = \"../../domain\" }"
         );
     }

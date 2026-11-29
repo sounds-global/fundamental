@@ -105,9 +105,11 @@ impl Project {
     /// caller's span carries what was asked for.
     ///
     /// # Errors
-    /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none, and
-    /// [`CliError::Io`] or [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be
-    /// read or names no package.
+    /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none,
+    /// [`CliError::UndeclaredDomain`] when it answers with several and the root manifest's
+    /// `[workspace.dependencies]` does not declare one of them, and [`CliError::Io`] or
+    /// [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be read or names no
+    /// package.
     pub(crate) fn domains_chosen(
         &self,
         choose: impl for<'c> FnOnce(&'c DomainListing) -> Result<Vec<&'c DomainEntry>, CliError>,
@@ -117,27 +119,34 @@ impl Project {
             .into_iter()
             .map(|entry| DomainCrate::read(&self.root, entry.dir()))
             .collect::<Result<Vec<_>, _>>()?;
-        AppDomains::from_crates(read).ok_or_else(|| none_chosen(&crates))
+        let domains = AppDomains::from_crates(read).ok_or_else(|| none_chosen(&crates))?;
+        domains.require_own_names()?;
+        Ok(domains)
     }
 
-    /// The project's domain crate that the app's `Cargo.toml` depends on.
+    /// The project's domain crates that the app's `Cargo.toml` depends on, in the order the
+    /// project lists them.
     ///
-    /// When the manifest cannot be read or names none of the project's domain crates, the
-    /// project's only domain crate stands in, so a hint names a crate that exists; a project
-    /// with none or several falls back to the single `domain`, never read. Each fallback is a
-    /// warning carrying what chose it. Every domain crate is read at most once.
+    /// Two crates the manifest would name by the same key (the alias `domain`) count as the
+    /// first of them. When the manifest cannot be read or names none of the project's domain
+    /// crates, the project's only domain crate stands in, so a hint names a crate that exists; a
+    /// project with none or several falls back to the single `domain`, never read. Each fallback
+    /// is a warning carrying what chose it. Every domain crate is read at most once.
     #[instrument(skip(self), fields(root = %self.root.display()))]
-    pub(crate) fn app_domain(&self, app: &str) -> DomainCrate {
+    pub(crate) fn app_domains(&self, app: &str) -> AppDomains {
         let named = self.app_dependency_names(app);
         let crates = self.domain_crates();
+        let mut depended: Vec<DomainCrate> = Vec::new();
         let mut read = Vec::with_capacity(crates.len());
         for entry in crates.iter() {
             match self.read_domain(entry.name(), entry.dir()) {
-                Some(domain) if named.contains(domain.dependency_key()) => return domain,
+                Some(domain) if names_apart(&named, &depended, &domain) => depended.push(domain),
                 unnamed => read.push((entry.name(), entry.dir(), unnamed)),
             }
         }
-        self.unnamed_domain(read, named.len())
+        log_depended(app, depended.len());
+        AppDomains::from_crates(depended)
+            .unwrap_or_else(|| AppDomains::one(self.unnamed_domain(read, named.len())))
     }
 
     /// The domain crate that stands in for an app whose manifest names none of `crates`.
@@ -252,6 +261,21 @@ fn none_chosen(crates: &DomainListing) -> CliError {
     let domains = crates.names().collect::<Vec<_>>().join(", ");
     debug!(domains, "refused: no domain was chosen for the app");
     CliError::NoDomainChosen { domains }
+}
+
+/// Logs how many of the project's domains the app's manifest names.
+fn log_depended(app: &str, depended: usize) {
+    debug!(
+        app,
+        depended, "read which of the project's domains the app depends on"
+    );
+}
+
+/// Whether the app whose dependencies are `named` depends on `domain` under a key that none of
+/// the domains already found to be `depended` on has.
+fn names_apart(named: &BTreeSet<String>, depended: &[DomainCrate], domain: &DomainCrate) -> bool {
+    let key = domain.dependency_key();
+    named.contains(key) && depended.iter().all(|held| held.dependency_key() != key)
 }
 
 /// The one item of `crates`; none when there are no crates or several.
@@ -456,7 +480,8 @@ mod tests {
         assert_eq!(error.error_code(), "CLI_011");
     }
 
-    /// A project with the readable domain crates `shared` and `billing`.
+    /// A project with the readable domain crates `shared` and `billing`, each declared by the
+    /// workspace as a dependency.
     fn shared_and_billing() -> ShopProject {
         let shop = ShopProject::new();
         shop.remove("domain/shop/Cargo.toml");
@@ -466,7 +491,103 @@ mod tests {
                 &format!("[package]\nname = \"domain_{name}\"\n"),
             );
         }
+        shop.put(
+            "Cargo.toml",
+            "[workspace.dependencies]\ndomain_shared = { path = \"domain/shared\" }\n\
+             domain_billing = { path = \"domain/billing\" }\n",
+        );
         shop
+    }
+
+    /// The one domain crate the app depends on.
+    fn app_domain(project: &Project, app: &str) -> DomainCrate {
+        let domains = project.app_domains(app);
+        assert_eq!(domains.iter().count(), 1, "{domains:?}");
+        domains.first().clone()
+    }
+
+    /// `www` depending on each of `keys` through the workspace.
+    fn www_depending_on(shop: &ShopProject, keys: &[&str]) {
+        let lines: String = keys
+            .iter()
+            .map(|key| format!("{key} = {{ workspace = true }}\n"))
+            .collect();
+        shop.put("apps/www/Cargo.toml", &format!("[dependencies]\n{lines}"));
+    }
+
+    #[test]
+    fn an_app_that_names_two_domains_depends_on_both_in_listing_order() {
+        let shop = shared_and_billing();
+        www_depending_on(&shop, &["domain_shared", "domain_billing"]);
+        assert_eq!(
+            shop.project().app_domains("www").packages(),
+            "domain_billing, domain_shared"
+        );
+    }
+
+    #[test]
+    fn an_app_that_names_one_of_two_domains_depends_on_that_one_alone() {
+        let shop = shared_and_billing();
+        www_depending_on(&shop, &["domain_shared"]);
+        assert_eq!(
+            shop.project().app_domains("www").packages(),
+            "domain_shared"
+        );
+    }
+
+    #[test]
+    fn two_domains_an_app_would_name_by_the_same_alias_count_as_the_first() {
+        let shop = shared_and_billing();
+        shop.put("Cargo.toml", "[workspace]\n");
+        shop.put(
+            "apps/www/Cargo.toml",
+            "[dependencies]\ndomain = { package = \"domain_billing\", path = \"../../domain/billing\" }\n",
+        );
+        assert_eq!(
+            shop.project().app_domains("www").packages(),
+            "domain_billing"
+        );
+    }
+
+    #[test]
+    fn the_domains_an_app_depends_on_are_logged_with_their_count() {
+        let shop = shared_and_billing();
+        www_depending_on(&shop, &["domain_shared", "domain_billing"]);
+        let (_domains, logs) = logged(|| shop.project().app_domains("www"));
+        assert!(logs.contains("depended=2"), "{logs}");
+    }
+
+    #[test]
+    fn several_chosen_domains_are_refused_when_the_workspace_declares_one_of_them_not() {
+        use fundamental::core::Error as _;
+
+        let shop = shared_and_billing();
+        shop.put(
+            "Cargo.toml",
+            "[workspace.dependencies]\ndomain_shared = { path = \"domain/shared\" }\n",
+        );
+        let error = shop
+            .project()
+            .domains_chosen(|crates| Ok(crates.iter().collect()))
+            .expect_err("billing is not declared");
+        assert!(
+            matches!(&error, CliError::UndeclaredDomain { package, line }
+                if package == "domain_billing"
+                    && line == "domain_billing = { path = \"domain/billing\" }"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_089");
+    }
+
+    #[test]
+    fn one_chosen_domain_the_workspace_does_not_declare_is_depended_on_as_domain() {
+        let shop = shared_and_billing();
+        shop.put("Cargo.toml", "[workspace]\n");
+        let domains = shop
+            .project()
+            .domains_chosen(|crates| crates.pick(Some("billing")).map(|one| vec![one]))
+            .expect("one domain keeps the alias");
+        assert_eq!(domains.first().dependency_key(), "domain");
     }
 
     #[test]
@@ -510,21 +631,31 @@ mod tests {
         assert!(logs.contains("domains=\"billing, shared\""), "{logs}");
     }
 
+    /// Both crates are listed and neither can be read, so reading one would fail as `CLI_011`:
+    /// the refusal of the choice coming back shows that none was read.
     #[test]
     fn a_refused_choice_of_domains_reads_no_crate() {
+        use fundamental::core::Error as _;
+
         let shop = shared_and_billing();
+        for name in ["shared", "billing"] {
+            shop.put(&format!("domain/{name}/Cargo.toml"), "[features]\n");
+        }
         let error = shop
             .project()
             .domains_chosen(|crates| crates.pick(None).map(|only| vec![only]))
             .expect_err("several and none named");
         assert!(
-            matches!(error, CliError::AmbiguousDomainCrate { .. }),
+            matches!(&error, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shared"),
             "{error:?}"
         );
+        assert_eq!(error.error_code(), "CLI_053");
     }
 
     #[test]
     fn a_chosen_domain_that_names_no_package_cannot_be_read() {
+        use fundamental::core::Error as _;
+
         let shop = shared_and_billing();
         shop.put("domain/billing/Cargo.toml", "[features]\n");
         let error = shop
@@ -532,13 +663,14 @@ mod tests {
             .domains_chosen(|crates| Ok(crates.iter().collect()))
             .expect_err("billing names no package");
         assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_011");
     }
 
     #[test]
     fn an_apps_domain_is_the_project_crate_its_manifest_names() {
         let shop = ShopProject::new();
         let project = shop.project();
-        let domain = project.app_domain("www");
+        let domain = app_domain(project, "www");
         assert_eq!(domain.dependency_key(), "domain_shop");
     }
 
@@ -546,15 +678,15 @@ mod tests {
     fn finding_an_apps_domain_is_a_span_naming_the_app() {
         let shop = ShopProject::new();
         let project = shop.project();
-        let (_domain, logs) = logged(|| project.app_domain("www"));
-        assert!(logs.contains("app_domain{app=\"www\""), "{logs}");
+        let (_domain, logs) = logged(|| project.app_domains("www"));
+        assert!(logs.contains("app_domains{app=\"www\""), "{logs}");
     }
 
     #[test]
     fn a_domain_crate_read_for_an_app_is_logged_with_its_key() {
         let shop = ShopProject::new();
         let project = shop.project();
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(logs.contains("key=\"domain_shop\""), "{logs}");
     }
 
@@ -563,7 +695,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.remove("apps/www/Cargo.toml");
-        assert_eq!(project.app_domain("www").dependency_key(), "domain_shop");
+        assert_eq!(app_domain(project, "www").dependency_key(), "domain_shop");
     }
 
     #[test]
@@ -571,7 +703,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.remove("apps/www/Cargo.toml");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(
             logs.contains("WARN")
                 && logs.contains("app manifest unreadable")
@@ -585,7 +717,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies\n");
-        assert_eq!(project.app_domain("www").dependency_key(), "domain_shop");
+        assert_eq!(app_domain(project, "www").dependency_key(), "domain_shop");
     }
 
     #[test]
@@ -593,7 +725,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(
             logs.contains("WARN")
                 && logs.contains("app manifest unreadable")
@@ -607,7 +739,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         let path = shop.path("apps/www/Cargo.toml");
         assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
     }
@@ -620,7 +752,7 @@ mod tests {
         let only = project
             .domain_chosen(|crates| crates.pick(None))
             .expect("the only crate");
-        assert_eq!(project.app_domain("www"), only);
+        assert_eq!(app_domain(project, "www"), only);
     }
 
     #[test]
@@ -628,7 +760,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(
             logs.contains("WARN")
                 && logs.contains("falling back to the only one")
@@ -647,7 +779,7 @@ mod tests {
             "domain/billing/Cargo.toml",
             "[package]\nname = \"domain_billing\"\n",
         );
-        assert_eq!(project.app_domain("www"), DomainCrate::single());
+        assert_eq!(app_domain(project, "www"), DomainCrate::single());
     }
 
     #[test]
@@ -659,7 +791,7 @@ mod tests {
             "domain/billing/Cargo.toml",
             "[package]\nname = \"domain_billing\"\n",
         );
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(
             logs.contains("WARN")
                 && logs.contains("to the single `domain`")
@@ -674,7 +806,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        assert_eq!(project.app_domain("www"), DomainCrate::single());
+        assert_eq!(app_domain(&project, "www"), DomainCrate::single());
     }
 
     #[test]
@@ -682,7 +814,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("domain/shop/Cargo.toml", "[package\n");
-        assert_eq!(project.app_domain("www"), DomainCrate::unread("shop"));
+        assert_eq!(app_domain(project, "www"), DomainCrate::unread("shop"));
     }
 
     #[test]
@@ -690,7 +822,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("domain/shop/Cargo.toml", "[package\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert!(
             logs.contains("WARN")
                 && logs.contains("unreadable domain crate; nothing is read from it")
@@ -704,7 +836,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("domain/shop/Cargo.toml", "[package\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert_eq!(logs.matches("unreadable domain crate").count(), 1, "{logs}");
     }
 
@@ -713,7 +845,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
-        let (_domain, logs) = logged(|| project.app_domain("www"));
+        let (_domain, logs) = logged(|| project.app_domains("www"));
         assert_eq!(
             logs.matches("read a domain crate of the project").count(),
             1,
@@ -728,6 +860,6 @@ mod tests {
         fs::create_dir_all(tmp.path().join("domain")).unwrap();
         fs::write(tmp.path().join("domain/Cargo.toml"), "[package\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
-        assert_eq!(project.app_domain("www"), DomainCrate::single());
+        assert_eq!(app_domain(&project, "www"), DomainCrate::single());
     }
 }

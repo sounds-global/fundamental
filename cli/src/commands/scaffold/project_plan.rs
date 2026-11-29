@@ -174,12 +174,7 @@ mod tests {
     use super::*;
 
     fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
-        ProjectPlan::new(
-            name,
-            PathBuf::from(name),
-            surfaces,
-            AppDomains::one(DomainCrate::single()),
-        )
+        ProjectPlan::new(name, PathBuf::from(name), surfaces, AppDomains::single())
     }
 
     #[test]
@@ -192,16 +187,12 @@ mod tests {
     #[test]
     fn the_plan_holds_the_domain_it_was_given() {
         let plan = plan("my-app", &[]);
-        assert_eq!(plan.domains, AppDomains::one(DomainCrate::single()));
+        assert_eq!(plan.domains, AppDomains::single());
     }
 
     #[test]
     fn the_domain_fun_new_scaffolds_is_the_first_of_the_plans() {
-        let domains = AppDomains::from_crates([
-            DomainCrate::scaffolded_as("shared"),
-            DomainCrate::scaffolded_as("billing"),
-        ])
-        .expect("two domains");
+        let domains = AppDomains::scaffolded_as(&["shared", "billing"]);
         let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[], domains);
         assert_eq!(
             plan.scaffolded_domain(),

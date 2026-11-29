@@ -577,12 +577,7 @@ mod tests {
 
     /// An app that depends on the domains `shared` and `billing`.
     fn beside_two_domains(surfaces: &[Surface]) -> ProjectPlan {
-        let domains = AppDomains::from_crates([
-            DomainCrate::scaffolded_as("shared"),
-            DomainCrate::scaffolded_as("billing"),
-        ])
-        .expect("two domains");
-        plan_with(surfaces, domains)
+        plan_with(surfaces, AppDomains::scaffolded_as(&["shared", "billing"]))
     }
 
     fn combinations(web: bool) -> Vec<Vec<Surface>> {

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use tempfile::TempDir;
 use toml::Table;
@@ -233,7 +233,7 @@ fn fun_new_prints_the_domain_by_its_package() {
 }
 
 /// `fun new acme --yes --domain 1bad`: where it would have scaffolded, and how it ended.
-fn refused_domain_run() -> (TempDir, PathBuf, std::process::Output) {
+fn refused_domain_run() -> (TempDir, PathBuf, Output) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
     let out = Command::new(env!("CARGO_BIN_EXE_fun"))
@@ -866,7 +866,7 @@ fn build_against_this_checkout(root: &Path) {
     }
 }
 
-fn fun_in(root: &Path, args: &[&str]) -> std::process::Output {
+fn fun_in(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fun"))
         .args(args)
         .env("CARGO_NET_OFFLINE", "true")
@@ -1327,7 +1327,7 @@ fn two_domain_project() -> (TempDir, PathBuf) {
 }
 
 /// Runs `fun add app billing --yes` with `extra` in the project at `root`.
-fn add_billing_with(root: &Path, extra: &[&str]) -> std::process::Output {
+fn add_billing_with(root: &Path, extra: &[&str]) -> Output {
     let mut args = vec!["add", "app", "billing", "--yes"];
     args.extend(extra);
     fun_in(root, &args)
@@ -1455,6 +1455,71 @@ fn an_app_added_with_one_of_two_domains_depends_on_that_one_alone() {
 }
 
 #[test]
+fn the_review_of_an_app_added_with_two_domains_lists_them() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("domains   domain_shared, domain_billing"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_app_added_with_a_domain_named_twice_depends_on_it_once() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared,billing,shared"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let app_toml = read(&root.join("apps/billing/Cargo.toml"));
+    assert_eq!(
+        app_toml.matches("domain_shared = ").count(),
+        1,
+        "{app_toml}"
+    );
+}
+
+#[test]
+fn an_app_added_with_spaces_around_its_domain_names_depends_on_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(
+        &root,
+        &["--surfaces", "worker", "--domain", "shared, billing"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    for package in ["domain_shared", "domain_billing"] {
+        assert!(
+            dependencies.contains_key(package),
+            "{package}: {dependencies}"
+        );
+    }
+}
+
+#[test]
+fn an_app_added_with_an_empty_item_in_its_domain_list_is_refused() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "shared,"]);
+
+    assert!(!out.status.success(), "an empty name is no domain");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_087]"), "{stderr}");
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
 fn an_unattended_add_app_among_two_domains_fails_listing_them() {
     let (_tmp, root) = two_domain_project();
     let out = add_billing_with(&root, &["--surfaces", "worker"]);
@@ -1493,7 +1558,7 @@ fn an_app_added_with_a_domain_the_project_lacks_is_refused() {
 }
 
 /// What `fun add surface web --domain shared,billing` answers in the project at `root`.
-fn add_web_surface_with(root: &Path, domains: &str) -> std::process::Output {
+fn add_web_surface_with(root: &Path, domains: &str) -> Output {
     fun_in(root, &["add", "surface", "web", "--domain", domains])
 }
 
@@ -1552,6 +1617,161 @@ fn an_unattended_web_surface_among_two_domains_fails_listing_them() {
     assert!(
         stderr.contains("error[CLI_053]: several domain crates (billing, shared)"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn a_web_surface_refused_for_want_of_a_domain_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    let before = read(&root.join("fun.toml"));
+
+    let out = fun_in(&root, &["add", "surface", "web", "--tailwind"]);
+
+    assert!(!out.status.success(), "refused: {out:?}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_refused_for_want_of_a_domain_is_added_once_the_domains_are_named() {
+    let (_tmp, root) = two_domain_project();
+    let refused = fun_in(&root, &["add", "surface", "web"]);
+    assert!(!refused.status.success(), "refused: {refused:?}");
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    assert!(root.join("apps/main/islands/Cargo.toml").is_file());
+}
+
+#[test]
+fn a_web_surface_refused_for_an_unknown_domain_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,stock");
+
+    assert!(!out.status.success(), "refused: {out:?}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_refused_for_a_domain_without_its_server_feature_leaves_fun_toml_as_it_was() {
+    let (_tmp, root) = two_domain_project();
+    fs::write(
+        root.join("domain/billing/Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\n",
+    )
+    .unwrap();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_054]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "mount_actions! { domain_shared::actions::create_thing, domain_billing::actions::create_thing }"
+        ),
+        "{stdout}"
+    );
+}
+
+/// The project of [`two_domain_project`] whose workspace does not declare `billing` as a
+/// dependency: a second domain added by hand as a member only.
+fn two_domain_project_with_billing_undeclared() -> (TempDir, PathBuf) {
+    let (tmp, root) = two_domain_project();
+    rewrite(&root.join("Cargo.toml"), |text| {
+        text.replacen("domain_billing = { path = \"domain/billing\" }\n", "", 1)
+    });
+    (tmp, root)
+}
+
+#[test]
+fn an_app_added_with_two_domains_is_refused_when_the_workspace_declares_one_of_them_not() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+
+    assert!(!out.status.success(), "billing has no name of its own");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_089]: the domain crate `domain_billing`")
+            && stderr.contains("domain_billing = { path = \"domain/billing\" }"),
+        "{stderr}"
+    );
+    assert!(
+        !root.join("apps/billing").exists(),
+        "nothing is written when refused"
+    );
+}
+
+#[test]
+fn a_web_surface_added_with_two_domains_is_refused_when_the_workspace_declares_one_of_them_not() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let before = read(&root.join("fun.toml"));
+
+    let out = add_web_surface_with(&root, "shared,billing");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_089]"), "{stderr}");
+    assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn an_app_added_with_the_one_domain_the_workspace_does_not_declare_depends_on_it_as_domain() {
+    let (_tmp, root) = two_domain_project_with_billing_undeclared();
+    let out = add_billing_with(&root, &["--surfaces", "worker", "--domain", "billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    assert_eq!(
+        dependencies["domain"]["package"].as_str(),
+        Some("domain_billing"),
+        "{dependencies}"
+    );
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_with_two_domains_asks_each_for_its_slices() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let out = fun_in(&root, &["add", "surface", "sync", "--app", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let dependencies = dependencies_of(&root, "apps/billing/Cargo.toml");
+    for package in ["domain_shared", "domain_billing"] {
+        let features = dependencies[package]["features"].to_string();
+        assert!(
+            features.contains("\"sync-server\""),
+            "{package}: {features}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_with_two_domains_names_each_in_its_comments() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_billing_with(&root, &["--surfaces", "api", "--domain", "shared,billing"]);
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let out = fun_in(&root, &["add", "surface", "sync", "--app", "billing"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let lib = read(&root.join("apps/billing/src/lib.rs"));
+    assert!(
+        lib.contains("`domain_billing::sync::<Slice>` or `domain_shared::sync::<Slice>`"),
+        "{lib}"
     );
 }
 
