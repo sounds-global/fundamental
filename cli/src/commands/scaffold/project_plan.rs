@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
+use super::AppSurfaces;
 use crate::Surface;
-use crate::commands::new::AppSurfaces;
 use crate::engine::Engine;
 use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, WorkerSample, sanitize_crate_name,
@@ -232,6 +232,38 @@ mod tests {
 
     fn plan(name: &str, surfaces: &[Surface]) -> ProjectPlan {
         ProjectPlan::new(name, PathBuf::from(name), surfaces, AppDomains::single())
+    }
+
+    #[test]
+    fn a_web_plans_app_surfaces_are_a_web_apps() {
+        let plan = plan("shop", &[Surface::Api, Surface::Web]);
+        let surfaces = plan.app_surfaces();
+        assert!(surfaces.web());
+    }
+
+    #[test]
+    fn a_non_web_plans_app_surfaces_are_not_a_web_apps() {
+        let plan = plan("shop", &[Surface::Api, Surface::Worker]);
+        let surfaces = plan.app_surfaces();
+        assert!(!surfaces.web());
+    }
+
+    #[test]
+    fn a_plans_app_surfaces_serve_the_plans_surfaces() {
+        let plan = plan("shop", &[Surface::Worker, Surface::Sync]);
+        let surfaces = plan.app_surfaces();
+        assert!(
+            surfaces.has(Surface::Worker) && surfaces.has(Surface::Sync),
+            "{surfaces:?}"
+        );
+        assert!(!surfaces.has(Surface::Api), "{surfaces:?}");
+    }
+
+    #[test]
+    fn a_plans_app_surfaces_hold_the_plans_domains() {
+        let domains = AppDomains::scaffolded_as(&["shared", "billing"]);
+        let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Api], domains);
+        assert_eq!(plan.app_surfaces().domains(), &plan.domains);
     }
 
     #[test]

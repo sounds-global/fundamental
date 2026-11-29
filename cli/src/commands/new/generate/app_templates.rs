@@ -3,8 +3,9 @@
 use crate::Surface;
 use crate::helpers::{AppDomains, DomainModule, WorkerSample};
 
+use super::ProjectPlan;
 use super::templates::sync_uses_cql;
-use super::{AppSurfaces, ProjectPlan};
+use crate::commands::scaffold::AppSurfaces;
 
 /// The gate on a web app's server-only items; a non-web app's library needs none.
 const SSR: &str = "#[cfg(feature = \"ssr\")]\n";
@@ -351,10 +352,24 @@ pub(crate) const fn ssr_gate() -> &'static str {
 mod tests {
     use super::*;
 
+    /// The items of a web app serving the API beside its pages, gated to its server build.
+    fn web_api_items() -> String {
+        let domains = AppDomains::single();
+        surface_items(
+            &AppSurfaces::new([Surface::Api, Surface::Web], &domains),
+            ssr_gate(),
+        )
+    }
+
+    /// The items of a non-web app serving the API of the domain `shop`.
+    fn non_web_api_items() -> String {
+        let domains = AppDomains::scaffolded_as(&["shop"]);
+        surface_items(&AppSurfaces::new([Surface::Api], &domains), "")
+    }
+
     #[test]
     fn a_non_web_apis_items_mount_its_domains_actions() {
-        let domains = AppDomains::scaffolded_as(&["shop"]);
-        let items = surface_items(&AppSurfaces::new([Surface::Api], &domains), "");
+        let items = non_web_api_items();
         assert!(
             items.contains(
                 "// List each `domain_shop::<Action>` this API serves.\n\
@@ -362,6 +377,11 @@ mod tests {
             ),
             "{items}"
         );
+    }
+
+    #[test]
+    fn a_non_web_apis_routes_follow_its_actions() {
+        let items = non_web_api_items();
         assert!(
             items.contains("Ok(register_actions(router)?.route("),
             "{items}"
@@ -369,14 +389,20 @@ mod tests {
     }
 
     #[test]
-    fn a_web_apps_api_items_leave_the_actions_to_its_pages() {
-        let domains = AppDomains::single();
-        let items = surface_items(
-            &AppSurfaces::new([Surface::Api, Surface::Web], &domains),
-            ssr_gate(),
-        );
+    fn a_web_apps_api_items_mount_no_actions() {
+        let items = web_api_items();
         assert!(!items.contains("mount_actions!"), "{items}");
+    }
+
+    #[test]
+    fn a_web_apps_api_routes_are_added_to_its_pages_router() {
+        let items = web_api_items();
         assert!(items.contains("    Ok(router.route("), "{items}");
+    }
+
+    #[test]
+    fn a_web_apps_api_items_open_with_the_server_gate() {
+        let items = web_api_items();
         assert!(
             items.starts_with("#[cfg(feature = \"ssr\")]\nuse fundamental::AnyError;\n"),
             "{items}"

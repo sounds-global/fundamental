@@ -496,17 +496,31 @@ fn generate_native_tree(
     // The native templates read the project's name, which the bundle identifier and the
     // Android package derive from, besides the app's, so they still take a plan.
     let root = project.root().to_path_buf();
-    let name = manifest.project_name().unwrap_or_else(|| {
-        root.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "app".to_owned())
-    });
+    let name = manifest
+        .project_name()
+        .unwrap_or_else(|| fallback_project_name(&root));
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
     let workspace = project.workspace_manifest_path();
     add_workspace_member(&workspace, &format!("apps/{app}/native"))?;
     add_workspace_member(&workspace, &format!("apps/{app}/native/hooks"))?;
     Ok(())
+}
+
+/// The project name a `fun.toml` that names none falls back to: its root directory's name, else
+/// `app`. Either fallback is a warning naming the root, the source and the name chosen.
+fn fallback_project_name(root: &Path) -> String {
+    let (name, fallback) = root.file_name().map_or_else(
+        || ("app".to_owned(), "default name"),
+        |dir| (dir.to_string_lossy().into_owned(), "root directory name"),
+    );
+    warn!(
+        root = %root.display(),
+        name,
+        fallback,
+        "fun.toml names no project; the native app takes a fallback project name"
+    );
+    name
 }
 
 /// What is left for an added surface, or the exact line to add when the library has no `app()`.
@@ -1290,5 +1304,29 @@ mod tests {
             logs.contains("app=\"www\"") && logs.contains("domains=domain"),
             "{logs}"
         );
+    }
+
+    #[test]
+    fn a_project_with_no_name_falls_back_to_its_directorys() {
+        let (name, _logs) = logged(|| fallback_project_name(Path::new("/work/acme")));
+        assert_eq!(name, "acme");
+    }
+
+    #[test]
+    fn the_directory_name_fallback_is_a_warning_naming_its_source() {
+        let (_name, logs) = logged(|| fallback_project_name(Path::new("/work/acme")));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("fallback=\"root directory name\"")
+                && logs.contains("name=\"acme\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_root_with_no_directory_name_falls_back_to_the_default_name() {
+        let (name, logs) = logged(|| fallback_project_name(Path::new("/")));
+        assert_eq!(name, "app");
+        assert!(logs.contains("fallback=\"default name\""), "{logs}");
     }
 }

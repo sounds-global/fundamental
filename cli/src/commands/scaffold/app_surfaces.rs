@@ -61,4 +61,11 @@ mod tests {
         let domains = AppDomains::single();
         assert!(AppSurfaces::new([Surface::Api, Surface::Web], &domains).web());
     }
+
+    #[test]
+    fn an_app_depends_on_the_domains_it_was_given() {
+        let domains = AppDomains::scaffolded_as(&["shared", "billing"]);
+        let surfaces = AppSurfaces::new([Surface::Sync], &domains);
+        assert_eq!(surfaces.domains(), &domains);
+    }
 }
