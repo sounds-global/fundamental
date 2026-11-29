@@ -1,5 +1,5 @@
-//! The [`create_parent_dirs`] step [`write_file`](super::write_file) and
-//! [`write_binary_file`](super::write_binary_file) share: create the directories a file goes in.
+//! The [`create_parent_dirs`] step [`write_file`](fn@super::write_file) and
+//! [`write_binary_file`](fn@super::write_binary_file) share: create the directories a file goes in.
 
 use std::fs;
 use std::path::Path;
