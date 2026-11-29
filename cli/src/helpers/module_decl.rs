@@ -54,7 +54,7 @@ fn ensure_lines(path: &Path, decl: &str, lines: &str) -> Result<bool, CliError> 
 }
 
 /// How [`declares`] decided that a source declares a line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum Check {
     /// A top-level `mod` item of the declared name, in whatever form.
     ItemScan,
