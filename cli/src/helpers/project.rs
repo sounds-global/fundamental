@@ -152,34 +152,33 @@ impl Project {
     ///
     /// The only crate of the project when it has exactly one: read, or named after its directory
     /// when it cannot be read. The single `domain`, never read, otherwise.
-    #[instrument(skip(self, crates), fields(domains = crates.len()))]
     fn unnamed_domain(&self, crates: &[(String, PathBuf)], dependencies: usize) -> DomainCrate {
-        let [(name, dir)] = crates else {
-            warn!(
-                dependencies,
-                "the app names none of the project's domain crates; falling back to the single `domain`"
-            );
-            return DomainCrate::single();
-        };
+        let only = only_crate(crates);
         warn!(
             dependencies,
-            domain = name,
-            "the app names none of the project's domain crates; falling back to the project's only one"
+            domains = crates.len(),
+            only = only.map(|(name, _)| name),
+            "the app names none of the project's domain crates; falling back to the only one, or to the single `domain`"
         );
+        only.map_or_else(DomainCrate::single, |(name, dir)| self.stand_in(name, dir))
+    }
+
+    /// The project's only domain crate, at `dir`: read, or named after where it lies.
+    fn stand_in(&self, name: &str, dir: &Path) -> DomainCrate {
         self.read_domain(name, dir)
             .unwrap_or_else(|| self.unread_domain(name, dir))
     }
 
     /// The crate at `dir` that could not be read: named after its directory, or the single `domain`.
     fn unread_domain(&self, name: &str, dir: &Path) -> DomainCrate {
-        if dir == self.domain_dir() {
-            debug!("the unread crate is the single `domain`");
+        let single = dir == self.domain_dir();
+        debug!(
+            domain = name,
+            single, "an unread domain crate is named after where it lies"
+        );
+        if single {
             DomainCrate::single()
         } else {
-            debug!(
-                domain = name,
-                "the unread crate is named after its directory"
-            );
             DomainCrate::unread(name)
         }
     }
@@ -245,6 +244,14 @@ impl Project {
             .collect();
         apps.sort();
         apps
+    }
+}
+
+/// The one crate of `crates`, as its name and directory; none when there are no crates or several.
+fn only_crate(crates: &[(String, PathBuf)]) -> Option<(&str, &Path)> {
+    match crates {
+        [(name, dir)] => Some((name.as_str(), dir.as_path())),
+        _ => None,
     }
 }
 
@@ -535,8 +542,8 @@ mod tests {
         let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
             logs.contains("WARN")
-                && logs.contains("falling back to the project's only one")
-                && logs.contains("domain=\"shop\"")
+                && logs.contains("falling back to the only one")
+                && logs.contains("only=\"shop\"")
                 && logs.contains("dependencies=1"),
             "{logs}"
         );
@@ -566,7 +573,8 @@ mod tests {
         let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(
             logs.contains("WARN")
-                && logs.contains("falling back to the single `domain`")
+                && logs.contains("to the single `domain`")
+                && !logs.contains("only=")
                 && logs.contains("dependencies=1"),
             "{logs}"
         );

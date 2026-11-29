@@ -157,6 +157,7 @@ impl ScaffoldPrompts {
 ///
 /// # Errors
 /// What `ask` returns, or [`CliError::Validation`] if its answer is not a domain name.
+#[instrument(skip_all, fields(default = default.as_str()))]
 fn answered_domain_name(
     default: &DomainName,
     ask: impl FnOnce(&DomainName) -> CliResult<String>,
@@ -193,6 +194,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
+    use crate::helpers::logged;
 
     fn acme() -> DomainName {
         DomainName::parse("acme").expect("a valid domain name")
@@ -247,6 +249,15 @@ mod tests {
             .expect_err("an invalid answer");
         assert!(matches!(error, CliError::Validation(_)), "{error:?}");
         assert_eq!(error.error_code(), "CLI_004");
+    }
+
+    #[test]
+    fn answering_the_prompt_is_a_span_naming_the_default() {
+        let (_domain, logs) = logged(|| answered_domain_name(&acme(), |_| Ok("shop".to_owned())));
+        assert!(
+            logs.contains("answered_domain_name{default=\"acme\"}"),
+            "{logs}"
+        );
     }
 
     #[test]

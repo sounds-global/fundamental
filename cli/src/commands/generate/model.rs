@@ -119,6 +119,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 /// # Errors
 /// [`CliError`](crate::CliError) when `domain/` holds no crate, several and none was named, or
 /// one whose `Cargo.toml` cannot be read.
+#[instrument(skip(project), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,
     app: &str,

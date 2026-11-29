@@ -211,6 +211,7 @@ impl DependencyForm {
 ///
 /// # Errors
 /// [`CliError::TomlParse`] when it has no `[package] name`.
+#[instrument(skip(manifest), fields(path = %path.display()))]
 fn package_of(manifest: &CrateManifest, path: &Path) -> Result<String, CliError> {
     manifest
         .package_name()
@@ -563,6 +564,15 @@ mod tests {
             "workspace_declares{{root={} package=\"domain_shared\"",
             root.path().display()
         );
+        assert!(logs.contains(&span), "{logs}");
+    }
+
+    #[test]
+    fn finding_the_package_is_a_span_naming_the_manifest() {
+        let root = TempDir::new().unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let (_domain, logs) = read_logged(root.path(), &dir);
+        let span = format!("package_of{{path={}", dir.join("Cargo.toml").display());
         assert!(logs.contains(&span), "{logs}");
     }
 

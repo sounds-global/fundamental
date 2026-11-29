@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use tracing::instrument;
+
 use super::NewArgs;
 use super::generate::generate;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
@@ -15,6 +17,12 @@ use crate::{CliError, CliResult, CommandContext};
 /// # Errors
 /// A [`CliError`] for an invalid or missing name, an invalid `--domain`, an existing directory,
 /// an unknown `--db`, a failed prompt, or unwritable files.
+#[instrument(
+    skip(args, ctx),
+    fields(name = ?args.name, domain = ?args.domain, app = ?args.app, yes = args.yes),
+    err(Debug)
+)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     let prompts = ScaffoldPrompts::new(ctx);
     prompts.intro();

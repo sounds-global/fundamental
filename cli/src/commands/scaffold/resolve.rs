@@ -50,21 +50,21 @@ impl<'a> PlanResolver<'a> {
     }
 
     /// The domain's name with its source, logged: the flag, else what [`Self::unflagged_domain`] answers.
+    ///
+    /// # Errors
+    /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
     fn sourced_domain(
         &self,
         flag: Option<&str>,
         project: &str,
     ) -> CliResult<(DomainName, DomainSource)> {
-        let (domain, source) = match flag {
+        let sourced = match flag {
             Some(name) => (DomainName::parse(name)?, DomainSource::Flag),
             None => self.unflagged_domain(project, |default| self.prompts.domain_name(default))?,
         };
-        debug!(
-            domain = domain.as_str(),
-            source = source.as_str(),
-            "resolved the domain name"
-        );
-        Ok((domain, source))
+        log_resolved(&sourced.0, sourced.1);
+        Ok(sourced)
     }
 
     /// The domain's name when no flag gives it, with its source: what `ask` answers when offered
@@ -208,6 +208,15 @@ impl DomainSource {
     }
 }
 
+/// Logs the domain name a run resolved, with where it came from.
+fn log_resolved(domain: &DomainName, source: DomainSource) {
+    debug!(
+        domain = domain.as_str(),
+        source = source.as_str(),
+        "resolved the domain name"
+    );
+}
+
 /// `none` (or empty) yields no engine and duplicates collapse.
 ///
 /// # Errors
@@ -261,6 +270,48 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let err = r.name(Some("1bad")).unwrap_err();
         assert!(matches!(err, CliError::Validation(_)));
+    }
+
+    #[test]
+    fn name_rejects_an_empty_flag_as_a_validation_failure() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r.name(Some("")).unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn name_rejects_an_empty_flag_under_the_validation_code() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(r.name(Some("")).unwrap_err().error_code(), "CLI_004");
+    }
+
+    #[test]
+    fn app_rejects_an_empty_flag_as_a_validation_failure() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r.app(Some(""), &[Surface::Web]).unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn app_rejects_an_empty_flag_under_the_validation_code() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r.app(Some(""), &[Surface::Web]).unwrap_err();
+        assert_eq!(err.error_code(), "CLI_004");
+    }
+
+    #[test]
+    fn sourcing_the_domain_is_a_span_naming_the_flag_and_the_project() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        assert!(
+            logs.contains("sourced_domain{flag=Some(\"shop\") project=\"acme\" interactive=false}"),
+            "{logs}"
+        );
     }
 
     #[test]

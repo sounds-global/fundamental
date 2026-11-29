@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use toml::Table;
 
 mod common;
-use common::{cargo_in_generated, rewrite, single_domain_project};
+use common::{cargo_in_generated, manifest_text, rewrite, single_domain_project};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -73,7 +73,7 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
         "domain-only must not emit apps/"
     );
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(
         !toml.contains("[apps"),
         "domain-only must have no [apps]: {toml}"
@@ -167,7 +167,7 @@ fn a_hyphenated_project_has_no_domain_directory_spelled_with_hyphens() {
 fn a_hyphenated_project_keeps_its_own_name_as_given() {
     let (_tmp, root) = hyphenated_project();
 
-    assert!(common::manifest_text(&root).contains("name = \"my-app\""));
+    assert!(manifest_text(&root).contains("name = \"my-app\""));
 }
 
 /// `fun new acme --surfaces <surfaces> --domain shop`, with what it printed.
@@ -355,7 +355,7 @@ fn the_app_defaults_to_main() {
     let main = read(&root.join("apps/main/src/main.rs"));
     assert!(main.contains("main::app().run()"), "{main}");
 
-    let fundamental = common::manifest_text(&root);
+    let fundamental = manifest_text(&root);
     assert!(fundamental.contains("[apps.main]"), "{fundamental}");
     assert!(fundamental.contains("name = \"acme\""), "{fundamental}");
 }
@@ -374,7 +374,7 @@ fn a_custom_app_name_sanitizes_its_crate_and_threads_everywhere() {
     let lib = read(&root.join("apps/my-svc/src/lib.rs"));
     assert!(lib.contains("fundamental::app!()"), "{lib}");
 
-    let fundamental = common::manifest_text(&root);
+    let fundamental = manifest_text(&root);
     assert!(fundamental.contains("[apps.my-svc]"), "{fundamental}");
     assert!(fundamental.contains("name = \"acme\""), "{fundamental}");
 
@@ -391,7 +391,7 @@ fn a_custom_socket_port_lands_in_the_manifest() {
     let root = tmp.path().join("p");
     run_new("p", &root, &["--surfaces", "socket", "--port", "8443"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("socket = { port = 8443 }"), "{toml}");
 }
 
@@ -401,7 +401,7 @@ fn a_database_choice_writes_config_and_enables_the_feature() {
     let root = tmp.path().join("d");
     run_new("d", &root, &["--surfaces", "worker", "--db", "sql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.sql]"), "{toml}");
     assert!(toml.contains("url = "), "{toml}");
 
@@ -420,7 +420,7 @@ fn cql_writes_a_keyspace_stub_and_the_cql_feature() {
     let root = tmp.path().join("sc");
     run_new("sc", &root, &["--surfaces", "worker", "--db", "cql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.cql]"), "{toml}");
     assert!(toml.contains("keyspace = \"main\""), "{toml}");
 
@@ -434,7 +434,7 @@ fn both_databases_can_be_selected_together() {
     let root = tmp.path().join("both");
     run_new("both", &root, &["--surfaces", "worker", "--db", "sql,cql"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main.database.sql]"), "{toml}");
     assert!(toml.contains("[apps.main.database.cql]"), "{toml}");
 
@@ -488,7 +488,7 @@ fn worker_app_emits_a_binary_and_a_domain() {
         "{lib}"
     );
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main]"), "{toml}");
     assert!(toml.contains("worker = {}"), "{toml}");
     assert!(!toml.contains("socket"), "{toml}");
@@ -523,7 +523,7 @@ fn socket_app_emits_a_keyed_socket_surface_with_a_port() {
     let root = tmp.path().join("s");
     run_new("s", &root, &["--surfaces", "socket"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("[apps.main]"), "{toml}");
     assert!(toml.contains("socket = { port = 9000 }"), "{toml}");
     assert!(!toml.contains("worker"), "{toml}");
@@ -548,7 +548,7 @@ fn both_surfaces_emit_worker_and_socket() {
     let root = tmp.path().join("b");
     run_new("b", &root, &["--surfaces", "worker,socket"]);
 
-    let toml = common::manifest_text(&root);
+    let toml = manifest_text(&root);
     assert!(toml.contains("worker = {}"), "{toml}");
     assert!(toml.contains("socket = { port = 9000 }"), "{toml}");
 

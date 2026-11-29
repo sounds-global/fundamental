@@ -8,12 +8,19 @@ use crate::helpers::{Manifest, Project, add_workspace_member};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
+use tracing::instrument;
 
 /// Scaffold `apps/<name>/`, register it in `fun.toml` and the workspace, as a `fun new` app.
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
 /// `--db`, a failed prompt, or an unwritable file.
+#[instrument(
+    skip(args, ctx),
+    fields(name = %args.name, domain = ?args.domain, yes = args.yes),
+    err(Debug)
+)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     ProjectName::new(&args.name).validate()?;
 

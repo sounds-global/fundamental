@@ -237,6 +237,7 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
 ///
 /// # Errors
 /// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
+#[instrument(skip(domain), fields(root = %root.display(), domain = domain.dependency_key()))]
 fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
     use crate::helpers::add_workspace_member;
@@ -258,6 +259,11 @@ fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResul
     Ok(true)
 }
 
+/// Generate `apps/<app>/native` and register it and its hooks crate in the workspace.
+///
+/// # Errors
+/// [`CliError::Io`] if a file or the workspace manifest cannot be read, parsed or written.
+#[instrument(skip_all, fields(app = app, domain = domain.dependency_key()))]
 fn generate_native_tree(
     project: &Project,
     manifest: &Manifest,
@@ -682,6 +688,17 @@ mod tests {
         assert_eq!(
             fs::read_to_string(islands.join("Cargo.toml")).expect("kept"),
             "# mine"
+        );
+    }
+
+    #[test]
+    fn writing_the_islands_crate_is_a_span_naming_the_app_and_the_domain() {
+        let root = workspace();
+        let (_wrote, logs) =
+            logged(|| write_islands_crate(root.path(), "www", &DomainCrate::single()));
+        assert!(
+            logs.contains("app=\"www\"") && logs.contains("domain=\"domain\""),
+            "{logs}"
         );
     }
 }

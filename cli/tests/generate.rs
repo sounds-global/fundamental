@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 mod common;
-use common::{SINGLE, cargo_in_generated, single_domain_project};
+use common::{SINGLE, cargo_in_generated, manifest_text, single_domain_project};
 
 fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
@@ -765,7 +765,7 @@ fn native_only_app_is_a_library_with_the_native_tree() {
         assert!(app.join(file).exists(), "missing {file}");
     }
 
-    assert!(common::manifest_text(&root).contains("native = {}"));
+    assert!(manifest_text(&root).contains("native = {}"));
     let workspace = read(&root.join("Cargo.toml"));
     assert!(workspace.contains("\"apps/main/native\""));
     assert!(workspace.contains("\"apps/main/native/hooks\""));
