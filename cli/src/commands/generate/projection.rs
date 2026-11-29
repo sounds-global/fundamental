@@ -4,14 +4,11 @@ use tracing::{info, instrument};
 
 use super::projection_template::projection_source;
 use super::{
-    GenerateProjectionArgs, ModelName, MountKind, MountWiring, MountedItem, ProjectionSource,
-    pascalize, target_domain,
+    DomainModuleFile, GenerateProjectionArgs, ItemName, MountKind, MountWiring, MountedItem,
+    ProjectionSource, target_domain,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
-use crate::helpers::{
-    DomainAddition, DomainContent, DomainCrate, DomainModule, DomainProvision, Project,
-    ensure_module_decl, refuse_existing_file, write_new_file,
-};
+use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -45,9 +42,7 @@ const PROJECTIONS: DomainModule = DomainModule::Projections;
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
 pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResult<()> {
-    let name = ModelName::parse(&args.name)?;
-    let snake = name.snake().to_string();
-    let pascal = pascalize(&snake);
+    let name = ItemName::parse(&args.name)?;
     let sources = args
         .source
         .iter()
@@ -59,53 +54,46 @@ pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResul
     let domain = target_domain(&prompts, &project, args.domain.as_deref())?;
     let src = domain.dir_under(project.root()).join("src");
 
-    let projection_path = src.join(PROJECTIONS.name()).join(format!("{snake}.rs"));
-    refuse_existing_file(&projection_path)?;
+    let file = DomainModuleFile::claim(&src, PROJECTIONS, &name)?;
 
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
         &prompts,
         &project,
         &domain,
-        MountedItem::new(MountKind::Projection, &domain, &pascal),
+        MountedItem::new(MountKind::Projection, &domain, name.pascal()),
         args.app.as_deref(),
     )?;
     // Planned before the projection is written, so a conflicting feature leaves the domain untouched.
     let provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Projections], &[])?;
-    write_new_file(
-        &projection_path,
-        &projection_source(&snake, &pascal, &sources),
+    let projections_declared = file.write(
+        &projection_source(&name, &sources),
+        &provision,
+        prompts.ui(),
     )?;
-    provision.apply(prompts.ui())?;
-
-    let projections_mod = src.join(PROJECTIONS.name()).join("mod.rs");
-    ensure_module_decl(&projections_mod, &format!("mod {snake};"))?;
-    ensure_module_decl(&projections_mod, &format!("pub use {snake}::*;"))?;
-    let projections_declared = provision
-        .additions()
-        .contains(&DomainAddition::Module(PROJECTIONS));
 
     wiring.apply(&project, prompts.ui())?;
 
     info!(
-        projection = %snake,
+        projection = name.snake(),
         sources = sources.len(),
         projections_declared,
         "generated projection"
     );
-    print_success(prompts.ui(), &snake, &sources, &domain, &wiring);
+    print_success(prompts.ui(), &name, &sources, &domain, &wiring);
     Ok(())
 }
 
 /// The summary; when `wiring` wires no app, the line to keep the projection fresh is printed.
 fn print_success(
     ui: &Ui,
-    snake: &str,
+    name: &ItemName,
     sources: &[ProjectionSource],
     domain: &DomainCrate,
     wiring: &MountWiring,
 ) {
+    let snake = name.snake();
     let from = sources
         .iter()
         .map(ProjectionSource::path)
@@ -123,12 +111,10 @@ fn print_success(
     ));
     ui.blank();
     ui.section("Next steps");
-    if wiring.wires_nothing() {
-        ui.note(
-            "keep it fresh — list its marker type in a sync surface's `mount_projections!`, or pass `--app`:",
-        );
-        ui.code(format!("mount_projections! {{ {} }}", wiring.item().path()));
-    }
+    wiring.print_unwired(
+        ui,
+        "keep it fresh — list its marker type in a sync surface's `mount_projections!`, or pass `--app`:",
+    );
     ui.note("fill in the handler: read the sources the change touched, return the rows to write");
     ui.blank();
     ui.command("cargo build");

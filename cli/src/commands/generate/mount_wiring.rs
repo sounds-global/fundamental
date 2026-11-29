@@ -80,14 +80,23 @@ impl MountWiring {
         })
     }
 
-    /// The item wired, as its mount lists name it.
-    pub(crate) fn item(&self) -> &MountedItem {
-        &self.item
-    }
-
     /// Whether no app was chosen, so the developer is left to list the item by hand.
     pub(crate) fn wires_nothing(&self) -> bool {
         self.apps.is_empty()
+    }
+
+    /// When no app was chosen, prints `note` and the line that lists the item in a server's
+    /// mount list, such as `mount_slices! { domain_shop::slices::Mine }`, for the developer to
+    /// paste; otherwise prints nothing.
+    pub(crate) fn print_unwired(&self, ui: &Ui, note: &str) {
+        if self.wires_nothing() {
+            ui.note(note);
+            ui.code(format!(
+                "{}! {{ {} }}",
+                self.item.kind().server_list().macro_name(),
+                self.item.path()
+            ));
+        }
     }
 
     /// Adds the item to each chosen app's mount lists and reports each edit. A list that is
@@ -477,7 +486,7 @@ mod tests {
     #[test]
     fn the_item_wired_is_an_action_by_its_crate_root_path() {
         assert_eq!(
-            wiring(MountKind::Action, &[]).item().path(),
+            wiring(MountKind::Action, &[]).item.path(),
             "domain_shop::Mine"
         );
     }
@@ -485,7 +494,7 @@ mod tests {
     #[test]
     fn the_item_wired_is_a_slice_by_its_slices_module_path() {
         assert_eq!(
-            wiring(MountKind::Slice, &[]).item().path(),
+            wiring(MountKind::Slice, &[]).item.path(),
             "domain_shop::slices::Mine"
         );
     }

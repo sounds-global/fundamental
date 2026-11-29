@@ -2,8 +2,11 @@
 
 mod action;
 mod action_template;
+mod domain_module_file;
 mod field;
 mod input;
+mod is_rust_identifier;
+mod item_name;
 mod model;
 mod model_name;
 mod model_template;
@@ -26,8 +29,11 @@ pub(crate) use input::{
 };
 pub(crate) use run::run;
 
+use domain_module_file::DomainModuleFile;
 use field::Field;
 use input::GenerateCommand;
+use is_rust_identifier::is_rust_identifier;
+use item_name::ItemName;
 use model_name::ModelName;
 use mount_insert::MountInsert;
 use mount_kind::MountKind;

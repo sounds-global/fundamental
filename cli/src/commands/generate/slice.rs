@@ -8,13 +8,13 @@ use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
 use super::{
-    GenerateSliceArgs, ModelName, MountKind, MountWiring, MountedItem, pascalize, target_domain,
+    DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem,
+    target_domain,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainAddition, DomainContent, DomainCrate, DomainModule, DomainProvision,
-    Manifest, Project, ensure_module_decl, refuse_existing_file, write_new_file,
+    CrateManifest, DomainContent, DomainCrate, DomainModule, DomainProvision, Manifest, Project,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -42,9 +42,7 @@ const SLICES: DomainModule = DomainModule::Slices;
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
-    let name = ModelName::parse(&args.name)?;
-    let snake = name.snake().to_string();
-    let pascal = pascalize(&snake);
+    let name = ItemName::parse(&args.name)?;
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
@@ -53,8 +51,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
-    let slice_path = src.join(SLICES.name()).join(format!("{snake}.rs"));
-    refuse_existing_file(&slice_path)?;
+    let file = DomainModuleFile::claim(&src, SLICES, &name)?;
 
     let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
@@ -62,31 +59,23 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         &prompts,
         &project,
         &domain,
-        MountedItem::new(MountKind::Slice, &domain, &pascal),
+        MountedItem::new(MountKind::Slice, &domain, name.pascal()),
         args.app.as_deref(),
     )?;
     // Planned before the slice is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
-    write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
-    provision.apply(prompts.ui())?;
-
-    let slices_mod = src.join(SLICES.name()).join("mod.rs");
-    ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;
-    ensure_module_decl(&slices_mod, &format!("pub use {snake}::*;"))?;
-    let slices_declared = provision
-        .additions()
-        .contains(&DomainAddition::Module(SLICES));
+    let slices_declared = file.write(&slice_source(&name, &engine), &provision, prompts.ui())?;
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
     wiring.apply(&project, prompts.ui())?;
 
     info!(
-        slice = %snake,
+        slice = name.snake(),
         engine = engine.feature(),
         slices_declared,
         "generated slice"
     );
-    print_success(prompts.ui(), &snake, &engine, &domain, &wiring);
+    print_success(prompts.ui(), &name, &engine, &domain, &wiring);
     Ok(())
 }
 
@@ -164,11 +153,12 @@ fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
 /// The summary; when `wiring` wires no app, the line to serve the slice is printed.
 fn print_success(
     ui: &Ui,
-    snake: &str,
+    name: &ItemName,
     engine: &Engine,
     domain: &DomainCrate,
     wiring: &MountWiring,
 ) {
+    let snake = name.snake();
     ui.blank();
     ui.section(format!(
         "Generated slice {snake} ({} model, {})",
@@ -178,12 +168,10 @@ fn print_success(
     ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), SLICES.name()));
     ui.blank();
     ui.section("Next steps");
-    if wiring.wires_nothing() {
-        ui.note(
-            "serve it — list its marker type in a sync surface's `mount_slices!`, or pass `--app`:",
-        );
-        ui.code(format!("mount_slices! {{ {} }}", wiring.item().path()));
-    }
+    wiring.print_unwired(
+        ui,
+        "serve it — list its marker type in a sync surface's `mount_slices!`, or pass `--app`:",
+    );
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");
     ui.code(format!("slices::{snake}(local_table, params, strategy)?"));
     ui.note("pull-only by default; add `#[model(bidirectional)]` to accept device writes");

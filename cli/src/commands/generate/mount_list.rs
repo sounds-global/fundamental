@@ -1,6 +1,6 @@
 //! [`MountList`]: a mount list in an app's source that a generator adds a new item to.
 
-use super::MountInsert;
+use super::{MountInsert, is_rust_identifier};
 
 /// A mount list an app declares in its source, as `fun new` and `fun add app` write it: one
 /// `fundamental::<macro>! { … }` line that names each item the app serves.
@@ -107,13 +107,7 @@ fn plain_items(rest: &str) -> Result<Vec<&str>, &'static str> {
 
 /// Whether `item` is a Rust path such as `domain_shop::slices::Mine`.
 fn is_path(item: &str) -> bool {
-    item.split("::").all(|segment| {
-        let mut chars = segment.chars();
-        chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
+    item.split("::").all(is_rust_identifier)
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! [`pascalize`]: the type name a generated action or slice takes from its snake-case name.
+//! [`pascalize`]: the type name a generated action, slice or projection takes from its snake-case
+//! name, as [`ItemName`](super::ItemName) derives it.
 
 /// `snake` in PascalCase: each segment between underscores capitalised, the underscores dropped.
 pub(super) fn pascalize(snake: &str) -> String {

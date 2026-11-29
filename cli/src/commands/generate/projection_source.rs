@@ -1,5 +1,8 @@
 //! [`ProjectionSource`]: a source model of a generated projection, by its path in the domain crate.
 
+use tracing::instrument;
+
+use super::is_rust_identifier;
 use crate::CliError;
 
 /// A model whose changes recompute a projection, named by its path in the domain crate, so the
@@ -16,13 +19,21 @@ impl ProjectionSource {
     /// # Errors
     /// [`CliError::InvalidProjectionSource`] for an empty value or a segment that is no Rust
     /// identifier.
+    #[instrument(level = "debug", err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
     pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
         let trimmed = value.trim();
         let path = trimmed.strip_prefix("crate::").unwrap_or(trimmed);
         if path.is_empty() {
             return Err(invalid(value, "it names no model"));
         }
-        if let Some(segment) = path.split("::").find(|segment| !is_identifier(segment)) {
+        if let Some(segment) = path
+            .split("::")
+            .find(|segment| !is_rust_identifier(segment))
+        {
             let reason = if segment.is_empty() {
                 "it has an empty segment".to_owned()
             } else {
@@ -49,22 +60,12 @@ fn invalid(value: &str, reason: &str) -> CliError {
     }
 }
 
-/// Whether `segment` is an ASCII Rust identifier: a letter or `_`, then letters, digits and `_`,
-/// and not `_` alone.
-fn is_identifier(segment: &str) -> bool {
-    let mut chars = segment.chars();
-    segment != "_"
-        && chars
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 #[cfg(test)]
 mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
+    use crate::helpers::logged;
 
     fn reason_for(value: &str) -> String {
         match ProjectionSource::parse(value) {
@@ -100,6 +101,26 @@ mod tests {
     #[test]
     fn an_empty_source_is_refused() {
         assert_eq!(reason_for(""), "it names no model");
+    }
+
+    #[test]
+    fn a_leading_crate_alone_names_no_model() {
+        assert_eq!(reason_for("crate::"), "it names no model");
+    }
+
+    #[test]
+    fn a_segment_that_is_an_underscore_alone_is_refused() {
+        assert_eq!(reason_for("slices::_"), "`_` is not a Rust identifier");
+    }
+
+    #[test]
+    fn the_refused_value_is_recorded_on_the_span() {
+        let (result, logs) = logged(|| ProjectionSource::parse("slices::Mine-Row"));
+        result.expect_err("no path");
+        assert!(
+            logs.contains("parse") && logs.contains("value=\"slices::Mine-Row\""),
+            "{logs}"
+        );
     }
 
     #[test]

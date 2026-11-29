@@ -3,9 +3,7 @@
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{
-    GenerateActionArgs, ModelName, MountKind, MountWiring, MountedItem, pascalize, target_domain,
-};
+use super::{GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem, target_domain};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
     DomainContent, DomainCrate, DomainProvision, Project, ensure_module_decl, write_new_file,
@@ -30,9 +28,8 @@ use crate::{CliResult, CommandContext};
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
-    let name = ModelName::parse(&args.name)?;
-    let snake = name.snake().to_string();
-    let pascal = pascalize(&snake);
+    let name = ItemName::parse(&args.name)?;
+    let snake = name.snake();
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
@@ -46,12 +43,12 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
         &prompts,
         &project,
         &domain,
-        MountedItem::new(MountKind::Action, &domain, &pascal),
+        MountedItem::new(MountKind::Action, &domain, name.pascal()),
         args.app.as_deref(),
     )?;
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
-    write_new_file(&action_path, &action_source(&snake, &pascal))?;
+    write_new_file(&action_path, &action_source(&name))?;
     provision.apply(prompts.ui())?;
 
     // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.
@@ -63,7 +60,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     wiring.apply(&project, prompts.ui())?;
 
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    print_success(prompts.ui(), &snake, &domain, &wiring);
+    print_success(prompts.ui(), snake, &domain, &wiring);
     Ok(())
 }
 
@@ -74,12 +71,10 @@ fn print_success(ui: &Ui, snake: &str, domain: &DomainCrate, wiring: &MountWirin
     ui.detail(format!("{}/src/actions/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
-    if wiring.wires_nothing() {
-        ui.note(
-            "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`), or pass `--app`:",
-        );
-        ui.code(format!("mount_actions! {{ {} }}", wiring.item().path()));
-    }
+    wiring.print_unwired(
+        ui,
+        "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`), or pass `--app`:",
+    );
     ui.note("call it from an island — `mount_actions!` generates the typed stub:");
     ui.code(format!("actions::{snake}(req).await"));
     ui.blank();
