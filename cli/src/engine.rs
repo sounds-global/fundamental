@@ -210,6 +210,7 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_016");
+        assert_eq!(err.http_status_code(), 400);
     }
 
     #[test]
