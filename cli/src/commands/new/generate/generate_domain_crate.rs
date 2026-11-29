@@ -7,9 +7,7 @@ use tracing::{debug, instrument};
 use super::ProjectPlan;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
-use crate::helpers::{
-    DomainContent, DomainContentHome, DomainMessages, DomainModule, WorkerSample, write_file,
-};
+use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, write_file};
 
 /// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
 /// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
@@ -24,7 +22,7 @@ use crate::helpers::{
     fields(
         root = %root.display(),
         domain = %plan.scaffolded_domain().dir(),
-        contents = ?plan.contents,
+        contents = ?plan.contents.as_slice(),
         worker = plan.worker,
     ),
     err(Debug)
@@ -37,9 +35,9 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
-    for content in &plan.contents {
+    for content in plan.contents.as_slice() {
         match content.home() {
-            DomainContentHome::Module(module) => write_module(plan, &domain, *content, module)?,
+            DomainContentHome::Module(module) => write_module(plan, &domain, module)?,
             DomainContentHome::Messages => {
                 debug!(
                     content = content.name(),
@@ -52,8 +50,9 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     Ok(())
 }
 
-/// Writes the `mod.rs` of `module`, which `content` brings, into the domain crate at `domain`:
-/// the worker's sample for the events of a plan with a worker, the module's stub otherwise.
+/// Writes the files `module` starts with into the domain crate at `domain`, as the plan's
+/// [`ScaffoldedContents::module_files`](crate::helpers::ScaffoldedContents::module_files) gives
+/// them: the worker's sample for the events of a plan with a worker, the module's stub otherwise.
 ///
 /// # Errors
 /// [`CliError::FileIo`](crate::CliError::FileIo) if a directory or file cannot be written.
@@ -66,24 +65,10 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
     clippy::cognitive_complexity,
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
-fn write_module(
-    plan: &ProjectPlan,
-    domain: &Path,
-    content: DomainContent,
-    module: DomainModule,
-) -> CliResult<()> {
+fn write_module(plan: &ProjectPlan, domain: &Path, module: DomainModule) -> CliResult<()> {
     let dir = domain.join("src").join(module.name());
-    let sampled = plan.worker && content == DomainContent::Events;
-    debug!(
-        module = module.name(),
-        worker = plan.worker,
-        sampled,
-        "chose what the domain module starts with: the worker's sample or the stub"
-    );
-    if sampled {
-        write_file(&dir.join("mod.rs"), &WorkerSample::module_source())?;
-        write_file(&dir.join(WorkerSample::FILE_NAME), WorkerSample::SOURCE)
-    } else {
-        write_file(&dir.join("mod.rs"), module.stub())
+    for (name, source) in plan.contents.module_files(module) {
+        write_file(&dir.join(name), &source)?;
     }
+    Ok(())
 }

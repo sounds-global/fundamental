@@ -4,11 +4,11 @@ use super::AddAppArgs;
 use crate::commands::new::generate_app_crate;
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{CrateManifest, Manifest, Project, WorkerSample};
+use crate::helpers::{CrateManifest, Manifest, Project, StagedDomains, WorkerSample};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
-use tracing::instrument;
+use tracing::{debug, instrument};
 
 /// Scaffold `apps/<name>/`, register it in `fun.toml` and the workspace, as a `fun new` app.
 ///
@@ -62,23 +62,14 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
     // Staged before the review, so a conflicting definition is refused before anything is written.
-    let provisions = plan.domains.provision(
-        project.root(),
-        plan.first_domain_contents(),
-        &plan.domain_features(),
-    )?;
+    let staged = stage_domains(&project, &plan)?;
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }
 
-    for provision in &provisions {
-        provision.apply(prompts.ui())?;
-    }
-    if plan.worker {
-        WorkerSample::write_into(project.root(), plan.domains.first(), prompts.ui())?;
-    }
+    staged.apply(prompts.ui())?;
     generate_app_crate(&plan, &app_dir)?;
 
     manifest.add_app(&args.name, &surfaces, port)?;
@@ -94,6 +85,40 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 
     print_success(prompts.ui(), &plan);
     Ok(())
+}
+
+/// What the domains of `plan`'s app, crates of `project`, lack for it, staged: through
+/// [`WorkerSample::stage`] for an app with a worker, which adds the worker's needs and its
+/// sample; through [`AppDomains::provision`](crate::helpers::AppDomains::provision) otherwise.
+/// Which way was taken is logged.
+///
+/// # Errors
+/// What [`DomainProvision::plan`](crate::helpers::DomainProvision::plan) refuses for the first
+/// domain it refuses, which it logs.
+#[instrument(
+    skip_all,
+    fields(
+        root = %project.root().display(),
+        domains = %plan.domains.packages(),
+        worker = plan.worker,
+    )
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `tracing` span and event expand past the threshold whatever the body holds"
+)]
+fn stage_domains(project: &Project, plan: &ProjectPlan) -> CliResult<StagedDomains> {
+    let root = project.root();
+    let features = plan.domain_features();
+    debug!(
+        worker = plan.worker,
+        "staging the app's domains, with the worker's sample when the app has a worker"
+    );
+    if plan.worker {
+        WorkerSample::stage(root, &plan.domains, &features)
+    } else {
+        Ok(plan.domains.provision(root, &features)?.into())
+    }
 }
 
 /// Interactive runs ask; non-interactive runs print the plan and proceed.
@@ -181,4 +206,51 @@ fn databases_label(plan: &ProjectPlan) -> String {
         .map(Engine::dir_name)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::Surface;
+    use crate::helpers::{DomainAddition, DomainModule, ShopProject};
+
+    /// The plan of the app `admin` with `surfaces`, beside the shop's domains.
+    fn plan_of(shop: &ShopProject, surfaces: &[Surface]) -> ProjectPlan {
+        let domains = shop.project().app_domains("www");
+        ProjectPlan::new("admin", PathBuf::from("apps/admin"), surfaces, domains).with_app("admin")
+    }
+
+    #[test]
+    fn an_app_with_a_worker_samples_its_first_domain() {
+        let shop = ShopProject::new();
+        let staged =
+            stage_domains(shop.project(), &plan_of(&shop, &[Surface::Worker])).expect("staged");
+        assert_eq!(
+            staged.sampled_domain().map(|domain| domain.package()),
+            Some("domain_shop")
+        );
+    }
+
+    #[test]
+    fn an_app_without_a_worker_samples_no_domain() {
+        let shop = ShopProject::new();
+        let staged =
+            stage_domains(shop.project(), &plan_of(&shop, &[Surface::Api])).expect("staged");
+        assert_eq!(staged.sampled_domain(), None);
+    }
+
+    #[test]
+    fn an_app_without_a_worker_stages_no_events_module() {
+        let shop = ShopProject::new();
+        let staged =
+            stage_domains(shop.project(), &plan_of(&shop, &[Surface::Api])).expect("staged");
+        assert!(
+            staged.provisions().iter().all(|provision| !provision
+                .additions()
+                .contains(&DomainAddition::Module(DomainModule::Events))),
+            "{staged:?}"
+        );
+    }
 }

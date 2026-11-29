@@ -115,6 +115,11 @@ impl DomainProvision {
         Ok(())
     }
 
+    /// The package of the domain crate this provision is for.
+    pub(crate) fn package(&self) -> &str {
+        &self.package
+    }
+
     /// What [`Self::apply`] adds, in the order it adds them; empty when the crate lacks nothing.
     pub(crate) fn additions(&self) -> &[DomainAddition] {
         &self.additions

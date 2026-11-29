@@ -3,7 +3,7 @@
 use std::iter::once;
 use std::path::Path;
 
-use tracing::debug;
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{DomainCargoFeature, DomainContent, DomainCrate, DomainProvision};
@@ -75,33 +75,49 @@ impl AppDomains {
         once(&self.first).chain(&self.rest)
     }
 
-    /// What each domain, a crate of the workspace at `root`, lacks to declare `features`, and
-    /// the first to hold `first_contents` too, in the order chosen; nothing is written until each
-    /// is applied.
+    /// What each domain, a crate of the workspace at `root`, lacks to declare `features`, in the
+    /// order chosen; nothing is written until each is applied. A domain with no manifest under
+    /// `root` is skipped, as [`Self::provision_holding`] says.
     ///
     /// # Errors
     /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
     pub(crate) fn provision(
         &self,
         root: &Path,
-        first_contents: &[DomainContent],
         features: &[DomainCargoFeature],
     ) -> Result<Vec<DomainProvision>, CliError> {
-        self.with_first_contents(first_contents)
-            .map(|(domain, contents)| DomainProvision::plan(root, domain, contents, features))
-            .collect()
+        self.provision_holding(root, features, |_| &[])
     }
 
-    /// Each domain, in the order chosen, with what a command asks it to hold: `first_contents`
-    /// for the first, where a command's sample lives, and nothing for the rest.
-    pub(crate) fn with_first_contents<'a>(
-        &'a self,
-        first_contents: &'a [DomainContent],
-    ) -> impl Iterator<Item = (&'a DomainCrate, &'a [DomainContent])> {
-        self.iter().enumerate().map(move |(at, domain)| {
-            let contents: &[DomainContent] = if at == 0 { first_contents } else { &[] };
-            (domain, contents)
-        })
+    /// What each domain, a crate of the workspace at `root`, lacks to hold what `contents` asks
+    /// of it and to declare `features`, in the order chosen; nothing is written until each is
+    /// applied.
+    ///
+    /// The one place a domain with no manifest under `root` is decided on: it has nothing to
+    /// edit, so it is skipped with one warning naming it and `features`, and `contents` is not
+    /// asked about it. Only [`Project::app_domains`](crate::helpers::Project::app_domains) can
+    /// hand back such a domain, for an app whose manifest names none it could read.
+    ///
+    /// # Errors
+    /// What [`DomainProvision::plan`] refuses for the first domain it refuses, which it logs.
+    #[instrument(
+        skip(self, contents),
+        fields(
+            root = %root.display(),
+            domains = %self.packages(),
+            features = ?features.iter().map(|feature| feature.name()).collect::<Vec<_>>(),
+        )
+    )]
+    pub(crate) fn provision_holding<'c>(
+        &self,
+        root: &Path,
+        features: &[DomainCargoFeature],
+        contents: impl Fn(&DomainCrate) -> &'c [DomainContent],
+    ) -> Result<Vec<DomainProvision>, CliError> {
+        self.iter()
+            .filter(|domain| has_manifest(root, domain, features))
+            .map(|domain| DomainProvision::plan(root, domain, contents(domain), features))
+            .collect()
     }
 
     /// Refuses a domain at `domain/<name>/` that is not a workspace dependency: an app would
@@ -164,6 +180,30 @@ impl AppDomains {
     }
 }
 
+/// Whether `domain` has a manifest under `root` to edit; one without is a warning naming it and
+/// the `features` left to add by hand. Either way is logged.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the two `tracing` events expand past the threshold whatever the body holds"
+)]
+fn has_manifest(root: &Path, domain: &DomainCrate, features: &[DomainCargoFeature]) -> bool {
+    let present = domain.has_manifest_under(root);
+    if present {
+        debug!(
+            package = domain.package(),
+            "the domain has a manifest to edit"
+        );
+    } else {
+        let features: Vec<_> = features.iter().map(|feature| feature.name()).collect();
+        warn!(
+            package = domain.package(),
+            ?features,
+            "no manifest for the domain; skipped, what it lacks is left to add by hand"
+        );
+    }
+    present
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -172,7 +212,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{DomainAddition, DomainModule, logged};
 
     fn scaffolded(name: &str) -> DomainCrate {
         DomainCrate::scaffolded_as(name)
@@ -182,19 +222,68 @@ mod tests {
         AppDomains::scaffolded_as(&["shared", "billing"])
     }
 
+    /// The domains `shop` and `billing`, where only `billing` has a manifest under `root`.
+    fn shop_without_a_manifest(root: &Path) -> AppDomains {
+        let billing = root.join("domain/billing");
+        fs::create_dir_all(&billing).expect("its directory");
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("the workspace");
+        fs::write(
+            billing.join("Cargo.toml"),
+            "[package]\nname = \"domain_billing\"\n",
+        )
+        .expect("its manifest");
+        shop_and_billing()
+    }
+
+    fn shop_and_billing() -> AppDomains {
+        AppDomains::scaffolded_as(&["shop", "billing"])
+    }
+
     #[test]
-    fn only_the_first_domain_holds_the_first_contents() {
-        let domains = shared_and_billing();
-        let held: Vec<_> = domains
-            .with_first_contents(&[DomainContent::Events])
-            .map(|(domain, contents)| (domain.package(), contents.to_vec()))
-            .collect();
-        assert_eq!(
-            held,
-            [
-                ("domain_shared", vec![DomainContent::Events]),
-                ("domain_billing", vec![])
-            ]
+    fn a_domain_with_no_manifest_is_skipped() {
+        let root = TempDir::new().expect("a workspace");
+        let domains = shop_without_a_manifest(root.path());
+        let provisions = domains
+            .provision(root.path(), &[DomainCargoFeature::Events])
+            .expect("planned");
+        let packages: Vec<_> = provisions.iter().map(DomainProvision::package).collect();
+        assert_eq!(packages, ["domain_billing"]);
+    }
+
+    #[test]
+    fn a_domain_with_no_manifest_is_one_warning_naming_it_and_the_features() {
+        let root = TempDir::new().expect("a workspace");
+        let domains = shop_without_a_manifest(root.path());
+        let (_planned, logs) =
+            logged(|| domains.provision(root.path(), &[DomainCargoFeature::Events]));
+        assert_eq!(logs.matches("WARN").count(), 1, "{logs}");
+        assert!(
+            logs.contains(
+                "no manifest for the domain; skipped, what it lacks is left to add by hand"
+            ) && logs.contains("package=\"domain_shop\"")
+                && logs.contains("features=[\"events\"]"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn each_domain_holds_what_the_command_asks_of_it() {
+        let root = TempDir::new().expect("a workspace");
+        let domains = shop_without_a_manifest(root.path());
+        let provisions = domains
+            .provision_holding(root.path(), &[], |domain| {
+                if domain.package() == "domain_billing" {
+                    &[DomainContent::Events]
+                } else {
+                    &[]
+                }
+            })
+            .expect("planned");
+        assert!(
+            provisions[0]
+                .additions()
+                .contains(&DomainAddition::Module(DomainModule::Events)),
+            "{provisions:?}"
         );
     }
 
