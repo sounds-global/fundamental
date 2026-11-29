@@ -34,28 +34,25 @@ impl MountKind {
     /// app. A projection is listed in the `mount_projections!` of a sync app that runs a server.
     pub(crate) fn lists(self, manifest: &Manifest, app: &str) -> Vec<MountList> {
         let has = |surface| manifest.has_surface(app, surface);
+        // A sync app runs a server unless it is native without a web surface.
+        let runs_sync_server = has(Surface::Sync) && (has(Surface::Web) || !has(Surface::Native));
         match self {
             Self::Action if has(Surface::Api) || has(Surface::Web) || has(Surface::Native) => {
                 vec![MountList::Actions]
             }
             Self::Action => Vec::new(),
             Self::Slice if has(Surface::Sync) => {
-                let native = has(Surface::Native);
                 let mut lists = Vec::new();
-                if has(Surface::Web) || !native {
+                if runs_sync_server {
                     lists.push(MountList::Slices);
                 }
-                if native {
+                if has(Surface::Native) {
                     lists.push(MountList::DeviceSlices);
                 }
                 lists
             }
             Self::Slice => Vec::new(),
-            Self::Projection
-                if has(Surface::Sync) && (has(Surface::Web) || !has(Surface::Native)) =>
-            {
-                vec![MountList::Projections]
-            }
+            Self::Projection if runs_sync_server => vec![MountList::Projections],
             Self::Projection => Vec::new(),
         }
     }
