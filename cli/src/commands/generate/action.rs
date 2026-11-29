@@ -3,7 +3,7 @@
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{GenerateActionArgs, ModelName};
+use super::{GenerateActionArgs, ModelName, pascalize};
 use crate::helpers::{CrateManifest, DomainCrate, Project, ensure_module_decl, write_new_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -46,20 +46,6 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     Ok(())
 }
 
-fn pascalize(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate) {
     ui.blank();
     ui.section(format!("Generated action {snake} ({})", domain.package()));
@@ -78,16 +64,4 @@ fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate) {
     ui.blank();
     ui.command("cargo build");
     ui.blank();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pascalize_handles_single_and_multiword_names() {
-        assert_eq!(pascalize("greet"), "Greet");
-        assert_eq!(pascalize("create_user"), "CreateUser");
-        assert_eq!(pascalize("a_b_c"), "ABC");
-    }
 }

@@ -7,7 +7,7 @@ use dialoguer::Select;
 use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
-use super::{GenerateSliceArgs, ModelName};
+use super::{GenerateSliceArgs, ModelName, pascalize};
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainCrate, Manifest, Project, ensure_module_decl, refuse_existing_file,
@@ -156,20 +156,6 @@ fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
     manifest.save()
 }
 
-fn pascalize(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &DomainCrate) {
     ui.blank();
     ui.section(format!(
@@ -196,12 +182,6 @@ fn print_success(ui: &Ui, snake: &str, pascal: &str, engine: &Engine, domain: &D
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pascalize_handles_single_and_multiword_names() {
-        assert_eq!(pascalize("mine"), "Mine");
-        assert_eq!(pascalize("my_channel"), "MyChannel");
-    }
 
     #[test]
     fn parse_engine_flag_accepts_the_two_backends_case_insensitively() {

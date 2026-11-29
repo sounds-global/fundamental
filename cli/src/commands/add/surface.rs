@@ -240,13 +240,13 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
 #[instrument(skip(domain), fields(root = %root.display(), domain = domain.dependency_key()))]
 fn write_islands_crate(root: &Path, app: &str, domain: &DomainCrate) -> CliResult<bool> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
-    use crate::helpers::add_workspace_member;
+    use crate::helpers::{add_workspace_member, sanitize_crate_name};
 
     let islands = root.join("apps").join(app).join("islands");
     if islands.join("Cargo.toml").exists() {
         return Ok(false);
     }
-    let app_crate = app.replace('-', "_");
+    let app_crate = sanitize_crate_name(app);
     write_file(
         &islands.join("Cargo.toml"),
         &islands_cargo_toml(&app_crate, domain),
