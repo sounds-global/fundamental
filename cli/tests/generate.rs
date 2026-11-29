@@ -692,3 +692,94 @@ fn point_at_local_repo(root: &Path) {
         fs::write(&manifest, text).unwrap();
     }
 }
+
+/// Every file under `dir`, with its contents, sorted by path.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).unwrap_or_else(|e| panic!("read_dir {next:?}: {e}")) {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let contents = read(&path);
+                files.push((path, contents));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// A second run for an existing target fails with `CLI_085`, names the file, and writes nothing.
+fn assert_refuses_to_overwrite(root: &Path, args: &[&str], target: &str) {
+    let first = run_in(root, args);
+    assert!(first.status.success(), "the first run failed: {first:?}");
+    let target_path = root.join(target);
+    fs::write(&target_path, "// edited by hand\n").expect("edit the generated file");
+    let before = snapshot(root);
+
+    let second = run_in(root, args);
+
+    assert!(
+        !second.status.success(),
+        "a second run must fail: {second:?}"
+    );
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("CLI_085"), "expected CLI_085: {stderr}");
+    assert!(stderr.contains(target), "the file is not named: {stderr}");
+    assert_eq!(
+        read(&target_path),
+        "// edited by hand\n",
+        "the existing file was replaced"
+    );
+    assert_eq!(snapshot(root), before, "the refusal wrote something");
+}
+
+#[test]
+fn generate_action_refuses_to_overwrite_an_existing_action() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "action", "greet"],
+        "domain/src/actions/greet.rs",
+    );
+}
+
+#[test]
+fn generate_slice_refuses_to_overwrite_an_existing_slice() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "slice", "mine"],
+        "domain/src/sync/mine.rs",
+    );
+}
+
+#[test]
+fn generate_model_refuses_to_overwrite_an_existing_model() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert_refuses_to_overwrite(
+        &root,
+        &["generate", "model", "Post"],
+        "domain/src/models/post.rs",
+    );
+}
+
+#[test]
+fn no_generator_takes_a_force_flag() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    for args in [
+        ["generate", "model", "Post", "--force"],
+        ["generate", "action", "greet", "--force"],
+        ["generate", "slice", "mine", "--force"],
+    ] {
+        let before = snapshot(&root);
+        let out = run_in(&root, &args);
+        assert!(!out.status.success(), "{args:?} must be refused: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--force"), "{args:?}: {stderr}");
+        assert_eq!(snapshot(&root), before, "{args:?} wrote something");
+    }
+}

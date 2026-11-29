@@ -8,8 +8,10 @@ use super::model_template::model_source;
 use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
 use crate::engine::Engine;
-use crate::helpers::{CrateManifest, Project, ensure_module_decl, write_file};
-use crate::helpers::{down_stub, up_stub};
+use crate::helpers::{
+    CrateManifest, Project, down_stub, ensure_module_decl, refuse_existing_file, up_stub,
+    write_file,
+};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -56,7 +58,8 @@ impl ModelCrate {
 /// Write the model, wire it into its crate, amend `Cargo.toml`, and write an empty migration pair.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name or field, no project, or an unwritable file.
+/// A [`CliError`](crate::CliError) for an invalid name or field, no project, a model file that
+/// already exists, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
@@ -75,6 +78,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         .src_dir()
         .join("models")
         .join(format!("{}.rs", name.snake()));
+    refuse_existing_file(&model_path)?;
     write_file(&model_path, &model_source(&name, &fields, &engine))?;
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");

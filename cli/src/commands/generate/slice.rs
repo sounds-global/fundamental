@@ -9,14 +9,17 @@ use tracing::{info, instrument};
 use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName};
 use crate::engine::Engine;
-use crate::helpers::{CrateManifest, Manifest, Project, ensure_module_decl, write_file};
+use crate::helpers::{
+    CrateManifest, Manifest, Project, ensure_module_decl, refuse_existing_file, write_file,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Write the slice into `domain/src/sync/`, wire the gated `sync` module, and the feature matrix.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid name, no project, or an unwritable file.
+/// A [`CliError`] for an invalid name, no project, a slice file that already exists, or an
+/// unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
@@ -28,9 +31,12 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let domain = project.resolve_domain_crate(args.crate_name.as_deref())?;
     let src = domain.join("src");
 
+    // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
+    let slice_path = src.join("sync").join(format!("{snake}.rs"));
+    refuse_existing_file(&slice_path)?;
+
     let engine = resolve_engine(args.db.as_deref(), &project, ctx.ui())?;
 
-    let slice_path = src.join("sync").join(format!("{snake}.rs"));
     write_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
 
     let sync_mod = src.join("sync").join("mod.rs");

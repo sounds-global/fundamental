@@ -946,6 +946,11 @@ The first public release.
 
 ### Fixed
 
+- `fun generate model`, `fun generate action` and `fun generate slice` no longer replace a file
+  that exists. A second run for the same name used to overwrite the file and every edit made
+  to it; it now fails with `CLI_085`, naming the file, and writes nothing: no module line, no
+  manifest edit, no migration. There is no `--force`: to generate the file again, move or
+  delete it first, or pick another name.
 - Two processes fetching the pinned Tailwind at once on a new machine no longer fail: each
   downloads into its own file before the verified binary is moved into place.
 - A YCQL page read with its translations is `Send` again: the companion query's bound values

@@ -4,14 +4,17 @@ use tracing::{info, instrument};
 
 use super::action_template::action_source;
 use super::{GenerateActionArgs, ModelName};
-use crate::helpers::{CrateManifest, Project, ensure_module_decl, write_file};
+use crate::helpers::{
+    CrateManifest, Project, ensure_module_decl, refuse_existing_file, write_file,
+};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
 /// Write the action into `domain/src/actions/`, wire its re-exports, and ensure `serde`.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name, no project, or an unwritable file.
+/// A [`CliError`](crate::CliError) for an invalid name, no project, an action file that already
+/// exists, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
@@ -24,6 +27,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let src = domain.join("src");
 
     let action_path = src.join("actions").join(format!("{snake}.rs"));
+    refuse_existing_file(&action_path)?;
     write_file(&action_path, &action_source(&snake, &pascal))?;
 
     // The glob re-export lets a browser stub name the DTOs as `domain::{Pascal}Request`.

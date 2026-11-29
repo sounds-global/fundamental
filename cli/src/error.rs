@@ -352,6 +352,14 @@ pub(crate) enum CliError {
     )]
     AmbiguousDomainCrate { crates: String },
 
+    /// A `fun generate` target file already exists; a generator never overwrites one.
+    #[error(
+        code = "CLI_085",
+        message = "{path} already exists; `fun generate` never overwrites a file, since that would discard its edits. Pick another name, or move the file away first",
+        status = 409
+    )]
+    GeneratedFileExists { path: String },
+
     /// A generated app asks its domain crate for a feature the crate does not declare.
     #[error(
         code = "CLI_054",
