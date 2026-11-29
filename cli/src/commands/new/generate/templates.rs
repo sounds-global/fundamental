@@ -3,6 +3,7 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
+use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -376,12 +377,13 @@ pub(super) fn sync_uses_cql(plan: &ProjectPlan) -> bool {
 pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     let domain_sync_server = plan.domains.feature_entries("sync-server");
     let domain_server = plan.domains.feature_entries("server");
+    let surface_features = web_surface_features(plan);
     // A native-only crate's ssr build serves the sibling `native/` crate, which needs only `web`.
     let mut ssr = vec!["\"fundamental/web\""];
     if plan.web {
         ssr.push("\"fundamental/app\"");
     }
-    ssr.extend(super::app_templates::web_surface_features(plan));
+    ssr.extend(surface_features.iter().map(String::as_str));
     if plan.sync {
         ssr.push(if sync_uses_cql(plan) {
             "\"fundamental/cql\""
@@ -473,11 +475,11 @@ pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
 pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
     let app = &plan.app_name;
     let server = if plan.web {
-        let gate = super::app_templates::ssr_gate();
+        let gate = ssr_gate();
         format!(
             "\n{}{}",
-            super::app_templates::surface_items(plan, gate),
-            super::app_templates::app_fn(plan, gate)
+            surface_items(&plan.app_surfaces(), gate),
+            app_fn(plan, gate)
         )
     } else {
         String::new()

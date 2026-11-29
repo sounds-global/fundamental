@@ -44,6 +44,19 @@ impl Surface {
         }
     }
 
+    /// The feature of the `fundamental` umbrella crate an app serves this surface under: `nats`
+    /// for a worker, `ws` for a socket, `api` for an API, `sync_server` for a sync server; `None`
+    /// for a surface that needs none (web and native, which their own crates serve).
+    pub(crate) const fn fundamental_feature(self) -> Option<&'static str> {
+        match self {
+            Surface::Worker => Some("nats"),
+            Surface::Socket => Some("ws"),
+            Surface::Api => Some("api"),
+            Surface::Sync => Some("sync_server"),
+            Surface::Web | Surface::Native => None,
+        }
+    }
+
     /// The feature this surface asks of each of its app's domains: `sync-server` for the slices
     /// a sync surface serves, `events` for the messages a worker subscribes to; `None` for a
     /// surface that asks none.
@@ -59,6 +72,33 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_is_served_under_nats() {
+        assert_eq!(Surface::Worker.fundamental_feature(), Some("nats"));
+    }
+
+    #[test]
+    fn a_socket_is_served_under_ws() {
+        assert_eq!(Surface::Socket.fundamental_feature(), Some("ws"));
+    }
+
+    #[test]
+    fn an_api_is_served_under_api() {
+        assert_eq!(Surface::Api.fundamental_feature(), Some("api"));
+    }
+
+    #[test]
+    fn a_sync_surface_is_served_under_the_sync_server() {
+        assert_eq!(Surface::Sync.fundamental_feature(), Some("sync_server"));
+    }
+
+    #[test]
+    fn the_web_and_native_surfaces_need_no_fundamental_feature() {
+        for surface in [Surface::Web, Surface::Native] {
+            assert_eq!(surface.fundamental_feature(), None, "{surface:?}");
+        }
+    }
 
     #[test]
     fn a_sync_surface_asks_its_domains_for_the_sync_server() {

@@ -1,10 +1,8 @@
 //! Adding a surface to the `App` an app's `lib.rs` declares, with its handlers and feature.
 
-use std::path::PathBuf;
-
 use super::SurfaceAddition;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
-use crate::commands::scaffold::ProjectPlan;
+use crate::commands::scaffold::AppSurfaces;
 use crate::helpers::{
     CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_app_feature,
 };
@@ -18,10 +16,7 @@ const APP_START: &str = "    fundamental::app!()\n";
 /// The comments beside the new mount lists name each domain crate the app depends on.
 pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<String> {
     let SurfaceAddition {
-        app,
-        kind,
-        web,
-        domains,
+        kind, web, domains, ..
     } = *addition;
     let line = surface_line(kind, web)?;
     let start = lib.find("pub fn app() -> fundamental::App<")?;
@@ -31,13 +26,10 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
         let end = start + added[start..].find("\n}\n")?;
         added.insert_str(end, "\n        .state(|_| Ok(()))");
     }
-    let mut surfaces = vec![kind];
-    if web {
-        surfaces.push(Surface::Web);
-    }
-    let plan = ProjectPlan::new(app, PathBuf::from(app), &surfaces, domains.clone()).with_app(app);
+    let web_surface = web.then_some(Surface::Web);
+    let surfaces = AppSurfaces::new([kind].into_iter().chain(web_surface), domains);
     let gate = if web { ssr_gate() } else { "" };
-    let items = surface_items(&plan, gate);
+    let items = surface_items(&surfaces, gate);
     let mut fresh = String::new();
     let mut lines = items.lines().peekable();
     while let Some(next) = lines.next() {
@@ -66,18 +58,7 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
     Some(added)
 }
 
-/// The feature of `fundamental` an app serves `kind` under; `None` for a surface that needs none.
-pub(crate) fn fundamental_feature(kind: Surface) -> Option<&'static str> {
-    match kind {
-        Surface::Worker => Some("nats"),
-        Surface::Socket => Some("ws"),
-        Surface::Api => Some("api"),
-        Surface::Sync => Some("sync_server"),
-        Surface::Web | Surface::Native => None,
-    }
-}
-
-/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](fundamental_feature),
+/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](Surface::fundamental_feature),
 /// first in its list (in `ssr` for a web app); `None` for a surface that needs none. A manifest
 /// with no such list is left as it is.
 ///
@@ -89,7 +70,7 @@ pub(crate) fn add_feature(
     kind: Surface,
     web: bool,
 ) -> CliResult<Option<FeatureListEdit>> {
-    let Some(feature) = fundamental_feature(kind) else {
+    let Some(feature) = kind.fundamental_feature() else {
         return Ok(None);
     };
     ask_app_feature(
