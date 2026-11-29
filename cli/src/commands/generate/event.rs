@@ -74,26 +74,26 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
         events_declared,
         "generated event"
     );
-    print_success(prompts.ui(), &name, &subject, &domain, &wiring);
+    print_success(prompts.ui(), &subject, &file, &domain, &wiring);
     Ok(())
 }
 
 /// The summary; when `wiring` wires no app, the line to subscribe to the event is printed.
 fn print_success(
     ui: &Ui,
-    name: &ItemName,
     subject: &EventSubject,
+    file: &DomainModuleFile,
     domain: &DomainCrate,
     wiring: &MountWiring,
 ) {
-    let snake = name.snake();
+    let snake = file.snake();
     ui.blank();
     ui.section(format!(
         "Generated event {snake} (on {}, {})",
         subject.as_str(),
         domain.package()
     ));
-    ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), EVENTS.name()));
+    ui.detail(file.shown_path(domain));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(

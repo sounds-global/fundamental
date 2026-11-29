@@ -10,11 +10,14 @@ use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainContent, DomainCrate, DomainProvision, ExistingFileRefusal, Project,
-    down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
+    CrateManifest, DomainContent, DomainCrate, DomainModule, DomainProvision, ExistingFileRefusal,
+    Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
+
+/// The module a model is written into, in a domain crate or an app.
+const MODELS: DomainModule = DomainModule::Models;
 
 /// Where a generated model lives: a domain crate under `domain/`, or a single app.
 enum ModelCrate {
@@ -85,7 +88,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 
     let model_path = model_crate
         .src_dir()
-        .join("models")
+        .join(MODELS.name())
         .join(format!("{}.rs", name.snake()));
     // Planned first, so nothing is written for a domain whose manifest cannot be read.
     let provision = models_provision(&project, &model_crate, &engine)?;
@@ -98,7 +101,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         provision.apply(prompts.ui())?;
     }
 
-    let models_mod = model_crate.src_dir().join("models").join("mod.rs");
+    let models_mod = model_crate.src_dir().join(MODELS.name()).join("mod.rs");
     ensure_module_decl(&models_mod, None, &format!("pub mod {};", name.snake()))?;
     ensure_module_decl(&model_crate.entry_file(), None, model_crate.models_decl())?;
 

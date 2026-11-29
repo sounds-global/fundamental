@@ -69,19 +69,19 @@ pub(crate) fn run(args: GenerateNamespaceArgs, ctx: CommandContext) -> CliResult
         namespace = name.snake(),
         authz_declared, "generated namespace"
     );
-    print_success(prompts.ui(), &name, &domain, &wiring);
+    print_success(prompts.ui(), &file, &domain, &wiring);
     Ok(())
 }
 
 /// The summary; when `wiring` wires no app, the line that assembles the namespace is printed.
-fn print_success(ui: &Ui, name: &ItemName, domain: &DomainCrate, wiring: &MountWiring) {
-    let snake = name.snake();
+fn print_success(ui: &Ui, file: &DomainModuleFile, domain: &DomainCrate, wiring: &MountWiring) {
+    let snake = file.snake();
     ui.blank();
     ui.section(format!(
         "Generated namespace {snake} ({})",
         domain.package()
     ));
-    ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), AUTHZ.name()));
+    ui.detail(file.shown_path(domain));
     ui.blank();
     ui.section("Next steps");
     wiring.print_unwired(
