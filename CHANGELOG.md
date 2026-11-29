@@ -1228,6 +1228,15 @@ The first public release.
 
 ### Fixed
 
+- The generators no longer add a second `mod` declaration when the module is already declared
+  in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
+  `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,
+  `pub(crate) mod <name>;` or the module behind an attribute or a `cfg` gate, and the domain
+  stopped compiling. Any top-level `mod <name>`, inline or not, now counts as the declaration. A
+  `mod <name>;` that sits only inside an inline module, such as `mod inner { mod <name>; }`, no
+  longer counts: it does not declare the top-level module, so the generator now appends one where
+  it used to leave the file alone. A `mod.rs` that does not parse is still matched line by line,
+  with a warning carrying the parse error.
 - `fun add domain` writes the root `Cargo.toml` once, listing the domain in `[workspace] members`
   and declaring it in `[workspace.dependencies]` together, so a failure between the two can no
   longer leave a member listed with no workspace dependency. The new domain's `Cargo.toml` holds
