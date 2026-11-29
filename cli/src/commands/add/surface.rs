@@ -422,7 +422,7 @@ fn settle_fundamental_feature(
             };
             warn!(
                 manifest = %manifest_path.display(),
-                feature = app_lib::fundamental_feature(addition.kind),
+                feature = addition.kind.fundamental_feature(),
                 web = addition.web,
                 list,
                 "the app manifest has no feature list to ask `fundamental` for the surface's feature in; left to enable by hand"

@@ -377,12 +377,13 @@ pub(super) fn sync_uses_cql(plan: &ProjectPlan) -> bool {
 pub(super) fn web_app_cargo_toml(plan: &ProjectPlan) -> String {
     let domain_sync_server = plan.domains.feature_entries("sync-server");
     let domain_server = plan.domains.feature_entries("server");
+    let surface_features = web_surface_features(plan);
     // A native-only crate's ssr build serves the sibling `native/` crate, which needs only `web`.
     let mut ssr = vec!["\"fundamental/web\""];
     if plan.web {
         ssr.push("\"fundamental/app\"");
     }
-    ssr.extend(web_surface_features(plan));
+    ssr.extend(surface_features.iter().map(String::as_str));
     if plan.sync {
         ssr.push(if sync_uses_cql(plan) {
             "\"fundamental/cql\""

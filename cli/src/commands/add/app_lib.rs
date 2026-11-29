@@ -58,18 +58,7 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
     Some(added)
 }
 
-/// The feature of `fundamental` an app serves `kind` under; `None` for a surface that needs none.
-pub(crate) fn fundamental_feature(kind: Surface) -> Option<&'static str> {
-    match kind {
-        Surface::Worker => Some("nats"),
-        Surface::Socket => Some("ws"),
-        Surface::Api => Some("api"),
-        Surface::Sync => Some("sync_server"),
-        Surface::Web | Surface::Native => None,
-    }
-}
-
-/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](fundamental_feature),
+/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](Surface::fundamental_feature),
 /// first in its list (in `ssr` for a web app); `None` for a surface that needs none. A manifest
 /// with no such list is left as it is.
 ///
@@ -81,7 +70,7 @@ pub(crate) fn add_feature(
     kind: Surface,
     web: bool,
 ) -> CliResult<Option<FeatureListEdit>> {
-    let Some(feature) = fundamental_feature(kind) else {
+    let Some(feature) = kind.fundamental_feature() else {
         return Ok(None);
     };
     ask_app_feature(

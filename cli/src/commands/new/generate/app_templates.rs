@@ -24,13 +24,16 @@ pub(super) fn app_main_rs(plan: &ProjectPlan) -> String {
 
 /// A non-web app's `Cargo.toml`: the library declaring its `App` and the binary running it.
 pub(super) fn app_cargo_toml(plan: &ProjectPlan) -> String {
-    let mut features = vec!["\"app\""];
-    features.extend(surface_features(plan));
+    let mut features = vec!["\"app\"".to_owned()];
+    features.extend(surface_features(plan).map(|feature| format!("\"{feature}\"")));
     for engine in &plan.databases {
-        features.push(match engine.feature() {
-            "cql" => "\"cql\"",
-            _ => "\"sql\"",
-        });
+        features.push(
+            match engine.feature() {
+                "cql" => "\"cql\"",
+                _ => "\"sql\"",
+            }
+            .to_owned(),
+        );
     }
     let features = features.join(", ");
     let domain_dep = plan.domains.dependencies(2, &plan.dependency_features());
@@ -56,22 +59,12 @@ pub(super) fn app_cargo_toml(plan: &ProjectPlan) -> String {
     )
 }
 
-/// The umbrella features each of the plan's surfaces needs beside `app`.
-fn surface_features(plan: &ProjectPlan) -> Vec<&'static str> {
-    let mut features = Vec::new();
-    if plan.worker {
-        features.push("\"nats\"");
-    }
-    if plan.socket {
-        features.push("\"ws\"");
-    }
-    if plan.api {
-        features.push("\"api\"");
-    }
-    if plan.sync {
-        features.push("\"sync_server\"");
-    }
-    features
+/// The [umbrella feature](Surface::fundamental_feature) each of the plan's surfaces needs
+/// beside `app`, in the order of [`ProjectPlan::surfaces`].
+fn surface_features(plan: &ProjectPlan) -> impl Iterator<Item = &'static str> {
+    plan.surfaces()
+        .into_iter()
+        .filter_map(Surface::fundamental_feature)
 }
 
 /// A non-web app's `src/lib.rs`: each surface's handlers and the `App` they are declared in.
@@ -331,15 +324,9 @@ pub(super) fn app_fn(plan: &ProjectPlan, gate: &str) -> String {
 }
 
 /// The `fundamental` features a web app's server build adds for its other surfaces.
-pub(super) fn web_surface_features(plan: &ProjectPlan) -> Vec<&'static str> {
+pub(super) fn web_surface_features(plan: &ProjectPlan) -> Vec<String> {
     surface_features(plan)
-        .into_iter()
-        .map(|feature| match feature {
-            "\"nats\"" => "\"fundamental/nats\"",
-            "\"ws\"" => "\"fundamental/ws\"",
-            "\"api\"" => "\"fundamental/api\"",
-            _ => "\"fundamental/sync_server\"",
-        })
+        .map(|feature| format!("\"fundamental/{feature}\""))
         .collect()
 }
 
@@ -350,6 +337,8 @@ pub(crate) const fn ssr_gate() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// The items of a web app serving the API beside its pages, gated to its server build.
@@ -421,6 +410,57 @@ mod tests {
             items.contains("#[ws_subscribe(socket = \"ping\")]\n"),
             "{items}"
         );
+    }
+
+    /// The plan of the app `main` serving every surface but native.
+    fn every_server_surface() -> ProjectPlan {
+        let surfaces = [
+            Surface::Sync,
+            Surface::Api,
+            Surface::Socket,
+            Surface::Worker,
+            Surface::Web,
+        ];
+        ProjectPlan::new(
+            "acme",
+            PathBuf::from("acme"),
+            &surfaces,
+            AppDomains::single(),
+        )
+        .with_app("main")
+    }
+
+    #[test]
+    fn an_apps_manifest_asks_fundamental_for_each_surfaces_feature_in_order() {
+        let manifest = app_cargo_toml(&every_server_surface());
+        assert!(
+            manifest.contains("features = [\"app\", \"nats\", \"ws\", \"api\", \"sync_server\"]"),
+            "{manifest}"
+        );
+    }
+
+    #[test]
+    fn a_web_apps_server_build_asks_fundamental_for_each_surfaces_feature_in_order() {
+        assert_eq!(
+            web_surface_features(&every_server_surface()),
+            [
+                "\"fundamental/nats\"",
+                "\"fundamental/ws\"",
+                "\"fundamental/api\"",
+                "\"fundamental/sync_server\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_web_only_app_asks_fundamental_for_no_surface_feature() {
+        let plan = ProjectPlan::new(
+            "acme",
+            PathBuf::from("acme"),
+            &[Surface::Web],
+            AppDomains::single(),
+        );
+        assert!(web_surface_features(&plan).is_empty());
     }
 
     #[test]
