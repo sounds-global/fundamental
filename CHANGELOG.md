@@ -1221,6 +1221,17 @@ The first public release.
 
 ### Fixed
 
+- `fun add surface`, `fun add authz`, `fun generate event` and `fun generate namespace` now edit
+  an app's `Cargo.toml` whatever way it writes the feature list they add to: a dependency
+  written as its own `[dependencies.domain_shop]` table, an inline table without spaces
+  (`domain_shop={workspace=true,features=["server"]}`), or a feature list over several lines.
+  Such a manifest used to be left as it was, with a warning to enable the feature by hand. The
+  feature is still added first in its list, the rest of the manifest keeps its formatting, and
+  each command writes the manifest once. A manifest with no list to add to is still left as it
+  is, with the warning and the feature to enable by hand. `fun add surface` now also warns when
+  the app's `fundamental` has no feature list to ask for the surface's own feature (`ws`,
+  `nats`, `api`, `sync_server`), naming the feature and the list it looked for, where it used to
+  leave the manifest without a word.
 - `mount_messages!` takes a message named by its path in another module or crate
   (`mount_messages! { domain_acme::events::Hello }`). It read the `::` after the first segment
   as the `:` of its `sets:` form and failed with `expected sets:`, so only a message in scope

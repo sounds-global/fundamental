@@ -7,8 +7,8 @@ use tracing::{debug, instrument};
 use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
-    DomainCrate, DomainDependency, DomainMessages, DomainModule, ensure_module_decl, quoted_list,
-    read_if_present, write_file,
+    DomainCrate, DomainDependency, DomainMessages, DomainModule, FeatureListEdit,
+    FeatureListGrowth, ensure_module_decl, quoted_list, read_if_present, write_file,
 };
 use crate::ui::Ui;
 
@@ -86,9 +86,11 @@ impl DomainProvision {
     )]
     pub(crate) fn plan_storage(&mut self, engine: &'static str) -> Result<(), CliError> {
         self.plan_dependencies(&[DomainDependency::Uuid])?;
-        let forwarded = self
-            .manifest
-            .ensure_crate_feature(engine, &format!("fundamental/{engine}"))?;
+        let forwarded = self.manifest.ensure_crate_feature(
+            engine,
+            &format!("fundamental/{engine}"),
+            FeatureListGrowth::Appended,
+        )? == FeatureListEdit::Added;
         if forwarded {
             self.additions.push(DomainAddition::EngineFeature(engine));
         }
@@ -98,7 +100,11 @@ impl DomainProvision {
             self.manifest.insert_feature(server)?;
             self.additions.push(DomainAddition::Feature(server));
         }
-        let joined = self.manifest.ensure_crate_feature(server.name(), engine)?;
+        let joined = self.manifest.ensure_crate_feature(
+            server.name(),
+            engine,
+            FeatureListGrowth::Appended,
+        )? == FeatureListEdit::Added;
         if joined {
             self.additions.push(DomainAddition::ServerEngine(engine));
         }

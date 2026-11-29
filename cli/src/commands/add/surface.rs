@@ -9,8 +9,8 @@ use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
-    AppDomains, DomainCargoFeature, DomainContent, DomainFeature, DomainProvision, Manifest,
-    Project, WorkerSample, write_file,
+    AppDomains, CrateManifest, DomainCargoFeature, DomainContent, DomainFeature, DomainProvision,
+    FeatureListEdit, Manifest, Project, WorkerSample, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -337,11 +337,13 @@ fn print_added(ui: &Ui, args: &AddSurfaceArgs) {
 /// Adds the surface to the app's `App` and its features to the manifest, answering what it did.
 ///
 /// [`AppEdit::LeftAlone`] leaves the app untouched: its library cannot be read, or has no `app()`
-/// built by `fundamental::app!()`. Both files are read before either is written. A manifest with
-/// no list to ask a domain's feature in is a warning and [`AppEdit::AddedWithoutDomainFeature`].
+/// built by `fundamental::app!()`. Both files are read before either is written, and every edit
+/// of the manifest is staged on it before it is written once. A manifest with no list to ask a
+/// domain's feature in is a warning and [`AppEdit::AddedWithoutDomainFeature`].
 ///
 /// # Errors
-/// [`CliError::FileIo`] if the manifest cannot be read, or either file cannot be written.
+/// [`CliError::FileIo`] if the manifest cannot be read, or either file cannot be written, or
+/// [`CliError::TomlSyntax`] if the manifest is not valid TOML.
 #[instrument(
     skip_all,
     fields(
@@ -358,38 +360,76 @@ fn add_to_app(project: &Project, addition: &SurfaceAddition<'_>) -> CliResult<Ap
         return Ok(AppEdit::LeftAlone);
     };
     let manifest_path = dir.join("Cargo.toml");
-    let manifest =
-        fs::read_to_string(&manifest_path).map_err(|e| CliError::file_io(&manifest_path, e))?;
+    let mut manifest = CrateManifest::load(&manifest_path)?;
+    let fundamental_feature = app_lib::add_feature(&mut manifest, addition.kind, addition.web)?;
+    let domain_feature = app_lib::add_domain_feature(&mut manifest, addition)?;
     write_file(&lib_path, &added)?;
-    let asked = app_lib::add_feature(&manifest, addition.kind, addition.web);
-    let domain_feature =
-        app_lib::add_domain_feature(asked.as_deref().unwrap_or(&manifest), addition);
-    let (edited, edit) = settle_domain_feature(&manifest_path, asked, domain_feature);
-    if let Some(manifest) = edited {
-        write_file(&manifest_path, &manifest)?;
+    let (edited, edit) = settle_domain_feature(
+        &manifest_path,
+        addition,
+        fundamental_feature,
+        domain_feature,
+    );
+    if edited {
+        manifest.save()?;
     }
     Ok(edit)
 }
 
-/// The manifest text to write, if any, and what the edit amounts to, given the manifest that
-/// `asked` the surface's own feature and what became of the domain's.
+/// Whether the manifest is to be written, and what the edit amounts to, given what became of
+/// the `fundamental_feature` the surface asked and of the domain's.
 ///
 /// A manifest with no list to ask the domain's feature in is a warning naming it.
 fn settle_domain_feature(
     manifest_path: &Path,
-    asked: Option<String>,
+    addition: &SurfaceAddition<'_>,
+    fundamental_feature: Option<FeatureListEdit>,
     domain_feature: DomainFeature,
-) -> (Option<String>, AppEdit) {
+) -> (bool, AppEdit) {
+    let fundamental_added =
+        settle_fundamental_feature(manifest_path, addition, fundamental_feature);
     match domain_feature {
-        DomainFeature::Added(with_domain) => (Some(with_domain), AppEdit::Added),
-        DomainFeature::NotNeeded | DomainFeature::AlreadyAsked => (asked, AppEdit::Added),
+        DomainFeature::Added => (true, AppEdit::Added),
+        DomainFeature::NotNeeded | DomainFeature::AlreadyAsked => {
+            (fundamental_added, AppEdit::Added)
+        }
         DomainFeature::NoListToEdit => {
             warn!(
                 manifest = %manifest_path.display(),
                 "the app manifest has no feature list under the name of each domain; their feature is left to enable by hand"
             );
-            (asked, AppEdit::AddedWithoutDomainFeature)
+            (fundamental_added, AppEdit::AddedWithoutDomainFeature)
         }
+    }
+}
+
+/// Whether the surface's feature of `fundamental` was added to the manifest at `manifest_path`,
+/// given what became of the `fundamental_feature` it asked. A manifest with no list to ask it in
+/// is a warning naming the manifest, the feature and the list looked for: the `ssr` crate
+/// feature of a web app, the `fundamental` dependency's `features` otherwise.
+fn settle_fundamental_feature(
+    manifest_path: &Path,
+    addition: &SurfaceAddition<'_>,
+    fundamental_feature: Option<FeatureListEdit>,
+) -> bool {
+    match fundamental_feature {
+        Some(FeatureListEdit::Added) => true,
+        Some(FeatureListEdit::NoList) => {
+            let list = if addition.web {
+                "the `ssr` crate feature"
+            } else {
+                "the `fundamental` dependency's `features`"
+            };
+            warn!(
+                manifest = %manifest_path.display(),
+                feature = app_lib::fundamental_feature(addition.kind),
+                web = addition.web,
+                list,
+                "the app manifest has no feature list to ask `fundamental` for the surface's feature in; left to enable by hand"
+            );
+            false
+        }
+        Some(FeatureListEdit::AlreadyListed) | None => false,
     }
 }
 
@@ -774,6 +814,49 @@ mod tests {
                 && logs.contains("no feature list under the name of each domain")
                 && logs.contains(&format!("manifest={}", manifest.display()))
                 && logs.contains("domains=domain"),
+            "{logs}"
+        );
+    }
+
+    /// `www`'s manifest with a `fundamental` that has no `features` list to ask.
+    const NO_FUNDAMENTAL_LIST: &str = "[package]\nname = \"www\"\n\n[dependencies]\n\
+        fundamental = { workspace = true }\n\
+        domain_shop = { workspace = true, features = [\"server\"] }\n";
+
+    /// A socket, which asks `fundamental` for `ws` and its domain for nothing, being added to
+    /// `www`.
+    fn socket(domains: &AppDomains) -> SurfaceAddition<'_> {
+        SurfaceAddition {
+            kind: Surface::Socket,
+            ..sync(domains)
+        }
+    }
+
+    #[test]
+    fn a_fundamental_with_no_list_to_ask_leaves_the_manifest_as_it_was() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/Cargo.toml", NO_FUNDAMENTAL_LIST);
+        let domain = shop.project().app_domains("www");
+        let edit = add_to_app(shop.project(), &socket(&domain)).expect("added");
+        assert_eq!(edit, AppEdit::Added);
+        assert_eq!(shop.read("apps/www/Cargo.toml"), NO_FUNDAMENTAL_LIST);
+    }
+
+    #[test]
+    fn a_fundamental_with_no_list_to_ask_is_a_warning_naming_the_feature_and_the_list() {
+        let shop = ShopProject::new();
+        shop.put("apps/www/Cargo.toml", NO_FUNDAMENTAL_LIST);
+        let domain = shop.project().app_domains("www");
+        let (_edit, logs) = logged(|| add_to_app(shop.project(), &socket(&domain)));
+        let manifest = shop.path("apps/www/Cargo.toml");
+        assert!(
+            logs.contains("WARN")
+                && logs
+                    .contains("no feature list to ask `fundamental` for the surface's feature in")
+                && logs.contains(&format!("manifest={}", manifest.display()))
+                && logs.contains("feature=\"ws\"")
+                && logs.contains("web=false")
+                && logs.contains("list=\"the `fundamental` dependency's `features`\""),
             "{logs}"
         );
     }

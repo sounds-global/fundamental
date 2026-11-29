@@ -11,7 +11,7 @@ use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainContent, DomainCrate, DomainModule, DomainProvision, ExistingFileRefusal,
-    Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
+    FeatureListGrowth, Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -235,7 +235,11 @@ fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.
     manifest.ensure_dependency("uuid", "1", &["v4", "js"])?;
     manifest.ensure_dependency("serde", "1", &["derive"])?;
-    manifest.ensure_fundamental_feature(engine.feature())?;
+    manifest.ensure_dependency_feature(
+        "fundamental",
+        engine.feature(),
+        FeatureListGrowth::Appended,
+    )?;
     manifest.save()
 }
 

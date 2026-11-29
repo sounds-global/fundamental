@@ -3,10 +3,12 @@
 use std::path::PathBuf;
 
 use super::SurfaceAddition;
-use crate::Surface;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
-use crate::helpers::{DomainFeature, ask_domain_feature};
+use crate::helpers::{
+    CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_app_feature,
+};
+use crate::{CliResult, Surface};
 
 /// The line in `app()` the builder lines follow.
 const APP_START: &str = "    fundamental::app!()\n";
@@ -64,57 +66,100 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
     Some(added)
 }
 
-/// The app crate's manifest asking `fundamental` for `kind`'s feature (in `ssr` for a web app).
-pub(crate) fn add_feature(manifest: &str, kind: Surface, web: bool) -> Option<String> {
-    let feature = match kind {
-        Surface::Worker => "nats",
-        Surface::Socket => "ws",
-        Surface::Api => "api",
-        Surface::Sync => "sync_server",
-        Surface::Web | Surface::Native => return None,
-    };
-    let (list, quoted) = if web {
-        ("ssr = [", format!("\"fundamental/{feature}\""))
-    } else {
-        (
-            "fundamental = { workspace = true, features = [",
-            format!("\"{feature}\""),
-        )
-    };
-    let at = manifest.find(list)? + list.len();
-    let end = at + manifest[at..].find(']')?;
-    if manifest[at..end].contains(&quoted) {
-        return None;
+/// The feature of `fundamental` an app serves `kind` under; `None` for a surface that needs none.
+pub(crate) fn fundamental_feature(kind: Surface) -> Option<&'static str> {
+    match kind {
+        Surface::Worker => Some("nats"),
+        Surface::Socket => Some("ws"),
+        Surface::Api => Some("api"),
+        Surface::Sync => Some("sync_server"),
+        Surface::Web | Surface::Native => None,
     }
-    Some(format!("{}{quoted}, {}", &manifest[..at], &manifest[at..]))
 }
 
-/// The app crate's manifest asking each of its domains for what the added surface serves
+/// The app crate's `manifest` asking `fundamental` for `kind`'s [feature](fundamental_feature),
+/// first in its list (in `ssr` for a web app); `None` for a surface that needs none. A manifest
+/// with no such list is left as it is.
+///
+/// # Errors
+/// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
+/// manifest already writes raises none.
+pub(crate) fn add_feature(
+    manifest: &mut CrateManifest,
+    kind: Surface,
+    web: bool,
+) -> CliResult<Option<FeatureListEdit>> {
+    let Some(feature) = fundamental_feature(kind) else {
+        return Ok(None);
+    };
+    ask_app_feature(
+        manifest,
+        "fundamental",
+        feature,
+        web,
+        FeatureListGrowth::FirstInExisting,
+    )
+    .map(Some)
+}
+
+/// The app crate's `manifest` asking each of its domains for what the added surface serves
 /// ([`Surface::domain_feature`]).
 ///
 /// [`DomainFeature::NoListToEdit`] when the manifest does not name one of the domains in its
 /// `[dependencies]` with a feature list (or, for a web app, has no `ssr` feature list): the
-/// feature is then asked of none, so the hint to enable it by hand holds for every domain.
-pub(crate) fn add_domain_feature(manifest: &str, addition: &SurfaceAddition<'_>) -> DomainFeature {
+/// feature is then asked of none, and `manifest` is left as it was, so the hint to enable it by
+/// hand holds for every domain.
+///
+/// # Errors
+/// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
+/// manifest already writes raises none.
+pub(crate) fn add_domain_feature(
+    manifest: &mut CrateManifest,
+    addition: &SurfaceAddition<'_>,
+) -> CliResult<DomainFeature> {
     let Some(feature) = addition.kind.domain_feature() else {
-        return DomainFeature::NotNeeded;
+        return Ok(DomainFeature::NotNeeded);
     };
-    let mut edited: Option<String> = None;
+    // Staged on a copy, kept only once every domain was asked.
+    let mut staged = manifest.clone();
+    let mut added = false;
     for domain in addition.domains.iter() {
-        let so_far = edited.as_deref().unwrap_or(manifest);
-        match ask_domain_feature(so_far, domain.dependency_key(), addition.web, feature) {
-            DomainFeature::Added(next) => edited = Some(next),
-            DomainFeature::NoListToEdit => return DomainFeature::NoListToEdit,
-            DomainFeature::AlreadyAsked | DomainFeature::NotNeeded => {}
+        let edit = ask_app_feature(
+            &mut staged,
+            domain.dependency_key(),
+            feature.name(),
+            addition.web,
+            FeatureListGrowth::FirstInExisting,
+        )?;
+        match edit {
+            FeatureListEdit::Added => added = true,
+            FeatureListEdit::NoList => return Ok(DomainFeature::NoListToEdit),
+            FeatureListEdit::AlreadyListed => {}
         }
     }
-    edited.map_or(DomainFeature::AlreadyAsked, DomainFeature::Added)
+    if !added {
+        return Ok(DomainFeature::AlreadyAsked);
+    }
+    *manifest = staged;
+    Ok(DomainFeature::Added)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::helpers::AppDomains;
+
+    /// `text` as the manifest of the app `main`.
+    fn parsed(text: &str) -> CrateManifest {
+        CrateManifest::parse(Path::new("apps/main/Cargo.toml"), text).expect("valid TOML")
+    }
+
+    /// What [`add_domain_feature`] came to on the manifest `text`.
+    fn domain_feature_of(text: &str, addition: &SurfaceAddition<'_>) -> DomainFeature {
+        add_domain_feature(&mut parsed(text), addition).expect("asked")
+    }
 
     fn shop() -> AppDomains {
         AppDomains::scaffolded_as(&["shop"])
@@ -124,10 +169,11 @@ mod tests {
         AppDomains::scaffolded_as(&["shared", "billing"])
     }
 
-    /// The manifest [`add_domain_feature`] edited, for an addition that needs the edit.
-    fn asked_of_the_domain(manifest: &str, addition: &SurfaceAddition<'_>) -> String {
-        match add_domain_feature(manifest, addition) {
-            DomainFeature::Added(manifest) => manifest,
+    /// The manifest `text` [`add_domain_feature`] edited, for an addition that needs the edit.
+    fn asked_of_the_domain(text: &str, addition: &SurfaceAddition<'_>) -> String {
+        let mut manifest = parsed(text);
+        match add_domain_feature(&mut manifest, addition).expect("asked") {
+            DomainFeature::Added => manifest.text(),
             other => panic!("no feature was added: {other:?}"),
         }
     }
@@ -216,25 +262,72 @@ mod tests {
 
     #[test]
     fn a_surface_asks_for_its_feature_once() {
-        let app = "fundamental = { workspace = true, features = [\"app\", \"nats\"] }\n";
-        let added = add_feature(app, Surface::Socket, false).expect("a list to add to");
+        let app =
+            "[dependencies]\nfundamental = { workspace = true, features = [\"app\", \"nats\"] }\n";
+        let mut manifest = parsed(app);
+        assert_eq!(
+            add_feature(&mut manifest, Surface::Socket, false).expect("asked"),
+            Some(FeatureListEdit::Added)
+        );
+        let added = manifest.text();
         assert!(
             added.contains("features = [\"ws\", \"app\", \"nats\"]"),
             "{added}"
         );
-        assert!(add_feature(app, Surface::Worker, false).is_none());
+        assert_eq!(
+            add_feature(&mut parsed(app), Surface::Worker, false).expect("asked"),
+            Some(FeatureListEdit::AlreadyListed)
+        );
 
-        let web = "ssr = [\"fundamental/web\", \"fundamental/app\"]\n";
-        let added = add_feature(web, Surface::Api, true).expect("a list to add to");
+        let mut web = parsed("[features]\nssr = [\"fundamental/web\", \"fundamental/app\"]\n");
+        assert_eq!(
+            add_feature(&mut web, Surface::Api, true).expect("asked"),
+            Some(FeatureListEdit::Added)
+        );
+        let added = web.text();
         assert!(
             added.contains("ssr = [\"fundamental/api\", \"fundamental/web\""),
             "{added}"
         );
     }
 
-    const SINGLE_APP: &str = "fundamental = { workspace = true, features = [\"app\", \"sql\"] }\n\
+    #[test]
+    fn a_surface_that_needs_no_feature_asks_for_none() {
+        let app = "[dependencies]\nfundamental = { workspace = true, features = [\"app\"] }\n";
+        let mut manifest = parsed(app);
+        assert_eq!(
+            add_feature(&mut manifest, Surface::Native, false).expect("asked"),
+            None
+        );
+        assert_eq!(manifest.text(), app);
+    }
+
+    #[test]
+    fn a_fundamental_without_a_feature_list_is_left_as_it_is() {
+        let app = "[dependencies]\nfundamental = { workspace = true }\n";
+        let mut manifest = parsed(app);
+        assert_eq!(
+            add_feature(&mut manifest, Surface::Socket, false).expect("asked"),
+            Some(FeatureListEdit::NoList)
+        );
+        assert_eq!(manifest.text(), app);
+    }
+
+    #[test]
+    fn a_fundamental_written_as_its_own_table_gains_the_feature() {
+        let app = "[dependencies.fundamental]\nworkspace = true\nfeatures = [\"app\"]\n";
+        let mut manifest = parsed(app);
+        add_feature(&mut manifest, Surface::Socket, false).expect("asked");
+        assert_eq!(
+            manifest.text(),
+            "[dependencies.fundamental]\nworkspace = true\nfeatures = [\"ws\", \"app\"]\n"
+        );
+    }
+
+    const SINGLE_APP: &str = "[dependencies]\n\
+        fundamental = { workspace = true, features = [\"app\", \"sql\"] }\n\
         domain = { path = \"../../domain\", features = [\"server\"] }\n";
-    const SINGLE_WEB: &str = "ssr = [\"fundamental/web\", \"domain/server\"]\n";
+    const SINGLE_WEB: &str = "[features]\nssr = [\"fundamental/web\", \"domain/server\"]\n";
 
     #[test]
     fn a_sync_surface_asks_the_single_domain_for_its_slices() {
@@ -255,7 +348,7 @@ mod tests {
         let single = AppDomains::single();
         let added = asked_of_the_domain(SINGLE_APP, &adding(Surface::Sync, false, &single));
         assert_eq!(
-            add_domain_feature(&added, &adding(Surface::Sync, false, &single)),
+            domain_feature_of(&added, &adding(Surface::Sync, false, &single)),
             DomainFeature::AlreadyAsked
         );
     }
@@ -264,7 +357,7 @@ mod tests {
     fn a_surface_that_serves_no_domain_code_asks_the_domain_for_nothing() {
         let single = AppDomains::single();
         assert_eq!(
-            add_domain_feature(SINGLE_APP, &adding(Surface::Socket, false, &single)),
+            domain_feature_of(SINGLE_APP, &adding(Surface::Socket, false, &single)),
             DomainFeature::NotNeeded
         );
     }
@@ -286,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_web_apps_worker_asks_the_domain_for_its_events_in_its_server_build() {
-        let web = "ssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
+        let web = "[features]\nssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
         let added = asked_of_the_domain(web, &adding(Surface::Worker, true, &shop()));
         assert!(
             added.contains("ssr = [\"domain_shop/events\", \"fundamental/web\""),
@@ -297,25 +390,25 @@ mod tests {
     #[test]
     fn a_manifest_that_does_not_name_the_domain_has_no_list_to_edit() {
         assert_eq!(
-            add_domain_feature(SINGLE_APP, &adding(Surface::Sync, false, &shop())),
+            domain_feature_of(SINGLE_APP, &adding(Surface::Sync, false, &shop())),
             DomainFeature::NoListToEdit
         );
     }
 
     #[test]
     fn a_domain_dependency_with_no_features_has_no_list_to_edit() {
-        let app = "domain_shop = { workspace = true }\n";
+        let app = "[dependencies]\ndomain_shop = { workspace = true }\n";
         assert_eq!(
-            add_domain_feature(app, &adding(Surface::Sync, false, &shop())),
+            domain_feature_of(app, &adding(Surface::Sync, false, &shop())),
             DomainFeature::NoListToEdit
         );
     }
 
     #[test]
     fn a_web_app_with_no_server_build_list_has_no_list_to_edit() {
-        let web = "domain_shop = { workspace = true, features = [\"server\"] }\n";
+        let web = "[dependencies]\ndomain_shop = { workspace = true, features = [\"server\"] }\n";
         assert_eq!(
-            add_domain_feature(web, &adding(Surface::Sync, true, &shop())),
+            domain_feature_of(web, &adding(Surface::Sync, true, &shop())),
             DomainFeature::NoListToEdit
         );
     }
@@ -334,7 +427,8 @@ mod tests {
 
     #[test]
     fn a_sync_surface_asks_a_named_domain_for_its_slices() {
-        let app = "fundamental = { workspace = true, features = [\"app\"] }\n\
+        let app = "[dependencies]\n\
+                   fundamental = { workspace = true, features = [\"app\"] }\n\
                    domain_shop = { workspace = true, features = [\"server\"] }\n";
         let added = asked_of_the_domain(app, &adding(Surface::Sync, false, &shop()));
         assert!(
@@ -347,7 +441,7 @@ mod tests {
 
     #[test]
     fn a_web_apps_sync_surface_asks_a_named_domain_in_its_server_build() {
-        let web = "ssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
+        let web = "[features]\nssr = [\"fundamental/web\", \"domain_shop/server\"]\n";
         let added = asked_of_the_domain(web, &adding(Surface::Sync, true, &shop()));
         assert!(
             added.contains("ssr = [\"domain_shop/sync-server\", \"fundamental/web\""),
@@ -355,7 +449,8 @@ mod tests {
         );
     }
 
-    const TWO_DOMAIN_APP: &str = "fundamental = { workspace = true, features = [\"app\"] }\n\
+    const TWO_DOMAIN_APP: &str = "[dependencies]\n\
+        fundamental = { workspace = true, features = [\"app\"] }\n\
         domain_shared = { workspace = true, features = [\"server\"] }\n\
         domain_billing = { workspace = true, features = [\"server\"] }\n";
 
@@ -376,8 +471,7 @@ mod tests {
 
     #[test]
     fn a_web_apps_sync_surface_asks_each_of_several_domains_in_its_server_build() {
-        let web =
-            "ssr = [\"fundamental/web\", \"domain_shared/server\", \"domain_billing/server\"]\n";
+        let web = "[features]\nssr = [\"fundamental/web\", \"domain_shared/server\", \"domain_billing/server\"]\n";
         let added = asked_of_the_domain(web, &adding(Surface::Sync, true, &shared_and_billing()));
         assert!(
             added.contains("\"domain_shared/sync-server\"")
@@ -388,7 +482,8 @@ mod tests {
 
     #[test]
     fn a_sync_surface_asks_only_the_domain_that_was_not_asked_yet() {
-        let app = "domain_shared = { workspace = true, features = [\"sync-server\", \"server\"] }\n\
+        let app = "[dependencies]\n\
+                   domain_shared = { workspace = true, features = [\"sync-server\", \"server\"] }\n\
                    domain_billing = { workspace = true, features = [\"server\"] }\n";
         let added = asked_of_the_domain(app, &adding(Surface::Sync, false, &shared_and_billing()));
         assert_eq!(added.matches("\"sync-server\"").count(), 2, "{added}");
@@ -396,12 +491,19 @@ mod tests {
 
     #[test]
     fn one_of_several_domains_with_no_list_leaves_the_feature_asked_of_none() {
-        let app = "domain_shared = { workspace = true, features = [\"server\"] }\n\
+        let app = "[dependencies]\n\
+                   domain_shared = { workspace = true, features = [\"server\"] }\n\
                    domain_billing = { workspace = true }\n";
+        let mut manifest = parsed(app);
         assert_eq!(
-            add_domain_feature(app, &adding(Surface::Sync, false, &shared_and_billing())),
+            add_domain_feature(
+                &mut manifest,
+                &adding(Surface::Sync, false, &shared_and_billing())
+            )
+            .expect("asked"),
             DomainFeature::NoListToEdit
         );
+        assert_eq!(manifest.text(), app);
     }
 
     #[test]
