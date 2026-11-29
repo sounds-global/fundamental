@@ -353,10 +353,10 @@ pub(crate) enum CliError {
     )]
     NoDomainCrate { domain: String },
 
-    /// `fun generate` found several domain crates and was not told which to use.
+    /// A command found several domain crates and was not told which to use, or was told one that is not there.
     #[error(
         code = "CLI_053",
-        message = "several domain crates ({crates}) — name one with `--crate <name>` (`fun generate`) or `--domain <name>` (`fun add app`)",
+        message = "several domain crates ({crates}) — name one with `--domain <name>`",
         status = 400
     )]
     AmbiguousDomainCrate { crates: String },

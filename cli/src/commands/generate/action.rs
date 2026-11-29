@@ -4,6 +4,7 @@ use tracing::{info, instrument};
 
 use super::action_template::action_source;
 use super::{GenerateActionArgs, ModelName, pascalize};
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{CrateManifest, DomainCrate, Project, ensure_module_decl, write_new_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -13,7 +14,7 @@ use crate::{CliResult, CommandContext};
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an action file that already
 /// exists, or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -21,7 +22,9 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let pascal = pascalize(&snake);
 
     let project = Project::discover()?;
-    let domain = project.domain(args.crate_name.as_deref())?;
+    let prompts = ScaffoldPrompts::new(ctx);
+    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 
@@ -42,7 +45,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     manifest.save()?;
 
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    print_success(ctx.ui(), &snake, &pascal, &domain);
+    print_success(prompts.ui(), &snake, &pascal, &domain);
     Ok(())
 }
 

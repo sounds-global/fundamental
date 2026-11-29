@@ -1,4 +1,4 @@
-//! Scaffolding shared by `fun new` and `fun add app`: name, prompts, and flag/prompt/default resolution.
+//! Scaffolding shared by `fun new`, `fun add app` and `fun generate`: name, prompts, and flag/prompt/default resolution.
 
 mod project_name;
 mod project_plan;

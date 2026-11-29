@@ -8,6 +8,7 @@ use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName, pascalize};
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainCrate, Manifest, Project, ensure_module_decl, refuse_existing_file,
@@ -21,7 +22,7 @@ use crate::{CliError, CliResult, CommandContext};
 /// # Errors
 /// A [`CliError`] for an invalid name, no project, a slice file that already exists, or an
 /// unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -29,7 +30,9 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let pascal = pascalize(&snake);
 
     let project = Project::discover()?;
-    let domain = project.domain(args.crate_name.as_deref())?;
+    let prompts = ScaffoldPrompts::new(ctx);
+    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 
@@ -37,7 +40,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let slice_path = src.join("sync").join(format!("{snake}.rs"));
     refuse_existing_file(&slice_path)?;
 
-    let engine = resolve_engine(args.db.as_deref(), &project, ctx.ui())?;
+    let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
 
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
 
@@ -49,7 +52,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
     info!(slice = %snake, engine = engine.feature(), "generated slice");
-    print_success(ctx.ui(), &snake, &pascal, &engine, &domain);
+    print_success(prompts.ui(), &snake, &pascal, &engine, &domain);
     Ok(())
 }
 

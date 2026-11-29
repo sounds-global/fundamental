@@ -1,6 +1,6 @@
 //! Interactive prompts for scaffolding; [`PlanResolver`](super::PlanResolver) decides when each runs.
 
-use dialoguer::{Confirm, Input, MultiSelect};
+use dialoguer::{Confirm, Input, MultiSelect, Select};
 use fundamental::Validate;
 use tracing::instrument;
 
@@ -126,6 +126,19 @@ impl ScaffoldPrompts {
             .map_err(prompt_failed)?;
 
         Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
+    }
+
+    /// Select one of the project's domains, returning its index in `names`.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
+    pub(crate) fn domain(&self, names: &[&str]) -> CliResult<usize> {
+        Select::with_theme(&Ui::prompt_theme())
+            .with_prompt("Which domain?")
+            .items(names)
+            .default(0)
+            .interact()
+            .map_err(prompt_failed)
     }
 
     /// Ask whether to set up Tailwind CSS for the web surface.

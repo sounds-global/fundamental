@@ -1,10 +1,12 @@
 //! [`PlanResolver`]: each scaffold choice from its flag, else a prompt when attended, else a default.
 
+use std::path::PathBuf;
+
 use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::DomainName;
+use crate::helpers::{DomainCrate, DomainName, Project};
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
 use tracing::{debug, instrument};
@@ -151,6 +153,59 @@ impl<'a> PlanResolver<'a> {
         Ok(engines)
     }
 
+    /// The one domain crate a generator writes into, read: the flag, else the only domain, else a select.
+    ///
+    /// # Errors
+    /// As [`Self::domain_dir`], and [`CliError::Io`] or [`CliError::TomlParse`] when the crate's
+    /// `Cargo.toml` cannot be read or names no package.
+    pub(crate) fn domain_crate(
+        &self,
+        flag: Option<&str>,
+        project: &Project,
+    ) -> CliResult<DomainCrate> {
+        let dir = self.domain_dir(flag, project)?;
+        DomainCrate::read(project.root(), &dir)
+    }
+
+    /// The directory of the one domain crate a generator writes into.
+    ///
+    /// # Errors
+    /// [`CliError::NoDomainCrate`] with no domain, [`CliError::AmbiguousDomainCrate`] for a name
+    /// that is not a domain or for several unnamed in an unattended run, or [`CliError::PromptFailed`].
+    fn domain_dir(&self, flag: Option<&str>, project: &Project) -> CliResult<PathBuf> {
+        self.domain_dir_or_ask(flag, project, |names| self.prompts.domain(names))
+    }
+
+    /// [`Self::domain_dir`] with the select given as `ask`, which returns an index into the names it is shown.
+    fn domain_dir_or_ask(
+        &self,
+        flag: Option<&str>,
+        project: &Project,
+        ask: impl FnOnce(&[&str]) -> CliResult<usize>,
+    ) -> CliResult<PathBuf> {
+        let crates = project.domain_crates();
+        if flag.is_some() || !self.interactive || crates.len() < 2 {
+            debug!(
+                domain = flag,
+                interactive = self.interactive,
+                domains = crates.len(),
+                "resolving the domain without a prompt"
+            );
+            return project.resolve_domain_crate(flag);
+        }
+        let names: Vec<&str> = crates.iter().map(|(name, _)| name.as_str()).collect();
+        let index = ask(&names)?;
+        let count = crates.len();
+        let (name, dir) = crates
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| CliError::PromptFailed {
+                reason: format!("the domain select answered {index} of {count}"),
+            })?;
+        debug!(domain = %name, "domain chosen at the prompt");
+        Ok(dir)
+    }
+
     /// The slice store's backend from the flag (`sql`/`cql`); absent leaves it to the generator.
     ///
     /// # Errors
@@ -243,6 +298,10 @@ fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
     use crate::CommandContext;
     use crate::helpers::logged;
@@ -251,6 +310,104 @@ mod tests {
 
     fn non_interactive() -> ScaffoldPrompts {
         ScaffoldPrompts::new(CommandContext::new(true))
+    }
+
+    /// A project with one crate under `domain/` for each name.
+    fn project_with_domains(names: &[&str]) -> (TempDir, Project) {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
+        for name in names {
+            let dir = tmp.path().join("domain").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        }
+        let project = Project::discover_from(tmp.path()).unwrap();
+        (tmp, project)
+    }
+
+    fn never_selected(_: &[&str]) -> CliResult<usize> {
+        panic!("the domain select must not run")
+    }
+
+    #[test]
+    fn domain_takes_the_flag_over_the_select() {
+        let p = non_interactive();
+        let (tmp, project) = project_with_domains(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let dir = r
+            .domain_dir_or_ask(Some("shared"), &project, never_selected)
+            .unwrap();
+        assert_eq!(dir, tmp.path().join("domain/shared"));
+    }
+
+    #[test]
+    fn domain_is_the_only_one_without_a_select() {
+        let p = non_interactive();
+        let (tmp, project) = project_with_domains(&["shared"]);
+        let r = PlanResolver::new(&p, true);
+        let dir = r.domain_dir_or_ask(None, &project, never_selected).unwrap();
+        assert_eq!(dir, tmp.path().join("domain/shared"));
+    }
+
+    #[test]
+    fn domain_is_selected_among_several_when_attended() {
+        let p = non_interactive();
+        let (tmp, project) = project_with_domains(&["shared", "billing"]);
+        let r = PlanResolver::new(&p, true);
+        let dir = r
+            .domain_dir_or_ask(None, &project, |names| {
+                assert_eq!(names, ["billing", "shared"]);
+                Ok(1)
+            })
+            .unwrap();
+        assert_eq!(dir, tmp.path().join("domain/shared"));
+    }
+
+    #[test]
+    fn domain_among_several_is_an_error_when_unattended() {
+        let p = non_interactive();
+        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, false);
+        let err = r
+            .domain_dir_or_ask(None, &project, never_selected)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shared")
+        );
+        assert_eq!(err.error_code(), "CLI_053");
+        assert!(err.to_string().contains("--domain <name>"), "{err}");
+    }
+
+    #[test]
+    fn domain_rejects_a_flag_naming_no_domain() {
+        let p = non_interactive();
+        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .domain_dir_or_ask(Some("nope"), &project, never_selected)
+            .unwrap_err();
+        assert!(matches!(err, CliError::AmbiguousDomainCrate { .. }));
+    }
+
+    #[test]
+    fn domain_with_no_domain_crate_is_an_error() {
+        let p = non_interactive();
+        let (_tmp, project) = project_with_domains(&[]);
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .domain_dir_or_ask(None, &project, never_selected)
+            .unwrap_err();
+        assert!(matches!(err, CliError::NoDomainCrate { .. }));
+        assert_eq!(err.error_code(), "CLI_052");
+    }
+
+    #[test]
+    fn domain_select_answering_out_of_range_is_a_prompt_failure() {
+        let p = non_interactive();
+        let (_tmp, project) = project_with_domains(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let err = r.domain_dir_or_ask(None, &project, |_| Ok(2)).unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }));
     }
 
     fn strings(values: &[&str]) -> Vec<String> {

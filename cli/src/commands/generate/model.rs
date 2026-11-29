@@ -7,6 +7,7 @@ use tracing::{info, instrument};
 use super::model_template::model_source;
 use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainCrate, Project, down_stub, ensure_module_decl, up_stub, write_file,
@@ -67,7 +68,7 @@ impl ModelCrate {
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name or field, no project, a model file that
 /// already exists, or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -79,7 +80,9 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let engine = Engine::parse(&args.db);
 
     let project = Project::discover()?;
-    let model_crate = resolve_model_crate(&project, &args.app, args.crate_name.as_deref())?;
+    let prompts = ScaffoldPrompts::new(ctx);
+    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let model_crate = resolve_model_crate(&project, &resolver, &args.app, args.domain.as_deref())?;
 
     let model_path = model_crate
         .src_dir()
@@ -103,7 +106,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     );
     let model_rel = relative_to(project.root(), &model_path);
     print_success(
-        ctx.ui(),
+        prompts.ui(),
         &name,
         &model_crate,
         &model_rel,
@@ -119,14 +122,15 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
 /// # Errors
 /// [`CliError`](crate::CliError) when `domain/` holds no crate, several and none was named, or
 /// one whose `Cargo.toml` cannot be read.
-#[instrument(skip(project), fields(root = %project.root().display()))]
+#[instrument(skip(project, resolver), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,
+    resolver: &PlanResolver<'_>,
     app: &str,
     wanted: Option<&str>,
 ) -> CliResult<ModelCrate> {
     if project.domain_dir().is_dir() {
-        let domain = project.domain(wanted)?;
+        let domain = resolver.domain_crate(wanted, project)?;
         return Ok(ModelCrate::Domain {
             dir: domain.dir_under(project.root()),
             domain,

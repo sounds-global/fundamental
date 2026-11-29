@@ -93,7 +93,7 @@ impl Project {
         crates
     }
 
-    /// Resolve which domain crate a generator writes into; several require `--crate`.
+    /// Resolve which domain crate a command writes into; several require `--domain`.
     ///
     /// # Errors
     /// [`CliError::NoDomainCrate`] when there is none, [`CliError::AmbiguousDomainCrate`] for several unnamed.

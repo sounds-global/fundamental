@@ -115,6 +115,92 @@ fn generate_action_writes_dtos_handler_and_reexports() {
     );
 }
 
+/// A domain-only project with a second domain crate at `domain/billing`, beside `domain/acme`.
+fn several_domains_project() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("acme", &["--yes"]);
+    let billing = root.join("domain/billing");
+    fs::create_dir_all(billing.join("src")).unwrap();
+    fs::write(
+        billing.join("Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n",
+    )
+    .unwrap();
+    fs::write(billing.join("src/lib.rs"), "").unwrap();
+    (tmp, root)
+}
+
+#[test]
+fn generate_action_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(
+        &root,
+        &["generate", "action", "greet", "--domain", "billing"],
+    );
+    assert!(out.status.success(), "generate action failed: {out:?}");
+
+    assert!(root.join("domain/billing/src/actions/greet.rs").is_file());
+    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
+}
+
+#[test]
+fn generate_slice_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "slice", "mine", "--domain", "acme"]);
+    assert!(out.status.success(), "generate slice failed: {out:?}");
+
+    assert!(root.join("domain/acme/src/sync/mine.rs").is_file());
+    assert!(!root.join("domain/billing/src/sync").exists());
+}
+
+#[test]
+fn generate_model_writes_into_the_domain_named_by_the_flag() {
+    let (_tmp, root) = several_domains_project();
+
+    let out = run_in(&root, &["generate", "model", "Post", "--domain", "acme"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+
+    assert!(root.join("domain/acme/src/models/post.rs").is_file());
+    assert!(!root.join("domain/billing/src/models").exists());
+}
+
+#[test]
+fn every_generator_refuses_the_removed_crate_flag() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    for (kind, name) in [("model", "Post"), ("action", "greet"), ("slice", "mine")] {
+        let out = run_in(&root, &["generate", kind, name, "--crate", "domain"]);
+        assert_eq!(out.status.code(), Some(2), "{kind}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--crate"), "{kind}: {stderr}");
+    }
+    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
+    assert!(!root.join("domain/acme/src/sync/mine.rs").exists());
+    assert!(!root.join("domain/acme/src/models/post.rs").exists());
+}
+
+#[test]
+fn an_unattended_generator_refuses_to_choose_among_several_domains() {
+    let (_tmp, root) = several_domains_project();
+
+    for (kind, name) in [("model", "Post"), ("action", "greet"), ("slice", "mine")] {
+        let out = run_in(&root, &["generate", kind, name]);
+        assert!(!out.status.success(), "{kind}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("CLI_053"), "{kind}: {stderr}");
+        assert!(stderr.contains("acme, billing"), "{kind}: {stderr}");
+        assert!(stderr.contains("--domain <name>"), "{kind}: {stderr}");
+        assert!(!stderr.contains("--crate"), "{kind}: {stderr}");
+    }
+    for domain in ["billing", "acme"] {
+        let src = root.join("domain").join(domain).join("src");
+        assert!(!src.join("actions/greet.rs").exists(), "{domain}");
+        assert!(!src.join("sync/mine.rs").exists(), "{domain}");
+        assert!(!src.join("models/post.rs").exists(), "{domain}");
+    }
+}
+
 #[test]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 fn generate_slice_writes_model_resolver_and_feature_matrix() {

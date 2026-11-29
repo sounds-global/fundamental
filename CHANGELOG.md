@@ -692,6 +692,12 @@ The first public release.
   `domain/Cargo.toml` or builds with `-p domain` in a newly created project uses
   `domain/<name>/Cargo.toml` and `-p domain_<name>` instead; an existing project needs no
   change.
+- **Breaking:** every `fun generate` subcommand (`model`, `action`, `slice`) chooses its
+  domain crate with `--domain <name>`, the flag `fun add app` already uses. `--crate` is
+  removed with no alias: use `--domain <name>` instead. In a project with several domains, a
+  run at a terminal that omits the flag now offers a select of the domains; an unattended run
+  still fails with `CLI_053`, which lists them and now names `--domain`.
+
 - A YCQL page read (`CqlQuery::execute`) reads its records' translations in one companion
   query instead of one per record: two round trips for a page, where there were one plus one
   per row. The page comes from one partition, so the read is by that partition, bounded to the

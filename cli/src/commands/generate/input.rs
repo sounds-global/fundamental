@@ -29,9 +29,9 @@ pub(crate) struct GenerateSliceArgs {
     #[arg(long)]
     pub db: Option<String>,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -39,9 +39,9 @@ pub(crate) struct GenerateActionArgs {
     /// The action name, a Rust identifier such as `greet`; its PascalCase prefixes the types
     pub name: String,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -61,9 +61,9 @@ pub(crate) struct GenerateModelArgs {
     #[arg(long, default_value = "sql")]
     pub db: String,
 
-    /// The domain crate to scaffold into, when the project has several
-    #[arg(long = "crate")]
-    pub crate_name: Option<String>,
+    /// The domain to scaffold into, when the project has several
+    #[arg(long)]
+    pub domain: Option<String>,
 }
 
 #[cfg(test)]
