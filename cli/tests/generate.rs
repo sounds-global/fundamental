@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 mod common;
-use common::cargo_in_generated;
+use common::{SINGLE, cargo_in_generated, single_domain_project};
 
 fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
@@ -278,23 +278,40 @@ fn a_generated_models_hint_names_the_domain_by_its_package() {
     );
 }
 
-/// A project as `fun new` wrote it before `domain/<name>/`: one crate directly at `domain/`.
-fn single_domain_project() -> (TempDir, PathBuf) {
-    let (tmp, root) = new_project("acme", &["--surfaces", "worker"]);
-    common::into_single_domain_layout(&root, "acme");
+/// The single-domain project of an older `fun new`, with the model `Post` generated into it.
+fn single_domain_project_with_a_model() -> (TempDir, PathBuf) {
+    let (tmp, root) = single_domain_project();
+    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
     (tmp, root)
 }
 
 #[test]
 fn a_model_is_generated_into_the_single_domain_crate_of_an_older_project() {
-    let (_tmp, root) = single_domain_project();
+    let (_tmp, root) = single_domain_project_with_a_model();
 
-    let out = run_in(&root, &["generate", "model", "Post", "-f", "title:String"]);
-    assert!(out.status.success(), "generate model failed: {out:?}");
     assert!(root.join("domain/src/models/post.rs").exists());
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_is_declared_in_its_models() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
     assert!(read(&root.join("domain/src/models/mod.rs")).contains("pub mod post;"));
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_brings_its_migration_there() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
     let _up = find_with_suffix(&root.join("domain/migrations/sql"), "_create_post.up.sql");
-    assert!(!root.join("domain/acme").exists());
+}
+
+#[test]
+fn a_model_generated_into_the_single_domain_crate_makes_no_named_domain() {
+    let (_tmp, root) = single_domain_project_with_a_model();
+
+    assert!(!root.join("domain").join(SINGLE).exists());
 }
 
 #[test]
@@ -313,7 +330,7 @@ fn an_action_is_generated_into_the_single_domain_crate_of_an_older_project() {
     let out = run_in(&root, &["generate", "action", "greet"]);
     assert!(out.status.success(), "generate action failed: {out:?}");
     assert!(root.join("domain/src/actions/greet.rs").exists());
-    assert!(!root.join("domain/acme").exists());
+    assert!(!root.join("domain").join(SINGLE).exists());
 }
 
 #[test]
@@ -336,7 +353,7 @@ fn a_slice_is_generated_into_the_single_domain_crate_of_an_older_project() {
     let out = run_in(&root, &["generate", "slice", "mine"]);
     assert!(out.status.success(), "generate slice failed: {out:?}");
     assert!(root.join("domain/src/sync/mine.rs").exists());
-    assert!(!root.join("domain/acme").exists());
+    assert!(!root.join("domain").join(SINGLE).exists());
 }
 
 #[test]

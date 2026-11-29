@@ -560,6 +560,7 @@ mod tests {
     use crate::Surface;
     use crate::helpers::{DomainCrate, DomainName};
     use std::path::PathBuf;
+    use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
         let domain = DomainName::parse("demo").expect("a valid domain name");
@@ -992,7 +993,7 @@ mod tests {
     fn the_test_profile_optimises_dependencies() {
         for layout in [vec![Surface::Worker], vec![]] {
             let workspace = workspace_cargo_toml(&plan(&layout));
-            let parsed: toml::Table = workspace.parse().expect("valid TOML");
+            let parsed: Table = workspace.parse().expect("valid TOML");
             assert!(parsed["profile"].get("test").is_none(), "{workspace}");
             assert_eq!(
                 parsed["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
@@ -1004,7 +1005,7 @@ mod tests {
 
     #[test]
     fn the_nextest_configuration_runs_tests_in_parallel() {
-        let parsed: toml::Table = nextest_toml().parse().expect("valid TOML");
+        let parsed: Table = nextest_toml().parse().expect("valid TOML");
         assert_eq!(
             parsed["profile"]["default"]["test-threads"].as_str(),
             Some("num-cpus")
@@ -1022,7 +1023,7 @@ mod tests {
 
     #[test]
     fn the_slow_tests_wait_for_a_release() {
-        let parsed: toml::Table = nextest_toml().parse().expect("valid TOML");
+        let parsed: Table = nextest_toml().parse().expect("valid TOML");
         let fast = "not (test(/^stack::/) or test(/^browser::/))";
         assert_eq!(
             parsed["profile"]["default"]["default-filter"].as_str(),
@@ -1083,7 +1084,7 @@ mod tests {
     #[test]
     fn the_workspace_declares_the_domain_as_a_dependency_by_its_path() {
         let workspace = workspace_cargo_toml(&plan(&[Surface::Worker]));
-        let parsed: toml::Table = workspace.parse().expect("valid TOML");
+        let parsed: Table = workspace.parse().expect("valid TOML");
         assert_eq!(
             parsed["workspace"]["dependencies"]["domain_demo"]["path"].as_str(),
             Some("domain/demo"),

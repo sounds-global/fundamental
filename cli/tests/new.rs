@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
+use toml::Table;
 
 mod common;
-use common::cargo_in_generated;
+use common::{cargo_in_generated, rewrite, single_domain_project};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -94,7 +95,7 @@ fn domain_only_emits_a_library_workspace_and_no_app() {
 }
 
 /// The parsed `file` of a new project `acme` with a worker app.
-fn acme_manifest(file: &str) -> toml::Table {
+fn acme_manifest(file: &str) -> Table {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
     run_new("acme", &root, &["--surfaces", "worker"]);
@@ -136,18 +137,36 @@ fn the_app_no_longer_names_the_fixed_domain_alias() {
     assert!(!dependencies.contains_key("domain"), "{dependencies:?}");
 }
 
-#[test]
-fn a_hyphenated_project_names_its_domain_with_underscores() {
+/// `fun new my-app --yes`.
+fn hyphenated_project() -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("my-app");
     run_new("my-app", &root, &["--yes"]);
+    (tmp, root)
+}
+
+#[test]
+fn a_hyphenated_project_names_its_domain_package_with_underscores() {
+    let (_tmp, root) = hyphenated_project();
 
     let domain_toml = read(&root.join("domain/my_app/Cargo.toml"));
     assert!(
         domain_toml.contains("name = \"domain_my_app\""),
         "{domain_toml}"
     );
+}
+
+#[test]
+fn a_hyphenated_project_has_no_domain_directory_spelled_with_hyphens() {
+    let (_tmp, root) = hyphenated_project();
+
     assert!(!root.join("domain/my-app").exists());
+}
+
+#[test]
+fn a_hyphenated_project_keeps_its_own_name_as_given() {
+    let (_tmp, root) = hyphenated_project();
+
     assert!(common::manifest_text(&root).contains("name = \"my-app\""));
 }
 
@@ -282,12 +301,12 @@ fn new_scaffolds_parallel_tests_and_optimised_test_dependencies() {
     let root = tmp.path().join("acme");
     run_new("acme", &root, &["--yes"]);
 
-    let nextest: toml::Table = read(&root.join(".config/nextest.toml")).parse().unwrap();
+    let nextest: Table = read(&root.join(".config/nextest.toml")).parse().unwrap();
     assert_eq!(
         nextest["profile"]["default"]["test-threads"].as_str(),
         Some("num-cpus")
     );
-    let workspace: toml::Table = read(&root.join("Cargo.toml")).parse().unwrap();
+    let workspace: Table = read(&root.join("Cargo.toml")).parse().unwrap();
     assert_eq!(
         workspace["profile"]["dev"]["package"]["*"]["opt-level"].as_integer(),
         Some(2)
@@ -321,7 +340,7 @@ fn new_writes_one_settings_file_and_ignores_the_machines() {
     );
     let manifest =
         fundamental_manifest::Manifest::load(&root).expect("the generated settings load");
-    assert_eq!(manifest.files(), [std::path::PathBuf::from("fun.toml")]);
+    assert_eq!(manifest.files(), [PathBuf::from("fun.toml")]);
 }
 
 #[test]
@@ -792,39 +811,28 @@ fn fun_in(root: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn fun")
 }
 
-fn worker_project() -> (TempDir, std::path::PathBuf) {
+fn worker_project() -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "worker"]);
     (tmp, root)
 }
 
-/// A project as `fun new` wrote it before `domain/<name>/`: one crate directly at `domain/`.
-fn single_domain_project() -> (TempDir, std::path::PathBuf) {
-    let (tmp, root) = worker_project();
-    common::into_single_domain_layout(&root, "app");
-    (tmp, root)
-}
-
 /// A project split by hand: its one domain crate at `domain/shared` as `domain_shared`, which the
 /// workspace does not declare and the app depends on by path as `domain`, members listed by glob.
-fn hand_split_project() -> (TempDir, std::path::PathBuf) {
+fn hand_split_project() -> (TempDir, PathBuf) {
     let (tmp, root) = worker_project();
     fs::rename(root.join("domain/app"), root.join("domain/shared")).unwrap();
-    let rewrite = |file: &str, edit: &dyn Fn(String) -> String| {
-        let path = root.join(file);
-        fs::write(&path, edit(read(&path))).unwrap();
-    };
-    rewrite("domain/shared/Cargo.toml", &|text| {
+    rewrite(&root.join("domain/shared/Cargo.toml"), |text| {
         text.replacen("name = \"domain_app\"", "name = \"domain_shared\"", 1)
     });
-    rewrite("apps/main/Cargo.toml", &|text| {
+    rewrite(&root.join("apps/main/Cargo.toml"), |text| {
         text.replace(
             "domain_app = { workspace = true",
             "domain = { package = \"domain_shared\", path = \"../../domain/shared\"",
         )
     });
-    rewrite("Cargo.toml", &|text| {
+    rewrite(&root.join("Cargo.toml"), |text| {
         let start = text.find("members = [").expect("a members array");
         let end = start + text[start..].find(']').expect("its end") + 1;
         format!(
@@ -909,50 +917,75 @@ fn assert_workspace_resolves(root: &Path) {
 #[test]
 fn an_app_added_to_a_new_project_depends_on_the_domain_by_name() {
     let (_tmp, root) = worker_project();
-
-    let out = fun_in(
-        &root,
-        &["add", "app", "billing", "--surfaces", "worker", "--yes"],
-    );
-    assert!(out.status.success(), "add app failed: {out:?}");
+    add_billing_app(&root);
 
     let app_toml = read(&root.join("apps/billing/Cargo.toml"));
     assert!(
         app_toml.contains("domain_app = { workspace = true, features = [\"server\"] }"),
         "{app_toml}"
     );
+}
+
+#[test]
+fn a_new_project_with_an_app_added_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = worker_project();
+    add_billing_app(&root);
+
     assert_workspace_resolves(&root);
+}
+
+/// Adds the app `billing`, a worker with an API, to the project at `root`.
+fn add_billing_api_app(root: &Path) {
+    let out = fun_in(
+        root,
+        &["add", "app", "billing", "--surfaces", "worker,api", "--yes"],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
 }
 
 #[test]
 fn an_app_added_to_a_single_domain_project_keeps_the_domain_alias() {
     let (_tmp, root) = single_domain_project();
-
-    let out = fun_in(
-        &root,
-        &["add", "app", "billing", "--surfaces", "worker,api", "--yes"],
-    );
-    assert!(out.status.success(), "add app failed: {out:?}");
+    add_billing_api_app(&root);
 
     let app_toml = read(&root.join("apps/billing/Cargo.toml"));
     assert!(
         app_toml.contains("domain = { path = \"../../domain\", features = [\"server\"] }"),
         "{app_toml}"
     );
+}
+
+#[test]
+fn the_comments_of_an_app_added_to_a_single_domain_project_name_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_billing_api_app(&root);
+
     let lib = read(&root.join("apps/billing/src/lib.rs"));
     assert!(
         lib.contains("// List each `domain::<Action>` this API serves."),
         "{lib}"
     );
+}
+
+#[test]
+fn a_single_domain_project_with_an_app_added_is_a_graph_cargo_resolves() {
+    let (_tmp, root) = single_domain_project();
+    add_billing_api_app(&root);
+
     assert_workspace_resolves(&root);
+}
+
+/// Adds the sync surface to the app `main` of the project at `root`, answering what it printed.
+fn add_sync_surface(root: &Path) -> String {
+    let out = fun_in(root, &["add", "surface", "sync"]);
+    assert!(out.status.success(), "add surface failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[test]
 fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() {
     let (_tmp, root) = worker_project();
-
-    let out = fun_in(&root, &["add", "surface", "sync"]);
-    assert!(out.status.success(), "add surface failed: {out:?}");
+    add_sync_surface(&root);
 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
@@ -961,6 +994,13 @@ fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() 
         ),
         "{app_toml}"
     );
+}
+
+#[test]
+fn the_comments_of_a_sync_surface_added_to_a_new_project_name_the_domain_by_its_package() {
+    let (_tmp, root) = worker_project();
+    add_sync_surface(&root);
+
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
         lib.contains("// List each `domain_app::sync::<Slice>` this surface serves."),
@@ -971,9 +1011,7 @@ fn a_sync_surface_added_to_a_new_project_asks_the_named_domain_for_its_slices() 
 #[test]
 fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() {
     let (_tmp, root) = single_domain_project();
-
-    let out = fun_in(&root, &["add", "surface", "sync"]);
-    assert!(out.status.success(), "add surface failed: {out:?}");
+    add_sync_surface(&root);
 
     let app_toml = read(&root.join("apps/main/Cargo.toml"));
     assert!(
@@ -982,10 +1020,34 @@ fn a_sync_surface_added_to_a_single_domain_project_asks_domain_for_its_slices() 
         ),
         "{app_toml}"
     );
+}
+
+#[test]
+fn the_comments_of_a_sync_surface_added_to_a_single_domain_project_name_domain() {
+    let (_tmp, root) = single_domain_project();
+    add_sync_surface(&root);
+
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
         lib.contains("// List each `domain::sync::<Slice>` this surface serves."),
         "{lib}"
+    );
+}
+
+#[test]
+fn a_sync_surface_added_to_an_app_that_names_no_domain_says_which_feature_is_left_to_enable() {
+    let (_tmp, root) = worker_project();
+    rewrite(&root.join("apps/main/Cargo.toml"), |text| {
+        text.lines()
+            .filter(|line| !line.starts_with("domain_app = "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    });
+
+    let stdout = add_sync_surface(&root);
+    assert!(
+        stdout.contains("enable `domain/sync-server` on the app's domain dependency"),
+        "{stdout}"
     );
 }
 

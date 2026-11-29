@@ -220,7 +220,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{ShopProject, logged};
     use std::fs;
     use tempfile::TempDir;
 
@@ -366,33 +366,10 @@ mod tests {
         assert!(project.apps_with_commands().is_empty());
     }
 
-    const WORKSPACE: &str = "[workspace]\nmembers = [\"domain/shop\", \"apps/www\"]\n\n\
-        [workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n";
-    const SHOP: &str = "[package]\nname = \"domain_shop\"\n[features]\nserver = []\n";
-    const APP: &str = "[package]\nname = \"www\"\n\n[dependencies]\n\
-        fundamental = { workspace = true, features = [\"app\"] }\n\
-        domain_shop = { workspace = true, features = [\"server\"] }\n";
-
-    fn put(root: &Path, file: &str, text: &str) {
-        let path = root.join(file);
-        fs::create_dir_all(path.parent().expect("a file under the root")).expect("its directory");
-        fs::write(path, text).expect("the file");
-    }
-
-    /// A project whose app `www` depends on `domain/shop` through the workspace.
-    fn shop_project() -> (TempDir, Project) {
-        let root = TempDir::new().expect("a project");
-        put(root.path(), MARKER, "[project]\n");
-        put(root.path(), "Cargo.toml", WORKSPACE);
-        put(root.path(), "domain/shop/Cargo.toml", SHOP);
-        put(root.path(), "apps/www/Cargo.toml", APP);
-        let project = Project::discover_from(root.path()).expect("the project");
-        (root, project)
-    }
-
     #[test]
     fn the_only_domain_crate_is_read_when_none_is_named() {
-        let (_root, project) = shop_project();
+        let shop = ShopProject::new();
+        let project = shop.project();
         let domain = project.domain(None).expect("the only crate");
         assert_eq!(
             (domain.package(), domain.dir()),
@@ -416,8 +393,9 @@ mod tests {
     fn a_domain_crate_that_names_no_package_cannot_be_read() {
         use fundamental::core::Error as _;
 
-        let (root, project) = shop_project();
-        put(root.path(), "domain/shop/Cargo.toml", "[features]\n");
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("domain/shop/Cargo.toml", "[features]\n");
         let error = project.domain(None).expect_err("no package name");
         assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_011");
@@ -425,30 +403,41 @@ mod tests {
 
     #[test]
     fn reading_the_domain_crate_is_a_span_naming_what_was_asked_for() {
-        let (_root, project) = shop_project();
+        let shop = ShopProject::new();
+        let project = shop.project();
         let (_domain, logs) = logged(|| project.domain(Some("shop")));
         assert!(logs.contains("domain{wanted=Some(\"shop\")"), "{logs}");
     }
 
     #[test]
     fn an_apps_domain_is_the_project_crate_its_manifest_names() {
-        let (_root, project) = shop_project();
+        let shop = ShopProject::new();
+        let project = shop.project();
         let domain = project.app_domain("www");
         assert_eq!(domain.dependency_key(), "domain_shop");
     }
 
     #[test]
-    fn finding_an_apps_domain_is_a_span_naming_the_app_and_the_choice() {
-        let (_root, project) = shop_project();
+    fn finding_an_apps_domain_is_a_span_naming_the_app() {
+        let shop = ShopProject::new();
+        let project = shop.project();
         let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(logs.contains("app_domain{app=\"www\""), "{logs}");
+    }
+
+    #[test]
+    fn a_domain_crate_read_for_an_app_is_logged_with_its_key() {
+        let shop = ShopProject::new();
+        let project = shop.project();
+        let (_domain, logs) = logged(|| project.app_domain("www"));
         assert!(logs.contains("key=\"domain_shop\""), "{logs}");
     }
 
     #[test]
     fn an_app_manifest_that_cannot_be_read_is_logged_and_names_domain() {
-        let (root, project) = shop_project();
-        fs::remove_file(root.path().join("apps/www/Cargo.toml")).expect("removed");
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.remove("apps/www/Cargo.toml");
         let (domain, logs) = logged(|| project.app_domain("www"));
         assert_eq!(domain, DomainCrate::single());
         assert!(
@@ -460,8 +449,9 @@ mod tests {
 
     #[test]
     fn an_app_manifest_that_is_not_toml_is_logged_and_names_domain() {
-        let (root, project) = shop_project();
-        put(root.path(), "apps/www/Cargo.toml", "[dependencies\n");
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies\n");
         let (domain, logs) = logged(|| project.app_domain("www"));
         assert_eq!(domain, DomainCrate::single());
         assert!(
@@ -473,21 +463,19 @@ mod tests {
 
     #[test]
     fn a_warning_about_an_app_manifest_names_its_path() {
-        let (root, project) = shop_project();
-        put(root.path(), "apps/www/Cargo.toml", "[dependencies\n");
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies\n");
         let (_domain, logs) = logged(|| project.app_domain("www"));
-        let path = root.path().join("apps/www/Cargo.toml");
+        let path = shop.path("apps/www/Cargo.toml");
         assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
     }
 
     #[test]
     fn an_app_manifest_with_no_dependencies_falls_back_to_domain_with_a_warning() {
-        let (root, project) = shop_project();
-        put(
-            root.path(),
-            "apps/www/Cargo.toml",
-            "[package]\nname = \"www\"\n",
-        );
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[package]\nname = \"www\"\n");
         let (domain, logs) = logged(|| project.app_domain("www"));
         assert_eq!(domain, DomainCrate::single());
         assert!(
@@ -498,12 +486,9 @@ mod tests {
 
     #[test]
     fn an_app_that_names_none_of_the_projects_domains_falls_back_with_a_warning() {
-        let (root, project) = shop_project();
-        put(
-            root.path(),
-            "apps/www/Cargo.toml",
-            "[dependencies]\nserde = \"1\"\n",
-        );
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("apps/www/Cargo.toml", "[dependencies]\nserde = \"1\"\n");
         let (domain, logs) = logged(|| project.app_domain("www"));
         assert_eq!(domain, DomainCrate::single());
         assert!(
@@ -516,8 +501,9 @@ mod tests {
 
     #[test]
     fn a_domain_crate_that_cannot_be_read_is_logged_and_skipped() {
-        let (root, project) = shop_project();
-        put(root.path(), "domain/shop/Cargo.toml", "[package\n");
+        let shop = ShopProject::new();
+        let project = shop.project();
+        shop.put("domain/shop/Cargo.toml", "[package\n");
         let (domain, logs) = logged(|| project.app_domain("www"));
         assert_eq!(domain, DomainCrate::single());
         assert!(

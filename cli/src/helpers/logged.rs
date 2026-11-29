@@ -3,11 +3,12 @@
 use fundamental_observability::testing::CapturedLogs;
 use tracing::subscriber::with_default;
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry;
 
 /// What `run` answered, with every event and span it emitted while running.
 pub(crate) fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
     let captured = CapturedLogs::default();
-    let subscriber = tracing_subscriber::registry().with(captured.layer());
+    let subscriber = registry().with(captured.layer());
     let answer = with_default(subscriber, run);
     (answer, captured.text())
 }

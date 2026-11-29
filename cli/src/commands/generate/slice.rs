@@ -30,7 +30,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let domain = project.domain(args.crate_name.as_deref())?;
-    let dir = project.root().join(domain.dir());
+    let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.

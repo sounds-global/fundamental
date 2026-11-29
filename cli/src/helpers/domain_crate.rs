@@ -1,7 +1,8 @@
 //! [`DomainCrate`]: a domain crate an app depends on, wherever it lives.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument, warn};
 
@@ -11,8 +12,17 @@ use crate::helpers::{CrateManifest, DomainName, sanitize_crate_name};
 /// The features the domain crate `fun new` writes declares for an app to ask for.
 const SCAFFOLDED_FEATURES: [&str; 2] = ["server", "sync-server"];
 
-/// The name a member gives a domain crate it depends on by path, and the single crate's package.
+/// The directory under the workspace root that holds the domain crates, or is the single one.
+const DIR: &str = "domain";
+
+/// The key a member's `[dependencies]` gives a domain crate it depends on by path.
 const ALIAS: &str = "domain";
+
+/// The package name of the single crate at `domain/`.
+const SINGLE_PACKAGE: &str = "domain";
+
+/// What the package name of a crate at `domain/<name>/` puts before `<name>`.
+const PACKAGE_PREFIX: &str = "domain_";
 
 /// A domain crate a generated app depends on: `domain/<name>/`, or the single crate at `domain/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,11 +39,20 @@ impl DomainCrate {
     pub(crate) fn scaffolded(name: &DomainName) -> Self {
         let name = name.as_str();
         Self {
-            package: format!("{ALIAS}_{name}"),
-            dir: format!("domain/{name}"),
+            package: format!("{PACKAGE_PREFIX}{name}"),
+            dir: format!("{DIR}/{name}"),
             features: SCAFFOLDED_FEATURES.map(str::to_owned).into(),
             form: DependencyForm::Workspace,
         }
+    }
+
+    /// The crate `fun new` scaffolds for the domain `name`, for a test that needs one.
+    ///
+    /// # Panics
+    /// If `name` is not a domain name.
+    #[cfg(test)]
+    pub(crate) fn scaffolded_as(name: &str) -> Self {
+        Self::scaffolded(&DomainName::parse(name).expect("a valid domain name"))
     }
 
     /// The single crate at `domain/`, as a project created before `domain/<name>/` has it.
@@ -42,8 +61,8 @@ impl DomainCrate {
     /// refuses every one.
     pub(crate) fn single() -> Self {
         Self {
-            package: ALIAS.to_owned(),
-            dir: "domain".to_owned(),
+            package: SINGLE_PACKAGE.to_owned(),
+            dir: DIR.to_owned(),
             features: BTreeSet::new(),
             form: DependencyForm::Alias,
         }
@@ -57,19 +76,11 @@ impl DomainCrate {
     /// # Errors
     /// [`CliError::Io`] or [`CliError::TomlParse`] when its `Cargo.toml` cannot be read or names no package.
     #[instrument(fields(root = %root.display(), dir = %dir.display()))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn read(root: &Path, dir: &Path) -> Result<Self, CliError> {
         let path = dir.join("Cargo.toml");
         let manifest = CrateManifest::load(&path)?;
-        let package = manifest
-            .package_name()
-            .ok_or_else(|| CliError::TomlParse {
-                path: path.display().to_string(),
-                reason: "no [package] name".to_owned(),
-            })?
-            .to_owned();
+        let package = package_of(&manifest, &path)?;
         let form = DependencyForm::of(root, &package);
-        debug!(package, ?form, "read a domain crate an app depends on");
         Ok(Self {
             package,
             dir: relative_dir(root, dir),
@@ -81,6 +92,11 @@ impl DomainCrate {
     /// Its directory relative to the workspace root, with `/` separators.
     pub(crate) fn dir(&self) -> &str {
         &self.dir
+    }
+
+    /// Its directory under the workspace `root`.
+    pub(crate) fn dir_under(&self, root: &Path) -> PathBuf {
+        root.join(&self.dir)
     }
 
     /// Its package name, as its own `Cargo.toml` declares it.
@@ -164,29 +180,71 @@ impl DependencyForm {
     /// The form for `package` under the workspace `root`: through the workspace when the root
     /// manifest declares it, by path otherwise.
     fn of(root: &Path, package: &str) -> Self {
-        if workspace_declares(root, package) {
+        let form = if workspace_declares(root, package) {
             Self::Workspace
         } else {
             Self::Alias
-        }
+        };
+        debug!(
+            package,
+            ?form,
+            "chose how a member depends on the domain crate"
+        );
+        form
     }
 }
 
-/// `dir` relative to the workspace `root`, with `/` separators; `dir` itself when it is not under it.
+/// The package the `manifest` read at `path` names.
+///
+/// # Errors
+/// [`CliError::TomlParse`] when it has no `[package] name`.
+fn package_of(manifest: &CrateManifest, path: &Path) -> Result<String, CliError> {
+    manifest
+        .package_name()
+        .map(str::to_owned)
+        .ok_or_else(|| CliError::TomlParse {
+            path: path.display().to_string(),
+            reason: "no [package] name".to_owned(),
+        })
+}
+
+/// `dir` relative to the workspace `root`, with `/` separators.
+///
+/// `dir` itself, with a warning, when it is not under `root`; a part that is not UTF-8 is spelled
+/// with replacement characters, with a warning too.
+#[instrument(fields(root = %root.display(), dir = %dir.display()))]
 fn relative_dir(root: &Path, dir: &Path) -> String {
-    dir.strip_prefix(root)
-        .unwrap_or(dir)
+    let relative = dir.strip_prefix(root).unwrap_or_else(|_| {
+        warn!("domain crate outside the workspace root; its whole path is kept");
+        dir
+    });
+    relative
         .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .map(|part| utf8_part(part.as_os_str()))
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// One part of a path as text; one that is not UTF-8 is logged and spelled with replacement characters.
+fn utf8_part(part: &OsStr) -> String {
+    part.to_str().map_or_else(
+        || {
+            let spelled = part.to_string_lossy().into_owned();
+            warn!(
+                part = spelled,
+                "path part is not UTF-8; spelled with replacement characters"
+            );
+            spelled
+        },
+        str::to_owned,
+    )
 }
 
 /// Whether the root manifest's `[workspace.dependencies]` declares `package`.
 ///
 /// A root manifest that cannot be read or parsed declares nothing: the caller then writes the
 /// path dependency, which needs no workspace table.
-#[instrument(skip_all, fields(root = %root.display(), package))]
+#[instrument(skip_all, fields(root = %root.display(), package = package))]
 fn workspace_declares(root: &Path, package: &str) -> bool {
     let path = root.join("Cargo.toml");
     CrateManifest::load(&path)
@@ -207,7 +265,7 @@ mod tests {
 
     const SHARED: &str = "[package]\nname = \"domain_shared\"\n[features]\nserver = []\n";
 
-    fn crate_at(root: &Path, dir: &str, manifest: &str) -> std::path::PathBuf {
+    fn crate_at(root: &Path, dir: &str, manifest: &str) -> PathBuf {
         let path = root.join(dir);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("Cargo.toml"), manifest).unwrap();
@@ -215,7 +273,7 @@ mod tests {
     }
 
     fn scaffolded(name: &str) -> DomainCrate {
-        DomainCrate::scaffolded(&DomainName::parse(name).expect("a valid domain name"))
+        DomainCrate::scaffolded_as(name)
     }
 
     /// The crate read at `dir`, with everything logged while reading it.
@@ -332,8 +390,8 @@ mod tests {
         assert!(single_read().require(&["server"]).is_ok());
     }
 
-    #[test]
-    fn a_domain_the_workspace_declares_is_depended_on_by_its_own_name() {
+    /// `domain/shared`, read in a workspace that declares it as a workspace dependency.
+    fn declared_read() -> DomainCrate {
         let root = TempDir::new().unwrap();
         fs::write(
             root.path().join("Cargo.toml"),
@@ -342,25 +400,97 @@ mod tests {
         )
         .unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
-        let domain = DomainCrate::read(root.path(), &dir).unwrap();
-        assert_eq!(domain.crate_name(), "domain_shared");
+        DomainCrate::read(root.path(), &dir).unwrap()
+    }
+
+    #[test]
+    fn a_domain_the_workspace_declares_is_called_by_its_own_name_in_rust_code() {
+        assert_eq!(declared_read().crate_name(), "domain_shared");
+    }
+
+    #[test]
+    fn a_domain_the_workspace_declares_is_depended_on_through_the_workspace() {
         assert_eq!(
-            domain.dependency(2, &["server"]),
+            declared_read().dependency(2, &["server"]),
             "domain_shared = { workspace = true, features = [\"server\"] }"
         );
     }
 
+    /// `domain/shared`, read in a workspace whose root manifest does not declare it.
+    fn undeclared_read() -> DomainCrate {
+        let root = TempDir::new().unwrap();
+        fs::write(
+            root.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"domain/*\"]\n",
+        )
+        .unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        DomainCrate::read(root.path(), &dir).unwrap()
+    }
+
+    #[test]
+    fn a_split_domain_the_workspace_does_not_declare_is_called_domain_in_rust_code() {
+        assert_eq!(undeclared_read().crate_name(), "domain");
+    }
+
     #[test]
     fn a_split_domain_the_workspace_does_not_declare_is_depended_on_by_path() {
-        let root = TempDir::new().unwrap();
-        let dir = crate_at(root.path(), "domain/shared", SHARED);
-        let domain = DomainCrate::read(root.path(), &dir).unwrap();
-        assert_eq!(domain.crate_name(), "domain");
         assert_eq!(
-            domain.dependency(2, &["server"]),
+            undeclared_read().dependency(2, &["server"]),
             "domain = { package = \"domain_shared\", path = \"../../domain/shared\", features = [\"server\"] }"
         );
-        assert!(domain.require(&["server"]).is_ok());
+    }
+
+    #[test]
+    fn a_split_domain_the_workspace_does_not_declare_keeps_the_features_it_lists() {
+        assert!(undeclared_read().require(&["server"]).is_ok());
+    }
+
+    #[test]
+    fn a_read_crate_lies_under_the_workspace_root_at_its_relative_directory() {
+        let root = TempDir::new().unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let (domain, _logs) = read_logged(root.path(), &dir);
+        assert_eq!(domain.dir_under(root.path()), dir);
+    }
+
+    #[test]
+    fn a_directory_under_the_root_is_spelled_relative_to_it_without_a_warning() {
+        let (dir, logs) =
+            logged(|| relative_dir(Path::new("/work"), Path::new("/work/domain/shop")));
+        assert_eq!(dir, "domain/shop");
+        assert!(!logs.contains("WARN"), "{logs}");
+    }
+
+    #[test]
+    fn a_directory_outside_the_root_keeps_its_whole_path() {
+        let (dir, _logs) = logged(|| relative_dir(Path::new("/work"), Path::new("elsewhere/shop")));
+        assert_eq!(dir, "elsewhere/shop");
+    }
+
+    #[test]
+    fn a_directory_outside_the_root_is_a_warning_naming_both() {
+        let (_dir, logs) = logged(|| relative_dir(Path::new("/work"), Path::new("elsewhere/shop")));
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("domain crate outside the workspace root")
+                && logs.contains("root=/work")
+                && logs.contains("dir=elsewhere/shop"),
+            "{logs}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_part_that_is_not_utf8_is_a_warning_naming_how_it_was_spelled() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let (part, logs) = logged(|| utf8_part(OsStr::from_bytes(b"sh\xffop")));
+        assert_eq!(part, "sh\u{fffd}op");
+        assert!(
+            logs.contains("WARN") && logs.contains("path part is not UTF-8"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -391,13 +521,24 @@ mod tests {
     }
 
     #[test]
-    fn reading_the_root_manifest_is_a_span_naming_the_package_and_the_path() {
+    fn checking_the_root_manifest_is_a_span_naming_the_root_and_the_package() {
         let root = TempDir::new().unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
         let (_domain, logs) = read_logged(root.path(), &dir);
-        assert!(logs.contains("workspace_declares{"), "{logs}");
-        assert!(logs.contains("package=\"domain_shared\""), "{logs}");
-        assert!(logs.contains("read{root="), "{logs}");
+        let span = format!(
+            "workspace_declares{{root={} package=\"domain_shared\"",
+            root.path().display()
+        );
+        assert!(logs.contains(&span), "{logs}");
+    }
+
+    #[test]
+    fn reading_a_domain_crate_is_a_span_naming_the_root_and_the_directory() {
+        let root = TempDir::new().unwrap();
+        let dir = crate_at(root.path(), "domain/shared", SHARED);
+        let (_domain, logs) = read_logged(root.path(), &dir);
+        let span = format!("read{{root={} dir={}", root.path().display(), dir.display());
+        assert!(logs.contains(&span), "{logs}");
     }
 
     #[test]

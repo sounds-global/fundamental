@@ -9,17 +9,18 @@ use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
+    CrateManifest, DomainCrate, Project, down_stub, ensure_module_decl, up_stub, write_file,
+    write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
 /// Where a generated model lives: a domain crate under `domain/`, or a single app.
 enum ModelCrate {
-    /// The domain crate at `dir`, whose `Cargo.toml` names it `package`.
+    /// The domain crate `domain`, which lies at `dir`.
     Domain {
         dir: PathBuf,
-        package: String,
+        domain: DomainCrate,
     },
     App {
         dir: PathBuf,
@@ -55,7 +56,7 @@ impl ModelCrate {
     /// What the success line calls it: a domain crate by its package name, an app as `app crate`.
     fn label(&self) -> &str {
         match self {
-            ModelCrate::Domain { package, .. } => package,
+            ModelCrate::Domain { domain, .. } => domain.package(),
             ModelCrate::App { .. } => "app crate",
         }
     }
@@ -126,8 +127,8 @@ fn resolve_model_crate(
     if project.domain_dir().is_dir() {
         let domain = project.domain(wanted)?;
         return Ok(ModelCrate::Domain {
-            dir: project.root().join(domain.dir()),
-            package: domain.package().to_owned(),
+            dir: domain.dir_under(project.root()),
+            domain,
         });
     }
     Ok(ModelCrate::App {
@@ -236,7 +237,7 @@ mod tests {
     fn domain_crate_uses_a_pub_models_decl_and_lib_entry() {
         let mc = ModelCrate::Domain {
             dir: PathBuf::from("/x/domain"),
-            package: "domain".to_owned(),
+            domain: DomainCrate::single(),
         };
         assert_eq!(mc.models_decl(), "pub mod models;");
         assert!(mc.entry_file().ends_with("src/lib.rs"));
@@ -246,7 +247,7 @@ mod tests {
     fn a_domain_crate_is_labelled_by_its_package() {
         let mc = ModelCrate::Domain {
             dir: PathBuf::from("/x/domain/acme"),
-            package: "domain_acme".to_owned(),
+            domain: DomainCrate::scaffolded_as("acme"),
         };
         assert_eq!(mc.label(), "domain_acme");
     }

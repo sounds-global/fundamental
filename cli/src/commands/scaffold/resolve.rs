@@ -44,24 +44,45 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::Validation`] for a name that cannot name a crate, or [`CliError::PromptFailed`].
     #[instrument(skip(self), fields(interactive = self.interactive))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn domain(&self, flag: Option<&str>, project: &str) -> CliResult<DomainName> {
-        let (domain, source) = match flag {
-            Some(name) => (DomainName::parse(name)?, "flag"),
-            None => self.unflagged_domain(project)?,
-        };
-        debug!(domain = domain.as_str(), source, "resolved the domain name");
-        Ok(domain)
+        self.sourced_domain(flag, project)
+            .map(|(domain, _source)| domain)
     }
 
-    /// The domain's name when no flag gives it, with its source: the `prompt`'s answer when
-    /// attended, else the `default`, the project's name.
-    fn unflagged_domain(&self, project: &str) -> CliResult<(DomainName, &'static str)> {
+    /// The domain's name with its source, logged: the flag, else what [`Self::unflagged_domain`] answers.
+    fn sourced_domain(
+        &self,
+        flag: Option<&str>,
+        project: &str,
+    ) -> CliResult<(DomainName, DomainSource)> {
+        let (domain, source) = match flag {
+            Some(name) => (DomainName::parse(name)?, DomainSource::Flag),
+            None => self.unflagged_domain(project, |default| self.prompts.domain_name(default))?,
+        };
+        debug!(
+            domain = domain.as_str(),
+            source = source.as_str(),
+            "resolved the domain name"
+        );
+        Ok((domain, source))
+    }
+
+    /// The domain's name when no flag gives it, with its source: what `ask` answers when offered
+    /// the default in an attended run, else the default itself, the project's name.
+    ///
+    /// # Errors
+    /// [`CliError::Validation`] when the project's name cannot name a domain, or what `ask` returns.
+    #[instrument(skip(self, ask), fields(interactive = self.interactive))]
+    fn unflagged_domain(
+        &self,
+        project: &str,
+        ask: impl FnOnce(&DomainName) -> CliResult<DomainName>,
+    ) -> CliResult<(DomainName, DomainSource)> {
         let default = DomainName::parse(project)?;
         if self.interactive {
-            Ok((self.prompts.domain_name(&default)?, "prompt"))
+            Ok((ask(&default)?, DomainSource::Prompt))
         } else {
-            Ok((default, "default"))
+            Ok((default, DomainSource::Default))
         }
     }
 
@@ -165,6 +186,28 @@ impl<'a> PlanResolver<'a> {
     }
 }
 
+/// Where a domain's name came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DomainSource {
+    /// `--domain <name>`.
+    Flag,
+    /// The answer to the prompt of an attended run.
+    Prompt,
+    /// The project's name, unattended.
+    Default,
+}
+
+impl DomainSource {
+    /// The source as a log field spells it.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Flag => "flag",
+            Self::Prompt => "prompt",
+            Self::Default => "default",
+        }
+    }
+}
+
 /// `none` (or empty) yields no engine and duplicates collapse.
 ///
 /// # Errors
@@ -193,6 +236,7 @@ fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
 mod tests {
     use super::*;
     use crate::CommandContext;
+    use crate::helpers::logged;
     use fundamental::core::Error as _;
     use fundamental::core::validate::ValidationError;
 
@@ -270,7 +314,7 @@ mod tests {
 
     #[test]
     fn domain_reports_a_refused_flag_under_the_domain_name_code() {
-        assert_eq!(refused_domain("1bad").code, "CLI_085");
+        assert_eq!(refused_domain("1bad").code, "CLI_086");
     }
 
     #[test]
@@ -311,15 +355,116 @@ mod tests {
 
     #[test]
     fn domain_resolution_is_a_span_naming_the_flag_and_the_project() {
-        use crate::helpers::logged;
-
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
-        let (domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
-        domain.unwrap();
-        assert!(logs.contains("domain{"), "{logs}");
-        assert!(logs.contains("project=\"acme\""), "{logs}");
-        assert!(logs.contains("source=\"flag\""), "{logs}");
+        let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        assert!(
+            logs.contains("domain{flag=Some(\"shop\") project=\"acme\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_domain_named_by_the_flag_is_logged_with_that_source() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
+        assert!(
+            logs.contains("domain=\"shop\"") && logs.contains("source=\"flag\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_domain_named_after_the_project_is_logged_with_that_source() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_domain, logs) = logged(|| r.domain(None, "acme"));
+        assert!(
+            logs.contains("domain=\"acme\"") && logs.contains("source=\"default\""),
+            "{logs}"
+        );
+    }
+
+    /// An ask that must not run: the unattended run never prompts.
+    fn never_asked(_default: &DomainName) -> CliResult<DomainName> {
+        panic!("an unattended run asked for the domain name")
+    }
+
+    #[test]
+    fn an_unattended_run_takes_the_project_name_without_asking() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (domain, source) = r.unflagged_domain("my-app", never_asked).unwrap();
+        assert_eq!((domain.as_str(), source), ("my_app", DomainSource::Default));
+    }
+
+    #[test]
+    fn an_attended_run_is_offered_the_project_name_as_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let mut offered = None;
+        r.unflagged_domain("my-app", |default| {
+            offered = Some(default.clone());
+            Ok(default.clone())
+        })
+        .unwrap();
+        assert_eq!(offered, Some(DomainName::parse("my_app").unwrap()));
+    }
+
+    #[test]
+    fn an_attended_run_takes_the_answer_to_the_prompt() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (domain, source) = r
+            .unflagged_domain("acme", |_default| DomainName::parse("shop"))
+            .unwrap();
+        assert_eq!((domain.as_str(), source), ("shop", DomainSource::Prompt));
+    }
+
+    #[test]
+    fn an_attended_run_whose_prompt_fails_resolves_no_domain() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .unflagged_domain("acme", |_default| {
+                Err(CliError::PromptFailed {
+                    reason: "not a terminal".to_owned(),
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn a_project_name_that_cannot_name_a_domain_is_refused_before_asking() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r.unflagged_domain("core", never_asked).unwrap_err();
+        assert!(matches!(err, CliError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn resolving_an_unflagged_domain_is_a_span_naming_the_project_and_attendance() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_domain, logs) = logged(|| r.unflagged_domain("acme", never_asked));
+        assert!(
+            logs.contains("unflagged_domain{project=\"acme\" interactive=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn each_source_of_a_domain_name_has_its_own_spelling() {
+        let spelled = [
+            DomainSource::Flag,
+            DomainSource::Prompt,
+            DomainSource::Default,
+        ]
+        .map(DomainSource::as_str);
+        assert_eq!(spelled, ["flag", "prompt", "default"]);
     }
 
     #[test]

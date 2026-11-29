@@ -5,6 +5,7 @@ mod app_lib;
 mod authz;
 mod command;
 mod commands;
+mod domain_feature;
 mod input;
 mod migrations;
 mod run;
@@ -15,6 +16,7 @@ mod surface_addition;
 pub(crate) use input::AddArgs;
 pub(crate) use run::run;
 
+use domain_feature::DomainFeature;
 use surface_addition::SurfaceAddition;
 
 use input::{

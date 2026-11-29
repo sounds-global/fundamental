@@ -4,7 +4,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use tempfile::TempDir;
+
 const GENERATED: &str = "generated-builds";
+
+/// The name of the project [`single_domain_project`] makes, and of the domain it starts with.
+#[allow(dead_code)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "readability baseline"
+)]
+pub const SINGLE: &str = "app";
 
 /// Runs `cargo <args>` in the generated project at `project`, in a build directory of its own.
 ///
@@ -57,19 +68,36 @@ pub fn manifest_text(root: &Path) -> String {
     fs::read_to_string(&file).unwrap_or_else(|error| panic!("read {}: {error}", file.display()))
 }
 
-/// Rewrites the freshly generated project at `root` into the single layout older projects have:
-/// the domain crate `domain/<name>/` moved to `domain/` as the package `domain`, which each app
-/// depends on by path under that fixed name, with no workspace dependency.
+/// A project as `fun new` wrote it before `domain/<name>/`: the worker app `main` beside one
+/// domain crate directly at `domain/`.
 ///
 /// # Panics
-/// If a file of the project cannot be read, moved or written.
+/// If `fun new` cannot be run or fails, or the project cannot be rewritten.
 #[allow(dead_code)]
 #[expect(
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     reason = "readability baseline"
 )]
-pub fn into_single_domain_layout(root: &Path, name: &str) {
+pub fn single_domain_project() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().expect("a temporary directory");
+    let root = tmp.path().join(SINGLE);
+    let status = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["new", SINGLE])
+        .arg(&root)
+        .args(["--surfaces", "worker"])
+        .status()
+        .expect("spawn fun");
+    assert!(status.success(), "`fun new` exited non-zero: {status:?}");
+    into_single_domain_layout(&root, SINGLE);
+    (tmp, root)
+}
+
+/// Rewrites the freshly generated project at `root` into the single layout older projects have:
+/// the domain crate `domain/<name>/` moved to `domain/` as the package `domain`, which each app
+/// depends on by path under that fixed name, with no workspace dependency.
+fn into_single_domain_layout(root: &Path, name: &str) {
     let package = format!("domain_{name}");
 
     let moved = root.join("domain_moving");
@@ -117,7 +145,16 @@ pub fn into_single_domain_layout(root: &Path, name: &str) {
 }
 
 /// Replaces the text of `file` with what `edit` makes of it.
-fn rewrite(file: &Path, edit: impl Fn(String) -> String) {
+///
+/// # Panics
+/// If `file` cannot be read or written.
+#[allow(dead_code)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "readability baseline"
+)]
+pub fn rewrite(file: &Path, edit: impl Fn(String) -> String) {
     let text =
         fs::read_to_string(file).unwrap_or_else(|error| panic!("read {}: {error}", file.display()));
     fs::write(file, edit(text)).unwrap_or_else(|error| panic!("write {}: {error}", file.display()));

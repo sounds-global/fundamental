@@ -45,10 +45,8 @@ pub(crate) fn islands_lib_rs(app: &str, app_crate: &str, domain: &DomainCrate) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::DomainName;
-
     fn shop() -> DomainCrate {
-        DomainCrate::scaffolded(&DomainName::parse("shop").expect("a valid domain name"))
+        DomainCrate::scaffolded_as("shop")
     }
 
     #[test]

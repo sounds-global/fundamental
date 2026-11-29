@@ -53,7 +53,7 @@ impl ScaffoldPrompts {
     /// if the answer the prompt accepted is not a domain name after all.
     #[instrument(skip(self), fields(default = default.as_str()))]
     pub(crate) fn domain_name(&self, default: &DomainName) -> CliResult<DomainName> {
-        DomainName::parse(&ask_domain_name(default)?)
+        answered_domain_name(default, ask_domain_name)
     }
 
     /// Multi-select of the surfaces; none yields a domain-only library project.
@@ -153,23 +153,111 @@ impl ScaffoldPrompts {
     }
 }
 
+/// The domain name `ask` answers when offered `default`.
+///
+/// # Errors
+/// What `ask` returns, or [`CliError::Validation`] if its answer is not a domain name.
+fn answered_domain_name(
+    default: &DomainName,
+    ask: impl FnOnce(&DomainName) -> CliResult<String>,
+) -> CliResult<DomainName> {
+    DomainName::parse(&ask(default)?)
+}
+
 /// The answer to the domain-name prompt, which asks again until it is a valid crate name.
 #[instrument(skip_all, fields(default = default.as_str()))]
 fn ask_domain_name(default: &DomainName) -> CliResult<String> {
     Input::with_theme(&Ui::prompt_theme())
         .with_prompt("Domain name")
         .default(default.as_str().to_owned())
-        .validate_with(|input: &String| -> Result<(), String> {
-            DomainName::parse(input)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-        })
+        .validate_with(|input: &String| domain_name_answer(input))
         .interact_text()
         .map_err(prompt_failed)
+}
+
+/// Whether the prompt takes `input` as the domain's name, or asks again with what it broke.
+fn domain_name_answer(input: &str) -> Result<(), String> {
+    DomainName::parse(input)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {
     CliError::PromptFailed {
         reason: format!("prompt failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+
+    fn acme() -> DomainName {
+        DomainName::parse("acme").expect("a valid domain name")
+    }
+
+    #[test]
+    fn the_prompt_takes_a_crate_name() {
+        assert_eq!(domain_name_answer("shop"), Ok(()));
+    }
+
+    #[test]
+    fn the_prompt_asks_again_with_the_rule_a_name_broke() {
+        let refused = domain_name_answer("1bad").expect_err("an invalid domain name");
+        assert!(
+            refused.contains("name must start with a letter or underscore"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_prompt_asks_again_for_an_empty_name() {
+        let refused = domain_name_answer("").expect_err("an empty domain name");
+        assert!(refused.contains("name cannot be empty"), "{refused}");
+    }
+
+    #[test]
+    fn the_prompt_is_offered_the_default() {
+        let mut offered = None;
+        answered_domain_name(&acme(), |default| {
+            offered = Some(default.clone());
+            Ok("shop".to_owned())
+        })
+        .expect("a valid answer");
+        assert_eq!(offered, Some(acme()));
+    }
+
+    #[test]
+    fn the_answer_to_the_prompt_is_the_domain_name() {
+        let domain = answered_domain_name(&acme(), |_default| Ok("shop".to_owned()));
+        assert_eq!(domain.expect("a valid answer").as_str(), "shop");
+    }
+
+    #[test]
+    fn an_answer_with_hyphens_is_spelled_with_underscores() {
+        let domain = answered_domain_name(&acme(), |_default| Ok("my-shop".to_owned()));
+        assert_eq!(domain.expect("a valid answer").as_str(), "my_shop");
+    }
+
+    #[test]
+    fn an_answer_that_is_no_domain_name_is_a_validation_failure() {
+        let error = answered_domain_name(&acme(), |_default| Ok("1bad".to_owned()))
+            .expect_err("an invalid answer");
+        assert!(matches!(error, CliError::Validation(_)), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_004");
+    }
+
+    #[test]
+    fn a_prompt_that_cannot_run_is_a_prompt_failure() {
+        let error = answered_domain_name(&acme(), |_default| {
+            Err(CliError::PromptFailed {
+                reason: "prompt failed: not a terminal".to_owned(),
+            })
+        })
+        .expect_err("no prompt");
+        assert!(matches!(error, CliError::PromptFailed { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_003");
     }
 }

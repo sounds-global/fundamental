@@ -22,7 +22,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
 
     let project = Project::discover()?;
     let domain = project.domain(args.crate_name.as_deref())?;
-    let dir = project.root().join(domain.dir());
+    let dir = domain.dir_under(project.root());
     let src = dir.join("src");
 
     let action_path = src.join("actions").join(format!("{snake}.rs"));

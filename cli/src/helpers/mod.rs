@@ -20,6 +20,8 @@ mod module_decl;
 mod project;
 mod refuse_existing_file;
 mod sanitize_crate_name;
+#[cfg(test)]
+mod shop_project;
 mod workspace_members;
 mod write_binary_file;
 mod write_file;
@@ -45,6 +47,8 @@ pub(crate) use module_decl::ensure_module_decl;
 pub(crate) use project::Project;
 pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use sanitize_crate_name::sanitize_crate_name;
+#[cfg(test)]
+pub(crate) use shop_project::ShopProject;
 pub(crate) use workspace_members::add_workspace_member;
 pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;

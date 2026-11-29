@@ -37,7 +37,7 @@ pub(crate) enum CliError {
 
     /// The supplied domain name failed validation.
     #[error(
-        code = "CLI_085",
+        code = "CLI_086",
         message = "Invalid domain name: {reason}",
         developer_message = "Invalid domain name '{name}': {reason}",
         status = 400

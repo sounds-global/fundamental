@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn an_invalid_domain_name_has_its_own_code() {
-        assert_eq!(refusal("1bad").error_code(), "CLI_085");
+        assert_eq!(refusal("1bad").error_code(), "CLI_086");
     }
 
     #[test]
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_refused_name_is_reported_under_the_domain_name_code() {
-        assert_eq!(reported("1bad").code, "CLI_085");
+        assert_eq!(reported("1bad").code, "CLI_086");
     }
 
     #[test]
