@@ -96,9 +96,26 @@ impl Project {
     /// Resolve which domain crate a command writes into; several require `--domain`.
     ///
     /// # Errors
-    /// [`CliError::NoDomainCrate`] when there is none, [`CliError::AmbiguousDomainCrate`] for several unnamed.
+    /// As [`Self::pick_domain_crate`].
     pub(crate) fn resolve_domain_crate(&self, wanted: Option<&str>) -> Result<PathBuf, CliError> {
-        let crates = self.domain_crates();
+        self.pick_domain_crate(&self.domain_crates(), wanted)
+    }
+
+    /// The directory of the `wanted` crate among `crates` (a [`Self::domain_crates`] listing), or of the only one.
+    ///
+    /// # Errors
+    /// [`CliError::NoDomainCrate`] when there is none, [`CliError::UnknownDomain`] when `wanted` names
+    /// none of them, [`CliError::AmbiguousDomainCrate`] for several unnamed.
+    pub(crate) fn pick_domain_crate(
+        &self,
+        crates: &[(String, PathBuf)],
+        wanted: Option<&str>,
+    ) -> Result<PathBuf, CliError> {
+        debug!(
+            wanted,
+            domains = crates.len(),
+            "picking the domain crate by name, or the only one"
+        );
         let names = || {
             crates
                 .iter()
@@ -106,17 +123,20 @@ impl Project {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        match (wanted, crates.len()) {
-            (_, 0) => Err(CliError::NoDomainCrate {
+        match (wanted, crates) {
+            (_, []) => Err(CliError::NoDomainCrate {
                 domain: self.domain_dir().display().to_string(),
             }),
-            (None, 1) => Ok(crates[0].1.clone()),
+            (None, [(_, only)]) => Ok(only.clone()),
             (None, _) => Err(CliError::AmbiguousDomainCrate { crates: names() }),
             (Some(w), _) => crates
                 .iter()
                 .find(|(n, _)| n == w)
                 .map(|(_, d)| d.clone())
-                .ok_or_else(|| CliError::AmbiguousDomainCrate { crates: names() }),
+                .ok_or_else(|| CliError::UnknownDomain {
+                    name: w.to_string(),
+                    crates: names(),
+                }),
         }
     }
 
@@ -344,7 +364,24 @@ mod tests {
             project.resolve_domain_crate(Some("layer1")).unwrap(),
             tmp.path().join("domain/layer1")
         );
-        assert!(project.resolve_domain_crate(Some("nope")).is_err());
+    }
+
+    #[test]
+    fn resolve_domain_crate_refuses_a_name_that_is_no_domain() {
+        use fundamental::core::Error as _;
+
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        fs::create_dir_all(tmp.path().join("domain")).unwrap();
+        fs::write(tmp.path().join("domain/Cargo.toml"), "[package]\n").unwrap();
+
+        let err = project.resolve_domain_crate(Some("typo")).unwrap_err();
+        assert!(
+            matches!(&err, CliError::UnknownDomain { name, crates } if name == "typo" && crates == "domain")
+        );
+        assert_eq!(err.error_code(), "CLI_087");
+        assert!(!err.to_string().contains("several"), "{err}");
     }
 
     #[test]

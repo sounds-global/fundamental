@@ -353,7 +353,7 @@ pub(crate) enum CliError {
     )]
     NoDomainCrate { domain: String },
 
-    /// A command found several domain crates and was not told which to use, or was told one that is not there.
+    /// A command found several domain crates and was not told which to use.
     #[error(
         code = "CLI_053",
         message = "several domain crates ({crates}) — name one with `--domain <name>`",
@@ -368,6 +368,14 @@ pub(crate) enum CliError {
         status = 409
     )]
     GeneratedFileExists { path: String },
+
+    /// `--domain` named a domain the project does not have.
+    #[error(
+        code = "CLI_087",
+        message = "no domain named `{name}` — `--domain` takes one of: {crates}",
+        status = 400
+    )]
+    UnknownDomain { name: String, crates: String },
 
     /// A generated app asks its domain crate for a feature the crate does not declare.
     #[error(

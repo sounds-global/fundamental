@@ -165,40 +165,78 @@ fn generate_model_writes_into_the_domain_named_by_the_flag() {
     assert!(!root.join("domain/billing/src/models").exists());
 }
 
-#[test]
-fn every_generator_refuses_the_removed_crate_flag() {
+/// `fun generate <kind> <name> --crate domain` is a usage error that writes no `written` file.
+fn assert_refuses_the_removed_crate_flag(kind: &str, name: &str, written: &str) {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 
-    for (kind, name) in [("model", "Post"), ("action", "greet"), ("slice", "mine")] {
-        let out = run_in(&root, &["generate", kind, name, "--crate", "domain"]);
-        assert_eq!(out.status.code(), Some(2), "{kind}: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("--crate"), "{kind}: {stderr}");
-    }
-    assert!(!root.join("domain/acme/src/actions/greet.rs").exists());
-    assert!(!root.join("domain/acme/src/sync/mine.rs").exists());
-    assert!(!root.join("domain/acme/src/models/post.rs").exists());
+    let out = run_in(&root, &["generate", kind, name, "--crate", "domain"]);
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--crate"), "{stderr}");
+    assert!(!root.join("domain/acme/src").join(written).exists());
 }
 
 #[test]
-fn an_unattended_generator_refuses_to_choose_among_several_domains() {
+fn generate_model_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("model", "Post", "models/post.rs");
+}
+
+#[test]
+fn generate_action_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("action", "greet", "actions/greet.rs");
+}
+
+#[test]
+fn generate_slice_refuses_the_removed_crate_flag() {
+    assert_refuses_the_removed_crate_flag("slice", "mine", "sync/mine.rs");
+}
+
+/// Unattended, with two domains and no `--domain`, `fun generate <kind> <name>` fails naming both and writes into neither.
+fn assert_refuses_to_choose_among_several_domains(kind: &str, name: &str, written: &str) {
     let (_tmp, root) = several_domains_project();
 
-    for (kind, name) in [("model", "Post"), ("action", "greet"), ("slice", "mine")] {
-        let out = run_in(&root, &["generate", kind, name]);
-        assert!(!out.status.success(), "{kind}: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("CLI_053"), "{kind}: {stderr}");
-        assert!(stderr.contains("acme, billing"), "{kind}: {stderr}");
-        assert!(stderr.contains("--domain <name>"), "{kind}: {stderr}");
-        assert!(!stderr.contains("--crate"), "{kind}: {stderr}");
-    }
-    for domain in ["billing", "acme"] {
+    let out = run_in(&root, &["generate", kind, name]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_053"), "{stderr}");
+    assert!(stderr.contains("acme, billing"), "{stderr}");
+    assert!(stderr.contains("--domain <name>"), "{stderr}");
+    assert!(!stderr.contains("--crate"), "{stderr}");
+    for domain in ["acme", "billing"] {
         let src = root.join("domain").join(domain).join("src");
-        assert!(!src.join("actions/greet.rs").exists(), "{domain}");
-        assert!(!src.join("sync/mine.rs").exists(), "{domain}");
-        assert!(!src.join("models/post.rs").exists(), "{domain}");
+        assert!(!src.join(written).exists(), "{domain}");
     }
+}
+
+#[test]
+fn an_unattended_generate_model_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("model", "Post", "models/post.rs");
+}
+
+#[test]
+fn an_unattended_generate_action_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("action", "greet", "actions/greet.rs");
+}
+
+#[test]
+fn an_unattended_generate_slice_refuses_to_choose_among_several_domains() {
+    assert_refuses_to_choose_among_several_domains("slice", "mine", "sync/mine.rs");
+}
+
+#[test]
+fn generate_refuses_a_domain_flag_naming_no_domain() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", "action", "greet", "--domain", "typo"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_087"), "{stderr}");
+    assert!(stderr.contains("no domain named `typo`"), "{stderr}");
+    assert!(!stderr.contains("several domain crates"), "{stderr}");
+    assert!(!root.join("domain/src/actions/greet.rs").exists());
 }
 
 #[test]
