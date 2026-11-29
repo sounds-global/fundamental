@@ -276,22 +276,12 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<&'c DomainEntry>,
     ) -> CliResult<&'c DomainEntry> {
-        match self.domain_choice(flag, crates.len()) {
-            DomainChoice::Named(name) => entry_without_select(crates, Some(name)),
-            DomainChoice::Asked => entry_from_select(crates, ask),
-            DomainChoice::Only => entry_without_select(crates, None),
-        }
-    }
-
-    /// The one place the precedence of a choice among `domains` domains is decided, for one
-    /// domain or several: the flag, else a prompt when attended with more than one domain to
-    /// choose from, else the only domain.
-    fn domain_choice<F>(&self, flag: Option<F>, domains: usize) -> DomainChoice<F> {
-        match flag {
-            Some(named) => DomainChoice::Named(named),
-            None if self.interactive && domains > 1 => DomainChoice::Asked,
-            None => DomainChoice::Only,
-        }
+        self.resolve(
+            "the domain crate",
+            flag.map(|name| entry_without_select(crates, Some(name))),
+            (crates.len() > 1).then_some(|| entry_from_select(crates, ask)),
+            || entry_without_select(crates, None),
+        )
     }
 
     /// The domain crates an app depends on, each read: the flag's list, else the only domain,
@@ -330,11 +320,12 @@ impl<'a> PlanResolver<'a> {
         crates: &'c DomainListing,
         ask: impl FnOnce(&'c DomainListing) -> CliResult<Vec<&'c DomainEntry>>,
     ) -> CliResult<Vec<&'c DomainEntry>> {
-        match self.domain_choice(flag, crates.len()) {
-            DomainChoice::Named(names) => entries_named(crates, names),
-            DomainChoice::Asked => entries_from_select(crates, ask),
-            DomainChoice::Only => entry_without_select(crates, None).map(|only| vec![only]),
-        }
+        self.resolve(
+            "the domain crates of the app",
+            flag.map(|names| entries_named(crates, names)),
+            (crates.len() > 1).then_some(|| entries_from_select(crates, ask)),
+            || entry_without_select(crates, None).map(|only| vec![only]),
+        )
     }
 
     /// The apps a new domain is added to, among the project's `apps`: the flag's list, else a
@@ -452,10 +443,12 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::InvalidDatabase`] for any other value.
     pub(crate) fn sync_store(&self, flag: Option<&str>) -> CliResult<Option<Engine>> {
-        match flag {
-            None => Ok(None),
-            Some(value) => Engine::parse_flag(value).map(Some),
-        }
+        self.resolve(
+            "the slice store's backend",
+            flag.map(|value| Engine::parse_flag(value).map(Some)),
+            None::<fn() -> CliResult<Option<Engine>>>,
+            || Ok(None),
+        )
     }
 
     /// Whether to wire up Tailwind, with the web surface only, from `--tailwind` or a prompt.
@@ -516,25 +509,14 @@ impl<'a> PlanResolver<'a> {
     }
 }
 
-/// What decides which of a project's domains a command uses, in the order of precedence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DomainChoice<F> {
-    /// What `--domain` named.
-    Named(F),
-    /// A prompt: an attended run with no flag and more than one domain to choose from.
-    Asked,
-    /// The project's only domain, or the refusal of none or several unnamed.
-    Only,
-}
-
 /// Where a choice [`PlanResolver::resolve`] made came from: a flag, a prompt, or the default.
 ///
 /// The project, domain and app names, the domain's contents, the surfaces, the databases,
-/// Tailwind, the socket port and the apps a new domain or item is added to are resolved and
-/// logged this way. The domain crate a generator writes into, the domains an app depends on and
-/// the slice store's backend are decided by steps of their own, and so are the slice model's
-/// engine, whose select depends on `fun.toml`, read only without `--db`, and the domains a new
-/// domain depends on, which have no prompt.
+/// Tailwind, the socket port, the apps a new domain or item is added to, the domain crate a
+/// generator writes into, the domains an app depends on and the slice store's backend are
+/// resolved and logged this way. The slice model's engine, whose select depends on `fun.toml`,
+/// read only without `--db`, and the domains a new domain depends on, which have no prompt, are
+/// decided by steps of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueSource {
     /// The choice's flag, such as `--domain <name>` or `--with <contents>`.
@@ -1310,35 +1292,117 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_087");
     }
 
+    /// Whether `logs` hold the domain-crate choice `choice` resolving from `source`.
+    fn logs_domain_source(logs: &str, choice: &str, source: &str) -> bool {
+        logs.lines().any(|line| {
+            line.contains(&format!("resolved a choice choice=\"{choice}\""))
+                && line.contains(&format!("source=\"{source}\""))
+        })
+    }
+
     #[test]
-    fn a_flag_decides_the_domains_even_when_attended_among_several() {
+    fn a_flag_decides_the_domain_even_when_attended_among_several() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["billing", "shared", "stock"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(
-            r.domain_choice(Some("shop"), 3),
-            DomainChoice::Named("shop")
+        let (entry, logs) =
+            logged(|| r.domain_entry_or_ask(Some("shared"), &crates, never_selected));
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/shared"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "flag"),
+            "{logs}"
         );
     }
 
     #[test]
     fn an_attended_run_among_several_domains_and_no_flag_asks() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Asked);
+        let (entry, logs) = logged(|| {
+            r.domain_entry_or_ask(None, &crates, |shown| {
+                Ok(shown.get(0).expect("two domains are shown"))
+            })
+        });
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/billing"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "prompt"),
+            "{logs}"
+        );
     }
 
     #[test]
     fn an_attended_run_with_one_domain_and_no_flag_does_not_ask() {
         let p = non_interactive();
+        let (fixture, crates) = listing(&["shared"]);
         let r = PlanResolver::new(&p, true);
-        assert_eq!(r.domain_choice(None::<&str>, 1), DomainChoice::Only);
+        let (entry, logs) = logged(|| r.domain_entry_or_ask(None, &crates, never_selected));
+        assert_eq!(entry.unwrap().dir(), fixture.path("domain/shared"));
+        assert!(
+            logs_domain_source(&logs, "the domain crate", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
     fn an_unattended_run_among_several_domains_and_no_flag_does_not_ask() {
         let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
         let r = PlanResolver::new(&p, false);
-        assert_eq!(r.domain_choice(None::<&str>, 2), DomainChoice::Only);
+        let (entry, logs) = logged(|| r.domain_entry_or_ask(None, &crates, never_selected));
+        let err = entry.unwrap_err();
+        assert!(
+            matches!(&err, CliError::AmbiguousDomainCrate { crates } if crates == "billing, shared"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_053");
+        assert!(!logs.contains("resolved a choice"), "{logs}");
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_flag_named_them() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let flag = strings(&["shared"]);
+        let (entries, logs) =
+            logged(|| r.domain_entries_or_ask(Some(&flag), &crates, never_multi_selected));
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_multi_select_chose_them() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["billing", "shared"]);
+        let r = PlanResolver::new(&p, true);
+        let (entries, logs) = logged(|| {
+            r.domain_entries_or_ask(None, &crates, |shown| {
+                Ok(vec![shown.get(1).expect("shared")])
+            })
+        });
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "prompt"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_domains_of_an_app_log_that_the_only_domain_is_the_default() {
+        let p = non_interactive();
+        let (_fixture, crates) = listing(&["shared"]);
+        let r = PlanResolver::new(&p, true);
+        let (entries, logs) =
+            logged(|| r.domain_entries_or_ask(None, &crates, never_multi_selected));
+        assert_eq!(names(&entries.unwrap()), ["shared"]);
+        assert!(
+            logs_domain_source(&logs, "the domain crates of the app", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -2162,6 +2226,28 @@ mod tests {
         assert_eq!(r.sync_store(None).unwrap(), None);
         assert_eq!(r.sync_store(Some("sql")).unwrap(), Some(Engine::SqlDb));
         assert_eq!(r.sync_store(Some("CQL")).unwrap(), Some(Engine::CqlDb));
+    }
+
+    #[test]
+    fn sync_store_logs_that_the_flag_named_the_backend() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_store, logs) = logged(|| r.sync_store(Some("cql")));
+        assert!(
+            logs_choice(&logs, "the slice store's backend", "Some(CqlDb)", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn sync_store_logs_that_it_is_left_to_the_generator_by_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (_store, logs) = logged(|| r.sync_store(None));
+        assert!(
+            logs_choice(&logs, "the slice store's backend", "None", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
