@@ -156,28 +156,20 @@ impl<'a> PlanResolver<'a> {
     /// The one domain crate a generator writes into, read: the flag, else the only domain, else a select.
     ///
     /// # Errors
-    /// As [`Self::domain_dir`], and [`CliError::Io`] or [`CliError::TomlParse`] when the crate's
-    /// `Cargo.toml` cannot be read or names no package.
+    /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
+    /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
+    /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when the
+    /// crate's `Cargo.toml` cannot be read or names no package.
     pub(crate) fn domain_crate(
         &self,
         flag: Option<&str>,
         project: &Project,
     ) -> CliResult<DomainCrate> {
-        let dir = self.domain_dir(flag, project)?;
+        let dir = self.domain_dir_or_ask(flag, project, |crates| self.prompts.domain(crates))?;
         DomainCrate::read(project.root(), &dir)
     }
 
-    /// The directory of the one domain crate a generator writes into.
-    ///
-    /// # Errors
-    /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
-    /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
-    /// or [`CliError::PromptFailed`].
-    fn domain_dir(&self, flag: Option<&str>, project: &Project) -> CliResult<PathBuf> {
-        self.domain_dir_or_ask(flag, project, |crates| self.prompts.domain(crates))
-    }
-
-    /// [`Self::domain_dir`] with the select given as `ask`, which returns the entry chosen among those it is shown.
+    /// The directory [`Self::domain_crate`] reads, with the select given as `ask`, which returns the entry chosen among those it is shown.
     ///
     /// The one span of the resolution: it decides between the select and [`DomainListing::pick`].
     #[instrument(skip_all, fields(domain = flag, interactive = self.interactive))]
@@ -329,7 +321,7 @@ mod tests {
 
     use super::*;
     use crate::CommandContext;
-    use crate::helpers::logged;
+    use crate::helpers::{ShopProject, logged};
     use fundamental::core::Error as _;
     use fundamental::core::validate::ValidationError;
 
@@ -352,6 +344,42 @@ mod tests {
 
     fn never_selected(_: &DomainListing) -> CliResult<&DomainEntry> {
         panic!("the domain select must not run")
+    }
+
+    #[test]
+    fn the_domain_crate_of_a_project_with_one_domain_is_read_without_a_flag() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        let r = PlanResolver::new(&p, false);
+        let domain = r.domain_crate(None, shop.project()).unwrap();
+        assert_eq!(
+            (domain.package(), domain.dir()),
+            ("domain_shop", "domain/shop")
+        );
+    }
+
+    #[test]
+    fn the_domain_crate_named_by_the_flag_is_the_one_read() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n",
+        );
+        let r = PlanResolver::new(&p, false);
+        let domain = r.domain_crate(Some("billing"), shop.project()).unwrap();
+        assert_eq!(domain.package(), "domain_billing");
+    }
+
+    #[test]
+    fn a_domain_crate_that_names_no_package_is_a_parse_error() {
+        let p = non_interactive();
+        let shop = ShopProject::new();
+        shop.put("domain/shop/Cargo.toml", "[features]\n");
+        let r = PlanResolver::new(&p, false);
+        let err = r.domain_crate(None, shop.project()).unwrap_err();
+        assert!(matches!(err, CliError::TomlParse { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_011");
     }
 
     #[test]
