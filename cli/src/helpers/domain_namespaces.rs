@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use syn::punctuated::Punctuated;
-use syn::{Attribute, File, Item, ItemEnum, Token, UseTree, Visibility, parse_file};
+use syn::{Attribute, File, Item, ItemEnum, Token, Visibility, parse_file};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::{DomainCrate, DomainModule, read_if_present};
+use crate::helpers::{DomainCrate, DomainModule, glob_of, read_if_present};
 
 /// The namespaces `domain`, under the workspace `root`, declares in its `authz` module, each by
 /// its path as an app names it (`domain_acme::authz::Document`), sorted by that path.
@@ -126,28 +126,11 @@ fn re_exported_modules(file: &File) -> Vec<String> {
             _ => None,
         })
         .collect();
-    let globbed: Vec<String> = file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Use(used) if matches!(used.vis, Visibility::Public(_)) => glob_of(&used.tree),
-            _ => None,
-        })
-        .collect();
+    let globbed: Vec<String> = file.items.iter().filter_map(glob_of).collect();
     declared
         .into_iter()
         .filter(|name| globbed.contains(name))
         .collect()
-}
-
-/// The module `tree` re-exports whole: `document` for `document::*`.
-fn glob_of(tree: &UseTree) -> Option<String> {
-    match tree {
-        UseTree::Path(path) if matches!(*path.tree, UseTree::Glob(_)) => {
-            Some(path.ident.to_string())
-        }
-        _ => None,
-    }
 }
 
 #[cfg(test)]

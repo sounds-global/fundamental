@@ -8,7 +8,7 @@ use super::ItemName;
 use crate::CliError;
 use crate::helpers::{
     DomainAddition, DomainCrate, DomainModule, DomainProvision, ExistingFileRefusal,
-    ensure_module_decl, refuse_existing_file, write_new_file,
+    ensure_re_exported_module, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -71,8 +71,7 @@ impl DomainModuleFile {
         write_new_file(&self.path, source, ExistingFileRefusal::Generated)?;
         provision.apply(ui)?;
         let module_mod = self.module_dir.join("mod.rs");
-        ensure_module_decl(&module_mod, None, &format!("mod {};", self.snake))?;
-        ensure_module_decl(&module_mod, None, &format!("pub use {}::*;", self.snake))?;
+        ensure_re_exported_module(&module_mod, &self.snake)?;
         let declared = provision
             .additions()
             .contains(&DomainAddition::Module(self.module));
@@ -189,6 +188,22 @@ mod tests {
             )
             .unwrap();
         assert!(!declared);
+    }
+
+    #[test]
+    fn a_glob_re_export_already_written_in_another_form_gets_no_second_one() {
+        let shop = ShopProject::new();
+        plan_projections(&shop).apply(&Ui::new(true)).unwrap();
+        let module = "mod summary;\npub use summary :: *; // the summary\n";
+        shop.put("domain/shop/src/projections/mod.rs", module);
+        let file = claim_in(&shop).unwrap();
+        file.write(
+            "// the projection\n",
+            &plan_projections(&shop),
+            &Ui::new(true),
+        )
+        .unwrap();
+        assert_eq!(shop.read("domain/shop/src/projections/mod.rs"), module);
     }
 
     #[test]
