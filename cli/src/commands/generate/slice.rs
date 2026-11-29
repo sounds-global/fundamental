@@ -1,21 +1,17 @@
 //! `fun generate slice <NAME>`: a domain slice and its syncable base model.
 
-use console::user_attended;
-use dialoguer::Select;
 use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
 use super::{
     DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem,
-    target_domain,
+    target_domain, target_engine,
 };
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
-use crate::helpers::{
-    DomainContent, DomainCrate, DomainModule, DomainProvision, Manifest, Project,
-};
+use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
-use crate::{CliError, CliResult, CommandContext};
+use crate::{CliResult, CommandContext};
 
 /// The domain module a slice is written into.
 const SLICES: DomainModule = DomainModule::Slices;
@@ -29,7 +25,7 @@ const SLICES: DomainModule = DomainModule::Slices;
 /// reported, and a list that cannot be edited is left with a warning and the line to paste.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid name, no project, a project with no domain crate
+/// A [`CliError`](crate::CliError) for an invalid name, no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
 /// in an unattended run (`CLI_053`), an `--app` that names no app (`CLI_009`) or one that does
 /// not depend on the domain (`CLI_094`), a select that cannot run, a `fun.toml` that cannot be
@@ -51,7 +47,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     // Before the engine is resolved, so an existing slice is refused ahead of any prompt.
     let file = DomainModuleFile::claim(&src, SLICES, &name)?;
 
-    let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
+    let engine = target_engine(&prompts, &project, args.db.as_deref())?;
     // Resolved before anything is written, so a refused `--app` leaves the project as it was.
     let wiring = MountWiring::resolve(
         &prompts,
@@ -78,69 +74,6 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     Ok(())
 }
 
-/// `--db`, else the sole wired backend, YSQL with none, or a prompt (when attended) among several.
-///
-/// # Errors
-/// [`CliError::InvalidDatabase`], [`CliError::AmbiguousDatabase`], or a manifest or prompt error.
-fn resolve_engine(db: Option<&str>, project: &Project, ui: &Ui) -> CliResult<Engine> {
-    if let Some(value) = db {
-        return parse_engine_flag(value);
-    }
-    let engines = Manifest::load(&project.manifest_path())?.database_engines();
-    match engines.as_slice() {
-        [] => {
-            ui.note(
-                "no database in fun.toml; defaulting the slice model to SqlDb (pass --db cql to override)",
-            );
-            Ok(Engine::SqlDb)
-        }
-        [only] => Ok(only.clone()),
-        many if user_attended() => prompt_engine(many),
-        many => Err(CliError::AmbiguousDatabase {
-            engines: engine_list(many),
-        }),
-    }
-}
-
-fn parse_engine_flag(value: &str) -> CliResult<Engine> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "sql" => Ok(Engine::SqlDb),
-        "cql" => Ok(Engine::CqlDb),
-        _ => Err(CliError::InvalidDatabase {
-            value: value.to_string(),
-        }),
-    }
-}
-
-fn prompt_engine(engines: &[Engine]) -> CliResult<Engine> {
-    let labels: Vec<&str> = engines.iter().map(engine_label).collect();
-    let index = Select::with_theme(&Ui::prompt_theme())
-        .with_prompt("Which database should the slice model target?")
-        .items(&labels)
-        .default(0)
-        .interact()
-        .map_err(|e| CliError::PromptFailed {
-            reason: format!("prompt failed: {e}"),
-        })?;
-    Ok(engines[index].clone())
-}
-
-fn engine_label(engine: &Engine) -> &str {
-    match engine {
-        Engine::SqlDb => "sql",
-        Engine::CqlDb => "cql",
-        Engine::Other(name) => name,
-    }
-}
-
-fn engine_list(engines: &[Engine]) -> String {
-    engines
-        .iter()
-        .map(engine_label)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// The summary; when `wiring` wires no app, the line to serve the slice is printed.
 fn print_success(
     ui: &Ui,
@@ -153,7 +86,7 @@ fn print_success(
     ui.blank();
     ui.section(format!(
         "Generated slice {snake} ({} model, {})",
-        engine_label(engine),
+        engine.dir_name(),
         domain.package()
     ));
     ui.detail(file.shown_path(domain));
@@ -169,29 +102,4 @@ fn print_success(
     ui.blank();
     ui.command("cargo build");
     ui.blank();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_engine_flag_accepts_the_two_backends_case_insensitively() {
-        assert_eq!(parse_engine_flag("sql").unwrap(), Engine::SqlDb);
-        assert_eq!(parse_engine_flag(" CQL ").unwrap(), Engine::CqlDb);
-    }
-
-    #[test]
-    fn parse_engine_flag_rejects_an_unknown_backend() {
-        use fundamental::core::Error as _;
-        let err = parse_engine_flag("duckdb").expect_err("unknown backend");
-        assert!(matches!(err, CliError::InvalidDatabase { .. }));
-        assert_eq!(err.error_code(), "CLI_016");
-    }
-
-    #[test]
-    fn engine_list_joins_labels_for_the_ambiguous_error() {
-        let list = engine_list(&[Engine::SqlDb, Engine::CqlDb]);
-        assert_eq!(list, "sql, cql");
-    }
 }

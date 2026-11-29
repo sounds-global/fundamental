@@ -1,5 +1,7 @@
 //! The [`Engine`] of a database migration directory and its file extension.
 
+use crate::{CliError, CliResult};
+
 /// A database engine a migration set targets; an unknown name is kept as [`Other`](Engine::Other).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Engine {
@@ -18,6 +20,33 @@ impl Engine {
             "sql" => Engine::SqlDb,
             "cql" => Engine::CqlDb,
             _ => Engine::Other(name.to_string()),
+        }
+    }
+
+    /// The backend a `--db` value names: `sql` or `cql`, in any case and with the whitespace
+    /// around it ignored. Unlike [`Self::parse`], any other name is refused.
+    ///
+    /// # Errors
+    /// [`CliError::InvalidDatabase`] (`CLI_016`) for any other value, kept as given.
+    pub(crate) fn parse_flag(value: &str) -> CliResult<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sql" => Ok(Engine::SqlDb),
+            "cql" => Ok(Engine::CqlDb),
+            _ => Err(CliError::InvalidDatabase {
+                value: value.to_string(),
+            }),
+        }
+    }
+
+    /// The backend a `fun new --db` value names, read as [`Self::parse_flag`] reads it, except
+    /// that `none` or an empty value names no backend and yields `None`.
+    ///
+    /// # Errors
+    /// [`CliError::InvalidDatabase`] (`CLI_016`) for a value that is not `none`, `sql` or `cql`.
+    pub(crate) fn parse_flag_or_none(value: &str) -> CliResult<Option<Self>> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "" => Ok(None),
+            _ => Self::parse_flag(value).map(Some),
         }
     }
 
@@ -116,6 +145,72 @@ mod tests {
         assert_eq!(e.dir_name(), "duckdb");
         assert_eq!(e.extension(), "sql");
         assert_eq!(e, Engine::Other("duckdb".to_string()));
+    }
+
+    #[test]
+    fn a_flag_names_either_backend_in_any_case_and_with_spaces_around() {
+        assert_eq!(Engine::parse_flag("sql").unwrap(), Engine::SqlDb);
+        assert_eq!(Engine::parse_flag("cql").unwrap(), Engine::CqlDb);
+        assert_eq!(Engine::parse_flag(" SQL ").unwrap(), Engine::SqlDb);
+        assert_eq!(Engine::parse_flag("\tCql\n").unwrap(), Engine::CqlDb);
+    }
+
+    #[test]
+    fn a_flag_naming_no_backend_is_an_invalid_database() {
+        use fundamental::core::Error as _;
+        let err = Engine::parse_flag("duckdb").expect_err("unknown backend");
+        assert!(
+            matches!(&err, CliError::InvalidDatabase { value } if value == "duckdb"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_016");
+        assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn an_empty_flag_and_none_are_invalid_databases() {
+        for value in ["", "  ", "none"] {
+            let err = Engine::parse_flag(value).expect_err("no backend");
+            assert!(
+                matches!(&err, CliError::InvalidDatabase { value: kept } if kept == value),
+                "{value:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn none_or_an_empty_value_names_no_backend() {
+        for value in ["", "  ", "none", " NONE\t"] {
+            assert_eq!(
+                Engine::parse_flag_or_none(value).unwrap(),
+                None,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_naming_a_backend_is_read_as_the_flag_reads_it() {
+        assert_eq!(
+            Engine::parse_flag_or_none(" Cql ").unwrap(),
+            Some(Engine::CqlDb)
+        );
+        assert_eq!(
+            Engine::parse_flag_or_none("sql").unwrap(),
+            Some(Engine::SqlDb)
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_neither_none_nor_a_backend_is_an_invalid_database() {
+        use fundamental::core::Error as _;
+        let err = Engine::parse_flag_or_none("duckdb").expect_err("unknown backend");
+        assert!(
+            matches!(&err, CliError::InvalidDatabase { value } if value == "duckdb"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_016");
+        assert_eq!(err.http_status_code(), 400);
     }
 
     #[test]
