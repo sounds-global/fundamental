@@ -294,7 +294,6 @@ fn a_slice_generated_beside_a_sync_module_leaves_that_module_untouched() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 fn generate_slice_writes_model_resolver_and_feature_matrix() {
     let (_tmp, root) = new_project("acme", &["--yes"]);
 

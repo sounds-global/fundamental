@@ -5,7 +5,7 @@ use std::path::Path;
 
 use console::user_attended;
 use dialoguer::Select;
-use tracing::{debug, info, instrument};
+use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
@@ -53,11 +53,16 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let slices_mod = src.join(SLICES).join("mod.rs");
     ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;
     ensure_module_decl(&slices_mod, &format!("pub use {snake}::*;"))?;
-    ensure_gated_slices_module(&src.join("lib.rs"))?;
+    let slices_declared = ensure_gated_slices_module(&src.join("lib.rs"))?;
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
-    info!(slice = %snake, engine = engine.feature(), "generated slice");
+    info!(
+        slice = %snake,
+        engine = engine.feature(),
+        slices_declared,
+        "generated slice"
+    );
     print_success(prompts.ui(), &snake, &pascal, &engine, &domain);
     Ok(())
 }
@@ -125,40 +130,49 @@ fn engine_list(engines: &[Engine]) -> String {
         .join(", ")
 }
 
-/// The declaration is two lines (`cfg` and `mod`), so `ensure_module_decl` cannot match it.
-#[instrument(skip_all, fields(entry = %entry.display()), err(Debug))]
-fn ensure_gated_slices_module(entry: &Path) -> CliResult<()> {
-    let existing = match fs::read_to_string(entry) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            debug!("no crate root yet; writing one that declares the slices module");
-            String::new()
-        }
-        Err(e) => {
-            return Err(CliError::Io {
-                path: entry.display().to_string(),
-                reason: e.to_string(),
-            });
-        }
+/// Declare the `slices` module in the crate root at `entry`, gated on the `sync` feature;
+/// `true` when it was added, `false` when the root already declared it. The declaration is two
+/// lines (`cfg` and `mod`), so `ensure_module_decl` cannot match it.
+///
+/// # Errors
+/// [`CliError::Io`] when the crate root cannot be read or written.
+fn ensure_gated_slices_module(entry: &Path) -> CliResult<bool> {
+    let Some(next) = with_slices_declared(read_crate_root(entry)?) else {
+        return Ok(false);
     };
-    if existing
-        .lines()
-        .any(|line| line.trim() == "pub mod slices;")
-    {
-        debug!("the slices module is already declared");
-        return Ok(());
-    }
-    let mut next = existing;
-    if !next.is_empty() && !next.ends_with('\n') {
-        next.push('\n');
-    }
-    next.push_str("#[cfg(feature = \"sync\")]\npub mod slices;\n");
     fs::write(entry, next).map_err(|e| CliError::Io {
         path: entry.display().to_string(),
         reason: e.to_string(),
     })?;
-    info!("declared the slices module, gated on the sync feature");
-    Ok(())
+    Ok(true)
+}
+
+/// `root` with the gated `slices` declaration appended, or `None` when it already declares it.
+fn with_slices_declared(mut root: String) -> Option<String> {
+    if root.lines().any(|line| line.trim() == "pub mod slices;") {
+        return None;
+    }
+    if !root.is_empty() && !root.ends_with('\n') {
+        root.push('\n');
+    }
+    root.push_str("#[cfg(feature = \"sync\")]\npub mod slices;\n");
+    Some(root)
+}
+
+/// The crate root's text, or empty when there is none yet.
+///
+/// # Errors
+/// [`CliError::Io`] when the file exists but cannot be read.
+fn read_crate_root(entry: &Path) -> CliResult<String> {
+    match fs::read_to_string(entry) {
+        Ok(text) => Ok(text),
+        // A domain crate always has one; a missing root is written with the declaration alone.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(CliError::Io {
+            path: entry.display().to_string(),
+            reason: e.to_string(),
+        }),
+    }
 }
 
 /// The sync feature matrix (`device`, `sync-server`), the engine capability, and `uuid`/`serde`.
