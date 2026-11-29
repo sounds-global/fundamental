@@ -86,13 +86,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
         slices_declared,
         "generated slice"
     );
-    print_success(
-        prompts.ui(),
-        &snake,
-        &engine,
-        &domain,
-        wiring.wires_nothing(),
-    );
+    print_success(prompts.ui(), &snake, &engine, &domain, &wiring);
     Ok(())
 }
 
@@ -167,9 +161,14 @@ fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
     manifest.save()
 }
 
-/// The summary; with `unwired`, no app was chosen, and the line to serve the slice is printed.
-fn print_success(ui: &Ui, snake: &str, engine: &Engine, domain: &DomainCrate, unwired: bool) {
-    let pascal = pascalize(snake);
+/// The summary; when `wiring` wires no app, the line to serve the slice is printed.
+fn print_success(
+    ui: &Ui,
+    snake: &str,
+    engine: &Engine,
+    domain: &DomainCrate,
+    wiring: &MountWiring,
+) {
     ui.blank();
     ui.section(format!(
         "Generated slice {snake} ({} model, {})",
@@ -179,15 +178,11 @@ fn print_success(ui: &Ui, snake: &str, engine: &Engine, domain: &DomainCrate, un
     ui.detail(format!("{}/src/{}/{snake}.rs", domain.dir(), SLICES.name()));
     ui.blank();
     ui.section("Next steps");
-    if unwired {
+    if wiring.wires_nothing() {
         ui.note(
             "serve it — list its marker type in a sync surface's `mount_slices!`, or pass `--app`:",
         );
-        ui.code(format!(
-            "mount_slices! {{ {}::{}::{pascal} }}",
-            domain.crate_name(),
-            SLICES.name()
-        ));
+        ui.code(format!("mount_slices! {{ {} }}", wiring.item().path()));
     }
     ui.note("bind it on a device — `mount_slices!` generates the typed binder:");
     ui.code(format!("slices::{snake}(local_table, params, strategy)?"));

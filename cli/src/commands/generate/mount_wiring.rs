@@ -80,6 +80,11 @@ impl MountWiring {
         })
     }
 
+    /// The item wired, as its mount lists name it.
+    pub(crate) fn item(&self) -> &MountedItem {
+        &self.item
+    }
+
     /// Whether no app was chosen, so the developer is left to list the item by hand.
     pub(crate) fn wires_nothing(&self) -> bool {
         self.apps.is_empty()
@@ -467,5 +472,21 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_007");
+    }
+
+    #[test]
+    fn the_item_wired_is_an_action_by_its_crate_root_path() {
+        assert_eq!(
+            wiring(MountKind::Action, &[]).item().path(),
+            "domain_shop::Mine"
+        );
+    }
+
+    #[test]
+    fn the_item_wired_is_a_slice_by_its_slices_module_path() {
+        assert_eq!(
+            wiring(MountKind::Slice, &[]).item().path(),
+            "domain_shop::slices::Mine"
+        );
     }
 }

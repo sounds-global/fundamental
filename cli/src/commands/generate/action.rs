@@ -63,31 +63,22 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     wiring.apply(&project, prompts.ui())?;
 
     info!(action = %snake, path = %format!("/api/{snake}"), "generated action");
-    print_success(
-        prompts.ui(),
-        &snake,
-        &pascal,
-        &domain,
-        wiring.wires_nothing(),
-    );
+    print_success(prompts.ui(), &snake, &domain, &wiring);
     Ok(())
 }
 
-/// The summary; with `unwired`, no app was chosen, and the line to serve the action is printed.
-fn print_success(ui: &Ui, snake: &str, pascal: &str, domain: &DomainCrate, unwired: bool) {
+/// The summary; when `wiring` wires no app, the line to serve the action is printed.
+fn print_success(ui: &Ui, snake: &str, domain: &DomainCrate, wiring: &MountWiring) {
     ui.blank();
     ui.section(format!("Generated action {snake} ({})", domain.package()));
     ui.detail(format!("{}/src/actions/{snake}.rs", domain.dir()));
     ui.blank();
     ui.section("Next steps");
-    if unwired {
+    if wiring.wires_nothing() {
         ui.note(
             "serve it — list its marker type in a surface's `mount_actions!` (`main.rs`/`lib.rs`), or pass `--app`:",
         );
-        ui.code(format!(
-            "mount_actions! {{ {}::{pascal} }}",
-            domain.crate_name()
-        ));
+        ui.code(format!("mount_actions! {{ {} }}", wiring.item().path()));
     }
     ui.note("call it from an island — `mount_actions!` generates the typed stub:");
     ui.code(format!("actions::{snake}(req).await"));
