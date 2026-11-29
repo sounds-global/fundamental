@@ -3,8 +3,8 @@
 use tracing::{debug, info, instrument, warn};
 
 use crate::helpers::{
-    CrateManifest, DomainCargoFeature, DomainCrate, DomainFeature, Manifest, Project,
-    ask_domain_feature,
+    CrateManifest, DomainCargoFeature, DomainCrate, FeatureListEdit, FeatureListGrowth, Manifest,
+    Project, ask_app_feature,
 };
 use crate::ui::Ui;
 use crate::{CliResult, Surface};
@@ -18,7 +18,7 @@ use crate::{CliResult, Surface};
 pub(crate) struct AppDomainFeatureEdit {
     app: String,
     feature: DomainCargoFeature,
-    outcome: DomainFeature,
+    outcome: FeatureListEdit,
 }
 
 impl AppDomainFeatureEdit {
@@ -63,8 +63,8 @@ impl AppDomainFeatureEdit {
     /// saves it once.
     ///
     /// # Errors
-    /// The [`CliError`](crate::CliError) of [`ask_domain_feature`], passed on, which it raises
-    /// none of.
+    /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
+    /// manifest already writes ([`FeatureListGrowth::FirstInExisting`]) raises none.
     pub(crate) fn plan_in(
         app: &str,
         manifest: &mut CrateManifest,
@@ -72,7 +72,13 @@ impl AppDomainFeatureEdit {
         domain: &DomainCrate,
         feature: DomainCargoFeature,
     ) -> CliResult<Self> {
-        let outcome = ask_domain_feature(manifest, domain.dependency_key(), web, feature)?;
+        let outcome = ask_app_feature(
+            manifest,
+            domain.dependency_key(),
+            feature.name(),
+            web,
+            FeatureListGrowth::FirstInExisting,
+        )?;
         debug!(
             app,
             web,
@@ -90,12 +96,7 @@ impl AppDomainFeatureEdit {
 
     /// Whether the edit changed the manifest it was staged on, which is then to be saved.
     pub(crate) fn edited(&self) -> bool {
-        match self.outcome {
-            DomainFeature::Added => true,
-            DomainFeature::AlreadyAsked
-            | DomainFeature::NotNeeded
-            | DomainFeature::NoListToEdit => false,
-        }
+        self.outcome == FeatureListEdit::Added
     }
 
     /// Saves `manifest`, the one the edit was staged on, when the edit changed it, then
@@ -132,25 +133,17 @@ impl AppDomainFeatureEdit {
         let app = &self.app;
         let feature = format!("{}/{}", domain.dependency_key(), self.feature.name());
         match self.outcome {
-            DomainFeature::Added => {
+            FeatureListEdit::Added => {
                 info!(app, feature, "the app now asks the domain for the feature");
                 ui.status(format!("asked for `{feature}` in apps/{app}/Cargo.toml"));
             }
-            DomainFeature::AlreadyAsked => {
+            FeatureListEdit::AlreadyListed => {
                 debug!(
                     app,
                     feature, "the app already asks the domain for the feature"
                 );
             }
-            DomainFeature::NotNeeded => {
-                // `ask_domain_feature` is always asked for a feature, so it never answers this;
-                // logged as what it would mean rather than as an edit already made.
-                debug!(
-                    app,
-                    feature, "the app's dependency on the domain needs no feature; left as it is"
-                );
-            }
-            DomainFeature::NoListToEdit => {
+            FeatureListEdit::NoList => {
                 warn!(
                     app,
                     feature,
@@ -171,7 +164,7 @@ mod tests {
     use crate::helpers::{ShopProject, logged};
 
     /// The staged edit of `www`'s manifest asking for `events`, with `outcome`.
-    fn edit_of(outcome: DomainFeature) -> AppDomainFeatureEdit {
+    fn edit_of(outcome: FeatureListEdit) -> AppDomainFeatureEdit {
         AppDomainFeatureEdit {
             app: "www".to_owned(),
             feature: DomainCargoFeature::Events,
@@ -202,7 +195,7 @@ mod tests {
             DomainCargoFeature::Events,
         )
         .expect("planned");
-        assert_eq!(edit.outcome, DomainFeature::NoListToEdit);
+        assert_eq!(edit.outcome, FeatureListEdit::NoList);
         edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("nothing to write");
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
@@ -211,7 +204,7 @@ mod tests {
     #[test]
     fn a_manifest_with_no_list_to_ask_in_is_a_warning_naming_the_app_and_the_feature() {
         let shop = ShopProject::new();
-        let edit = edit_of(DomainFeature::NoListToEdit);
+        let edit = edit_of(FeatureListEdit::NoList);
         let manifest = www_manifest(&shop);
         let (applied, logs) = logged(|| edit.apply(&manifest, &domain_shop(), &Ui::new(true)));
         applied.expect("nothing to write");
@@ -301,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_manifest_that_already_asks_is_not_edited() {
-        let edit = edit_of(DomainFeature::AlreadyAsked);
+        let edit = edit_of(FeatureListEdit::AlreadyListed);
         assert!(!edit.edited());
     }
 
@@ -309,7 +302,7 @@ mod tests {
     fn reporting_writes_nothing_and_logs_the_ask() {
         let shop = ShopProject::new();
         let before = shop.read("apps/www/Cargo.toml");
-        let edit = edit_of(DomainFeature::Added);
+        let edit = edit_of(FeatureListEdit::Added);
         let ((), logs) = logged(|| edit.report(&domain_shop(), &Ui::new(true)));
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
         assert!(

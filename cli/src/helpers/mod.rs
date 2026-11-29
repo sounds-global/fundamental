@@ -3,7 +3,7 @@
 mod app_bin;
 mod app_domain_feature_edit;
 mod app_domains;
-mod ask_domain_feature;
+mod ask_app_feature;
 #[cfg(test)]
 mod assert_file_io;
 mod cargo_target_dir;
@@ -61,7 +61,7 @@ mod write_new_file;
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
 pub(crate) use app_domain_feature_edit::AppDomainFeatureEdit;
 pub(crate) use app_domains::AppDomains;
-pub(crate) use ask_domain_feature::ask_domain_feature;
+pub(crate) use ask_app_feature::ask_app_feature;
 #[cfg(test)]
 pub(crate) use assert_file_io::assert_file_io;
 pub(crate) use cargo_target_dir::cargo_target_dir;

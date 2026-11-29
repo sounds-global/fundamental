@@ -6,7 +6,7 @@ use super::SurfaceAddition;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::ProjectPlan;
 use crate::helpers::{
-    CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_domain_feature,
+    CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_app_feature,
 };
 use crate::{CliResult, Surface};
 
@@ -82,7 +82,7 @@ pub(crate) fn fundamental_feature(kind: Surface) -> Option<&'static str> {
 /// with no such list is left as it is.
 ///
 /// # Errors
-/// The [`CliError`](crate::CliError) of the manifest's ask, passed on; asking a list the
+/// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
 pub(crate) fn add_feature(
     manifest: &mut CrateManifest,
@@ -92,13 +92,14 @@ pub(crate) fn add_feature(
     let Some(feature) = fundamental_feature(kind) else {
         return Ok(None);
     };
-    let growth = FeatureListGrowth::FirstInExisting;
-    let edit = if web {
-        manifest.ensure_crate_feature("ssr", &format!("fundamental/{feature}"), growth)?
-    } else {
-        manifest.ensure_dependency_feature("fundamental", feature, growth)?
-    };
-    Ok(Some(edit))
+    ask_app_feature(
+        manifest,
+        "fundamental",
+        feature,
+        web,
+        FeatureListGrowth::FirstInExisting,
+    )
+    .map(Some)
 }
 
 /// The app crate's `manifest` asking each of its domains for what the added surface serves
@@ -110,7 +111,7 @@ pub(crate) fn add_feature(
 /// hand holds for every domain.
 ///
 /// # Errors
-/// The [`CliError`](crate::CliError) of the manifest's ask, passed on; asking a list the
+/// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
 pub(crate) fn add_domain_feature(
     manifest: &mut CrateManifest,
@@ -123,10 +124,17 @@ pub(crate) fn add_domain_feature(
     let mut staged = manifest.clone();
     let mut added = false;
     for domain in addition.domains.iter() {
-        match ask_domain_feature(&mut staged, domain.dependency_key(), addition.web, feature)? {
-            DomainFeature::Added => added = true,
-            DomainFeature::NoListToEdit => return Ok(DomainFeature::NoListToEdit),
-            DomainFeature::AlreadyAsked | DomainFeature::NotNeeded => {}
+        let edit = ask_app_feature(
+            &mut staged,
+            domain.dependency_key(),
+            feature.name(),
+            addition.web,
+            FeatureListGrowth::FirstInExisting,
+        )?;
+        match edit {
+            FeatureListEdit::Added => added = true,
+            FeatureListEdit::NoList => return Ok(DomainFeature::NoListToEdit),
+            FeatureListEdit::AlreadyListed => {}
         }
     }
     if !added {
