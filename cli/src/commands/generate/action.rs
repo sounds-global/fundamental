@@ -4,9 +4,7 @@ use tracing::{info, instrument};
 
 use super::action_template::action_source;
 use super::{GenerateActionArgs, ModelName};
-use crate::helpers::{
-    CrateManifest, Project, ensure_module_decl, refuse_existing_file, write_file,
-};
+use crate::helpers::{CrateManifest, Project, ensure_module_decl, write_new_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -27,8 +25,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     let src = domain.join("src");
 
     let action_path = src.join("actions").join(format!("{snake}.rs"));
-    refuse_existing_file(&action_path)?;
-    write_file(&action_path, &action_source(&snake, &pascal))?;
+    write_new_file(&action_path, &action_source(&snake, &pascal))?;
 
     // The glob re-export lets a browser stub name the DTOs as `domain::{Pascal}Request`.
     let actions_mod = src.join("actions").join("mod.rs");

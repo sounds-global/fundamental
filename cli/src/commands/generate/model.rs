@@ -9,8 +9,7 @@ use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, Project, down_stub, ensure_module_decl, refuse_existing_file, up_stub,
-    write_file,
+    CrateManifest, Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -78,8 +77,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         .src_dir()
         .join("models")
         .join(format!("{}.rs", name.snake()));
-    refuse_existing_file(&model_path)?;
-    write_file(&model_path, &model_source(&name, &fields, &engine))?;
+    write_new_file(&model_path, &model_source(&name, &fields, &engine))?;
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");
     ensure_module_decl(&models_mod, &format!("pub mod {};", name.snake()))?;

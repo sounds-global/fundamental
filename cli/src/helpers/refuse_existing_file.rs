@@ -1,34 +1,39 @@
-//! The check a generator makes before it writes: its target file must not exist yet.
+//! The check a generator makes before it asks anything: its target file must not exist yet.
 
 use std::path::Path;
 
-use tracing::warn;
+use tracing::instrument;
 
 use crate::CliError;
 
-/// Refuse when `path` already exists, so a generator never replaces a file and its edits.
+/// Refuse when `path` already exists, so a generator stops before it prompts or writes.
 ///
-/// A generator calls this before its first write, so a refusal leaves the project untouched.
+/// This is the early check only. The write itself goes through
+/// [`write_new_file`](super::write_new_file), which refuses again in the same step as it creates
+/// the file, so a generator that skips this check still never replaces a file.
 ///
 /// # Errors
 /// [`CliError::GeneratedFileExists`] naming `path` when it exists, and [`CliError::Io`] when
 /// whether it exists cannot be told.
+#[instrument(skip_all, fields(path = %path.display()), err(Debug))]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn refuse_existing_file(path: &Path) -> Result<(), CliError> {
     let exists = path.try_exists().map_err(|e| CliError::Io {
         path: path.display().to_string(),
         reason: e.to_string(),
     })?;
-    if !exists {
-        return Ok(());
+    if exists {
+        return Err(CliError::GeneratedFileExists {
+            path: path.display().to_string(),
+        });
     }
-    warn!(path = %path.display(), "the generator's target exists; refusing to overwrite it");
-    Err(CliError::GeneratedFileExists {
-        path: path.display().to_string(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 
@@ -44,7 +49,7 @@ mod tests {
     fn an_existing_file_is_refused_by_name_as_a_conflict() {
         let tmp = TempDir::new().expect("temp dir");
         let path = tmp.path().join("post.rs");
-        std::fs::write(&path, "// mine\n").expect("write the file");
+        fs::write(&path, "// mine\n").expect("write the file");
 
         let err = refuse_existing_file(&path).expect_err("an existing file is refused");
 
@@ -52,5 +57,19 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_085");
         assert_eq!(err.http_status_code(), 409);
         assert!(err.to_string().contains("post.rs"), "{err}");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_checked_is_an_io_error() {
+        let tmp = TempDir::new().expect("temp dir");
+        let not_a_dir = tmp.path().join("models");
+        fs::write(&not_a_dir, "a file where a directory is expected\n").expect("write the file");
+
+        let err = refuse_existing_file(&not_a_dir.join("post.rs"))
+            .expect_err("a path under a regular file cannot be checked");
+
+        assert!(matches!(err, CliError::Io { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_007");
+        assert_eq!(err.http_status_code(), 500);
     }
 }

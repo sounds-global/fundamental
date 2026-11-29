@@ -10,7 +10,7 @@ use super::slice_template::slice_source;
 use super::{GenerateSliceArgs, ModelName};
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, Manifest, Project, ensure_module_decl, refuse_existing_file, write_file,
+    CrateManifest, Manifest, Project, ensure_module_decl, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -37,7 +37,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let engine = resolve_engine(args.db.as_deref(), &project, ctx.ui())?;
 
-    write_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
+    write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
 
     let sync_mod = src.join("sync").join("mod.rs");
     ensure_module_decl(&sync_mod, &format!("mod {snake};"))?;

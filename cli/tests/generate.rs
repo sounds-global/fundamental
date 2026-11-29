@@ -767,19 +767,30 @@ fn generate_model_refuses_to_overwrite_an_existing_model() {
     );
 }
 
-#[test]
-fn no_generator_takes_a_force_flag() {
+/// `--force` is not a flag of the generator: the run is refused and writes nothing.
+fn assert_takes_no_force_flag(args: &[&str]) {
     let (_tmp, root) = new_project("acme", &["--yes"]);
-    for args in [
-        ["generate", "model", "Post", "--force"],
-        ["generate", "action", "greet", "--force"],
-        ["generate", "slice", "mine", "--force"],
-    ] {
-        let before = snapshot(&root);
-        let out = run_in(&root, &args);
-        assert!(!out.status.success(), "{args:?} must be refused: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("--force"), "{args:?}: {stderr}");
-        assert_eq!(snapshot(&root), before, "{args:?} wrote something");
-    }
+    let before = snapshot(&root);
+
+    let out = run_in(&root, args);
+
+    assert!(!out.status.success(), "{args:?} must be refused: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--force"), "{args:?}: {stderr}");
+    assert_eq!(snapshot(&root), before, "{args:?} wrote something");
+}
+
+#[test]
+fn generate_model_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "model", "Post", "--force"]);
+}
+
+#[test]
+fn generate_action_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "action", "greet", "--force"]);
+}
+
+#[test]
+fn generate_slice_takes_no_force_flag() {
+    assert_takes_no_force_flag(&["generate", "slice", "mine", "--force"]);
 }

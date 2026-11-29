@@ -18,6 +18,7 @@ mod refuse_existing_file;
 mod workspace_members;
 mod write_binary_file;
 mod write_file;
+mod write_new_file;
 
 pub(crate) use app_bin::{bin_names, resolve_app_bin};
 pub(crate) use cargo_target_dir::cargo_target_dir;
@@ -37,3 +38,4 @@ pub(crate) use refuse_existing_file::refuse_existing_file;
 pub(crate) use workspace_members::add_workspace_member;
 pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;
+pub(crate) use write_new_file::write_new_file;
