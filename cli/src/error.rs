@@ -769,6 +769,10 @@ impl CliError {
 
 #[cfg(test)]
 mod tests {
+    use fundamental::build::BuildError;
+    use serde_json::{Value, from_str};
+    use toml_edit::DocumentMut;
+
     use super::*;
 
     #[test]
@@ -791,7 +795,7 @@ mod tests {
     #[test]
     fn a_json_error_keeps_its_cause() {
         use std::error::Error as _;
-        let source = serde_json::from_str::<serde_json::Value>("{not json").unwrap_err();
+        let source = from_str::<Value>("{not json").unwrap_err();
         let err = CliError::json(Path::new("pkg/package.json"), source);
         assert_eq!(err.error_code(), "CLI_104");
         assert_eq!(err.http_status_code(), 500);
@@ -805,7 +809,7 @@ mod tests {
     #[test]
     fn a_build_error_forwards_its_code_and_cause() {
         use std::error::Error as _;
-        let build = fundamental::build::BuildError::Io {
+        let build = BuildError::Io {
             path: "apps/web/migrations".into(),
             source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
         };
@@ -818,7 +822,7 @@ mod tests {
     #[test]
     fn a_toml_syntax_error_keeps_its_cause() {
         use std::error::Error as _;
-        let source = "not = [toml".parse::<toml_edit::DocumentMut>().unwrap_err();
+        let source = "not = [toml".parse::<DocumentMut>().unwrap_err();
         let err = CliError::toml_syntax(Path::new("Cargo.toml"), source);
         assert_eq!(err.error_code(), "CLI_103");
         assert_eq!(err.http_status_code(), 500);

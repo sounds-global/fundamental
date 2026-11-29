@@ -69,19 +69,22 @@ fn copy_dir(source: &Path, target: &Path) -> CliResult<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+
     use super::copy_assets;
     use crate::ui::Ui;
 
-    fn write_asset(dir: &std::path::Path, relative: &str, contents: &[u8]) {
+    fn write_asset(dir: &Path, relative: &str, contents: &[u8]) {
         let path = dir.join("assets").join(relative);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("create source tree");
+            fs::create_dir_all(parent).expect("create source tree");
         }
-        std::fs::write(path, contents).expect("write asset");
+        fs::write(path, contents).expect("write asset");
     }
 
-    fn read_copy(out_dir: &std::path::Path, relative: &str) -> Vec<u8> {
-        std::fs::read(out_dir.join("assets").join(relative)).expect("read copy")
+    fn read_copy(out_dir: &Path, relative: &str) -> Vec<u8> {
+        fs::read(out_dir.join("assets").join(relative)).expect("read copy")
     }
 
     #[test]
@@ -130,7 +133,7 @@ mod tests {
         let out_dir = tempfile::tempdir().expect("tempdir");
         write_asset(app_dir.path(), "favicon.svg", b"<svg/>");
         let target = out_dir.path().join("assets");
-        std::fs::write(&target, b"a file where the directory goes").expect("write blocker");
+        fs::write(&target, b"a file where the directory goes").expect("write blocker");
 
         let err = copy_assets(
             project.path(),

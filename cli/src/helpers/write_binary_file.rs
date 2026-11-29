@@ -21,6 +21,8 @@ pub(crate) fn write_binary_file(path: &Path, bytes: &[u8]) -> Result<(), CliErro
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::write_binary_file;
     use crate::helpers::assert_file_io;
 
@@ -29,14 +31,14 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let path = tmp.path().join("a").join("b.bin");
         write_binary_file(&path, &[1, 2, 3]).expect("writes");
-        assert_eq!(std::fs::read(&path).expect("reads"), vec![1, 2, 3]);
+        assert_eq!(fs::read(&path).expect("reads"), vec![1, 2, 3]);
     }
 
     #[test]
     fn an_unwritable_path_is_a_file_io_error_naming_the_parent() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let blocker = tmp.path().join("blocker");
-        std::fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
+        fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
         let err = write_binary_file(&blocker.join("b.bin"), &[1]).expect_err("parent is a file");
         assert_file_io(&err, &blocker);
     }

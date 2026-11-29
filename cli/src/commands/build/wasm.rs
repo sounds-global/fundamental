@@ -106,6 +106,8 @@ fn rewrite_package_name(path: &Path, name: &str, ui: &Ui) -> CliResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{read_to_string, write};
+
     use fundamental::core::Error as _;
 
     use super::rewrite_package_name;
@@ -117,11 +119,11 @@ mod tests {
     fn the_name_is_rewritten_in_place() {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("package.json");
-        std::fs::write(&path, r#"{"name":"acme_wallet_wasm","version":"0.1.0"}"#).expect("write");
+        write(&path, r#"{"name":"acme_wallet_wasm","version":"0.1.0"}"#).expect("write");
 
         rewrite_package_name(&path, "@acme/wallet", &Ui::new(true)).expect("rewritten");
 
-        let text = std::fs::read_to_string(&path).expect("read");
+        let text = read_to_string(&path).expect("read");
         assert!(text.contains(r#""name": "@acme/wallet""#), "{text}");
         assert!(text.contains(r#""version": "0.1.0""#), "{text}");
     }
@@ -141,7 +143,7 @@ mod tests {
     fn a_package_json_that_is_not_json_is_a_json_error_naming_it() {
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join("package.json");
-        std::fs::write(&path, "{not json").expect("write");
+        write(&path, "{not json").expect("write");
 
         let err =
             rewrite_package_name(&path, "@acme/wallet", &Ui::new(true)).expect_err("not JSON");

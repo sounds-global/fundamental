@@ -1,5 +1,5 @@
-//! [`create_parent_dirs`]: the one create-the-parents step every file `fun` writes goes through,
-//! which names the parent directory, not the file, when it cannot be created.
+//! [`create_parent_dirs`]: the shared create-the-parents step of the file-writing helpers, which
+//! names the parent directory, not the file, when it cannot be created.
 
 use std::fs;
 use std::path::Path;
