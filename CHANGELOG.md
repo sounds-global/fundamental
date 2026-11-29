@@ -9,6 +9,25 @@ The first public release.
 
 ### Added
 
+- `fun new --with models,actions,slices` chooses what the domain crate is set up for. Each
+  choice brings its module, its dependencies and its Cargo features together, and the domain
+  holds only what was chosen: `models` writes `src/models/` with `fundamental` and `serde`;
+  `actions` writes `src/actions/` and also builds `fundamental` with `server` off the wasm
+  target; `slices` writes `src/slices/` under the `sync` feature and declares `sync`, `device`
+  and `sync-server`. A run at a terminal offers a multi-select of the choices with none ticked.
+  Without the flag an unattended run chooses none, and `--with none` says so: the domain is a
+  bare library crate, a `lib.rs` and a manifest with no dependency and no feature beyond what
+  the project's app asks of it. A name that is no choice is refused with `CLI_090`
+  (`UnknownDomainContent`), which lists the valid names, and nothing is written. `fun new`
+  reviews what the domain holds before it writes. The later choices (`projections`, `events`,
+  `jobs`, `authz`, `messages`) arrive with their generators.
+- A choice is never a trap. `fun generate model`, `action` and `slice`, run against a domain
+  that lacks their module, add the module, its dependencies and its Cargo features, and print
+  each addition, as in: added the `actions` module to domain_acme. The dependency is taken from the
+  workspace when the workspace declares it (`serde = { workspace = true }`), and from a version
+  or the framework's git repository otherwise.
+- `fun add surface web` and `fun add surface sync` add the `server` or `sync-server` feature a
+  domain lacks, and say so, where the web surface refused such a domain with `CLI_054`.
 - An app can depend on several domains. `fun add app` and `fun add surface web` take a list,
   `--domain shared,billing`, and the app depends on each domain under its own name
   (`domain_shared = { workspace = true, features = ["server"] }`, one line per domain), asks
@@ -700,6 +719,22 @@ The first public release.
 
 ### Changed
 
+- **Breaking:** `fun add app` adds a Cargo feature its surfaces need from a domain when the
+  domain lacks it, and prints each addition, where it refused with `CLI_054`
+  (`DomainFeatureMissing`, now removed): `server` for any app, `sync-server` for a sync server
+  and `device` for the browser or native bundle of a syncing web app, with `sync` and the
+  `fundamental` dependency they rest on. It still refuses, now with `CLI_091`
+  (`DomainFeatureConflict`), when the domain defines the feature without an entry the feature
+  needs (`server = []` rather than `server = ["fundamental/server", …]`), and writes nothing;
+  the generators and `fun add surface` refuse such a definition the same way. A script that
+  matched `CLI_054` matches `CLI_091` for the conflict, and needs no step for a missing feature.
+- **Breaking:** a domain created by `fun new` holds only what `--with` chose. Unattended without
+  the flag it is a bare crate, where it held `models`, `actions`, `slices` and `projections`
+  modules and every sync feature: pass `--with models,actions,slices` for the modules a script
+  relied on, or let the generators add them. `fun new` no longer writes an empty
+  `src/projections/`; it arrives with the `projections` choice. A `server` feature a model
+  generator writes into a domain that has none is now `server = ["fundamental/server", "<engine>"]`,
+  where it was `server = ["<engine>"]`.
 - **Breaking:** `fun new` creates the domain crate at `domain/<name>/` as the package
   `domain_<name>`, no longer directly at `domain/` as the package `domain`. The name comes from
   the new `--domain <name>` flag, a prompt in an attended run, or the project name by default,

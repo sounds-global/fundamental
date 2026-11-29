@@ -3,9 +3,9 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
-use crate::helpers::DomainModule;
-
-const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
+use crate::helpers::{
+    DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT, OFF_WASM,
+};
 
 /// The generated `main`'s tracing setup: `RUST_LOG`, else `info`; the caller imports `EnvFilter`.
 pub(super) const TRACING_INIT: &str = "\x20   tracing_subscriber::fmt()\n\
@@ -221,76 +221,137 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
     )
 }
 
-/// The domain crate's `Cargo.toml`: each engine a feature `server` implies.
+/// The domain crate's `Cargo.toml`: the dependencies and features of each chosen content, the
+/// features the app asks of it, and, with models, each engine as a feature `server` implies.
 pub(super) fn domain_cargo_toml(plan: &ProjectPlan) -> String {
-    // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
-    let mut engine_features = String::new();
-    let mut server_engines = String::new();
-    for engine in &plan.databases {
-        let feature = match engine.feature() {
-            "cql" => "cql",
-            _ => "sql",
-        };
-        engine_features.push_str(&format!("{feature} = [\"fundamental/{feature}\"]\n"));
-        server_engines.push_str(&format!(", \"{feature}\""));
+    let engines = domain_engines(plan);
+    let mut wanted: Vec<DomainCargoFeature> = plan
+        .contents
+        .iter()
+        .flat_map(|content| content.features().iter().copied())
+        .chain(plan.domain_features())
+        .collect();
+    if !engines.is_empty() {
+        wanted.push(DomainCargoFeature::Server);
     }
-    format!(
+    let features = DomainCargoFeature::closure(wanted);
+    let dependencies = domain_dependencies(plan, !features.is_empty());
+
+    let mut out = format!(
         "[package]\n\
          name = \"{package}\"\n\
          version = \"0.1.0\"\n\
          edition = \"2024\"\n\n\
          [lints]\n\
-         workspace = true\n\n\
-         [dependencies]\n\
-         fundamental = {{ workspace = true }}\n\
-         serde = {{ workspace = true }}\n\n\
-         # `#[action]` gates its route off the wasm target, so the action layer is native-only.\n\
-         [target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\n\
-         fundamental = {{ workspace = true, features = [\"server\"] }}\n\n\
-         [features]\n\
-         default = []\n\n\
-         # \"This build is a server\": it implies the engines its handlers call.\n\
-         server = [\"fundamental/server\"{server_engines}]\n\n\
-         {engine_features}\n\
-         # Slice sync: a browser or device build enables `device`, a slice server `sync-server`.\n\
-         sync = [\"fundamental/sync\"]\n\
-         device = [\"sync\", \"fundamental/ws_client\"]\n\
-         sync-server = [\"sync\", \"fundamental/sync_server\"]\n",
+         workspace = true\n",
         package = plan.scaffolded_domain().package(),
-    )
+    );
+    let (off_wasm, everywhere): (Vec<_>, Vec<_>) =
+        dependencies.into_iter().partition(|dep| dep.is_off_wasm());
+    if !everywhere.is_empty() {
+        out.push_str("\n[dependencies]\n");
+        for dependency in everywhere {
+            out.push_str(&dependency.line());
+            out.push('\n');
+        }
+    }
+    if !off_wasm.is_empty() {
+        out.push_str(&format!(
+            "\n# `#[action]` gates its route off the wasm target, so the action layer is native-only.\n\
+             [target.'{OFF_WASM}'.dependencies]\n"
+        ));
+        for dependency in off_wasm {
+            out.push_str(&dependency.line());
+            out.push('\n');
+        }
+    }
+    if !features.is_empty() {
+        out.push_str("\n[features]\n");
+        out.push_str(&domain_features_toml(&features, &engines));
+    }
+    out
 }
 
-/// The domain crate's `src/lib.rs`, declaring the modules the generators write into.
+/// The engine features of the domain crate: one per database, when it holds models.
+fn domain_engines(plan: &ProjectPlan) -> Vec<&'static str> {
+    if !plan.contents.contains(&DomainContent::Models) {
+        return Vec::new();
+    }
+    // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
+    plan.databases
+        .iter()
+        .map(|engine| match engine.feature() {
+            "cql" => "cql",
+            _ => "sql",
+        })
+        .collect()
+}
+
+/// The dependencies of the domain crate's contents, with `fundamental` when it declares a
+/// feature, each once, in manifest order.
+fn domain_dependencies(plan: &ProjectPlan, declares_features: bool) -> Vec<DomainDependency> {
+    let mut dependencies: Vec<DomainDependency> = plan
+        .contents
+        .iter()
+        .flat_map(|content| content.dependencies().iter().copied())
+        .collect();
+    if declares_features {
+        dependencies.push(DomainDependency::Fundamental);
+    }
+    dependencies.sort();
+    dependencies.dedup();
+    dependencies
+}
+
+/// The `[features]` body of a domain crate: `features`, with `engines` listed by `server` and
+/// each declared after it.
+fn domain_features_toml(features: &[DomainCargoFeature], engines: &[&str]) -> String {
+    let mut out = String::new();
+    if features.contains(&DomainCargoFeature::Server) {
+        let entries: Vec<String> = DomainCargoFeature::Server
+            .entries()
+            .iter()
+            .chain(engines)
+            .map(|entry| format!("\"{entry}\""))
+            .collect();
+        out.push_str("# \"This build is a server\": it implies the engines its handlers call.\n");
+        out.push_str(&format!("server = [{}]\n", entries.join(", ")));
+        for engine in engines {
+            out.push_str(&format!("{engine} = [\"fundamental/{engine}\"]\n"));
+        }
+    }
+    let sync: Vec<&DomainCargoFeature> = features
+        .iter()
+        .filter(|feature| **feature != DomainCargoFeature::Server)
+        .collect();
+    if !sync.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(
+            "# Slice sync: a browser or device build enables `device`, a slice server `sync-server`.\n",
+        );
+        for feature in sync {
+            out.push_str(&feature.line());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The domain crate's `src/lib.rs`, declaring the module of each chosen content.
 pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
-    format!(
-        "//! Domain types and logic for the `{name}` project, compiled into every surface.\n\n\
-         pub mod actions;\n\
-         pub mod models;\n\
-         {projections}{slices}",
+    let mut out = format!(
+        "//! Domain types and logic for the `{name}` project, compiled into every surface.\n",
         name = plan.name,
-        projections = DomainModule::Projections.gated_declaration(),
-        slices = DomainModule::Slices.gated_declaration(),
-    )
-}
-
-/// The domain crate's `src/slices/mod.rs` stub, compiled only under the `sync` feature.
-pub(super) fn domain_slices_mod_rs() -> String {
-    "//! Syncable models and their `#[slice]` resolvers.\n".to_string()
-}
-
-/// The domain crate's `src/projections/mod.rs` stub, compiled only under the `sync-server` feature.
-pub(super) fn domain_projections_mod_rs() -> String {
-    "//! Server-side projections the sync server keeps fresh.\n".to_string()
-}
-
-/// The domain crate's `src/models/mod.rs` stub: the home for `#[derive(Model)]` types.
-pub(super) fn domain_models_mod_rs() -> String {
-    "//! Domain models (`#[derive(Model)]`).\n".to_string()
-}
-
-/// The domain crate's `src/actions/mod.rs` stub: the home for `#[action]` handlers and their types.
-pub(super) fn domain_actions_mod_rs() -> String {
-    "//! Domain actions (`#[action]`) and their request/response types.\n".to_string()
+    );
+    if !plan.contents.is_empty() {
+        out.push('\n');
+    }
+    for content in &plan.contents {
+        out.push_str(&content.module().root_lines());
+    }
+    out
 }
 
 /// Whether the slice store is YCQL-backed: `sync_store` if chosen, else YSQL when present.
@@ -1162,7 +1223,7 @@ mod tests {
         }
 
         let app = app_cargo_toml(&plan(&[Surface::Worker]));
-        let domain = domain_cargo_toml(&plan(&[]));
+        let domain = domain_cargo_toml(&plan(&[]).with_contents(vec![DomainContent::Models]));
         assert!(
             app.contains("fundamental = { workspace = true, features = ["),
             "{app}"
@@ -1208,19 +1269,20 @@ mod tests {
             "{toml}"
         );
 
-        let domain = domain_cargo_toml(&plan(&[]));
+        let domain = domain_cargo_toml(&plan(&[Surface::Worker]));
         assert!(domain.contains("name = \"domain_demo\""), "{domain}");
         assert!(
             domain.contains("server = [\"fundamental/server\"]"),
             "{domain}"
         );
-        assert!(domain.contains("default = []"), "{domain}");
     }
 
     #[test]
     fn a_chosen_engine_becomes_a_capability_feature_that_server_implies() {
         let domain = domain_cargo_toml(
-            &plan(&[Surface::Api]).with_databases(vec![crate::engine::Engine::SqlDb]),
+            &plan(&[Surface::Api])
+                .with_contents(vec![DomainContent::Models])
+                .with_databases(vec![crate::engine::Engine::SqlDb]),
         );
         assert!(domain.contains("sql = [\"fundamental/sql\"]"), "{domain}");
         let server = domain
@@ -1234,7 +1296,9 @@ mod tests {
     #[test]
     fn only_the_chosen_engine_gets_a_capability_feature() {
         let domain = domain_cargo_toml(
-            &plan(&[Surface::Api]).with_databases(vec![crate::engine::Engine::CqlDb]),
+            &plan(&[Surface::Api])
+                .with_contents(vec![DomainContent::Models])
+                .with_databases(vec![crate::engine::Engine::CqlDb]),
         );
         assert!(domain.contains("cql = [\"fundamental/cql\"]"), "{domain}");
         assert!(!domain.contains("sql"), "{domain}");
@@ -1253,18 +1317,14 @@ mod tests {
 
     #[test]
     fn the_domain_lib_gates_neither_the_models_nor_the_action_types() {
-        let lib = domain_lib_rs(&plan(&[Surface::Api]));
+        let lib = domain_lib_rs(&plan(&[Surface::Api]).with_contents(DomainContent::ALL.to_vec()));
         assert!(lib.contains("pub mod models;"), "{lib}");
         assert!(lib.contains("pub mod actions;"), "{lib}");
         assert!(!lib.contains("target_arch"), "{lib}");
-        // The only gates are those of the slices and projections modules.
-        assert_eq!(lib.matches("#[cfg(feature").count(), 2, "{lib}");
+        // The only gate is that of the slices module.
+        assert_eq!(lib.matches("#[cfg(feature").count(), 1, "{lib}");
         assert!(
             lib.contains("#[cfg(feature = \"sync\")]\npub mod slices;"),
-            "{lib}"
-        );
-        assert!(
-            lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;"),
             "{lib}"
         );
     }

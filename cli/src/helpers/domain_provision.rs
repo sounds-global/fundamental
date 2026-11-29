@@ -1,0 +1,266 @@
+//! [`DomainProvision`]: what a domain crate lacks for a command, checked before anything is written.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use tracing::{debug, info, instrument};
+
+use crate::CliError;
+use crate::helpers::{
+    CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
+    DomainDependency, DomainModule, ensure_gated_module_decl, ensure_module_decl, write_file,
+};
+use crate::ui::Ui;
+
+/// The modules, dependencies and Cargo features a domain crate lacks to hold some kinds of
+/// domain code and declare some features, staged in memory by [`Self::plan`] and written by
+/// [`Self::apply`].
+///
+/// A feature the crate already defines is kept when its definition lists every entry the
+/// feature needs; any other definition is a deliberate one, and refused rather than edited.
+#[derive(Debug)]
+pub(crate) struct DomainProvision {
+    package: String,
+    src: PathBuf,
+    manifest: CrateManifest,
+    additions: Vec<DomainAddition>,
+}
+
+impl DomainProvision {
+    /// What `domain`, a crate of the workspace at `root`, lacks to hold each of `contents` and to
+    /// declare each of `features`, with what those imply. Nothing is written.
+    ///
+    /// # Errors
+    /// [`CliError::DomainFeatureConflict`] for a feature the crate defines without an entry the
+    /// feature needs; [`CliError::Io`] or [`CliError::TomlParse`] when the crate's or the
+    /// workspace's `Cargo.toml`, or the crate root, cannot be read.
+    #[instrument(
+        skip_all,
+        fields(package = domain.package(), contents = ?contents, features = ?features),
+        err(Debug)
+    )]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn plan(
+        root: &Path,
+        domain: &DomainCrate,
+        contents: &[DomainContent],
+        features: &[DomainCargoFeature],
+    ) -> Result<Self, CliError> {
+        let dir = domain.dir_under(root);
+        let src = dir.join("src");
+        let workspace = CrateManifest::load(&root.join("Cargo.toml"))?;
+        let mut provision = Self {
+            package: domain.package().to_owned(),
+            manifest: CrateManifest::load(&dir.join("Cargo.toml"))?,
+            src,
+            additions: Vec::new(),
+        };
+        provision.plan_modules(contents)?;
+        let features = DomainCargoFeature::closure(
+            contents
+                .iter()
+                .flat_map(|content| content.features().iter().copied())
+                .chain(features.iter().copied()),
+        );
+        provision.plan_dependencies(&workspace, contents, !features.is_empty())?;
+        provision.plan_features(&features)?;
+        debug!(additions = ?provision.additions, "planned what the domain crate lacks");
+        Ok(provision)
+    }
+
+    /// What [`Self::apply`] adds, in the order it adds them; empty when the crate lacks nothing.
+    pub(crate) fn additions(&self) -> &[DomainAddition] {
+        &self.additions
+    }
+
+    /// Writes what [`Self::plan`] staged: the manifest when it gained anything, each module's
+    /// `mod.rs` when it has none, and each module's declaration in the crate root.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] when a file cannot be written.
+    #[instrument(skip_all, fields(package = %self.package, additions = self.additions.len()), err(Debug))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    )]
+    pub(crate) fn apply(&self) -> Result<(), CliError> {
+        if self
+            .additions
+            .iter()
+            .any(|addition| !matches!(addition, DomainAddition::Module(_)))
+        {
+            self.manifest.save()?;
+        }
+        for addition in &self.additions {
+            if let DomainAddition::Module(module) = addition {
+                self.write_module(*module)?;
+            }
+            info!(package = %self.package, %addition, "added to the domain crate");
+        }
+        Ok(())
+    }
+
+    /// Tells the developer each thing [`Self::apply`] added, one line each.
+    pub(crate) fn report(&self, ui: &Ui) {
+        for addition in &self.additions {
+            ui.status(format!("added {addition} to {}", self.package));
+        }
+    }
+
+    /// Stages each module of `contents` the crate root does not declare or that has no `mod.rs`.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] when the crate root exists but cannot be read.
+    fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
+        let root = read_or_empty(&self.src.join("lib.rs"))?;
+        for content in contents {
+            let module = content.module();
+            let declaration = module.declaration();
+            let declared = root.lines().any(|line| line.trim() == declaration);
+            let has_mod_rs = self.mod_rs(module).is_file();
+            debug!(
+                module = module.name(),
+                declared, has_mod_rs, "checked a module of the domain crate"
+            );
+            if !declared || !has_mod_rs {
+                self.additions.push(DomainAddition::Module(module));
+            }
+        }
+        Ok(())
+    }
+
+    /// Stages each dependency of `contents` the crate lacks, and `fundamental` when it is to
+    /// declare a feature, each from the workspace when the workspace declares it.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the table a dependency belongs in is not a table.
+    fn plan_dependencies(
+        &mut self,
+        workspace: &CrateManifest,
+        contents: &[DomainContent],
+        declares_features: bool,
+    ) -> Result<(), CliError> {
+        let mut needed: Vec<DomainDependency> = contents
+            .iter()
+            .flat_map(|content| content.dependencies().iter().copied())
+            .collect();
+        if declares_features {
+            needed.push(DomainDependency::Fundamental);
+        }
+        needed.sort();
+        needed.dedup();
+        for dependency in needed {
+            if self.manifest.has_domain_dependency(dependency) {
+                continue;
+            }
+            let from_workspace = workspace.declares_workspace_dependency(dependency.name());
+            debug!(
+                dep = dependency.name(),
+                from_workspace, "the domain crate lacks a dependency"
+            );
+            self.manifest
+                .insert_domain_dependency(dependency, from_workspace)?;
+            self.additions.push(DomainAddition::Dependency(dependency));
+        }
+        Ok(())
+    }
+
+    /// Stages each of `features` the crate does not declare.
+    ///
+    /// # Errors
+    /// [`CliError::DomainFeatureConflict`] for one it defines without an entry it needs.
+    fn plan_features(&mut self, features: &[DomainCargoFeature]) -> Result<(), CliError> {
+        for feature in features {
+            match self.manifest.feature_entries(feature.name()) {
+                None => {
+                    self.manifest.insert_feature(*feature);
+                    self.additions.push(DomainAddition::Feature(*feature));
+                }
+                Some(listed) => self.keep_or_refuse(*feature, &listed)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Keeps a definition of `feature` that lists every entry it needs, and refuses `listed`
+    /// otherwise; either way is logged.
+    ///
+    /// # Errors
+    /// [`CliError::DomainFeatureConflict`] when `listed` lacks an entry the feature needs.
+    fn keep_or_refuse(
+        &self,
+        feature: DomainCargoFeature,
+        listed: &[String],
+    ) -> Result<(), CliError> {
+        let kept = feature.is_defined_by(listed);
+        debug!(
+            feature = feature.name(),
+            ?listed,
+            kept,
+            "the domain crate already defines the feature"
+        );
+        if kept {
+            return Ok(());
+        }
+        Err(CliError::DomainFeatureConflict {
+            package: self.package.clone(),
+            feature: feature.name().to_owned(),
+            expected: quoted(feature.entries()),
+        })
+    }
+
+    /// The module's `mod.rs`.
+    fn mod_rs(&self, module: DomainModule) -> PathBuf {
+        self.src.join(module.name()).join("mod.rs")
+    }
+
+    /// Gives `module` its `mod.rs` when it has none, and its declaration in the crate root.
+    ///
+    /// # Errors
+    /// [`CliError::Io`] when either cannot be written.
+    fn write_module(&self, module: DomainModule) -> Result<(), CliError> {
+        let mod_rs = self.mod_rs(module);
+        if !mod_rs.is_file() {
+            write_file(&mod_rs, module.stub())?;
+        }
+        let root = self.src.join("lib.rs");
+        match module.gate() {
+            Some(gate) => {
+                ensure_gated_module_decl(&root, gate, &module.declaration())?;
+            }
+            None => ensure_module_decl(&root, &module.declaration())?,
+        }
+        Ok(())
+    }
+}
+
+/// `entries` as an error lists them: `"sync", "fundamental/sync_server"`.
+fn quoted(entries: &[&str]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("\"{entry}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The text at `path`, or empty when there is no file yet (which is logged).
+///
+/// # Errors
+/// [`CliError::Io`] when the file exists but cannot be read.
+fn read_or_empty(path: &Path) -> Result<String, CliError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            debug!(path = %path.display(), "no crate root yet; every module is to declare");
+            Ok(String::new())
+        }
+        Err(e) => Err(CliError::Io {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        }),
+    }
+}

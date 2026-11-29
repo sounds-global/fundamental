@@ -111,9 +111,17 @@ fn a_new_domain_has_no_sync_module() {
     assert!(!lib.contains("mod sync"), "{lib}");
 }
 
+/// The root of a new domain-only project `acme` whose domain holds `with`.
+fn acme_with(with: &str) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes", "--with", with]);
+    (tmp, root)
+}
+
 #[test]
 fn a_new_domain_gates_its_slices_module_on_the_sync_feature() {
-    let (_tmp, root) = domain_only_acme();
+    let (_tmp, root) = acme_with("slices");
 
     assert!(root.join("domain/acme/src/slices/mod.rs").is_file());
     let lib = read(&root.join("domain/acme/src/lib.rs"));
@@ -124,26 +132,179 @@ fn a_new_domain_gates_its_slices_module_on_the_sync_feature() {
 }
 
 #[test]
-fn a_new_domain_gates_its_projections_module_on_the_sync_server_feature() {
-    let (_tmp, root) = domain_only_acme();
+fn a_new_domain_has_no_projections_module_while_none_is_chosen() {
+    let (_tmp, root) = acme_with("models,actions,slices");
 
-    assert!(root.join("domain/acme/src/projections/mod.rs").is_file());
+    assert!(!root.join("domain/acme/src/projections").exists());
     let lib = read(&root.join("domain/acme/src/lib.rs"));
-    assert!(
-        lib.contains("#[cfg(feature = \"sync-server\")]\npub mod projections;\n"),
-        "{lib}"
+    assert!(!lib.contains("projections"), "{lib}");
+}
+
+#[test]
+fn a_new_domain_with_slices_keeps_its_sync_feature_names() {
+    let (_tmp, root) = acme_with("slices");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for name in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(name), "missing {name}: {features:?}");
+    }
+}
+
+#[test]
+fn with_models_writes_the_models_module() {
+    let (_tmp, root) = acme_with("models");
+
+    assert!(root.join("domain/acme/src/models/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod models;\n"), "{lib}");
+}
+
+#[test]
+fn with_models_writes_no_actions_or_slices_module() {
+    let (_tmp, root) = acme_with("models");
+
+    let src = root.join("domain/acme/src");
+    assert!(!src.join("actions").exists());
+    assert!(!src.join("slices").exists());
+    let lib = read(&src.join("lib.rs"));
+    assert!(!lib.contains("actions") && !lib.contains("slices"), "{lib}");
+}
+
+#[test]
+fn with_models_takes_no_dependency_of_actions() {
+    let (_tmp, root) = acme_with("models");
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(!manifest.contains("[target."), "{manifest}");
+    assert!(!manifest.contains("\"server\""), "{manifest}");
+}
+
+#[test]
+fn with_models_declares_no_feature_of_slices() {
+    let (_tmp, root) = acme_with("models");
+
+    assert!(features_of(&root, "domain/acme/Cargo.toml").is_empty());
+}
+
+#[test]
+fn with_models_depends_on_the_framework_and_serde_through_the_workspace() {
+    let (_tmp, root) = acme_with("models");
+
+    let dependencies = dependencies_of(&root, "domain/acme/Cargo.toml");
+    for name in ["fundamental", "serde"] {
+        assert_eq!(
+            dependencies[name].get("workspace"),
+            Some(&toml::Value::Boolean(true)),
+            "{name}: {dependencies:?}"
+        );
+    }
+}
+
+#[test]
+fn with_actions_builds_the_framework_server_off_wasm() {
+    let (_tmp, root) = acme_with("actions");
+
+    let manifest: Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let off_wasm = &manifest["target"]["cfg(not(target_arch = \"wasm32\"))"]["dependencies"];
+    assert_eq!(
+        off_wasm["fundamental"]["features"],
+        toml::Value::from(vec!["server"])
     );
 }
 
 #[test]
-fn a_new_domain_keeps_its_sync_feature_names() {
-    let (_tmp, root) = domain_only_acme();
+fn with_actions_writes_the_actions_module() {
+    let (_tmp, root) = acme_with("actions");
 
-    let manifest: Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
-    let features = manifest["features"].as_table().unwrap();
-    for name in ["server", "sync", "device", "sync-server"] {
-        assert!(features.contains_key(name), "missing {name}: {features:?}");
-    }
+    assert!(root.join("domain/acme/src/actions/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod actions;\n"), "{lib}");
+}
+
+/// The domain crate of a new domain-only project `acme` made with `extra`.
+fn bare_acme(extra: &[&str]) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let mut args = vec!["--yes"];
+    args.extend(extra);
+    run_new("acme", &root, &args);
+    (tmp, root)
+}
+
+#[test]
+fn a_domain_made_unattended_without_with_is_a_bare_crate() {
+    let (_tmp, root) = bare_acme(&[]);
+
+    assert_bare(&root);
+}
+
+#[test]
+fn a_domain_made_with_none_is_a_bare_crate() {
+    let (_tmp, root) = bare_acme(&["--with", "none"]);
+
+    assert_bare(&root);
+}
+
+/// The domain `acme` under `root` is a library crate holding no module, dependency or feature.
+fn assert_bare(root: &Path) {
+    let domain = root.join("domain/acme");
+    let entries: Vec<_> = fs::read_dir(domain.join("src"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(entries, ["lib.rs"]);
+    let lib = read(&domain.join("src/lib.rs"));
+    assert!(!lib.contains("mod "), "{lib}");
+    let manifest: Table = read(&domain.join("Cargo.toml")).parse().unwrap();
+    let tables: Vec<&str> = manifest.keys().map(String::as_str).collect();
+    assert_eq!(tables, ["lints", "package"], "{manifest:?}");
+}
+
+/// What a refused `fun new acme --with <with> --yes` printed on stderr, and the project root.
+fn refused_with(with: &str) -> (TempDir, PathBuf, Output) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .args(["new", "acme"])
+        .arg(&root)
+        .args(["--yes", "--with", with])
+        .output()
+        .expect("spawn fun");
+    (tmp, root, out)
+}
+
+#[test]
+fn an_unknown_with_name_fails_the_run() {
+    let (_tmp, _root, out) = refused_with("models,views");
+    assert!(!out.status.success());
+}
+
+#[test]
+fn an_unknown_with_name_is_refused_with_the_valid_names() {
+    let (_tmp, _root, out) = refused_with("models,views");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "error[CLI_090]: unknown domain content 'views'; expected none, models, actions, slices"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unknown_with_name_scaffolds_nothing() {
+    let (_tmp, root, _out) = refused_with("views");
+    assert!(!root.exists());
+}
+
+#[test]
+fn fun_new_reviews_what_the_domain_holds() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let out = run_new_capture("acme", &root, &["--yes", "--with", "slices,models"]);
+    assert!(out.contains("holds     models, slices"), "{out}");
 }
 
 /// The parsed `file` of a new project `acme` with a worker app.
@@ -1345,28 +1506,10 @@ fn add_app_asks_which_domain_crate_when_there_are_several() {
             "--yes",
         ],
     );
-    assert!(!out.status.success(), "a crate lacking `server` is refused");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("CLI_054"), "{stderr}");
     assert!(
-        !root.join("apps/billing").exists(),
-        "nothing is written when refused"
+        out.status.success(),
+        "the named crate is used, and gains the `server` feature it lacked: {out:?}"
     );
-
-    let out = fun_in(
-        &root,
-        &[
-            "add",
-            "app",
-            "billing",
-            "--surfaces",
-            "worker",
-            "--domain",
-            "app",
-            "--yes",
-        ],
-    );
-    assert!(out.status.success(), "the named crate is used: {out:?}");
 }
 
 /// Copies the directory `from` to `to`, files and directories alike.
@@ -1426,6 +1569,16 @@ fn dependencies_of(root: &Path, file: &str) -> Table {
         .as_table()
         .expect("a [dependencies] table")
         .clone()
+}
+
+/// The `[features]` table of the manifest at `file` under `root`, empty when it has none.
+fn features_of(root: &Path, file: &str) -> Table {
+    let manifest: Table = read(&root.join(file)).parse().expect("a manifest");
+    manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[test]
@@ -1741,11 +1894,11 @@ fn a_web_surface_refused_for_an_unknown_domain_leaves_fun_toml_as_it_was() {
 }
 
 #[test]
-fn a_web_surface_refused_for_a_domain_without_its_server_feature_leaves_fun_toml_as_it_was() {
+fn a_web_surface_refused_for_a_domain_defining_server_differently_leaves_fun_toml_as_it_was() {
     let (_tmp, root) = two_domain_project();
     fs::write(
         root.join("domain/billing/Cargo.toml"),
-        "[package]\nname = \"domain_billing\"\n",
+        "[package]\nname = \"domain_billing\"\n\n[features]\nserver = []\n",
     )
     .unwrap();
     let before = read(&root.join("fun.toml"));
@@ -1753,8 +1906,31 @@ fn a_web_surface_refused_for_a_domain_without_its_server_feature_leaves_fun_toml
     let out = add_web_surface_with(&root, "shared,billing");
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("error[CLI_054]"), "{stderr}");
+    assert!(stderr.contains("error[CLI_091]"), "{stderr}");
     assert_eq!(read(&root.join("fun.toml")), before);
+}
+
+#[test]
+fn a_web_surface_adds_the_server_feature_a_domain_lacks_and_reports_it() {
+    let (_tmp, root) = two_domain_project();
+    fs::write(
+        root.join("domain/billing/Cargo.toml"),
+        "[package]\nname = \"domain_billing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("added the `server` feature to domain_billing"),
+        "{stdout}"
+    );
+    assert_eq!(
+        features_of(&root, "domain/billing/Cargo.toml")["server"],
+        toml::Value::from(vec!["fundamental/server"])
+    );
 }
 
 #[test]
@@ -1904,5 +2080,151 @@ fn a_web_surface_added_with_a_domain_the_project_lacks_is_refused() {
     assert!(
         !root.join("apps/main/islands").exists(),
         "no islands crate is written"
+    );
+}
+
+/// A new domain-only project `acme` with a bare domain, and `fun add app main --surfaces
+/// <surfaces> --yes` run in it.
+fn app_added_beside_a_bare_domain(surfaces: &str) -> (TempDir, PathBuf, Output) {
+    let (tmp, root) = bare_acme(&[]);
+    let out = fun_in(
+        &root,
+        &["add", "app", "main", "--surfaces", surfaces, "--yes"],
+    );
+    (tmp, root, out)
+}
+
+#[test]
+fn an_app_added_beside_a_bare_domain_gives_it_the_server_feature() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("worker");
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    assert_eq!(
+        features_of(&root, "domain/acme/Cargo.toml")["server"],
+        toml::Value::from(vec!["fundamental/server"])
+    );
+}
+
+#[test]
+fn an_app_added_beside_a_bare_domain_reports_each_addition() {
+    let (_tmp, _root, out) = app_added_beside_a_bare_domain("worker");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for addition in [
+        "added the `fundamental` dependency to domain_acme",
+        "added the `server` feature to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn a_syncing_web_app_added_beside_a_bare_domain_gives_it_each_sync_feature() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("web,sync");
+    assert!(out.status.success(), "add app failed: {out:?}");
+
+    let features = features_of(&root, "domain/acme/Cargo.toml");
+    for feature in ["server", "sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+    }
+}
+
+#[test]
+fn an_app_added_beside_a_domain_that_has_its_features_adds_nothing() {
+    let (_tmp, root) = worker_project();
+
+    let out = fun_in(
+        &root,
+        &["add", "app", "billing", "--surfaces", "worker", "--yes"],
+    );
+
+    assert!(out.status.success(), "add app failed: {out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("added the"), "{stdout}");
+}
+
+/// A bare domain `acme` that defines `server` without the framework's server, and the refused
+/// `fun add app main` run beside it.
+fn app_refused_beside_a_hand_defined_server() -> (TempDir, PathBuf, Output) {
+    let (tmp, root) = bare_acme(&[]);
+    rewrite(&root.join("domain/acme/Cargo.toml"), |text| {
+        format!("{text}\n[features]\nserver = []\n")
+    });
+    let out = fun_in(
+        &root,
+        &["add", "app", "main", "--surfaces", "worker", "--yes"],
+    );
+    (tmp, root, out)
+}
+
+#[test]
+fn an_app_is_refused_beside_a_domain_that_defines_server_differently() {
+    let (_tmp, _root, out) = app_refused_beside_a_hand_defined_server();
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "error[CLI_091]: the domain crate `domain_acme` defines its `server` feature differently — it must list \"fundamental/server\""
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_refused_app_leaves_the_domain_and_writes_no_app() {
+    let (_tmp, root, _out) = app_refused_beside_a_hand_defined_server();
+
+    assert!(!root.join("apps").exists());
+    assert_eq!(
+        features_of(&root, "domain/acme/Cargo.toml")["server"],
+        toml::Value::Array(Vec::new())
+    );
+}
+
+/// Each `--with` choice alone, then all together, each in a project with a worker app: the
+/// workspace builds clean under clippy.
+#[test]
+fn each_with_choice_alone_and_all_together_builds() {
+    for with in [
+        "none",
+        "models",
+        "actions",
+        "slices",
+        "models,actions,slices",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("withproof");
+        run_new(
+            "withproof",
+            &root,
+            &["--surfaces", "worker", "--db", "sql", "--with", with],
+        );
+        build_against_this_checkout(&root);
+
+        let output =
+            cargo_in_generated(&root, &["clippy", "--all-targets", "--", "-D", "warnings"]);
+
+        assert!(
+            output.status.success(),
+            "the project made `--with {with}` is not clippy-clean:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+/// A bare domain, then an app added beside it, which gives the domain the features it asks for.
+#[test]
+fn an_app_added_beside_a_bare_domain_builds() {
+    let (_tmp, root, out) = app_added_beside_a_bare_domain("worker");
+    assert!(out.status.success(), "add app failed: {out:?}");
+    build_against_this_checkout(&root);
+
+    let output = cargo_in_generated(&root, &["build"]);
+
+    assert!(
+        output.status.success(),
+        "the app added beside a bare domain failed to build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

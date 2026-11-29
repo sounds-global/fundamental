@@ -1,0 +1,178 @@
+//! [`DomainContent`]: a kind of domain code a domain crate is set up for, chosen with `--with`.
+
+use tracing::debug;
+
+use crate::CliError;
+use crate::helpers::{DomainCargoFeature, DomainDependency, DomainModule};
+
+/// A kind of domain code a domain crate can be set up for. A choice brings its module, its
+/// dependencies and its Cargo features together, and a domain holds only what was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DomainContent {
+    /// `models`: the `models` module of `#[derive(Model)]` types.
+    Models,
+    /// `actions`: the `actions` module of `#[action]` handlers.
+    Actions,
+    /// `slices`: the `slices` module of syncable models, with the sync features.
+    Slices,
+}
+
+impl DomainContent {
+    /// Every choice, in the order a prompt offers them and a domain crate declares their modules.
+    pub(crate) const ALL: [Self; 3] = [Self::Models, Self::Actions, Self::Slices];
+
+    /// The choice's name, as `--with` takes it.
+    pub(crate) const fn name(self) -> &'static str {
+        self.module().name()
+    }
+
+    /// The module it brings.
+    pub(crate) const fn module(self) -> DomainModule {
+        match self {
+            Self::Models => DomainModule::Models,
+            Self::Actions => DomainModule::Actions,
+            Self::Slices => DomainModule::Slices,
+        }
+    }
+
+    /// The dependencies its module's code needs.
+    pub(crate) const fn dependencies(self) -> &'static [DomainDependency] {
+        match self {
+            Self::Models | Self::Slices => {
+                &[DomainDependency::Fundamental, DomainDependency::Serde]
+            }
+            Self::Actions => &[
+                DomainDependency::Fundamental,
+                DomainDependency::Serde,
+                DomainDependency::FundamentalServerOffWasm,
+            ],
+        }
+    }
+
+    /// The Cargo features its module is built under: none, or the features of slice sync.
+    pub(crate) const fn features(self) -> &'static [DomainCargoFeature] {
+        match self {
+            Self::Models | Self::Actions => &[],
+            // A slice's server half is built off the browser, so it needs `sync-server` there.
+            Self::Slices => &[
+                DomainCargoFeature::Sync,
+                DomainCargoFeature::Device,
+                DomainCargoFeature::SyncServer,
+            ],
+        }
+    }
+
+    /// What a prompt shows for the choice.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Models => "models   ·  Persisted types (#[derive(Model)])",
+            Self::Actions => "actions  ·  Server calls (#[action])",
+            Self::Slices => "slices   ·  Offline-first sync (#[slice])",
+        }
+    }
+
+    /// The choices `--with` names, each once, in the order of [`Self::ALL`]; `none` and an empty
+    /// item name nothing.
+    ///
+    /// # Errors
+    /// [`CliError::UnknownDomainContent`] for a name that is no choice, with the valid names.
+    pub(crate) fn parse_list(values: &[String]) -> Result<Vec<Self>, CliError> {
+        let mut chosen = Vec::new();
+        for value in values {
+            let name = value.trim().to_ascii_lowercase();
+            if name.is_empty() || name == "none" {
+                debug!(value, "a --with item that names no choice");
+                continue;
+            }
+            let Some(content) = Self::ALL.into_iter().find(|c| c.name() == name) else {
+                return Err(CliError::UnknownDomainContent {
+                    value: value.clone(),
+                    valid: Self::valid_names(),
+                });
+            };
+            if !chosen.contains(&content) {
+                chosen.push(content);
+            }
+        }
+        chosen.sort();
+        Ok(chosen)
+    }
+
+    /// The names `--with` takes, as an error lists them: `none, models, actions, slices`.
+    fn valid_names() -> String {
+        std::iter::once("none")
+            .chain(Self::ALL.iter().map(|c| c.name()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental::core::Error as _;
+
+    use super::*;
+
+    fn parsed(values: &[&str]) -> Result<Vec<DomainContent>, CliError> {
+        let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
+        DomainContent::parse_list(&values)
+    }
+
+    #[test]
+    fn each_name_is_its_choice() {
+        assert_eq!(
+            parsed(&["models", "actions", "slices"]).unwrap(),
+            DomainContent::ALL
+        );
+    }
+
+    #[test]
+    fn none_chooses_nothing() {
+        assert_eq!(parsed(&["none"]).unwrap(), []);
+    }
+
+    #[test]
+    fn the_choices_keep_the_order_of_the_crate_whatever_the_order_named() {
+        assert_eq!(
+            parsed(&["slices", "models"]).unwrap(),
+            [DomainContent::Models, DomainContent::Slices]
+        );
+    }
+
+    #[test]
+    fn a_choice_named_twice_is_taken_once() {
+        assert_eq!(
+            parsed(&["models", " Models "]).unwrap(),
+            [DomainContent::Models]
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_is_refused_with_the_valid_names() {
+        let error = parsed(&["models", "modles"]).expect_err("a typo");
+        assert!(
+            matches!(&error, CliError::UnknownDomainContent { value, valid }
+                if value == "modles" && valid == "none, models, actions, slices"),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_090");
+        assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn only_actions_build_off_wasm_with_the_server() {
+        for content in DomainContent::ALL {
+            let off_wasm = content
+                .dependencies()
+                .contains(&DomainDependency::FundamentalServerOffWasm);
+            assert_eq!(off_wasm, content == DomainContent::Actions, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn only_slices_bring_cargo_features() {
+        assert!(DomainContent::Models.features().is_empty());
+        assert!(DomainContent::Actions.features().is_empty());
+        assert!(!DomainContent::Slices.features().is_empty());
+    }
+}

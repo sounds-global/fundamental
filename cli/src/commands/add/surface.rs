@@ -8,7 +8,9 @@ use tracing::{debug, instrument, warn};
 use super::app_lib;
 use super::{AddSurfaceArgs, DomainFeature, SurfaceAddition};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
-use crate::helpers::{AppDomains, Manifest, Project, write_file};
+use crate::helpers::{
+    AppDomains, DomainCargoFeature, DomainProvision, Manifest, Project, write_file,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -16,9 +18,10 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 
 /// Register the surface in `fun.toml` and add its builder line, handlers and feature to the app.
 ///
-/// The domains of a web surface are resolved, and asked for their `server` feature, before
-/// anything is written: a refusal leaves `fun.toml` and the app as they were. A `--domain` given
-/// to any other surface is ignored, and the output says so.
+/// The domains of a web surface are resolved, and checked for their `server` feature, before
+/// anything is written: a refusal leaves `fun.toml` and the app as they were. A domain that
+/// lacks the feature (`sync-server` for the sync surface) has it added, and the output says so.
+/// A `--domain` given to any other surface than web is ignored, and the output says so.
 ///
 /// # Errors
 /// A [`CliError`] if the project or app cannot be found, the surface is already declared, a
@@ -26,8 +29,8 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 /// naming no domain ([`CliError::UnknownDomain`]), several domains and no `--domain` in an
 /// unattended run ([`CliError::AmbiguousDomainCrate`]), a multi-select confirmed with none ticked
 /// ([`CliError::NoDomainChosen`]), a domain at `domain/<name>/` the workspace does not declare
-/// ([`CliError::UndeclaredDomain`]), or a domain lacking its `server` feature
-/// ([`CliError::DomainFeatureMissing`]).
+/// ([`CliError::UndeclaredDomain`]). For the web and sync surfaces, a domain that defines the
+/// feature differently ([`CliError::DomainFeatureConflict`]).
 #[instrument(skip(args, ctx), fields(app = %args.app, kind = args.kind.as_str()), err(Debug))]
 #[expect(
     clippy::cognitive_complexity,
@@ -53,7 +56,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let resolver = PlanResolver::new(&prompts, console::user_attended());
     let tailwind = resolver.tailwind(args.tailwind, &[args.kind])?;
     let ui = prompts.ui();
-    let route = surface_route(&resolver, &args, &project, ui)?;
+    let (route, provisions) = surface_route(&resolver, &args, &project, ui)?;
 
     // Matches the `fun new` defaults (worker ignores it).
     manifest.add_surface(&args.app, args.kind, args.kind.default_port())?;
@@ -61,6 +64,10 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
         manifest.set_web_css_command(&args.app, TAILWIND_CSS_COMMAND)?;
     }
     manifest.save()?;
+    for provision in &provisions {
+        provision.apply()?;
+        provision.report(ui);
+    }
 
     match route {
         SurfaceRoute::Web(domains) => {
@@ -87,33 +94,71 @@ enum SurfaceRoute {
     BuilderLine,
 }
 
-/// The way the surface of `args` is added, decided before anything is written.
+/// The way the surface of `args` is added, with what its domains lack for it, decided before
+/// anything is written.
 ///
-/// The web surface resolves its domains and checks each for the `server` feature it needs. Every
-/// other surface reads the app's domains from its manifest once it is added; a `--domain` given
-/// to one is reported as ignored, in the output and as a warning.
+/// The web surface resolves its domains and stages the `server` feature each lacks. The sync
+/// surface stages the `sync-server` feature each of the app's domains lacks. Every other surface
+/// reads the app's domains from its manifest once it is added; a `--domain` given to a surface
+/// other than web is reported as ignored, in the output and as a warning.
 ///
 /// # Errors
-/// For the web surface, what [`PlanResolver::app_domains`] refuses, and
-/// [`CliError::DomainFeatureMissing`] for a domain that declares no `server` feature.
+/// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web and sync
+/// surfaces, [`CliError::DomainFeatureConflict`] for a domain that defines the feature
+/// differently.
 #[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str(), domains = ?args.domain))]
 fn surface_route(
     resolver: &PlanResolver<'_>,
     args: &AddSurfaceArgs,
     project: &Project,
     ui: &Ui,
-) -> CliResult<SurfaceRoute> {
+) -> CliResult<(SurfaceRoute, Vec<DomainProvision>)> {
     match args.kind {
         Surface::Web => {
             let domains = resolver.app_domains(args.domain.as_deref(), project)?;
-            domains.require(&["server"])?;
-            Ok(SurfaceRoute::Web(domains))
+            let provisions = domains.provision(project.root(), &[DomainCargoFeature::Server])?;
+            Ok((SurfaceRoute::Web(domains), provisions))
         }
-        Surface::Native => Ok(reading_the_apps_domains(SurfaceRoute::Native, args, ui)),
-        Surface::Worker | Surface::Socket | Surface::Api | Surface::Sync => Ok(
+        Surface::Native => Ok((
+            reading_the_apps_domains(SurfaceRoute::Native, args, ui),
+            Vec::new(),
+        )),
+        Surface::Sync => {
+            let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
+            Ok((route, sync_server_provisions(project, &args.app)?))
+        }
+        Surface::Worker | Surface::Socket | Surface::Api => Ok((
             reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui),
-        ),
+            Vec::new(),
+        )),
     }
+}
+
+/// What each domain of `app` that has a manifest lacks to declare `sync-server`, which the sync
+/// surface asks of it; one with no manifest to edit is left, with a warning.
+///
+/// # Errors
+/// [`CliError::DomainFeatureConflict`] for a domain that defines the feature differently, or a
+/// manifest that cannot be read.
+fn sync_server_provisions(project: &Project, app: &str) -> CliResult<Vec<DomainProvision>> {
+    let root = project.root();
+    project
+        .app_domains(app)
+        .iter()
+        .filter(|domain| {
+            let present = domain.dir_under(root).join("Cargo.toml").is_file();
+            if !present {
+                warn!(
+                    package = domain.package(),
+                    "no manifest for the domain; its `sync-server` feature is left to declare by hand"
+                );
+            }
+            present
+        })
+        .map(|domain| {
+            DomainProvision::plan(root, domain, &[], &[DomainCargoFeature::SyncServer])
+        })
+        .collect()
 }
 
 /// `route`, a way that reads the app's domains from its manifest and so resolves none here; a
@@ -165,7 +210,7 @@ fn add_native(
 /// The web surface: its islands crate; the caller prints the setup to wire by hand.
 ///
 /// It alone asks which domains (`--domain`), so the other surfaces need no such flag; the caller
-/// has already checked that each of `domains` declares the `server` feature.
+/// has already given each of `domains` the `server` feature.
 #[instrument(skip_all, fields(app = %args.app, domains = %domains.packages()))]
 fn add_web(
     project: &Project,
@@ -553,7 +598,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{DomainAddition, DomainDependency, ShopProject, logged};
 
     fn workspace() -> TempDir {
         let root = TempDir::new().expect("a project");
@@ -787,7 +832,7 @@ mod tests {
     fn route_of(shop: &ShopProject, args: &AddSurfaceArgs) -> CliResult<SurfaceRoute> {
         let prompts = ScaffoldPrompts::new(CommandContext::new(true));
         let resolver = PlanResolver::new(&prompts, false);
-        surface_route(&resolver, args, shop.project(), prompts.ui())
+        surface_route(&resolver, args, shop.project(), prompts.ui()).map(|(route, _)| route)
     }
 
     /// The arguments that add the surface `kind` to `www`, with no flag.
@@ -799,17 +844,47 @@ mod tests {
     }
 
     #[test]
-    fn a_web_surface_is_refused_when_one_of_its_domains_lacks_the_server_feature() {
+    fn a_web_surface_stages_the_server_feature_a_domain_lacks() {
+        let shop = ShopProject::beside_a_bare_billing();
+        let prompts = ScaffoldPrompts::new(CommandContext::new(true));
+        let resolver = PlanResolver::new(&prompts, false);
+        let (_route, provisions) = surface_route(
+            &resolver,
+            &web_args(Some(&["shop", "billing"])),
+            shop.project(),
+            prompts.ui(),
+        )
+        .expect("billing gains the feature");
+        let staged: Vec<_> = provisions.iter().map(DomainProvision::additions).collect();
+        assert_eq!(
+            staged,
+            [
+                &[][..],
+                &[
+                    DomainAddition::Dependency(DomainDependency::Fundamental),
+                    DomainAddition::Feature(DomainCargoFeature::Server),
+                ][..],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_web_surface_is_refused_when_a_domain_defines_the_server_feature_differently() {
         use fundamental::core::Error as _;
 
         let shop = ShopProject::beside_a_bare_billing();
+        shop.put(
+            "domain/billing/Cargo.toml",
+            "[package]\nname = \"domain_billing\"\n[features]\nserver = []\n",
+        );
         let error = route_of(&shop, &web_args(Some(&["shop", "billing"])))
-            .expect_err("billing declares no server feature");
+            .expect_err("billing defines server without the framework");
         assert!(
-            matches!(&error, CliError::DomainFeatureMissing { package, .. } if package == "domain_billing"),
+            matches!(&error, CliError::DomainFeatureConflict { package, feature, .. }
+                if package == "domain_billing" && feature == "server"),
             "{error:?}"
         );
-        assert_eq!(error.error_code(), "CLI_054");
+        assert_eq!(error.error_code(), "CLI_091");
     }
 
     #[test]

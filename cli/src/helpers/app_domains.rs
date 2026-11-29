@@ -1,11 +1,12 @@
 //! [`AppDomains`]: the domain crates one app depends on.
 
 use std::iter::once;
+use std::path::Path;
 
 use tracing::debug;
 
 use crate::CliError;
-use crate::helpers::DomainCrate;
+use crate::helpers::{DomainCargoFeature, DomainCrate, DomainProvision};
 
 /// The domain crates an app depends on, in the order they were chosen: at least one, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +75,19 @@ impl AppDomains {
         once(&self.first).chain(&self.rest)
     }
 
-    /// Refuses a feature that one of the domains does not declare.
+    /// What each domain, a crate of the workspace at `root`, lacks to declare `features`, in the
+    /// order chosen; nothing is written until each is applied.
     ///
     /// # Errors
-    /// [`CliError::DomainFeatureMissing`] naming the first crate that lacks one, and the feature.
-    pub(crate) fn require(&self, features: &[&str]) -> Result<(), CliError> {
-        self.iter().try_for_each(|domain| domain.require(features))
+    /// What [`DomainProvision::plan`] refuses for the first domain it refuses.
+    pub(crate) fn provision(
+        &self,
+        root: &Path,
+        features: &[DomainCargoFeature],
+    ) -> Result<Vec<DomainProvision>, CliError> {
+        self.iter()
+            .map(|domain| DomainProvision::plan(root, domain, &[], features))
+            .collect()
     }
 
     /// Refuses a domain at `domain/<name>/` that is not a workspace dependency: an app would
@@ -313,24 +321,5 @@ mod tests {
             shared_and_billing().paths("<Action>"),
             "`domain_shared::<Action>` or `domain_billing::<Action>`"
         );
-    }
-
-    #[test]
-    fn a_feature_every_domain_declares_is_not_refused() {
-        assert!(shared_and_billing().require(&["server"]).is_ok());
-    }
-
-    #[test]
-    fn a_feature_one_domain_lacks_is_refused_naming_that_domain() {
-        let domains =
-            AppDomains::from_crates([scaffolded("shared"), DomainCrate::unread("billing")])
-                .expect("two domains");
-        let error = domains.require(&["server"]).expect_err("billing lacks it");
-        assert!(
-            matches!(&error, CliError::DomainFeatureMissing { package, feature }
-                if package == "domain_billing" && feature == "server"),
-            "{error:?}"
-        );
-        assert_eq!(error.error_code(), "CLI_054");
     }
 }

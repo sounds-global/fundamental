@@ -32,7 +32,7 @@ pub(super) fn app_cargo_toml(plan: &ProjectPlan) -> String {
         });
     }
     let features = features.join(", ");
-    let domain_dep = plan.domains.dependencies(2, &plan.domain_features());
+    let domain_dep = plan.domains.dependencies(2, &plan.dependency_features());
     format!(
         "[package]\n\
          name = \"{crate_name}\"\n\

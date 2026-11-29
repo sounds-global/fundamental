@@ -1,9 +1,13 @@
-//! [`DomainModule`]: the feature-gated modules every domain crate declares in its root.
+//! [`DomainModule`]: the modules a domain crate declares in its root.
 
-/// A feature-gated module of a domain crate, and the one place its name and gate are spelled, so
+/// A module of a domain crate, and the one place its name, its gate and its stub are spelled, so
 /// `fun new` and the generators that write into it cannot drift apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DomainModule {
+    /// `models`: `#[derive(Model)]` types, always compiled.
+    Models,
+    /// `actions`: `#[action]` handlers and their request and response types, always compiled.
+    Actions,
     /// `slices`: syncable models and their `#[slice]` resolvers, under the `sync` feature.
     Slices,
     /// `projections`: what the sync server keeps fresh, under the `sync-server` feature.
@@ -14,16 +18,19 @@ impl DomainModule {
     /// The module's name, which is also its directory under `src/`.
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::Models => "models",
+            Self::Actions => "actions",
             Self::Slices => "slices",
             Self::Projections => "projections",
         }
     }
 
-    /// The crate feature the module is compiled under.
-    pub(crate) const fn gate(self) -> &'static str {
+    /// The crate feature the module is compiled under, `None` for one that is always compiled.
+    pub(crate) const fn gate(self) -> Option<&'static str> {
         match self {
-            Self::Slices => "sync",
-            Self::Projections => "sync-server",
+            Self::Models | Self::Actions => None,
+            Self::Slices => Some("sync"),
+            Self::Projections => Some("sync-server"),
         }
     }
 
@@ -32,18 +39,30 @@ impl DomainModule {
         format!("pub mod {};", self.name())
     }
 
-    /// The declaration behind its gate, two lines that each end in a newline.
-    pub(crate) fn gated_declaration(self) -> String {
-        format!(
-            "#[cfg(feature = \"{}\")]\n{}\n",
-            self.gate(),
-            self.declaration()
-        )
+    /// The declaration as the crate root holds it, behind its gate when it has one; each line
+    /// ends in a newline.
+    pub(crate) fn root_lines(self) -> String {
+        match self.gate() {
+            Some(gate) => format!("#[cfg(feature = \"{gate}\")]\n{}\n", self.declaration()),
+            None => format!("{}\n", self.declaration()),
+        }
+    }
+
+    /// The `mod.rs` a new module starts as: one line of documentation saying what it holds.
+    pub(crate) const fn stub(self) -> &'static str {
+        match self {
+            Self::Models => "//! Domain models (`#[derive(Model)]`).\n",
+            Self::Actions => "//! Domain actions (`#[action]`) and their request/response types.\n",
+            Self::Slices => "//! Syncable models and their `#[slice]` resolvers.\n",
+            Self::Projections => "//! Server-side projections the sync server keeps fresh.\n",
+        }
     }
 
     /// The path a comment names one of its items by: `slices::<Slice>`, `projections::<Projection>`.
     pub(crate) fn item_path(self) -> String {
         let item = match self {
+            Self::Models => "Model",
+            Self::Actions => "Action",
             Self::Slices => "Slice",
             Self::Projections => "Projection",
         };
@@ -58,7 +77,7 @@ mod tests {
     #[test]
     fn slices_are_gated_on_sync() {
         assert_eq!(
-            DomainModule::Slices.gated_declaration(),
+            DomainModule::Slices.root_lines(),
             "#[cfg(feature = \"sync\")]\npub mod slices;\n"
         );
     }
@@ -66,9 +85,19 @@ mod tests {
     #[test]
     fn projections_are_gated_on_sync_server() {
         assert_eq!(
-            DomainModule::Projections.gated_declaration(),
+            DomainModule::Projections.root_lines(),
             "#[cfg(feature = \"sync-server\")]\npub mod projections;\n"
         );
+    }
+
+    #[test]
+    fn models_are_always_compiled() {
+        assert_eq!(DomainModule::Models.root_lines(), "pub mod models;\n");
+    }
+
+    #[test]
+    fn actions_are_always_compiled() {
+        assert_eq!(DomainModule::Actions.root_lines(), "pub mod actions;\n");
     }
 
     #[test]

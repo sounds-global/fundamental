@@ -15,7 +15,8 @@ use tracing::instrument;
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
 /// `--db`, a `--domain` naming no domain, several domains and no `--domain` in an unattended
-/// run, a domain lacking a feature the app needs, a failed prompt, or an unwritable file.
+/// run, a domain that defines a feature the app needs differently, a failed prompt, or an
+/// unwritable file. A feature a domain lacks is added to it, and reported.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes),
@@ -58,13 +59,20 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         .with_databases(databases)
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
-    plan.domains.require(&plan.domain_features())?;
+    // Staged before the review, so a conflicting definition is refused before anything is written.
+    let provisions = plan
+        .domains
+        .provision(project.root(), &plan.domain_features())?;
 
     if !confirm(&prompts, &plan, interactive)? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }
 
+    for provision in &provisions {
+        provision.apply()?;
+        provision.report(prompts.ui());
+    }
     generate_app_crate(&plan, &app_dir)?;
 
     manifest.add_app(&args.name, &surfaces, port)?;

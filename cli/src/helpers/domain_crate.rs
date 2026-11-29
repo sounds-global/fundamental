@@ -1,6 +1,5 @@
 //! [`DomainCrate`]: a domain crate an app depends on, wherever it lives.
 
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -8,9 +7,6 @@ use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{CrateManifest, DomainName, sanitize_crate_name};
-
-/// The features the domain crate `fun new` writes declares for an app to ask for.
-const SCAFFOLDED_FEATURES: [&str; 2] = ["server", "sync-server"];
 
 /// The directory under the workspace root that holds the domain crates, or is the single one.
 const DIR: &str = "domain";
@@ -30,7 +26,6 @@ pub(crate) struct DomainCrate {
     package: String,
     /// Relative to the workspace root, with `/` separators.
     dir: String,
-    features: BTreeSet<String>,
     form: DependencyForm,
 }
 
@@ -41,7 +36,6 @@ impl DomainCrate {
         Self {
             package: format!("{PACKAGE_PREFIX}{name}"),
             dir: format!("{DIR}/{name}"),
-            features: SCAFFOLDED_FEATURES.map(str::to_owned).into(),
             form: DependencyForm::Workspace,
         }
     }
@@ -57,26 +51,20 @@ impl DomainCrate {
 
     /// The single crate at `domain/`, as a project created before `domain/<name>/` has it.
     ///
-    /// It stands in for a crate that was never read, so it claims no feature: [`Self::require`]
-    /// refuses every one.
     pub(crate) fn single() -> Self {
         Self {
             package: SINGLE_PACKAGE.to_owned(),
             dir: DIR.to_owned(),
-            features: BTreeSet::new(),
             form: DependencyForm::Alias,
         }
     }
 
     /// The crate at `domain/<name>/` whose manifest could not be read, named as `fun new` would name it.
     ///
-    /// It stands in for a crate that was never read, so it claims no feature: [`Self::require`]
-    /// refuses every one.
     pub(crate) fn unread(name: &str) -> Self {
         Self {
             package: format!("{PACKAGE_PREFIX}{name}"),
             dir: format!("{DIR}/{name}"),
-            features: BTreeSet::new(),
             form: DependencyForm::Workspace,
         }
     }
@@ -97,7 +85,6 @@ impl DomainCrate {
         Ok(Self {
             package,
             dir: relative_dir(root, dir),
-            features: manifest.feature_names().into_iter().collect(),
             form,
         })
     }
@@ -140,23 +127,6 @@ impl DomainCrate {
     /// The name Rust code in a member calls it by: the dependency key as an identifier.
     pub(crate) fn crate_name(&self) -> String {
         sanitize_crate_name(self.dependency_key())
-    }
-
-    /// Refuses a feature the crate does not declare, which cargo would refuse later and less clearly.
-    ///
-    /// # Errors
-    /// [`CliError::DomainFeatureMissing`] naming the crate and the feature.
-    pub(crate) fn require(&self, features: &[&str]) -> Result<(), CliError> {
-        match features
-            .iter()
-            .find(|feature| !self.features.contains(**feature))
-        {
-            None => Ok(()),
-            Some(missing) => Err(CliError::DomainFeatureMissing {
-                package: self.package.clone(),
-                feature: (*missing).to_owned(),
-            }),
-        }
     }
 
     /// Its line in the root manifest's `[workspace.dependencies]`.
@@ -385,11 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn the_scaffolded_crate_declares_the_features_fun_new_writes() {
-        assert!(scaffolded("acme").require(&SCAFFOLDED_FEATURES).is_ok());
-    }
-
-    #[test]
     fn an_unread_crate_is_called_by_the_package_its_directory_implies() {
         assert_eq!(DomainCrate::unread("shop").dependency_key(), "domain_shop");
     }
@@ -397,35 +362,6 @@ mod tests {
     #[test]
     fn an_unread_crate_lives_at_its_directory_under_domain() {
         assert_eq!(DomainCrate::unread("shop").dir(), "domain/shop");
-    }
-
-    #[test]
-    fn an_unread_crate_claims_no_feature() {
-        let error = DomainCrate::unread("shop")
-            .require(&["server"])
-            .expect_err("never read");
-        assert!(
-            matches!(error, CliError::DomainFeatureMissing { .. }),
-            "{error:?}"
-        );
-    }
-
-    #[test]
-    fn the_single_crate_that_was_never_read_claims_no_feature() {
-        use fundamental::core::Error as _;
-
-        let refused = DomainCrate::single()
-            .require(&["server"])
-            .expect_err("no evidence of the feature");
-        assert!(
-            matches!(
-                &refused,
-                CliError::DomainFeatureMissing { package, feature }
-                    if package == "domain" && feature == "server"
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(refused.error_code(), "CLI_054");
     }
 
     /// The crate of a single-layout project, read at `domain/`.
@@ -468,11 +404,6 @@ mod tests {
             single_read().dependency(3, &[]),
             "domain = { path = \"../../../domain\" }"
         );
-    }
-
-    #[test]
-    fn the_single_crate_read_declares_the_features_its_manifest_lists() {
-        assert!(single_read().require(&["server"]).is_ok());
     }
 
     /// `domain/shared`, read in a workspace that declares it as a workspace dependency.
@@ -524,11 +455,6 @@ mod tests {
             undeclared_read().dependency(2, &["server"]),
             "domain = { package = \"domain_shared\", path = \"../../domain/shared\", features = [\"server\"] }"
         );
-    }
-
-    #[test]
-    fn a_split_domain_the_workspace_does_not_declare_keeps_the_features_it_lists() {
-        assert!(undeclared_read().require(&["server"]).is_ok());
     }
 
     #[test]
@@ -664,24 +590,5 @@ mod tests {
         let (_domain, logs) = read_logged(root.path(), &dir);
         let span = format!("read{{root={} dir={}", root.path().display(), dir.display());
         assert!(logs.contains(&span), "{logs}");
-    }
-
-    #[test]
-    fn a_feature_the_crate_does_not_declare_is_refused_up_front() {
-        let root = TempDir::new().unwrap();
-        let dir = crate_at(
-            root.path(),
-            "domain/shared",
-            "[package]\nname = \"domain_shared\"\n",
-        );
-        let refused = DomainCrate::read(root.path(), &dir)
-            .unwrap()
-            .require(&["server", "sync-server"])
-            .unwrap_err();
-        assert!(matches!(
-            &refused,
-            CliError::DomainFeatureMissing { package, feature }
-                if package == "domain_shared" && feature == "server"
-        ));
     }
 }

@@ -15,6 +15,10 @@ pub(crate) struct NewArgs {
     /// Name of the domain crate, created at `domain/<name>/` (default: the project name)
     #[arg(long)]
     pub domain: Option<String>,
+    /// What the domain is set up for, e.g. `--with models,actions,slices`; `none` for a bare crate
+    /// (prompted for when omitted; unattended, none)
+    #[arg(long, value_name = "CONTENTS", value_delimiter = ',')]
+    pub with: Option<Vec<String>>,
     /// Surfaces to generate, e.g. `--surfaces worker,socket`; an empty list makes a domain-only library
     #[arg(long, value_delimiter = ',')]
     pub surfaces: Option<Vec<Surface>>,

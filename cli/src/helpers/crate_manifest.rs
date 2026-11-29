@@ -3,10 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Key, Table, Value, value};
 use tracing::{debug, instrument};
 
 use crate::CliError;
+use crate::helpers::{DependencySource, DomainCargoFeature, DomainDependency, OFF_WASM};
 
 /// A loaded, editable member-crate `Cargo.toml`, keeping comments, order and whitespace.
 #[derive(Debug)]
@@ -44,15 +45,6 @@ impl CrateManifest {
             .get("package")
             .and_then(|package| package.get("name"))
             .and_then(|name| name.as_str())
-    }
-
-    /// The names the `[features]` table declares, none when it has no such table.
-    pub(crate) fn feature_names(&self) -> Vec<String> {
-        self.doc
-            .get("features")
-            .and_then(|features| features.as_table_like())
-            .map(|features| features.iter().map(|(name, _)| name.to_owned()).collect())
-            .unwrap_or_default()
     }
 
     /// The names the `[dependencies]` table gives its entries, in the order it lists them; none
@@ -104,7 +96,6 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] if the crate has no `fundamental` dependency.
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn ensure_fundamental_feature(&mut self, feature: &str) -> Result<(), CliError> {
         let deps = self.dependencies_mut();
         let Some(item) = deps.get_mut("fundamental") else {
@@ -114,27 +105,7 @@ impl CrateManifest {
             });
         };
 
-        if let Some(version) = item.as_str() {
-            let mut inline = toml_edit::InlineTable::new();
-            inline.insert("version", Value::from(version));
-            *item = value(Value::InlineTable(inline));
-        }
-
-        let features = if let Some(inline) = item.as_inline_table_mut() {
-            inline
-                .entry("features")
-                .or_insert_with(|| Value::Array(Array::new()))
-                .as_array_mut()
-        } else if let Some(table) = item.as_table_mut() {
-            table
-                .entry("features")
-                .or_insert_with(|| Item::Value(Value::Array(Array::new())))
-                .as_array_mut()
-        } else {
-            None
-        };
-
-        let Some(features) = features else {
+        let Some(features) = dependency_features_mut(item) else {
             return Err(CliError::TomlParse {
                 path: self.path.display().to_string(),
                 reason: "`fundamental` dependency is not a table or string".to_string(),
@@ -150,12 +121,110 @@ impl CrateManifest {
         Ok(())
     }
 
-    /// Declare an engine feature forwarding `fundamental/<engine>`, listed by `server`.
+    /// Declare an engine feature forwarding `fundamental/<engine>`, listed by `server`, which is
+    /// written as [`DomainCargoFeature::Server`] defines it when the crate has none.
     ///
     /// `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]` of this crate.
     pub(crate) fn ensure_engine_capability(&mut self, engine: &str) {
         self.ensure_crate_feature(engine, &format!("fundamental/{engine}"));
-        self.ensure_crate_feature("server", engine);
+        let server = DomainCargoFeature::Server;
+        if self.feature_entries(server.name()).is_none() {
+            self.insert_feature(server);
+        }
+        self.ensure_crate_feature(server.name(), engine);
+    }
+
+    /// The entries the `[features]` table lists under `name`: `None` when it declares no such
+    /// feature, and none when its definition is not a list.
+    pub(crate) fn feature_entries(&self, name: &str) -> Option<Vec<String>> {
+        let definition = self.doc.get("features")?.get(name)?;
+        let entries = definition.as_array().map_or_else(Vec::new, |array| {
+            array
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_owned))
+                .collect()
+        });
+        Some(entries)
+    }
+
+    /// Writes `feature` into `[features]` as it is defined, creating the table when absent.
+    ///
+    /// # Panics
+    /// If the crate has a `features` key that is not a table, which [`CrateManifest::load`] of a
+    /// manifest cargo accepts never yields.
+    pub(crate) fn insert_feature(&mut self, feature: DomainCargoFeature) {
+        let mut entries = Array::new();
+        for entry in feature.entries() {
+            entries.push(*entry);
+        }
+        self.doc
+            .entry("features")
+            .or_insert_with(toml_edit::table)
+            .as_table_like_mut()
+            .expect("the features entry is always a table")
+            .insert(feature.name(), value(Value::Array(entries)));
+        debug!(feature = feature.name(), "added crate feature");
+    }
+
+    /// Whether the crate takes `dependency` in its table, with every feature it enables.
+    pub(crate) fn has_domain_dependency(&self, dependency: DomainDependency) -> bool {
+        let table = if dependency.is_off_wasm() {
+            self.doc
+                .get("target")
+                .and_then(|target| target.get(OFF_WASM))
+                .and_then(|cfg| cfg.get("dependencies"))
+        } else {
+            self.doc.get("dependencies")
+        };
+        let Some(item) = table.and_then(|table| table.get(dependency.name())) else {
+            return false;
+        };
+        let enabled = item
+            .get("features")
+            .and_then(Item::as_array)
+            .map(|features| {
+                features
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        dependency
+            .features()
+            .iter()
+            .all(|feature| enabled.contains(feature))
+    }
+
+    /// Adds `dependency` to its table, from the workspace when `from_workspace`, else from its
+    /// [`DependencySource`]; one already there gains the features it lacks.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the table it belongs in, or the dependency already there, is
+    /// not a table.
+    pub(crate) fn insert_domain_dependency(
+        &mut self,
+        dependency: DomainDependency,
+        from_workspace: bool,
+    ) -> Result<(), CliError> {
+        let path = self.path.display().to_string();
+        let table = if dependency.is_off_wasm() {
+            self.off_wasm_dependencies_mut()?
+        } else {
+            self.dependencies_mut()
+        };
+        match table.get_mut(dependency.name()) {
+            Some(item) => enable_features(item, dependency).ok_or_else(|| CliError::TomlParse {
+                path,
+                reason: format!(
+                    "`{}` dependency is not a table or string",
+                    dependency.name()
+                ),
+            }),
+            None => {
+                insert_dependency(table, dependency, from_workspace);
+                Ok(())
+            }
+        }
     }
 
     /// Ensure the `[features]` table has a feature `name` whose array contains `entry`.
@@ -204,6 +273,136 @@ impl CrateManifest {
             .as_table_mut()
             .expect("the dependencies entry is always a table")
     }
+
+    /// The dependency table of the [`OFF_WASM`] target, created when absent.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when `target`, or its table for that `cfg`, is not a table.
+    fn off_wasm_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
+        let not_a_table = |what: &str, path: &Path| CliError::TomlParse {
+            path: path.display().to_string(),
+            reason: format!("`{what}` is not a table"),
+        };
+        let path = self.path.clone();
+        let target = self
+            .doc
+            .entry("target")
+            .or_insert_with(implicit_table)
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("target", &path))?;
+        if !target.contains_key(OFF_WASM) {
+            target.insert_formatted(&off_wasm_key(), implicit_table());
+        }
+        target
+            .get_mut(OFF_WASM)
+            .and_then(Item::as_table_mut)
+            .ok_or_else(|| not_a_table(OFF_WASM, &path))?
+            .entry("dependencies")
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("dependencies", &path))
+    }
+}
+
+/// A table written only through the tables below it, as `[target.'cfg(..)'.dependencies]` is.
+fn implicit_table() -> Item {
+    let mut table = Table::new();
+    table.set_implicit(true);
+    Item::Table(table)
+}
+
+/// The key of the [`OFF_WASM`] target, spelled as a literal string as cargo's own docs spell it.
+///
+/// # Panics
+/// Never: the literal is a valid key, which the tests parse.
+fn off_wasm_key() -> Key {
+    Key::parse(&format!("'{OFF_WASM}'"))
+        .ok()
+        .and_then(|keys| keys.into_iter().next())
+        .expect("the off-wasm cfg is a valid key")
+}
+
+/// The `features` list of the dependency `item`, created when absent; a version string is first
+/// promoted to a table. `None` when the dependency is neither.
+fn dependency_features_mut(item: &mut Item) -> Option<&mut Array> {
+    if let Some(version) = item.as_str() {
+        let mut inline = InlineTable::new();
+        inline.insert("version", Value::from(version));
+        *item = value(Value::InlineTable(inline));
+    }
+    if item.is_inline_table() {
+        item.as_inline_table_mut()?
+            .entry("features")
+            .or_insert_with(|| Value::Array(Array::new()))
+            .as_array_mut()
+    } else {
+        item.as_table_mut()?
+            .entry("features")
+            .or_insert_with(|| Item::Value(Value::Array(Array::new())))
+            .as_array_mut()
+    }
+}
+
+/// Enables each feature of `dependency` its entry `item` lacks; `None` when `item` is neither a
+/// table nor a version string.
+fn enable_features(item: &mut Item, dependency: DomainDependency) -> Option<()> {
+    let features = dependency_features_mut(item)?;
+    let missing: Vec<&str> = dependency
+        .features()
+        .iter()
+        .copied()
+        .filter(|feature| !features.iter().any(|v| v.as_str() == Some(feature)))
+        .collect();
+    for feature in &missing {
+        features.push(*feature);
+    }
+    debug!(
+        dep = dependency.name(),
+        ?missing,
+        "enabled the dependency's features"
+    );
+    Some(())
+}
+
+/// Writes `dependency` into `table`, which lacks it.
+fn insert_dependency(table: &mut Table, dependency: DomainDependency, from_workspace: bool) {
+    table.insert(
+        dependency.name(),
+        value(Value::InlineTable(dependency_value(
+            dependency,
+            from_workspace,
+        ))),
+    );
+    debug!(
+        dep = dependency.name(),
+        off_wasm = dependency.is_off_wasm(),
+        from_workspace,
+        "added dependency"
+    );
+}
+
+/// The inline table `dependency` is written as: from the workspace, or from its source.
+fn dependency_value(dependency: DomainDependency, from_workspace: bool) -> InlineTable {
+    let mut inline = InlineTable::new();
+    let mut features: Vec<&str> = Vec::new();
+    if from_workspace {
+        inline.insert("workspace", Value::from(true));
+    } else {
+        match dependency.source() {
+            DependencySource::Version(version, needed) => {
+                inline.insert("version", Value::from(version));
+                features.extend(needed);
+            }
+            DependencySource::Git(url) => {
+                inline.insert("git", Value::from(url));
+            }
+        }
+    }
+    features.extend(dependency.features());
+    if !features.is_empty() {
+        inline.insert("features", Value::Array(features.into_iter().collect()));
+    }
+    inline
 }
 
 #[cfg(test)]
@@ -329,7 +528,10 @@ mod tests {
         let out = m.doc.to_string();
         assert!(out.contains("[features]"), "{out}");
         assert!(out.contains("cql = [\"fundamental/cql\"]"), "{out}");
-        assert!(out.contains("server = [\"cql\"]"), "{out}");
+        assert!(
+            out.contains("server = [\"fundamental/server\", \"cql\"]"),
+            "{out}"
+        );
         assert!(!out.contains("target_arch"), "{out}");
     }
 

@@ -7,7 +7,7 @@ use tracing::instrument;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::{DomainEntry, DomainListing, DomainName};
+use crate::helpers::{DomainContent, DomainEntry, DomainListing, DomainName};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -88,6 +88,38 @@ impl ScaffoldPrompts {
             .map_err(prompt_failed)?;
 
         Ok(selected.into_iter().map(|i| items[i].0).collect())
+    }
+
+    /// Multi-select of what the domain is set up for, none ticked; none yields a bare crate.
+    ///
+    /// # Errors
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside its choices.
+    #[instrument(skip_all)]
+    pub(crate) fn domain_contents(&self) -> CliResult<Vec<DomainContent>> {
+        let labels: Vec<&str> = DomainContent::ALL.iter().map(|c| c.label()).collect();
+        let ticked = MultiSelect::with_theme(&Ui::prompt_theme())
+            .with_prompt(
+                "What does the domain hold? (space to toggle, enter to confirm — none is fine)",
+            )
+            .items(&labels)
+            .defaults(&vec![false; labels.len()])
+            .interact()
+            .map_err(prompt_failed)?;
+        ticked
+            .into_iter()
+            .map(|index| {
+                DomainContent::ALL
+                    .get(index)
+                    .copied()
+                    .ok_or_else(|| CliError::PromptFailed {
+                        reason: format!(
+                            "the contents multi-select answered {index}, outside its {} choices",
+                            DomainContent::ALL.len()
+                        ),
+                    })
+            })
+            .collect()
     }
 
     /// Prompt for the app name, defaulting to [`DEFAULT_APP`].

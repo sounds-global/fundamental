@@ -11,8 +11,8 @@ use super::{GenerateSliceArgs, ModelName, pascalize, target_domain};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainCrate, DomainModule, Manifest, Project, ensure_gated_module_decl,
-    ensure_module_decl, refuse_existing_file, write_new_file,
+    CrateManifest, DomainAddition, DomainContent, DomainCrate, DomainModule, DomainProvision,
+    Manifest, Project, ensure_module_decl, refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
@@ -20,14 +20,16 @@ use crate::{CliError, CliResult, CommandContext};
 /// The domain module a slice is written into.
 const SLICES: DomainModule = DomainModule::Slices;
 
-/// Write the slice into the domain crate's `src/slices/`, wire the `slices` module gated on the
-/// `sync` feature, and the feature matrix. A `sync` module an older project has is left untouched.
+/// Write the slice into the domain crate's `src/slices/`, adding the `slices` module gated on the
+/// `sync` feature and the sync features to a domain that lacks them, each reported. A `sync`
+/// module an older project has is left untouched.
 ///
 /// # Errors
 /// A [`CliError`] for an invalid name, no project, a project with no domain crate
 /// (`CLI_052`), a `--domain` that names no domain (`CLI_087`), several domains and no `--domain`
 /// in an unattended run (`CLI_053`), a select that cannot run, a domain crate whose `Cargo.toml`
-/// cannot be read, a slice file that already exists, an unknown or ambiguous database, or an unwritable file.
+/// cannot be read, a slice file that already exists, an unknown or ambiguous database, a sync
+/// feature the domain defines differently (`CLI_091`), or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
@@ -46,14 +48,18 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     refuse_existing_file(&slice_path)?;
 
     let engine = resolve_engine(args.db.as_deref(), &project, prompts.ui())?;
-
+    // Planned before the slice is written, so a conflicting feature leaves the domain untouched.
+    let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
     write_new_file(&slice_path, &slice_source(&snake, &pascal, &engine))?;
+    provision.apply()?;
+    provision.report(prompts.ui());
 
     let slices_mod = src.join(SLICES.name()).join("mod.rs");
     ensure_module_decl(&slices_mod, &format!("mod {snake};"))?;
     ensure_module_decl(&slices_mod, &format!("pub use {snake}::*;"))?;
-    let slices_declared =
-        ensure_gated_module_decl(&src.join("lib.rs"), SLICES.gate(), &SLICES.declaration())?;
+    let slices_declared = provision
+        .additions()
+        .contains(&DomainAddition::Module(SLICES));
 
     amend_cargo_toml(&dir.join("Cargo.toml"), &engine)?;
 
@@ -130,16 +136,10 @@ fn engine_list(engines: &[Engine]) -> String {
         .join(", ")
 }
 
-/// The sync feature matrix (`device`, `sync-server`), the engine capability, and `uuid`/`serde`.
+/// The slice model's `uuid` and its engine capability; the sync features come with the module.
 fn amend_cargo_toml(cargo_path: &Path, engine: &Engine) -> CliResult<()> {
     let mut manifest = CrateManifest::load(cargo_path)?;
     manifest.ensure_dependency("uuid", "1", &["v4", "js"]);
-    manifest.ensure_dependency("serde", "1", &["derive"]);
-    manifest.ensure_crate_feature("sync", "fundamental/sync");
-    manifest.ensure_crate_feature("device", "sync");
-    manifest.ensure_crate_feature("device", "fundamental/ws_client");
-    manifest.ensure_crate_feature("sync-server", "sync");
-    manifest.ensure_crate_feature("sync-server", "fundamental/sync_server");
     manifest.ensure_engine_capability(engine.feature());
     manifest.save()
 }

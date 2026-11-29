@@ -10,8 +10,8 @@ use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainCrate, Project, down_stub, ensure_module_decl, up_stub, write_file,
-    write_new_file,
+    CrateManifest, DomainContent, DomainCrate, DomainProvision, Project, down_stub,
+    ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -87,7 +87,13 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         .src_dir()
         .join("models")
         .join(format!("{}.rs", name.snake()));
+    // Planned first, so nothing is written for a domain whose manifest cannot be read.
+    let provision = models_provision(&project, &model_crate)?;
     write_new_file(&model_path, &model_source(&name, &fields, &engine))?;
+    if let Some(provision) = &provision {
+        provision.apply()?;
+        provision.report(prompts.ui());
+    }
 
     let models_mod = model_crate.src_dir().join("models").join("mod.rs");
     ensure_module_decl(&models_mod, &format!("pub mod {};", name.snake()))?;
@@ -114,6 +120,25 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         &stem,
     );
     Ok(())
+}
+
+/// What a domain crate lacks to hold models; `None` for an app, which gets its module below.
+///
+/// # Errors
+/// What [`DomainProvision::plan`] refuses.
+fn models_provision(
+    project: &Project,
+    model_crate: &ModelCrate,
+) -> CliResult<Option<DomainProvision>> {
+    match model_crate {
+        ModelCrate::Domain { domain, .. } => Ok(Some(DomainProvision::plan(
+            project.root(),
+            domain,
+            &[DomainContent::Models],
+            &[],
+        )?)),
+        ModelCrate::App { .. } => Ok(None),
+    }
 }
 
 /// Where the model goes: a domain crate when the project has a `domain/` directory or the run

@@ -4,7 +4,9 @@ use super::ScaffoldPrompts;
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
 use crate::engine::Engine;
-use crate::helpers::{AppDomains, DomainCrate, DomainEntry, DomainListing, DomainName, Project};
+use crate::helpers::{
+    AppDomains, DomainContent, DomainCrate, DomainEntry, DomainListing, DomainName, Project,
+};
 use crate::{CliError, CliResult, Surface};
 use fundamental::Validate;
 use tracing::{debug, instrument};
@@ -84,6 +86,40 @@ impl<'a> PlanResolver<'a> {
         } else {
             Ok((default, DomainSource::Default))
         }
+    }
+
+    /// What the domain is set up for: the flag, else a multi-select when attended, else none.
+    ///
+    /// # Errors
+    /// [`CliError::UnknownDomainContent`] for a name in the flag that is no choice, or
+    /// [`CliError::PromptFailed`].
+    #[instrument(skip(self), fields(interactive = self.interactive))]
+    pub(crate) fn domain_contents(&self, flag: Option<&[String]>) -> CliResult<Vec<DomainContent>> {
+        self.contents_or_ask(flag, || self.prompts.domain_contents())
+    }
+
+    /// The contents [`Self::domain_contents`] resolves, with the multi-select given as `ask`;
+    /// where they came from is logged.
+    ///
+    /// # Errors
+    /// [`CliError::UnknownDomainContent`] for a name in the flag that is no choice, or what
+    /// `ask` returns.
+    fn contents_or_ask(
+        &self,
+        flag: Option<&[String]>,
+        ask: impl FnOnce() -> CliResult<Vec<DomainContent>>,
+    ) -> CliResult<Vec<DomainContent>> {
+        let (contents, source) = match flag {
+            Some(values) => (DomainContent::parse_list(values)?, DomainSource::Flag),
+            None if self.interactive => (ask()?, DomainSource::Prompt),
+            None => (Vec::new(), DomainSource::Default),
+        };
+        debug!(
+            ?contents,
+            source = source.as_str(),
+            "resolved the domain's contents"
+        );
+        Ok(contents)
     }
 
     /// The surfaces from the flag, a prompt, or none.
@@ -290,14 +326,14 @@ enum DomainChoice<F> {
     Only,
 }
 
-/// Where a domain's name came from.
+/// Where a domain's name, or what it is set up for, came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DomainSource {
-    /// `--domain <name>`.
+    /// `--domain <name>` or `--with <contents>`.
     Flag,
     /// The answer to the prompt of an attended run.
     Prompt,
-    /// The project's name, unattended.
+    /// The project's name, or no contents, unattended.
     Default,
 }
 
@@ -1263,5 +1299,94 @@ mod tests {
         assert!(!r.tailwind(true, &[Surface::Api]).unwrap());
         assert!(r.tailwind(true, &[Surface::Web]).unwrap());
         assert!(!r.tailwind(false, &[Surface::Web]).unwrap());
+    }
+
+    fn with(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    fn never_multi_selected_contents() -> CliResult<Vec<DomainContent>> {
+        panic!("the contents multi-select must not run")
+    }
+
+    #[test]
+    fn contents_take_the_flag_over_the_multi_select() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let contents = r
+            .contents_or_ask(Some(&with(&["models"])), never_multi_selected_contents)
+            .unwrap();
+        assert_eq!(contents, [DomainContent::Models]);
+    }
+
+    #[test]
+    fn contents_are_multi_selected_when_attended_without_a_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let contents = r
+            .contents_or_ask(None, || Ok(vec![DomainContent::Slices]))
+            .unwrap();
+        assert_eq!(contents, [DomainContent::Slices]);
+    }
+
+    #[test]
+    fn contents_are_none_when_unattended_without_a_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(
+            r.contents_or_ask(None, never_multi_selected_contents)
+                .unwrap(),
+            []
+        );
+    }
+
+    #[test]
+    fn contents_named_none_are_none_even_when_attended() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let contents = r
+            .contents_or_ask(Some(&with(&["none"])), never_multi_selected_contents)
+            .unwrap();
+        assert_eq!(contents, []);
+    }
+
+    #[test]
+    fn contents_reject_an_unknown_name_in_the_flag() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r
+            .contents_or_ask(
+                Some(&with(&["models", "views"])),
+                never_multi_selected_contents,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&err, CliError::UnknownDomainContent { value, .. } if value == "views"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_090");
+    }
+
+    #[test]
+    fn contents_multi_select_failing_is_a_prompt_failure() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .contents_or_ask(None, || {
+                Err(CliError::PromptFailed {
+                    reason: "prompt failed: not a terminal".to_owned(),
+                })
+            })
+            .unwrap_err();
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn contents_log_where_they_came_from() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let (_contents, logs) = logged(|| r.domain_contents(Some(&with(&["actions"]))));
+        assert!(logs.contains("resolved the domain's contents"), "{logs}");
+        assert!(logs.contains("source=\"flag\""), "{logs}");
     }
 }

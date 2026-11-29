@@ -12,12 +12,10 @@ use super::native_templates::{
     native_main_rs, native_platform_hooks_rs, native_platforms_readme, native_tauri_conf_json,
 };
 use super::templates::{
-    clippy_toml, domain_actions_mod_rs, domain_cargo_toml, domain_lib_rs, domain_models_mod_rs,
-    domain_projections_mod_rs, domain_slices_mod_rs, fun_toml, gitignore, nextest_toml, readme,
+    clippy_toml, domain_cargo_toml, domain_lib_rs, fun_toml, gitignore, nextest_toml, readme,
     tailwind_input_css, web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs,
     web_live_boot_rs, web_page_index_rs, workspace_cargo_toml,
 };
-use crate::helpers::DomainModule;
 
 use super::islands_templates::{islands_cargo_toml, islands_lib_rs};
 use crate::CliResult;
@@ -40,29 +38,13 @@ pub(crate) fn generate(plan: &ProjectPlan) -> CliResult<()> {
     let domain = root.join(plan.scaffolded_domain().dir());
     write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
     write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
-    write_file(
-        &domain.join("src").join("models").join("mod.rs"),
-        &domain_models_mod_rs(),
-    )?;
-    write_file(
-        &domain.join("src").join("actions").join("mod.rs"),
-        &domain_actions_mod_rs(),
-    )?;
-    // Both modules are feature-gated, so each `mod.rs` must exist for a sync build.
-    write_file(
-        &domain
-            .join("src")
-            .join(DomainModule::Slices.name())
-            .join("mod.rs"),
-        &domain_slices_mod_rs(),
-    )?;
-    write_file(
-        &domain
-            .join("src")
-            .join(DomainModule::Projections.name())
-            .join("mod.rs"),
-        &domain_projections_mod_rs(),
-    )?;
+    for content in &plan.contents {
+        let module = content.module();
+        write_file(
+            &domain.join("src").join(module.name()).join("mod.rs"),
+            module.stub(),
+        )?;
+    }
 
     if plan.has_app() {
         generate_app_crate(plan, &root.join("apps").join(&plan.app_name))?;

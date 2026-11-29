@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use crate::Surface;
 use crate::engine::Engine;
-use crate::helpers::{AppDomains, DomainCrate, sanitize_crate_name};
+use crate::helpers::{
+    AppDomains, DomainCargoFeature, DomainContent, DomainCrate, sanitize_crate_name,
+};
 
 pub(crate) const DEFAULT_APP: &str = "main";
 pub(crate) const DEFAULT_SOCKET_PORT: u16 = 9000;
@@ -40,6 +42,8 @@ pub(crate) struct ProjectPlan {
     pub sync_store: Option<Engine>,
     /// The domain crates the app depends on; `fun new` scaffolds the first.
     pub domains: AppDomains,
+    /// What the domain `fun new` scaffolds is set up for, each once, in module order.
+    pub contents: Vec<DomainContent>,
 }
 
 impl ProjectPlan {
@@ -70,6 +74,7 @@ impl ProjectPlan {
             databases: Vec::new(),
             sync_store: None,
             domains,
+            contents: Vec::new(),
         }
     }
 
@@ -78,15 +83,36 @@ impl ProjectPlan {
         self.domains.first()
     }
 
-    pub(crate) fn domain_features(&self) -> Vec<&'static str> {
+    /// The features the app's crates ask of each of its domains: `server` for any app, `sync-server`
+    /// for a sync server, and `device` for its browser or native bundle.
+    pub(crate) fn domain_features(&self) -> Vec<DomainCargoFeature> {
         let mut features = Vec::new();
-        if self.has_app() || self.web {
-            features.push("server");
+        if self.has_app() {
+            features.push(DomainCargoFeature::Server);
         }
         if self.sync {
-            features.push("sync-server");
+            features.push(DomainCargoFeature::SyncServer);
+            if self.is_web_shaped() {
+                features.push(DomainCargoFeature::Device);
+            }
         }
         features
+    }
+
+    /// The names of [`Self::domain_features`], as a non-web app's dependency line on a domain
+    /// asks for them.
+    pub(crate) fn dependency_features(&self) -> Vec<&'static str> {
+        self.domain_features()
+            .into_iter()
+            .map(DomainCargoFeature::name)
+            .collect()
+    }
+
+    /// Set what the scaffolded domain is set up for.
+    #[must_use]
+    pub(crate) fn with_contents(mut self, contents: Vec<DomainContent>) -> Self {
+        self.contents = contents;
+        self
     }
 
     #[must_use]

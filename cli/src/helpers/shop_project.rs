@@ -10,7 +10,8 @@ use crate::helpers::Project;
 
 const WORKSPACE: &str = "[workspace]\nmembers = [\"domain/shop\", \"apps/www\"]\n\n\
     [workspace.dependencies]\ndomain_shop = { path = \"domain/shop\" }\n";
-const SHOP: &str = "[package]\nname = \"domain_shop\"\n[features]\nserver = []\n";
+const SHOP: &str = "[package]\nname = \"domain_shop\"\n\n[dependencies]\n\
+    fundamental = { workspace = true }\n\n[features]\nserver = [\"fundamental/server\"]\n";
 const BILLING: &str = "[package]\nname = \"domain_billing\"\n";
 const BILLING_DECLARED: &str = "domain_billing = { path = \"domain/billing\" }\n";
 const APP: &str = "[package]\nname = \"www\"\n\n[dependencies]\n\

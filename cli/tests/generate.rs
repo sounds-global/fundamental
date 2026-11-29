@@ -243,10 +243,8 @@ fn generate_refuses_a_domain_flag_naming_no_domain() {
 /// The domain `acme` as an older `fun new` wrote it: a gated `sync` module holding a slice, and
 /// no `slices` or `projections` module.
 fn project_with_a_sync_module() -> (TempDir, PathBuf) {
-    let (tmp, root) = new_project("acme", &["--yes"]);
+    let (tmp, root) = new_project("acme", &["--yes", "--with", "models,actions"]);
     let src = root.join("domain/acme/src");
-    fs::remove_dir_all(src.join("slices")).unwrap();
-    fs::remove_dir_all(src.join("projections")).unwrap();
     fs::write(
         src.join("lib.rs"),
         "pub mod actions;\npub mod models;\n#[cfg(feature = \"sync\")]\npub mod sync;\n",
@@ -1149,4 +1147,143 @@ fn generate_action_takes_no_force_flag() {
 #[test]
 fn generate_slice_takes_no_force_flag() {
     assert_takes_no_force_flag(&["generate", "slice", "mine", "--force"]);
+}
+
+/// A new domain-only project `acme` whose domain was made with no `--with`: a bare crate.
+fn bare_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--yes"])
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_adds_the_actions_module() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["action", "greet"]);
+
+    assert!(root.join("domain/acme/src/actions/mod.rs").is_file());
+    let lib = read(&root.join("domain/acme/src/lib.rs"));
+    assert!(lib.contains("\npub mod actions;\n"), "{lib}");
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_adds_the_server_build_off_wasm() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["action", "greet"]);
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains(
+            "[target.'cfg(not(target_arch = \"wasm32\"))'.dependencies]\n\
+             fundamental = { workspace = true, features = [\"server\"] }\n"
+        ),
+        "{manifest}"
+    );
+}
+
+#[test]
+fn an_action_generated_into_a_bare_domain_reports_each_addition() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+
+    for addition in [
+        "added the `actions` module to domain_acme",
+        "added the `fundamental` dependency to domain_acme",
+        "added the `serde` dependency to domain_acme",
+        "added the `fundamental` dependency with `server` off wasm to domain_acme",
+    ] {
+        assert!(stdout.contains(addition), "{addition}: {stdout}");
+    }
+}
+
+#[test]
+fn an_action_generated_into_a_domain_with_actions_adds_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes", "--with", "actions"]);
+
+    let stdout = generated_stdout(&root, &["action", "greet"]);
+
+    assert!(!stdout.contains("added "), "{stdout}");
+}
+
+#[test]
+fn a_slice_generated_into_a_bare_domain_adds_the_sync_features_and_reports_each() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["slice", "mine"]);
+
+    let manifest: toml::Table = read(&root.join("domain/acme/Cargo.toml")).parse().unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    for feature in ["sync", "device", "sync-server"] {
+        assert!(features.contains_key(feature), "{feature}: {features:?}");
+        let reported = format!("added the `{feature}` feature to domain_acme");
+        assert!(stdout.contains(&reported), "{reported}: {stdout}");
+    }
+    assert!(
+        stdout.contains("added the `slices` module to domain_acme"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_model_generated_into_a_bare_domain_adds_the_models_module_and_reports_it() {
+    let (_tmp, root) = bare_project();
+
+    let stdout = generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    assert!(root.join("domain/acme/src/models/mod.rs").is_file());
+    assert!(
+        stdout.contains("added the `models` module to domain_acme"),
+        "{stdout}"
+    );
+    let models = read(&root.join("domain/acme/src/models/mod.rs"));
+    assert!(models.starts_with("//! Domain models"), "{models}");
+    assert!(models.contains("pub mod post;"), "{models}");
+}
+
+#[test]
+fn a_model_generated_into_a_bare_domain_gives_server_its_whole_definition() {
+    let (_tmp, root) = bare_project();
+
+    generated_stdout(&root, &["model", "Post", "-f", "title:String"]);
+
+    let manifest = read(&root.join("domain/acme/Cargo.toml"));
+    assert!(
+        manifest.contains("server = [\"fundamental/server\", \"sql\"]"),
+        "{manifest}"
+    );
+}
+
+/// The bare domain `acme` defining `sync` without the framework's own sync.
+fn domain_with_a_hand_defined_sync() -> (TempDir, PathBuf) {
+    let (tmp, root) = bare_project();
+    let manifest = root.join("domain/acme/Cargo.toml");
+    let text = format!("{}\n[features]\nsync = []\n", read(&manifest));
+    fs::write(&manifest, text).unwrap();
+    (tmp, root)
+}
+
+#[test]
+fn a_slice_is_refused_when_the_domain_defines_sync_differently() {
+    let (_tmp, root) = domain_with_a_hand_defined_sync();
+
+    let out = run_in(&root, &["generate", "slice", "mine"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[CLI_091]")
+            && stderr.contains("`domain_acme` defines its `sync` feature differently"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_refused_slice_writes_nothing() {
+    let (_tmp, root) = domain_with_a_hand_defined_sync();
+    let before = snapshot(&root.join("domain"));
+
+    run_in(&root, &["generate", "slice", "mine"]);
+
+    assert_eq!(snapshot(&root.join("domain")), before);
 }

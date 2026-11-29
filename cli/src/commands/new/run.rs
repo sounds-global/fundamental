@@ -16,10 +16,10 @@ use crate::{CliError, CliResult, CommandContext};
 ///
 /// # Errors
 /// A [`CliError`] for an invalid or missing name, an invalid `--domain`, an existing directory,
-/// an unknown `--db`, a failed prompt, or unwritable files.
+/// an unknown `--with` or `--db`, a failed prompt, or unwritable files.
 #[instrument(
     skip(args, ctx),
-    fields(name = ?args.name, domain = ?args.domain, app = ?args.app, yes = args.yes),
+    fields(name = ?args.name, domain = ?args.domain, with = ?args.with, app = ?args.app, yes = args.yes),
     err(Debug)
 )]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
@@ -40,6 +40,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     let domain = resolver.domain(args.domain.as_deref(), &name)?;
+    let contents = resolver.domain_contents(args.with.as_deref())?;
     let surfaces = resolver.surfaces(args.surfaces.as_deref())?;
     let app = resolver.app(args.app.as_deref(), &surfaces)?;
     let port = resolver.port(args.port, &surfaces, DEFAULT_SOCKET_PORT);
@@ -55,6 +56,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
 
     let domains = AppDomains::one(DomainCrate::scaffolded(&domain));
     let plan = ProjectPlan::new(&name, path, &surfaces, domains)
+        .with_contents(contents)
         .with_app(&app)
         .with_socket_port(port)
         .with_databases(databases)
@@ -93,6 +95,7 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
         plan.scaffolded_domain().dir(),
         plan.scaffolded_domain().package()
     ));
+    ui.detail(format!("holds     {}", contents_label(plan)));
     if plan.has_app() {
         ui.detail(format!(
             "app       {} · {}",
@@ -115,6 +118,18 @@ fn print_plan(ui: &Ui, plan: &ProjectPlan) {
         ui.detail("library   no runtime surfaces");
     }
     ui.blank();
+}
+
+/// What the domain holds, as the review lists it: the chosen contents, or that it is bare.
+fn contents_label(plan: &ProjectPlan) -> String {
+    if plan.contents.is_empty() {
+        return "nothing yet (a bare crate; generators add what they need)".to_owned();
+    }
+    plan.contents
+        .iter()
+        .map(|content| content.name())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn surfaces_label(plan: &ProjectPlan) -> String {

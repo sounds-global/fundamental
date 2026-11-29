@@ -393,13 +393,26 @@ pub(crate) enum CliError {
     )]
     UndeclaredDomain { package: String, line: String },
 
-    /// A generated app asks its domain crate for a feature the crate does not declare.
+    /// `--with` named something that is no kind of domain code.
     #[error(
-        code = "CLI_054",
-        message = "the domain crate `{package}` declares no `{feature}` feature, which the app needs — add it to its [features]",
+        code = "CLI_090",
+        message = "unknown domain content '{value}'; expected {valid}",
         status = 400
     )]
-    DomainFeatureMissing { package: String, feature: String },
+    UnknownDomainContent { value: String, valid: String },
+
+    /// A domain crate defines a feature a command needs without an entry the command needs it
+    /// to list, so the command refuses rather than edit a deliberate definition.
+    #[error(
+        code = "CLI_091",
+        message = "the domain crate `{package}` defines its `{feature}` feature differently — it must list {expected}; change it there, or remove it to have it written for you",
+        status = 409
+    )]
+    DomainFeatureConflict {
+        package: String,
+        feature: String,
+        expected: String,
+    },
 
     /// `fun build`'s `cargo build` for the app exited with a non-zero status.
     #[error(
