@@ -250,7 +250,9 @@ impl DomainProvision {
             Some(gate) => {
                 ensure_gated_module_decl(&root, gate.name(), &module.declaration())?;
             }
-            None => ensure_module_decl(&root, &module.declaration())?,
+            None => {
+                ensure_module_decl(&root, &module.declaration())?;
+            }
         }
         Ok(())
     }

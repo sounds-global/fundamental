@@ -11,7 +11,8 @@ use crate::CliError;
 #[cfg(doc)]
 use crate::helpers::DomainProvision;
 use crate::helpers::{
-    DomainContent, DomainCrate, DomainModule, ensure_module_decl, write_new_file,
+    DomainContent, DomainCrate, DomainModule, ExistingFileRefusal, ensure_module_decl,
+    write_new_file,
 };
 use crate::ui::Ui;
 
@@ -98,7 +99,7 @@ impl WorkerSample {
         if file.exists() {
             Self::check_kept(&file, domain, ui)?;
         } else {
-            write_new_file(&file, SOURCE)?;
+            write_new_file(&file, SOURCE, ExistingFileRefusal::Generated)?;
             info!(path = %file.display(), "wrote the worker's sample message into the domain");
             ui.status(format!(
                 "added the sample message `{NAME}` to {} (`events::{NAME}`)",

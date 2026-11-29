@@ -7,8 +7,8 @@ use tracing::{debug, instrument};
 use super::ItemName;
 use crate::CliError;
 use crate::helpers::{
-    DomainAddition, DomainModule, DomainProvision, ensure_module_decl, refuse_existing_file,
-    write_new_file,
+    DomainAddition, DomainModule, DomainProvision, ExistingFileRefusal, ensure_module_decl,
+    refuse_existing_file, write_new_file,
 };
 use crate::ui::Ui;
 
@@ -41,7 +41,7 @@ impl DomainModuleFile {
     ) -> Result<Self, CliError> {
         let module_dir = src.join(module.name());
         let path = module_dir.join(format!("{}.rs", name.snake()));
-        refuse_existing_file(&path)?;
+        refuse_existing_file(&path, ExistingFileRefusal::Generated)?;
         Ok(Self {
             module,
             module_dir,
@@ -68,7 +68,7 @@ impl DomainModuleFile {
         provision: &DomainProvision,
         ui: &Ui,
     ) -> Result<bool, CliError> {
-        write_new_file(&self.path, source)?;
+        write_new_file(&self.path, source, ExistingFileRefusal::Generated)?;
         provision.apply(ui)?;
         let module_mod = self.module_dir.join("mod.rs");
         ensure_module_decl(&module_mod, &format!("mod {};", self.snake))?;

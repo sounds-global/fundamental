@@ -26,6 +26,7 @@ mod domain_provision;
 #[cfg(test)]
 mod domains_project;
 mod existing_domain;
+mod existing_file_refusal;
 mod git;
 #[cfg(test)]
 mod logged;
@@ -73,6 +74,7 @@ pub(crate) use domain_provision::DomainProvision;
 #[cfg(test)]
 pub(crate) use domains_project::DomainsProject;
 pub(crate) use existing_domain::ExistingDomain;
+pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use git::git;
 #[cfg(test)]
 pub(crate) use logged::logged;

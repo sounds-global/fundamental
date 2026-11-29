@@ -10,8 +10,8 @@ use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::engine::Engine;
 use crate::helpers::{
-    CrateManifest, DomainContent, DomainCrate, DomainProvision, Project, down_stub,
-    ensure_module_decl, up_stub, write_file, write_new_file,
+    CrateManifest, DomainContent, DomainCrate, DomainProvision, ExistingFileRefusal, Project,
+    down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -89,7 +89,11 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         .join(format!("{}.rs", name.snake()));
     // Planned first, so nothing is written for a domain whose manifest cannot be read.
     let provision = models_provision(&project, &model_crate)?;
-    write_new_file(&model_path, &model_source(&name, &fields, &engine))?;
+    write_new_file(
+        &model_path,
+        &model_source(&name, &fields, &engine),
+        ExistingFileRefusal::Generated,
+    )?;
     if let Some(provision) = &provision {
         provision.apply(prompts.ui())?;
     }

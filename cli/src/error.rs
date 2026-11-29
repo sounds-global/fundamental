@@ -784,6 +784,21 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_authz_module_is_a_conflict_naming_the_file_and_what_to_do() {
+        let err = CliError::AuthzModuleExists {
+            path: "apps/main/src/authz.rs".to_owned(),
+        };
+        assert_eq!(err.error_code(), "CLI_097");
+        assert_eq!(err.http_status_code(), 409);
+        let message = err.to_string();
+        assert!(
+            message.contains("apps/main/src/authz.rs already exists")
+                && message.contains("fun generate namespace <name> --app <app>"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn a_single_domain_layout_is_a_conflict_that_explains_the_manual_move() {
         let err = CliError::SingleDomainLayout {
             package: "domain".to_owned(),

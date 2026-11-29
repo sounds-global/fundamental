@@ -850,8 +850,9 @@ The first public release.
   empty and `fun generate namespace --app` adds to, beside the `NativeEngine` builder, the
   `AppState` and its `HasAuthorizer`. It now also wires the module in: the app's `src/lib.rs`
   declares `pub mod authz;`, its `fundamental` asks for `authz`, and its dependency on each
-  domain that declares a namespace asks for that domain's `authz`, each reported; a web app does
-  all three in its server build (`ssr`). An app `fun.toml` does not declare is refused with
+  domain that declares a namespace asks for that domain's `authz`. Each edit it makes is
+  reported, and one the app already has is left as it is; a web app does all three in its
+  server build (`ssr`). An app `fun.toml` does not declare is refused with
   `CLI_009`, and an existing `src/authz.rs` with the new `CLI_097` (`AuthzModuleExists`), where
   it was overwritten. A project whose app declares its own `User` and `Document` from an
   earlier `fun add authz` keeps working; to follow the convention, run

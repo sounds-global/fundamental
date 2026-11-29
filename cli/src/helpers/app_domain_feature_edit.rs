@@ -51,25 +51,57 @@ impl AppDomainFeatureEdit {
                 path: path.display().to_string(),
                 reason: e.to_string(),
             })?;
-            let outcome = ask_domain_feature(&text, domain.dependency_key(), web, feature);
-            debug!(
-                app,
-                web,
-                ?outcome,
-                "asked the app's domain dependency for the feature"
-            );
-            Ok(Self {
-                app: app.to_owned(),
-                path,
-                feature,
-                outcome,
-            })
+            Ok(Self::plan_in(app, path, &text, web, domain, feature))
         })
         .collect()
     }
 
-    /// Writes the app's manifest when it now asks for the feature, reporting it; one with no
-    /// list to ask it in is left with a warning and the feature to enable by hand.
+    /// What the manifest `text` of the app `app`, at `path`, lacks to ask `domain` for
+    /// `feature`: in the `ssr` feature when `web`, on its dependency line otherwise.
+    ///
+    /// For a command that edits the same manifest more than once before writing it, each edit
+    /// planned on the text the one before it [`staged`](Self::staged).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the same inputs `plan` reads per app, handed over by a caller that already read them"
+    )]
+    pub(crate) fn plan_in(
+        app: &str,
+        path: PathBuf,
+        text: &str,
+        web: bool,
+        domain: &DomainCrate,
+        feature: DomainCargoFeature,
+    ) -> Self {
+        let outcome = ask_domain_feature(text, domain.dependency_key(), web, feature);
+        debug!(
+            app,
+            web,
+            package = domain.package(),
+            feature = feature.name(),
+            ?outcome,
+            "asked the app's domain dependency for the feature"
+        );
+        Self {
+            app: app.to_owned(),
+            path,
+            feature,
+            outcome,
+        }
+    }
+
+    /// The manifest's text once it asks for the feature: `None` when it is left as it is.
+    pub(crate) fn staged(&self) -> Option<&str> {
+        match &self.outcome {
+            DomainFeature::Added(manifest) => Some(manifest),
+            DomainFeature::AlreadyAsked
+            | DomainFeature::NotNeeded
+            | DomainFeature::NoListToEdit => None,
+        }
+    }
+
+    /// Writes the app's manifest when it now asks for the feature, then [reports](Self::report)
+    /// the outcome.
     ///
     /// # Errors
     /// [`CliError::Io`] when the manifest cannot be written.
@@ -79,11 +111,25 @@ impl AppDomainFeatureEdit {
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
     pub(crate) fn apply(&self, domain: &DomainCrate, ui: &Ui) -> CliResult<()> {
+        if let Some(manifest) = self.staged() {
+            write_file(&self.path, manifest)?;
+        }
+        self.report(domain, ui);
+        Ok(())
+    }
+
+    /// Reports the outcome, once the manifest is written by [`Self::apply`] or by the command
+    /// that staged it: a manifest that now asks for the feature is reported; one with no list
+    /// to ask it in is left with a warning and the feature to enable by hand.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "each tracing event's expansion is counted"
+    )]
+    pub(crate) fn report(&self, domain: &DomainCrate, ui: &Ui) {
         let app = &self.app;
         let feature = format!("{}/{}", domain.dependency_key(), self.feature.name());
         match &self.outcome {
-            DomainFeature::Added(manifest) => {
-                write_file(&self.path, manifest)?;
+            DomainFeature::Added(_) => {
                 info!(app, feature, "the app now asks the domain for the feature");
                 ui.status(format!("asked for `{feature}` in apps/{app}/Cargo.toml"));
             }
@@ -113,7 +159,6 @@ impl AppDomainFeatureEdit {
                 ));
             }
         }
-        Ok(())
     }
 }
 
@@ -183,5 +228,61 @@ mod tests {
         .expect("planned");
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].feature, DomainCargoFeature::Authz);
+    }
+
+    const TWO_DOMAINS: &str = "[dependencies]\ndomain_shop = { workspace = true, features = [\"server\"] }\ndomain_billing = { workspace = true, features = [\"server\"] }\n";
+
+    #[test]
+    fn an_edit_planned_on_the_text_another_staged_keeps_both() {
+        let shop = ShopProject::new();
+        let path = shop.path("apps/www/Cargo.toml");
+        let first = AppDomainFeatureEdit::plan_in(
+            "www",
+            path.clone(),
+            TWO_DOMAINS,
+            false,
+            &domain_shop(),
+            DomainCargoFeature::Authz,
+        );
+        let staged = first.staged().expect("the first edit asks for the feature");
+        let second = AppDomainFeatureEdit::plan_in(
+            "www",
+            path,
+            staged,
+            false,
+            &DomainCrate::scaffolded_as("billing"),
+            DomainCargoFeature::Authz,
+        );
+        let both = second
+            .staged()
+            .expect("the second edit asks for the feature");
+        assert!(
+            both.contains("domain_shop = { workspace = true, features = [\"authz\", \"server\"] }")
+                && both.contains(
+                    "domain_billing = { workspace = true, features = [\"authz\", \"server\"] }"
+                ),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_already_asks_stages_nothing() {
+        let shop = ShopProject::new();
+        let edit = edit_of(&shop, DomainFeature::AlreadyAsked);
+        assert_eq!(edit.staged(), None);
+    }
+
+    #[test]
+    fn reporting_writes_nothing_and_logs_the_ask() {
+        let shop = ShopProject::new();
+        let before = shop.read("apps/www/Cargo.toml");
+        let edit = edit_of(&shop, DomainFeature::Added("edited\n".to_owned()));
+        let ((), logs) = logged(|| edit.report(&domain_shop(), &Ui::new(true)));
+        assert_eq!(shop.read("apps/www/Cargo.toml"), before);
+        assert!(
+            logs.contains("the app now asks the domain for the feature")
+                && logs.contains("feature=\"domain_shop/events\""),
+            "{logs}"
+        );
     }
 }

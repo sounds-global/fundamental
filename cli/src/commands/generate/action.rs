@@ -6,7 +6,8 @@ use super::action_template::action_source;
 use super::{GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem, target_domain};
 use crate::commands::scaffold::ScaffoldPrompts;
 use crate::helpers::{
-    DomainContent, DomainCrate, DomainProvision, Project, ensure_module_decl, write_new_file,
+    DomainContent, DomainCrate, DomainProvision, ExistingFileRefusal, Project, ensure_module_decl,
+    write_new_file,
 };
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -48,7 +49,11 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
     )?;
     // Planned first, so a domain whose manifest cannot be read gets no action file.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Actions], &[])?;
-    write_new_file(&action_path, &action_source(&name))?;
+    write_new_file(
+        &action_path,
+        &action_source(&name),
+        ExistingFileRefusal::Generated,
+    )?;
     provision.apply(prompts.ui())?;
 
     // The glob re-export lets a browser stub name the DTOs as `<domain>::{Pascal}Request`.

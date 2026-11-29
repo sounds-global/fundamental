@@ -2557,6 +2557,54 @@ fn add_authz_turns_on_the_frameworks_authorization_and_asks_the_domain_for_its_n
 }
 
 #[test]
+fn add_authz_asks_every_contributing_domain_for_authz() {
+    let (_tmp, root) = api_project();
+    let added = run_in(
+        &root,
+        &["add", "domain", "billing", "--app", "main", "--yes"],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+    generated_stdout(&root, &["namespace", "document", "--domain", "acme"]);
+    generated_stdout(&root, &["namespace", "invoice", "--domain", "billing"]);
+
+    let stdout = added_authz(&root, "main");
+
+    let app = read(&root.join("apps/main/Cargo.toml"));
+    let asks = |key: &str| {
+        app.lines()
+            .any(|line| line.starts_with(&format!("{key} = ")) && line.contains("\"authz\""))
+    };
+    assert!(asks("domain_acme") && asks("domain_billing"), "{app}");
+    assert!(
+        stdout.contains("asked for `domain_acme/authz` in apps/main/Cargo.toml")
+            && stdout.contains("asked for `domain_billing/authz` in apps/main/Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn add_authz_reports_only_the_edits_it_made() {
+    let (_tmp, root) = api_project();
+    let manifest = root.join("apps/main/Cargo.toml");
+    let asked = read(&manifest).replace(
+        "features = [\"app\", \"api\"]",
+        "features = [\"app\", \"api\", \"authz\"]",
+    );
+    assert!(asked.contains("\"authz\""), "{asked}");
+    fs::write(&manifest, asked).unwrap();
+    let lib = root.join("apps/main/src/lib.rs");
+    fs::write(&lib, format!("{}\npub mod authz;\n", read(&lib))).unwrap();
+
+    let stdout = added_authz(&root, "main");
+
+    assert!(
+        !stdout.contains("asked for `fundamental/authz`")
+            && !stdout.contains("declared `pub mod authz;`"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn add_authz_gates_the_module_on_the_server_build_of_a_web_app() {
     let (_tmp, root) = new_project("acme", &["--surfaces", "web", "--yes"]);
     generated_stdout(&root, &NAMESPACE);

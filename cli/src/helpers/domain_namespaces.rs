@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Item, ItemEnum, Token, UseTree, Visibility};
+use syn::{Attribute, File, Item, ItemEnum, Token, UseTree, Visibility, parse_file};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
@@ -65,11 +65,11 @@ pub(crate) fn domain_namespaces(
 ///
 /// # Errors
 /// [`CliError::Io`] when it exists and cannot be read.
-fn read_parsed(path: &Path) -> Result<Option<syn::File>, CliError> {
+fn read_parsed(path: &Path) -> Result<Option<File>, CliError> {
     let Some(source) = read_source(path)? else {
         return Ok(None);
     };
-    match syn::parse_file(&source) {
+    match parse_file(&source) {
         Ok(file) => Ok(Some(file)),
         Err(error) => {
             warn!(
@@ -101,7 +101,7 @@ fn read_source(path: &Path) -> Result<Option<String>, CliError> {
 }
 
 /// The names of the `pub enum`s deriving `Namespace` at the top level of `file`.
-fn namespaces_in(file: &syn::File) -> Vec<String> {
+fn namespaces_in(file: &File) -> Vec<String> {
     file.items
         .iter()
         .filter_map(|item| match item {
@@ -137,7 +137,7 @@ fn derives_namespace(attr: &Attribute) -> bool {
 
 /// The child modules `file` declares and re-exports whole: each `mod <name>;` with a
 /// `pub use <name>::*;`.
-fn re_exported_modules(file: &syn::File) -> Vec<String> {
+fn re_exported_modules(file: &File) -> Vec<String> {
     let declared: Vec<String> = file
         .items
         .iter()

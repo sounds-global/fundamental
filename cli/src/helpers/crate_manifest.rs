@@ -32,6 +32,15 @@ impl CrateManifest {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
+        Self::parse(path, &text)
+    }
+
+    /// Parse `text` as the `Cargo.toml` at `path`, which [`Self::save`] then writes: a manifest
+    /// whose text was already read and edited before this edit.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] if it is not valid TOML.
+    pub(crate) fn parse(path: &Path, text: &str) -> Result<Self, CliError> {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| CliError::TomlParse {
@@ -99,11 +108,12 @@ impl CrateManifest {
         Ok(())
     }
 
-    /// Ensure the crate's `fundamental` dependency enables `feature`, promoting a bare version string.
+    /// Ensure the crate's `fundamental` dependency enables `feature`, promoting a bare version
+    /// string; `true` when it was added, `false` when the dependency already enabled it.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] if the crate has no `fundamental` dependency.
-    pub(crate) fn ensure_fundamental_feature(&mut self, feature: &str) -> Result<(), CliError> {
+    pub(crate) fn ensure_fundamental_feature(&mut self, feature: &str) -> Result<bool, CliError> {
         let path = self.path.clone();
         let deps = self.dependencies_mut()?;
         let Some(item) = deps.get_mut("fundamental") else {
@@ -122,11 +132,11 @@ impl CrateManifest {
 
         if features.iter().any(|v| v.as_str() == Some(feature)) {
             debug!(feature, "fundamental feature already enabled; no change");
-            return Ok(());
+            return Ok(false);
         }
         features.push(feature);
         debug!(feature, "enabled fundamental feature");
-        Ok(())
+        Ok(true)
     }
 
     /// Declare an engine feature forwarding `fundamental/<engine>`, listed by `server`, which is
@@ -147,7 +157,8 @@ impl CrateManifest {
         if self.feature_entries(server.name()).is_none() {
             self.insert_feature(server)?;
         }
-        self.ensure_crate_feature(server.name(), engine)
+        self.ensure_crate_feature(server.name(), engine)?;
+        Ok(())
     }
 
     /// The entries the `[features]` table lists under `name`: `None` when it declares no such
@@ -249,7 +260,8 @@ impl CrateManifest {
         }
     }
 
-    /// Ensure the `[features]` table has a feature `name` whose array contains `entry`.
+    /// Ensure the `[features]` table has a feature `name` whose array contains `entry`; `true`
+    /// when `entry` was added, `false` when the feature already listed it or is not a list.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
@@ -258,7 +270,11 @@ impl CrateManifest {
         clippy::cognitive_complexity,
         reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
     )]
-    pub(crate) fn ensure_crate_feature(&mut self, name: &str, entry: &str) -> Result<(), CliError> {
+    pub(crate) fn ensure_crate_feature(
+        &mut self,
+        name: &str,
+        entry: &str,
+    ) -> Result<bool, CliError> {
         let features = self.features_mut()?;
         let Some(array) = features
             .entry(name)
@@ -266,18 +282,18 @@ impl CrateManifest {
             .as_array_mut()
         else {
             debug!(feature = name, "crate feature is not an array; no change");
-            return Ok(());
+            return Ok(false);
         };
         if array.iter().any(|v| v.as_str() == Some(entry)) {
             debug!(
                 feature = name,
                 entry, "crate feature already lists entry; no change"
             );
-            return Ok(());
+            return Ok(false);
         }
         array.push(entry);
         debug!(feature = name, entry, "added entry to crate feature");
-        Ok(())
+        Ok(true)
     }
 
     /// Declares `package` under this workspace root's `[workspace.dependencies]` by its path
@@ -885,11 +901,38 @@ mod tests {
     }
 
     #[test]
+    fn parsing_text_saves_it_to_the_path_given() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let m = CrateManifest::parse(&path, "[package]\nname = \"x\"\n").unwrap();
+        assert_eq!(m.package_name(), Some("x"));
+        m.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[package]\nname = \"x\"\n"
+        );
+    }
+
+    #[test]
+    fn parsing_text_that_is_not_toml_is_a_parse_error_naming_the_path() {
+        use fundamental::core::Error as _;
+
+        let err = CrateManifest::parse(Path::new("apps/main/Cargo.toml"), "[package")
+            .expect_err("not TOML");
+        assert!(
+            matches!(&err, CliError::TomlParse { path, .. } if path == "apps/main/Cargo.toml"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_011");
+        assert_eq!(err.http_status_code(), 500);
+    }
+
+    #[test]
     fn adds_a_feature_to_a_table_dependency() {
         let (_t, mut m) = manifest_with(
             "[dependencies]\nfundamental = { version = \"0.1.0\", features = [\"config\"] }\n",
         );
-        m.ensure_fundamental_feature("sql").unwrap();
+        assert!(m.ensure_fundamental_feature("sql").unwrap());
         let out = m.doc.to_string();
         assert!(out.contains("\"config\""), "{out}");
         assert!(out.contains("\"sql\""), "{out}");
@@ -909,7 +952,7 @@ mod tests {
         let (_t, mut m) = manifest_with(
             "[dependencies]\nfundamental = { version = \"0.1.0\", features = [\"sql\"] }\n",
         );
-        m.ensure_fundamental_feature("sql").unwrap();
+        assert!(!m.ensure_fundamental_feature("sql").unwrap());
         let out = m.doc.to_string();
         assert_eq!(out.matches("sql").count(), 1, "{out}");
     }
@@ -960,7 +1003,7 @@ mod tests {
     #[test]
     fn adds_an_entry_to_an_existing_crate_feature() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/server\"]\n");
-        m.ensure_crate_feature("server", "fundamental/sql").unwrap();
+        assert!(m.ensure_crate_feature("server", "fundamental/sql").unwrap());
         let out = m.doc.to_string();
         assert!(out.contains("\"fundamental/server\""), "{out}");
         assert!(out.contains("\"fundamental/sql\""), "{out}");
@@ -978,7 +1021,7 @@ mod tests {
     #[test]
     fn adding_an_existing_crate_feature_entry_is_a_noop() {
         let (_t, mut m) = manifest_with("[features]\nserver = [\"fundamental/sql\"]\n");
-        m.ensure_crate_feature("server", "fundamental/sql").unwrap();
+        assert!(!m.ensure_crate_feature("server", "fundamental/sql").unwrap());
         let out = m.doc.to_string();
         assert_eq!(out.matches("fundamental/sql").count(), 1, "{out}");
     }

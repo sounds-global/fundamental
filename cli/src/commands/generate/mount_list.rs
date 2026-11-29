@@ -54,6 +54,20 @@ impl MountList {
         }
     }
 
+    /// Whether the file that holds the list is written by a later command, so an app may not have
+    /// it yet: the `src/authz.rs` that `fun add authz` writes. Every other list's file is written
+    /// with the app.
+    pub(crate) fn file_written_later(self) -> bool {
+        match self {
+            Self::Namespaces => true,
+            Self::Actions
+            | Self::Slices
+            | Self::DeviceSlices
+            | Self::Projections
+            | Self::Messages => false,
+        }
+    }
+
     /// The list naming `item` alone, as a developer pastes it.
     pub(crate) fn line(self, item: &str) -> String {
         format!("{} {{ {item} }}", self.invocation())
@@ -255,5 +269,19 @@ mod tests {
             MountList::Actions.insert(source, ITEM),
             MountInsert::AlreadyListed
         );
+    }
+
+    #[test]
+    fn only_the_namespaces_list_lies_in_a_file_written_later() {
+        assert!(MountList::Namespaces.file_written_later());
+        for list in [
+            MountList::Actions,
+            MountList::Slices,
+            MountList::DeviceSlices,
+            MountList::Projections,
+            MountList::Messages,
+        ] {
+            assert!(!list.file_written_later(), "{list:?}");
+        }
     }
 }

@@ -169,7 +169,7 @@ impl MountWiring {
                 }
             }
             MountInsert::AlreadyListed => self.report_listed(ui, list, &shown),
-            MountInsert::Absent if list == MountList::Namespaces && !path.exists() => {
+            MountInsert::Absent if list.file_written_later() && !path.exists() => {
                 self.note_no_schema(ui, app, &shown);
             }
             MountInsert::Absent => self.warn_unedited(ui, list, &shown, NO_SUCH_LIST),

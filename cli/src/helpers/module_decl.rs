@@ -9,15 +9,15 @@ use tracing::{debug, instrument};
 
 use crate::CliError;
 
-/// Ensure the Rust source at `path` has the whole line `decl`, appending it (or creating the file).
+/// Ensure the Rust source at `path` has the whole line `decl`, appending it (or creating the
+/// file); `true` when the line was added, `false` when it was already there.
 ///
 /// # Errors
 /// [`CliError::Io`] if the file cannot be read or written.
 #[instrument(skip_all, fields(path = %path.display(), decl), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-pub(crate) fn ensure_module_decl(path: &Path, decl: &str) -> Result<(), CliError> {
-    ensure_lines(path, decl, decl)?;
-    Ok(())
+pub(crate) fn ensure_module_decl(path: &Path, decl: &str) -> Result<bool, CliError> {
+    ensure_lines(path, decl, decl)
 }
 
 /// Ensure the Rust source at `path` declares `decl`, appending it behind
@@ -116,6 +116,14 @@ mod tests {
         ensure_module_decl(&path, "pub mod post;").unwrap();
         let out = fs::read_to_string(&path).unwrap();
         assert_eq!(out.matches("pub mod post;").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn says_whether_it_added_the_declaration() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        assert!(ensure_module_decl(&path, "pub mod post;").unwrap());
+        assert!(!ensure_module_decl(&path, "pub mod post;").unwrap());
     }
 
     #[test]
