@@ -18,7 +18,7 @@ use crate::helpers::{
 /// directory and the `build.rs` that builds it.
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if any directory or file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if any directory or file cannot be written.
 #[instrument(
     skip_all,
     fields(
@@ -56,7 +56,7 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
 /// the worker's sample for the events of a plan with a worker, the module's stub otherwise.
 ///
 /// # Errors
-/// [`CliError::Io`](crate::CliError::Io) if a directory or file cannot be written.
+/// [`CliError::FileIo`](crate::CliError::FileIo) if a directory or file cannot be written.
 #[instrument(
     skip_all,
     fields(domain = %domain.display(), module = module.name()),

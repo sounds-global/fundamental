@@ -1,5 +1,6 @@
 //! The native-surface builder, shared by `fun build` and `fun dev`: webview bundle and host crate.
 
+use std::fs::copy;
 use std::path::Path;
 use std::process::Command;
 
@@ -35,7 +36,7 @@ impl NativePlatform {
 /// Build the `app`'s webview bundle into `apps/<app>/native/dist`, with its stylesheet.
 ///
 /// # Errors
-/// As [`build_bundle_into`], plus [`CliError::Io`] if the stylesheet copy fails.
+/// As [`build_bundle_into`], plus [`CliError::FileIo`] if the stylesheet copy fails.
 pub(crate) fn build_native_bundle(
     project: &Project,
     app: &str,
@@ -58,10 +59,7 @@ pub(crate) fn build_native_bundle(
     if css_command.is_some() {
         let css = project.app_dir(app).join("dist").join("app.css");
         if css.exists() {
-            std::fs::copy(&css, out_dir.join("app.css")).map_err(|e| CliError::Io {
-                path: css.display().to_string(),
-                reason: format!("could not copy the stylesheet into the native dist: {e}"),
-            })?;
+            copy(&css, out_dir.join("app.css")).map_err(|e| CliError::file_io(&css, e))?;
         }
     }
     Ok(())

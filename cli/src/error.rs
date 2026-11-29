@@ -233,7 +233,8 @@ pub(crate) enum CliError {
     )]
     MigrateFailed { code: i32 },
 
-    /// A file or directory could not be written while scaffolding a project.
+    /// A failure described in words with no file path, such as a process that cannot be started;
+    /// a file or directory that cannot be read or written is [`Self::FileIo`].
     #[error(
         code = "CLI_007",
         message = "Could not write project files",
@@ -254,6 +255,20 @@ pub(crate) enum CliError {
         path: String,
         #[source]
         source: io::Error,
+    },
+
+    /// A JSON file could not be parsed, or its edited value serialised again, with the
+    /// `serde_json` error that says why. Built with [`CliError::json`].
+    #[error(
+        code = "CLI_104",
+        message = "Could not parse or serialise {path} as JSON",
+        developer_message = "Failed to parse or serialise {path} as JSON: {source}",
+        status = 500
+    )]
+    Json {
+        path: String,
+        #[source]
+        source: serde_json::Error,
     },
 
     /// The command was run outside any Fundamental project.
@@ -733,6 +748,15 @@ impl CliError {
         }
     }
 
+    /// The [`Self::Json`] for `source`, the `serde_json` error on the file at `path`, which it
+    /// keeps as its cause.
+    pub(crate) fn json(path: &Path, source: serde_json::Error) -> Self {
+        Self::Json {
+            path: path.display().to_string(),
+            source,
+        }
+    }
+
     /// The [`Self::TomlSyntax`] for `source`, the parser's error on the file at `path`, which
     /// it keeps as its cause.
     pub(crate) fn toml_syntax(path: &Path, source: TomlError) -> Self {
@@ -745,6 +769,10 @@ impl CliError {
 
 #[cfg(test)]
 mod tests {
+    use fundamental::build::BuildError;
+    use serde_json::{Value, from_str};
+    use toml_edit::DocumentMut;
+
     use super::*;
 
     #[test]
@@ -765,9 +793,36 @@ mod tests {
     }
 
     #[test]
+    fn a_json_error_keeps_its_cause() {
+        use std::error::Error as _;
+        let source = from_str::<Value>("{not json").unwrap_err();
+        let err = CliError::json(Path::new("pkg/package.json"), source);
+        assert_eq!(err.error_code(), "CLI_104");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::Json { path, .. } if path == "pkg/package.json"),
+            "{err:?}"
+        );
+        assert!(err.source().is_some(), "{err:?}");
+    }
+
+    #[test]
+    fn a_build_error_forwards_its_code_and_cause() {
+        use std::error::Error as _;
+        let build = BuildError::Io {
+            path: "apps/web/migrations".into(),
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+        };
+        let err = CliError::from(build);
+        assert!(matches!(err, CliError::Build(_)), "{err:?}");
+        assert_eq!(err.error_code(), "BUILD_001");
+        assert!(err.source().is_some(), "{err:?}");
+    }
+
+    #[test]
     fn a_toml_syntax_error_keeps_its_cause() {
         use std::error::Error as _;
-        let source = "not = [toml".parse::<toml_edit::DocumentMut>().unwrap_err();
+        let source = "not = [toml".parse::<DocumentMut>().unwrap_err();
         let err = CliError::toml_syntax(Path::new("Cargo.toml"), source);
         assert_eq!(err.error_code(), "CLI_103");
         assert_eq!(err.http_status_code(), 500);

@@ -60,7 +60,7 @@ impl DomainMessages {
     /// is written with [`Self::root_lines`].
     ///
     /// # Errors
-    /// [`CliError::Io`] when a directory or file cannot be written.
+    /// [`CliError::FileIo`] when a directory or file cannot be written.
     #[instrument(fields(dir = %dir.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -78,7 +78,7 @@ impl DomainMessages {
     ///
     /// # Errors
     /// [`CliError::BuildScriptTaken`] when the crate has a `build.rs` that does not build its
-    /// messages; [`CliError::Io`] when it has one that cannot be read.
+    /// messages; [`CliError::FileIo`] when it has one that cannot be read.
     #[instrument(skip(root), fields(dir = %dir.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,
@@ -118,7 +118,7 @@ impl DomainMessages {
     /// Writes `part`, one of what [`Self::lacking`] finds missing, into the crate at `dir`.
     ///
     /// # Errors
-    /// [`CliError::Io`] when a file cannot be read or written.
+    /// [`CliError::FileIo`] when a file cannot be read or written.
     #[instrument(skip(dir), fields(dir = %dir.display()), err(Debug))]
     #[expect(
         clippy::cognitive_complexity,

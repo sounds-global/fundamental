@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use fundamental::build::tailwind::{self, pinned_dir};
 use fundamental::build::{
     BundleFingerprint, DistSnapshot, IslandsCrate, StepPrint, WasmBuild, bindgen_cli_version,
 };
@@ -61,7 +62,8 @@ pub(crate) fn build_bundle_into(
 /// The fast half: `css_command` and public assets, each skipped when its fingerprint is current.
 ///
 /// # Errors
-/// [`CliError::CssCommandFailed`], or an I/O error copying assets or writing the fingerprint.
+/// [`CliError::CssCommandFailed`], [`CliError::FileIo`] copying assets, or [`CliError::Build`]
+/// writing the fingerprint or finding the pinned `tailwindcss`.
 pub(crate) fn build_styles_and_assets(
     project: &Project,
     app: &str,
@@ -225,18 +227,20 @@ fn css_inputs(project_root: &Path, app_dir: &Path) -> [PathBuf; 5] {
 }
 
 /// Run the app's `css_command` shell line in `app_dir`.
+///
+/// # Errors
+/// [`CliError::Build`] forwarding the `BUILD_0xx` code, with its cause, when the pinned
+/// `tailwindcss` cannot be found or fetched; [`CliError::Io`] when `sh` cannot be started or
+/// `PATH` cannot be extended; [`CliError::CssCommandFailed`] when the line exits non-zero.
 fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui) -> CliResult<()> {
     ui.section("Building styles");
     ui.detail(command.to_string());
     let mut shell = Command::new("sh");
     if command.contains("tailwindcss") {
-        let pinned = fundamental::build::tailwind::pinned_dir().map_err(|e| CliError::Io {
-            path: "tailwindcss".to_string(),
-            reason: e.to_string(),
-        })?;
+        let pinned = pinned_dir()?;
         ui.detail(format!(
             "tailwindcss {} from {}",
-            fundamental::build::tailwind::VERSION,
+            tailwind::VERSION,
             pinned.display()
         ));
         let path = std::env::var_os("PATH").unwrap_or_default();

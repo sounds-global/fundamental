@@ -4,20 +4,19 @@ use fundamental::build::discover_migrations;
 
 use super::MigrateListArgs;
 use crate::helpers::Project;
-use crate::{CliError, CliResult, CommandContext};
+use crate::{CliResult, CommandContext};
 
 /// Print every migration for the app: its engine, name, and whether a down script exists.
 ///
 /// # Errors
-/// A [`CliError`] if the project cannot be found or the migrations tree cannot be read.
+/// A [`CliError`](crate::CliError) if the project cannot be found, and
+/// [`CliError::Build`](crate::CliError::Build) forwarding the
+/// `BUILD_0xx` code, with its cause, when the migrations tree cannot be read.
 pub(crate) fn run(args: MigrateListArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let app_dir = project.app_dir(&args.app);
 
-    let migrations = discover_migrations(&app_dir).map_err(|e| CliError::Io {
-        path: app_dir.join("migrations").display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let migrations = discover_migrations(&app_dir)?;
 
     let ui = ctx.ui();
     if migrations.is_empty() {

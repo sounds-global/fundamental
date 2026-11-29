@@ -11,14 +11,11 @@ use crate::CliError;
 /// Add `member` to `[workspace] members`, keeping the layout; a no-op when present or glob-covered.
 ///
 /// # Errors
-/// [`CliError::Io`] if the file cannot be read or written, [`CliError::TomlParse`] if it is not TOML.
+/// [`CliError::FileIo`] if the file cannot be read or written, [`CliError::TomlParse`] if it is not TOML.
 #[instrument(skip_all, fields(path = %path.display(), member), err(Debug))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn add_workspace_member(path: &Path, member: &str) -> Result<(), CliError> {
-    let text = fs::read_to_string(path).map_err(|e| CliError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
+    let text = fs::read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
     let mut doc = text
         .parse::<DocumentMut>()
         .map_err(|e| CliError::TomlParse {
@@ -55,10 +52,7 @@ pub(crate) fn add_workspace_member(path: &Path, member: &str) -> Result<(), CliE
     members.push(member);
     debug!(member, "added workspace member");
 
-    fs::write(path, doc.to_string()).map_err(|e| CliError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })
+    fs::write(path, doc.to_string()).map_err(|e| CliError::file_io(path, e))
 }
 
 /// Whether `pattern` names `member`, segment by segment with cargo's `*` and `?`.
@@ -88,6 +82,7 @@ fn segment_matches(glob: &[u8], text: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::assert_file_io;
     use tempfile::TempDir;
 
     fn write_cargo(body: &str) -> (TempDir, std::path::PathBuf) {
@@ -112,6 +107,14 @@ mod tests {
         add_workspace_member(&path, "apps/main").unwrap();
         let out = fs::read_to_string(&path).unwrap();
         assert_eq!(out.matches("apps/main").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn an_unreadable_manifest_is_a_file_io_error_naming_it() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let err = add_workspace_member(&path, "apps/x").expect_err("no manifest");
+        assert_file_io(&err, &path);
     }
 
     #[test]

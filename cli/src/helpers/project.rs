@@ -22,7 +22,7 @@ impl Project {
     /// Locate the project by walking up from the current directory to the first holding `fun.toml`.
     ///
     /// # Errors
-    /// [`CliError::NotInProject`] if no ancestor holds one, [`CliError::Io`] if the cwd cannot be read.
+    /// [`CliError::NotInProject`] if no ancestor holds one, [`CliError::FileIo`] if the cwd cannot be read.
     #[instrument(err(Debug))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn discover() -> Result<Self, CliError> {
@@ -105,8 +105,7 @@ impl Project {
     /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none,
     /// [`CliError::UndeclaredDomain`] when the root manifest's `[workspace.dependencies]` does
     /// not declare one of them (the single crate at `domain/` needs no such line), and
-    /// [`CliError::Io`] or
-    /// [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be read or names no
+    /// [`CliError::FileIo`] or [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be read or names no
     /// package.
     pub(crate) fn domains_chosen(
         &self,

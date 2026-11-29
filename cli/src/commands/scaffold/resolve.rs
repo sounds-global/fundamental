@@ -247,7 +247,7 @@ impl<'a> PlanResolver<'a> {
     /// not a domain, [`CliError::AmbiguousDomainCrate`] for several unnamed in an unattended run,
     /// [`CliError::NoDomainChosen`] for a multi-select confirmed with none ticked,
     /// [`CliError::UndeclaredDomain`] for one at `domain/<name>/` that is not a workspace dependency,
-    /// [`CliError::PromptFailed`], and [`CliError::Io`] or [`CliError::TomlParse`] when a
+    /// [`CliError::PromptFailed`], and [`CliError::FileIo`] or [`CliError::TomlParse`] when a
     /// crate's `Cargo.toml` cannot be read or names no package.
     #[instrument(skip_all, fields(domains = ?flag, interactive = self.interactive))]
     pub(crate) fn app_domains(
@@ -386,7 +386,7 @@ impl<'a> PlanResolver<'a> {
     /// # Errors
     /// [`CliError::NoDomainCrate`] with no domain, [`CliError::UnknownDomain`] for a name that is
     /// not a domain, [`CliError::UndeclaredDomain`] for one at `domain/<name>/` that is not a
-    /// workspace dependency, and [`CliError::Io`] or [`CliError::TomlParse`] when a crate's
+    /// workspace dependency, and [`CliError::FileIo`] or [`CliError::TomlParse`] when a crate's
     /// `Cargo.toml` cannot be read or names no package.
     #[instrument(skip_all, fields(on = ?flag))]
     pub(crate) fn domain_bases(
