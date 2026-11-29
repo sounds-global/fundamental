@@ -1,5 +1,7 @@
 //! [`ask_app_feature`]: an app's manifest asking one of its dependencies for a feature.
 
+use tracing::{debug, instrument};
+
 use crate::CliError;
 use crate::helpers::{CrateManifest, FeatureListEdit, FeatureListGrowth};
 
@@ -13,6 +15,11 @@ use crate::helpers::{CrateManifest, FeatureListEdit, FeatureListGrowth};
 /// [`CrateManifest::ensure_crate_feature`] and [`CrateManifest::ensure_dependency_feature`]
 /// refuse a manifest: a `features` or `dependencies` entry that is not a table, or no `key`
 /// dependency to ask.
+#[instrument(skip(manifest), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span and each tracing event's expansion are counted"
+)]
 pub(crate) fn ask_app_feature(
     manifest: &mut CrateManifest,
     key: &str,
@@ -21,8 +28,15 @@ pub(crate) fn ask_app_feature(
     growth: FeatureListGrowth,
 ) -> Result<FeatureListEdit, CliError> {
     if web {
-        manifest.ensure_crate_feature("ssr", &format!("{key}/{feature}"), growth)
+        let entry = format!("{key}/{feature}");
+        debug!(
+            web,
+            entry = entry.as_str(),
+            "a web app: asking in its server build, the `ssr` crate feature"
+        );
+        manifest.ensure_crate_feature("ssr", &entry, growth)
     } else {
+        debug!(web, key, "asking in the dependency's own `features`");
         manifest.ensure_dependency_feature(key, feature, growth)
     }
 }
@@ -32,6 +46,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::helpers::logged;
 
     const APP: &str = "[dependencies]\n\
         fundamental = { workspace = true, features = [\"app\"] }\n\
@@ -139,6 +154,30 @@ mod tests {
         assert_eq!(
             asked(web, "domain_shop", "events", true),
             (FeatureListEdit::NoList, web.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_web_ask_logs_its_inputs_and_the_server_build_it_goes_through() {
+        let web = "[features]\nssr = [\"fundamental/web\"]\n";
+        let (_asked, logs) = logged(|| asked(web, "domain_shop", "events", true));
+        assert!(
+            logs.contains("ask_app_feature")
+                && logs.contains("key=\"domain_shop\"")
+                && logs.contains("feature=\"events\"")
+                && logs.contains("web=true")
+                && logs.contains("growth=FirstInExisting")
+                && logs.contains("server build"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_ask_of_a_non_web_app_logs_that_it_goes_through_the_dependency_line() {
+        let (_asked, logs) = logged(|| asked(APP, "domain_shop", "events", false));
+        assert!(
+            logs.contains("web=false") && logs.contains("dependency's own `features`"),
+            "{logs}"
         );
     }
 
