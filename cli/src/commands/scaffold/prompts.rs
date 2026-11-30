@@ -59,35 +59,20 @@ impl ScaffoldPrompts {
     /// Multi-select of the surfaces; none yields a domain-only library project.
     ///
     /// # Errors
-    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside its choices.
+    #[instrument(skip_all)]
     pub(crate) fn surfaces(&self) -> CliResult<Vec<Surface>> {
-        let items: &[(Surface, &str)] = &[
-            (Surface::Worker, "Worker  ·  NATS consumer"),
-            (Surface::Socket, "Socket  ·  WebSocket server"),
-            (Surface::Api, "API     ·  HTTP API server"),
-            (
-                Surface::Web,
-                "Web     ·  Server-rendered pages (SSR + islands)",
-            ),
-            (
-                Surface::Sync,
-                "Sync    ·  Slice-sync server (offline-first replication)",
-            ),
-            (
-                Surface::Native,
-                "Native  ·  Desktop + mobile app (Tauri, pages in-process)",
-            ),
-        ];
-        let labels: Vec<&str> = items.iter().map(|(_, l)| *l).collect();
+        let labels = choice_labels(&SURFACE_CHOICES);
 
         let selected = MultiSelect::with_theme(&Ui::prompt_theme())
             .with_prompt("Which surfaces does your app target? (space to toggle, enter to confirm)")
             .items(&labels)
-            .defaults(&vec![false; items.len()])
+            .defaults(&vec![false; labels.len()])
             .interact()
             .map_err(CliError::prompt_failed)?;
 
-        Ok(selected.into_iter().map(|i| items[i].0).collect())
+        ticked_values("surfaces multi-select", &SURFACE_CHOICES, selected)
     }
 
     /// Multi-select of what the domain is set up for, none ticked; none yields a bare crate.
@@ -106,18 +91,8 @@ impl ScaffoldPrompts {
             .defaults(&vec![false; labels.len()])
             .interact()
             .map_err(CliError::prompt_failed)?;
-        ticked
-            .into_iter()
-            .map(|index| {
-                DomainContent::ALL.get(index).copied().ok_or_else(|| {
-                    CliError::answer_outside_choices(
-                        "contents multi-select",
-                        index,
-                        DomainContent::ALL.len(),
-                    )
-                })
-            })
-            .collect()
+        let contents = ticked_choices("contents multi-select", &DomainContent::ALL, ticked)?;
+        Ok(contents.into_iter().copied().collect())
     }
 
     /// Prompt for the app name, defaulting to [`DEFAULT_APP`].
@@ -140,22 +115,20 @@ impl ScaffoldPrompts {
     /// Prompt for the database engines: none, one, or both.
     ///
     /// # Errors
-    /// [`CliError::PromptFailed`] if the terminal prompt cannot run.
+    /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
+    /// outside its choices.
+    #[instrument(skip_all)]
     pub(crate) fn databases(&self) -> CliResult<Vec<Engine>> {
-        let items: &[(Engine, &str)] = &[
-            (Engine::SqlDb, "SqlDb  ·  PostgreSQL-compatible SQL"),
-            (Engine::CqlDb, "CqlDb  ·  Cassandra CQL"),
-        ];
-        let labels: Vec<&str> = items.iter().map(|(_, l)| *l).collect();
+        let labels = choice_labels(&DATABASE_CHOICES);
 
         let selected = MultiSelect::with_theme(&Ui::prompt_theme())
             .with_prompt("Databases? (space to toggle, enter to confirm — none is fine)")
             .items(&labels)
-            .defaults(&vec![false; items.len()])
+            .defaults(&vec![false; labels.len()])
             .interact()
             .map_err(CliError::prompt_failed)?;
 
-        Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
+        ticked_values("databases multi-select", &DATABASE_CHOICES, selected)
     }
 
     /// Select the backend a slice model targets among `engines`, by directory name, the first
@@ -311,12 +284,69 @@ fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
         .defaults(&vec![false; apps.len()])
         .interact()
         .map_err(CliError::prompt_failed)?;
-    ticked
+    let ticked = ticked_choices("apps multi-select", apps, ticked)?;
+    Ok(ticked.into_iter().cloned().collect())
+}
+
+/// The surfaces the surfaces multi-select offers, in order, each with its label.
+const SURFACE_CHOICES: [(Surface, &str); 6] = [
+    (Surface::Worker, "Worker  ·  NATS consumer"),
+    (Surface::Socket, "Socket  ·  WebSocket server"),
+    (Surface::Api, "API     ·  HTTP API server"),
+    (
+        Surface::Web,
+        "Web     ·  Server-rendered pages (SSR + islands)",
+    ),
+    (
+        Surface::Sync,
+        "Sync    ·  Slice-sync server (offline-first replication)",
+    ),
+    (
+        Surface::Native,
+        "Native  ·  Desktop + mobile app (Tauri, pages in-process)",
+    ),
+];
+
+/// The engines the databases multi-select offers, in order, each with its label.
+const DATABASE_CHOICES: [(Engine, &str); 2] = [
+    (Engine::SqlDb, "SqlDb  ·  PostgreSQL-compatible SQL"),
+    (Engine::CqlDb, "CqlDb  ·  Cassandra CQL"),
+];
+
+/// The labels of a `(value, label)` choice table, in order, as its multi-select lists them.
+fn choice_labels<T>(choices: &[(T, &'static str)]) -> Vec<&'static str> {
+    choices.iter().map(|(_, label)| *label).collect()
+}
+
+/// The values of a `(value, label)` choice table at the positions the multi-select named
+/// `select` answered with, in that order.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] for the first position outside `choices`.
+fn ticked_values<T: Clone>(
+    select: &str,
+    choices: &[(T, &str)],
+    positions: impl IntoIterator<Item = usize>,
+) -> CliResult<Vec<T>> {
+    let ticked = ticked_choices(select, choices, positions)?;
+    Ok(ticked.into_iter().map(|(value, _)| value.clone()).collect())
+}
+
+/// The choices at the positions the multi-select named `select` answered with, in that order.
+///
+/// # Errors
+/// [`CliError::PromptFailed`] for the first position outside `choices`.
+fn ticked_choices<'c, T>(
+    select: &str,
+    choices: &'c [T],
+    positions: impl IntoIterator<Item = usize>,
+) -> CliResult<Vec<&'c T>> {
+    positions
         .into_iter()
         .map(|index| {
-            apps.get(index).cloned().ok_or_else(|| {
-                CliError::answer_outside_choices("apps multi-select", index, apps.len())
-            })
+            choices
+                .get(index)
+                .ok_or_else(|| CliError::answer_outside_choices(select, index, choices.len()))
         })
         .collect()
 }
@@ -486,5 +516,45 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn the_surfaces_multi_select_answers_the_surfaces_at_its_positions() {
+        let surfaces = ticked_values("surfaces multi-select", &SURFACE_CHOICES, [0, 2]).unwrap();
+        assert_eq!(surfaces, [Surface::Worker, Surface::Api]);
+    }
+
+    #[test]
+    fn a_surfaces_position_outside_the_choices_is_a_prompt_failure() {
+        let err = ticked_values("surfaces multi-select", &SURFACE_CHOICES, [1, 6]).unwrap_err();
+        assert!(
+            matches!(&err, CliError::PromptFailed { reason, source: None } if reason == "the surfaces multi-select answered 6, outside its 6 choices"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn the_databases_multi_select_answers_the_engines_at_its_positions() {
+        let engines = ticked_values("databases multi-select", &DATABASE_CHOICES, [1]).unwrap();
+        assert_eq!(engines, [Engine::CqlDb]);
+    }
+
+    #[test]
+    fn a_databases_position_outside_the_choices_is_a_prompt_failure() {
+        let err = ticked_values("databases multi-select", &DATABASE_CHOICES, [2]).unwrap_err();
+        assert!(
+            matches!(&err, CliError::PromptFailed { reason, source: None } if reason == "the databases multi-select answered 2, outside its 2 choices"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn no_ticked_database_is_no_engine() {
+        assert_eq!(
+            ticked_values("databases multi-select", &DATABASE_CHOICES, []).unwrap(),
+            []
+        );
     }
 }
