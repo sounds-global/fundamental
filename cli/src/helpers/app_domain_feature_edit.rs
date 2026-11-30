@@ -65,6 +65,10 @@ impl AppDomainFeatureEdit {
         skip(manifest, domain, feature),
         fields(package = domain.package(), feature = feature.name())
     )]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's expansion and each tracing event's are counted"
+    )]
     pub(crate) fn plan_in(
         app: &str,
         manifest: &mut CrateManifest,

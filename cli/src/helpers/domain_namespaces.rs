@@ -64,6 +64,10 @@ pub(crate) fn domain_namespaces(
 /// # Errors
 /// [`CliError::FileIo`] when it exists and cannot be read.
 #[instrument(level = "debug", fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn read_parsed(path: &Path) -> Result<Option<File>, CliError> {
     let Some(source) = read_if_present(path)? else {
         return Ok(None);
