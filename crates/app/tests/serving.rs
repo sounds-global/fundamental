@@ -10,6 +10,8 @@ use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, Environment};
 use fundamental_macros::Error;
 use fundamental_server::{HttpContext, Route, Router, ServerError};
+use fundamental_web::SiteIcon;
+use reqwest::StatusCode;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -106,31 +108,66 @@ fn serve(app: App<Greeting>, port: u16) -> (oneshot::Sender<()>, JoinHandle<Resu
 async fn serve_front_page(make: impl Fn(u16) -> App<Greeting>) -> String {
     for _ in 0..5 {
         let port = free_port();
-        let (stop, served) = serve(make(port), port);
-        let page = front_page(port).await;
-        // A failed send means the app already stopped; its outcome, awaited next, says why.
-        let still_serving = stop.send(()).is_ok();
-        match served.await.expect("the app's task ends") {
-            Ok(()) => {
-                assert!(still_serving, "the app stopped before it was told to");
-                return page;
-            }
-            Err(error) if taken(&error) => {
-                debug!(
-                    port,
-                    "another test took the port first, so another is picked"
-                );
-            }
-            Err(error) => panic!("{error:?}"),
+        if let Some(page) = serve_once(make(port), port).await {
+            return page;
         }
+        debug!(
+            port,
+            "another test took the port first, so another is picked"
+        );
     }
     panic!("no free port could be bound in five tries");
 }
 
-/// Whether `error` says the port the app tried to bind is in use.
+/// The body of `/` served by `app` on `port`, the app stopped cleanly once it answered; `None`
+/// when the app could not bind `port`.
+///
+/// The page is asked for while the serve runs, so a serve that ends first is seen at once, and
+/// an answer counts only once the serve is known to have bound the port, since another app
+/// holding it may have given it.
+async fn serve_once(app: App<Greeting>, port: u16) -> Option<String> {
+    let (stop, mut served) = serve(app, port);
+    let (status, page) = tokio::select! {
+        answer = front_page(port) => answer,
+        outcome = &mut served => {
+            bound(outcome.expect("the app's task ends"))?;
+            panic!("the app stopped before it was told to");
+        }
+    };
+    // A failed send means the app already stopped; its outcome, awaited next, says why.
+    let still_serving = stop.send(()).is_ok();
+    bound(served.await.expect("the app's task ends"))?;
+    assert!(still_serving, "the app stopped before it was told to");
+    assert!(status.is_success(), "{status}");
+    Some(page)
+}
+
+/// `Some` when a serve ended cleanly, `None` when it could not bind its port.
+///
+/// # Panics
+/// On any other failure, which the test reports.
+fn bound(outcome: Result<(), AnyError>) -> Option<()> {
+    match outcome {
+        Ok(()) => Some(()),
+        Err(error) if taken(&error) => None,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// Whether `error`, or a cause in its chain, is a listener's failure to bind its address
+/// (`API_010`, [`ServerError::Bind`]).
 fn taken(error: &AnyError) -> bool {
-    let told = format!("{error:?}");
-    told.contains("AddrInUse") || told.contains("in use")
+    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(current) = link {
+        if current
+            .downcast_ref::<AnyError>()
+            .is_some_and(|carried| carried.get().error_code() == "API_010")
+        {
+            return true;
+        }
+        link = current.source();
+    }
+    false
 }
 
 /// Asserts from the logs a test's `logs_contain` reads that the app's runtime never started, so
@@ -145,13 +182,13 @@ fn assert_no_listener_opened(logs_contain: impl Fn(&str) -> bool) {
     );
 }
 
-/// The body of `/` on `port`, once the web listener answers it.
-async fn front_page(port: u16) -> String {
+/// The status and body of `/` on `port`, once a listener answers it.
+async fn front_page(port: u16) -> (StatusCode, String) {
     let client = reqwest::Client::new();
     for _ in 0..100 {
         if let Ok(response) = client.get(format!("http://127.0.0.1:{port}/")).send().await {
-            assert!(response.status().is_success(), "{}", response.status());
-            return response.text().await.expect("a body");
+            let status = response.status();
+            return (status, response.text().await.expect("a body"));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -377,5 +414,72 @@ fn a_check_of_an_async_state_app_still_refuses_a_broken_api_registration() {
             "web = {{ host = \"127.0.0.1\", port = {web} }}\napi = {{ host = \"127.0.0.1\", port = {api} }}\n"
         )))
         .expect_err("a route registered twice is refused");
-    assert!(format!("{error:?}").contains("/twice"), "{error:?}");
+    assert_eq!(error.get().error_code(), "API_001", "{error:?}");
+    assert_eq!(error.get().http_status_code(), 500);
+    assert!(
+        matches!(
+            error.downcast_ref::<ServerError>(),
+            Some(ServerError::RouteConflict { path, .. }) if path == "/twice"
+        ),
+        "{error:?}"
+    );
+}
+
+/// An icon served at `/icon.svg`, a path [`register_pages_over_the_icon`] takes first.
+const ICONS: [SiteIcon; 1] = [SiteIcon::new("/icon.svg", "image/svg+xml", b"<svg/>").typed()];
+
+fn register_pages_over_the_icon(router: Router<Greeting>) -> Result<Router<Greeting>, ServerError> {
+    register_pages(router)?.route(Route::html("/icon.svg", |_: HttpContext<Greeting>| async {
+        Ok(String::new())
+    }))
+}
+
+#[tokio::test]
+#[traced_test]
+async fn the_state_is_built_before_the_router_is_built_over_the_pages() {
+    let built = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&built);
+    // The shell, installed as the router is built over the pages, refuses the icon's path the
+    // pages took, so the router fails to build, and it does so only once the state is built.
+    let app = App::new("www")
+        .pages(register_pages_over_the_icon)
+        .icons(&ICONS)
+        .async_state(move |_: Served| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<_, AnyError>(Greeting("built".to_owned())) }
+        });
+    let (_stop, served) = serve(app, free_port());
+
+    let error = served
+        .await
+        .expect("the app's task ends")
+        .expect_err("the router refuses the icon's taken path");
+
+    assert_eq!(error.get().error_code(), "API_019", "{error:?}");
+    assert_eq!(error.get().http_status_code(), 500);
+    assert_eq!(
+        built.load(Ordering::SeqCst),
+        1,
+        "the state was built before the router"
+    );
+    assert!(logs_contain("the app's state is built"));
+    assert_no_listener_opened(logs_contain);
+}
+
+#[tokio::test]
+async fn a_serve_on_a_port_already_bound_fails_to_bind_it() {
+    let holder = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = holder.local_addr().expect("its address").port();
+    let app = App::new("www")
+        .pages(register_pages)
+        .state(|_| Ok(Greeting("never served".to_owned())));
+    let (_stop, served) = serve(app, port);
+
+    let error = served
+        .await
+        .expect("the app's task ends")
+        .expect_err("the port is held");
+
+    assert!(taken(&error), "{error:?}");
+    drop(holder);
 }

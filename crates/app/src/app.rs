@@ -320,7 +320,7 @@ where
     ///
     /// It is built in the same place in the start as an [`async_state`](Self::async_state):
     /// once the app's pages are registered, and before the router the web listener serves is
-    /// completed, the admin surface is declared and any listener opens. It replaces an
+    /// built, the admin surface is declared and any listener opens. It replaces an
     /// [`async_state`](Self::async_state) given before it. A [`check`](Self::check) builds it
     /// too.
     pub fn state<F>(mut self, state: F) -> Self
@@ -335,7 +335,8 @@ where
     ///
     /// It runs once per serve, after the telemetry, the catalog, the SQL connections and the
     /// registration of the app's pages (which [`Served`] lists), and before the router the web
-    /// listener serves is completed (the bundle, the dev tools and each part's
+    /// listener serves is built from those pages (the shell, the address registry, the language
+    /// and unlisted middleware, the bundle, the dev tools and each part's
     /// [`install`](crate::AppPart::install)), before the admin surface is declared and before
     /// any listener opens, so it may await a vault, a database or a message bus. A failure
     /// stops the start with [`AppError::StateFailed`], its cause kept, and the app's
@@ -594,8 +595,8 @@ where
         )
         .await?;
         let registered = self.register(settings, connections)?;
-        // Built before the web router is completed and the runtime assembled, so no listener
-        // opens until the state exists.
+        // Built before the web router is built from the registered pages and the runtime
+        // assembled, so no listener opens until the state exists.
         let state = match self.state_source_for(settings)? {
             Some(source) => Some(source.build(&registered.served).await?),
             None => None,
@@ -657,14 +658,29 @@ where
 
     /// The router, the language cookie sent over plain `http` when `development`.
     fn build_router(&self, development: bool) -> Result<Router<S>, AnyError> {
+        self.router_over(self.registered_pages()?, development)
+    }
+
+    /// The app's pages registered on an empty router, its look installed before them.
+    ///
+    /// Only what the app's [`pages`](Self::pages) registration adds: the router is built over
+    /// them in [`router_over`](Self::router_over).
+    fn registered_pages(&self) -> Result<Router<S>, AnyError> {
         if let Some(look) = &self.look {
             look()?;
         }
-        let mut router = Router::<S>::new();
-        if let Some(pages) = &self.pages {
-            router = pages(router)?;
+        let router = Router::<S>::new();
+        match &self.pages {
+            Some(pages) => pages(router),
+            None => Ok(router),
         }
-        router = self.shell().install(router)?;
+    }
+
+    /// The router built over the app's registered `pages`: its shell, its address registry and
+    /// its language and unlisted middleware, the language cookie sent over plain `http` when
+    /// `development`.
+    fn router_over(&self, pages: Router<S>, development: bool) -> Result<Router<S>, AnyError> {
+        let mut router = self.shell().install(pages)?;
         if let Some(addresses) = &self.addresses {
             router = router.with_addresses(Arc::new(addresses()?));
         }
@@ -754,15 +770,15 @@ where
     /// The app's pages registered, when it runs a web listener, and what it is served with over
     /// `connections`, its listed pages read from those pages.
     ///
-    /// The router the web listener serves is completed from these pages in
-    /// [`assemble`](Self::assemble), after the state is built.
+    /// No router is built here: the router the web listener serves is built over these pages
+    /// in [`assemble`](Self::assemble), after the state is built.
     fn register(
         &self,
         settings: &AppSettings,
         connections: SqlConnections,
     ) -> Result<Registered<S>, AnyError> {
         let pages = if self.runs(settings, WEB) {
-            Some(self.build_router(settings.environment().is_development())?)
+            Some(self.registered_pages()?)
         } else {
             None
         };
@@ -793,7 +809,7 @@ where
     }
 
     /// Every surface the app runs as `settings` configure it, over what it `registered`, the
-    /// web router completed from its pages.
+    /// web router built over its pages.
     ///
     /// Every router and listener setting is built whether or not `state` is given; only a
     /// listener serving over the state is left out when it is `None`, as in a check of an app
@@ -886,10 +902,11 @@ where
         Ok(runtime)
     }
 
-    /// The app's registered `pages`, with the bundle beside them.
+    /// The router built over the app's registered `pages`, with the bundle beside it.
     fn bundled(&self, settings: &AppSettings, pages: Router<S>) -> Result<Router<S>, AnyError> {
         let development = settings.environment().is_development();
-        Ok(pages
+        Ok(self
+            .router_over(pages, development)?
             .static_dir_from(
                 "/_fundamental",
                 settings.web_bundle_dir(self.built)?,

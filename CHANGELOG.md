@@ -14,8 +14,9 @@ The first public release.
   `app().run()` for an app that awaits a vault, a database or a message bus before serving.
   It runs once per serve, after the telemetry, the catalog, the SQL connections and the
   registration of the app's pages (which it receives as the listed pages), and before the web
-  router is completed (the bundle, the dev tools and each part's `install`), before the admin
-  surface is declared and before any listener opens. The `the app's state is built` event, in
+  router is built over those pages (the shell, the address registry, the language and unlisted
+  middleware, the bundle, the dev tools and each part's `install`), before the admin surface is
+  declared and before any listener opens. The `the app's state is built` event, in
   the `serve` span, says how long it took. A failure stops the start with `SERVE_006`
   (`AppError::StateFailed`, not retryable, its cause's own flag kept in the chain), logged once
   with its cause chain on the line that says the app stopped. A check never runs it, since it
@@ -881,9 +882,9 @@ The first public release.
 ### Changed
 
 - `App::state` now runs where `App::async_state` does: once the app's pages are registered, and
-  before the web router is completed and the admin surface is declared, where it ran after the
-  admin surface. A start whose state and admin declaration both fail now reports the state's
-  error. Each serve also logs `the app's state is built` with how long it took, and runs in one
+  before the web router is built over them and the admin surface is declared, where it ran after
+  the web router and the admin surface. A start whose state fails beside its web router or its admin
+  declaration now reports the state's error. Each serve also logs `the app's state is built` with how long it took, and runs in one
   `serve` span carrying the app and its environment.
 
 - **Breaking:** `fun generate model --db` refuses a database it does not know with `CLI_016`
