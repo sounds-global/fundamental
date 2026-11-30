@@ -1285,6 +1285,12 @@ The first public release.
   several apps at once. Each run now gets a temp directory of its own, removed afterwards, and
   the directory is a field of its span. Runs that start together before the pinned binary is
   cached each download it into a file of their own, rather than one shared by the whole process.
+
+- A download of the pinned `tailwindcss` that fails, or whose digest is not the published one,
+  and whose partial file cannot then be removed from the cache directory, is now logged as a
+  warning with the file's path and the error, instead of leaving the file there without a word.
+  The fetch still fails with its own `BUILD_038` error.
+
 - `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
   one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
   `fun generate action` writes into a mount list. It used to print
