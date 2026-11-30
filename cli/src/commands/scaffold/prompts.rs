@@ -109,16 +109,13 @@ impl ScaffoldPrompts {
         ticked
             .into_iter()
             .map(|index| {
-                DomainContent::ALL
-                    .get(index)
-                    .copied()
-                    .ok_or_else(|| CliError::PromptFailed {
-                        reason: format!(
-                            "the contents multi-select answered {index}, outside its {} choices",
-                            DomainContent::ALL.len()
-                        ),
-                        source: None,
-                    })
+                DomainContent::ALL.get(index).copied().ok_or_else(|| {
+                    CliError::answer_outside_choices(
+                        "contents multi-select",
+                        index,
+                        DomainContent::ALL.len(),
+                    )
+                })
             })
             .collect()
     }
@@ -317,15 +314,9 @@ fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
     ticked
         .into_iter()
         .map(|index| {
-            apps.get(index)
-                .cloned()
-                .ok_or_else(|| CliError::PromptFailed {
-                    reason: format!(
-                        "the apps multi-select answered {index}, outside its {} choices",
-                        apps.len()
-                    ),
-                    source: None,
-                })
+            apps.get(index).cloned().ok_or_else(|| {
+                CliError::answer_outside_choices("apps multi-select", index, apps.len())
+            })
         })
         .collect()
 }
@@ -335,13 +326,9 @@ fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
 /// # Errors
 /// [`CliError::PromptFailed`] for a position outside the listing.
 fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEntry> {
-    crates.get(index).ok_or_else(|| CliError::PromptFailed {
-        reason: format!(
-            "the domain select answered {index}, outside its {} choices",
-            crates.len()
-        ),
-        source: None,
-    })
+    crates
+        .get(index)
+        .ok_or_else(|| CliError::answer_outside_choices("domain select", index, crates.len()))
 }
 
 /// The engine of `engines` at the position the engine select answered with.
@@ -352,13 +339,7 @@ fn selected_engine(engines: &[Engine], index: usize) -> CliResult<Engine> {
     engines
         .get(index)
         .cloned()
-        .ok_or_else(|| CliError::PromptFailed {
-            reason: format!(
-                "the engine select answered {index}, outside its {} choices",
-                engines.len()
-            ),
-            source: None,
-        })
+        .ok_or_else(|| CliError::answer_outside_choices("engine select", index, engines.len()))
 }
 
 #[cfg(test)]

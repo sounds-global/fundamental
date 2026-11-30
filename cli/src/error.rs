@@ -755,6 +755,15 @@ impl CliError {
         }
     }
 
+    /// The [`Self::PromptFailed`] for a `select` that answered position `index`, outside its
+    /// `choices` choices; it has no cause.
+    pub(crate) fn answer_outside_choices(select: &str, index: usize, choices: usize) -> Self {
+        Self::PromptFailed {
+            reason: format!("the {select} answered {index}, outside its {choices} choices"),
+            source: None,
+        }
+    }
+
     /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
     /// as its cause.
     pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
@@ -827,12 +836,28 @@ mod tests {
     #[test]
     fn an_answer_outside_the_choices_has_no_cause() {
         use std::error::Error as _;
-        let err = CliError::PromptFailed {
-            reason: "the domain select answered 2, outside its 2 choices".to_owned(),
-            source: None,
-        };
+        let err = CliError::answer_outside_choices("domain select", 2, 2);
         assert_eq!(err.error_code(), "CLI_003");
         assert!(err.source().is_none(), "{err:?}");
+    }
+
+    #[test]
+    fn an_answer_outside_the_choices_is_a_client_error() {
+        let err = CliError::answer_outside_choices("domain select", 2, 2);
+        assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn an_answer_outside_the_choices_names_the_select_and_the_position() {
+        let err = CliError::answer_outside_choices("engine select", 5, 3);
+        assert!(
+            matches!(
+                &err,
+                CliError::PromptFailed { reason, source: None }
+                    if reason == "the engine select answered 5, outside its 3 choices"
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
