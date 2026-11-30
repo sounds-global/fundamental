@@ -2,7 +2,7 @@
 
 use tracing::{info, instrument};
 
-use super::event_template::event_source;
+use super::event_template::event_template;
 use super::{
     DomainModuleFile, EventSubject, GenerateEventArgs, ItemName, MountKind, MountWiring,
     MountedItem,
@@ -64,7 +64,7 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
     )?;
     // Planned before the event is written, so a conflicting feature leaves the domain untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Events], &[])?;
-    let events_declared = file.write(&event_source(&name, &subject), &provision, prompts.ui())?;
+    let events_declared = file.write(&event_template(&name, &subject), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
 

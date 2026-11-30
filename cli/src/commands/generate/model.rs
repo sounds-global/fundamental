@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
 
-use super::model_template::model_source;
+use super::model_template::model_template;
 use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
@@ -101,7 +101,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let provision = models_provision(&project, &model_crate, &engine)?;
     write_new_file(
         &model_path,
-        &model_source(&name, &fields, &engine),
+        &model_template(&name, &fields, &engine),
         ExistingFileRefusal::Generated,
     )?;
     if let Some(provision) = &provision {

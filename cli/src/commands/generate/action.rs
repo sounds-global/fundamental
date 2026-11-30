@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tracing::{info, instrument};
 
-use super::action_template::action_source;
+use super::action_template::action_template;
 use super::{DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
@@ -108,7 +108,7 @@ fn write_action(
     provision: &DomainProvision,
     ui: &Ui,
 ) -> CliResult<bool> {
-    let declared = file.write(&action_source(name), provision, ui)?;
+    let declared = file.write(&action_template(name), provision, ui)?;
     ensure_module_decl(
         &src.join("lib.rs"),
         None,

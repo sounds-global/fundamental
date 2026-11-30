@@ -96,7 +96,7 @@ impl DomainModuleFile {
 mod tests {
     use fundamental::core::Error as _;
 
-    use super::super::namespace_template::namespace_source;
+    use super::super::namespace_template::namespace_template;
     use super::*;
     use crate::helpers::{DomainContent, ShopProject, domain_namespaces};
 
@@ -219,7 +219,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        file.write(&namespace_source(&document), &provision, &Ui::new(true))
+        file.write(&namespace_template(&document), &provision, &Ui::new(true))
             .unwrap();
         let found =
             domain_namespaces(shop.project().root(), &DomainCrate::scaffolded_as("shop")).unwrap();

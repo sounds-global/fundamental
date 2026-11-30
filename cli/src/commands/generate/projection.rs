@@ -2,7 +2,7 @@
 
 use tracing::{info, instrument};
 
-use super::projection_template::projection_source;
+use super::projection_template::projection_template;
 use super::{
     DomainModuleFile, GenerateProjectionArgs, ItemName, MountKind, MountWiring, MountedItem,
     ProjectionSource,
@@ -68,7 +68,7 @@ pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResul
     let provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Projections], &[])?;
     let projections_declared = file.write(
-        &projection_source(&name, &sources),
+        &projection_template(&name, &sources),
         &provision,
         prompts.ui(),
     )?;

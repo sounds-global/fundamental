@@ -7,7 +7,7 @@ use super::ItemName;
 ///
 /// The type is `pub` so an app's assembled schema and its checks can name it; it starts with no
 /// relation, with how one is written spelled out.
-pub(super) fn namespace_source(name: &ItemName) -> String {
+pub(super) fn namespace_template(name: &ItemName) -> String {
     let (snake, pascal) = (name.snake(), name.pascal());
     format!(
         "//! The `{pascal}` authorization namespace: the relations a subject can hold on a {snake}.\n\n\
@@ -27,7 +27,7 @@ mod tests {
     use super::*;
 
     fn document() -> String {
-        namespace_source(&ItemName::parse("document").unwrap())
+        namespace_template(&ItemName::parse("document").unwrap())
     }
 
     #[test]
@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn the_namespace_is_named_after_its_snake_case_name() {
-        let src = namespace_source(&ItemName::parse("shared_folder").unwrap());
+        let src = namespace_template(&ItemName::parse("shared_folder").unwrap());
         assert!(src.contains("pub enum SharedFolder {"), "{src}");
         assert!(src.contains("The `shared_folder` namespace"), "{src}");
     }

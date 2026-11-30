@@ -2,7 +2,7 @@
 
 use tracing::{info, instrument};
 
-use super::namespace_template::namespace_source;
+use super::namespace_template::namespace_template;
 use super::{
     DomainModuleFile, GenerateNamespaceArgs, ItemName, MountKind, MountWiring, MountedItem,
 };
@@ -60,7 +60,7 @@ pub(crate) fn run(args: GenerateNamespaceArgs, ctx: CommandContext) -> CliResult
     // Planned before the namespace is written, so a conflicting feature leaves the domain
     // untouched.
     let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Authz], &[])?;
-    let authz_declared = file.write(&namespace_source(&name), &provision, prompts.ui())?;
+    let authz_declared = file.write(&namespace_template(&name), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
 
