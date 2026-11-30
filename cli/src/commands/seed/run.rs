@@ -6,13 +6,29 @@ use fundamental::config::{AppSettings, ResolvedEnvironment};
 use fundamental::core::BuildProfile;
 use fundamental::core::env::EnvVars;
 use fundamental::seed::{RELEASE_OVERRIDE_VAR, SeedError, guard_environment};
-use tracing::debug;
+use tracing::{debug, instrument};
 
 use super::SeedArgs;
 use crate::helpers::Project;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Gate the environment, resolve the app whose seeds to run, and launch its seeder.
+///
+/// # Errors
+/// [`SeedError`](fundamental::seed::SeedError) when the environment cannot be resolved or may
+/// not be seeded, [`CliError::AmbiguousSeedApp`] when several apps define seeds and no `--app`
+/// was given, [`CliError::SeedSpawn`] when `cargo` cannot be launched, and
+/// [`CliError::SeedFailed`] when the seeder exits unsuccessfully. Its span is the one that logs
+/// it.
+#[instrument(
+    skip_all,
+    fields(app = ?args.app, bin = %args.bin, release = args.release),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: SeedArgs, ctx: CommandContext) -> CliResult<()> {
     // A fast pre-check before any compile; the seeder re-checks in-process with the same resolver.
     let environment = ResolvedEnvironment::for_manifest(
@@ -23,7 +39,7 @@ pub(crate) fn run(args: SeedArgs, ctx: CommandContext) -> CliResult<()> {
     .map_err(SeedError::from)?;
     guard_environment(&environment, args.release)?;
 
-    let package = resolve_package(args.app.as_deref())?;
+    let package = resolve_package(args.app.as_deref(), Project::discover)?;
     let cargo_args = cargo_args(package.as_deref(), &args.bin);
 
     let ui = ctx.ui();
@@ -48,15 +64,19 @@ pub(crate) fn run(args: SeedArgs, ctx: CommandContext) -> CliResult<()> {
     Ok(())
 }
 
-/// The app owning the seeds: `--app`, the sole app with `seeds/`, or `None` for a package-less run.
+/// The app owning the seeds: `--app`, the sole app with `seeds/` in the project `discover`
+/// finds, or `None` for a package-less run outside one, which is logged.
 ///
 /// # Errors
 /// [`CliError::AmbiguousSeedApp`] when several apps define seeds and no `--app` was given.
-fn resolve_package(app: Option<&str>) -> Result<Option<String>, CliError> {
+fn resolve_package(
+    app: Option<&str>,
+    discover: impl FnOnce() -> CliResult<Project>,
+) -> Result<Option<String>, CliError> {
     if let Some(app) = app {
         return Ok(Some(app.to_string()));
     }
-    let project = match Project::discover() {
+    let project = match discover() {
         Ok(project) => project,
         Err(error) => {
             debug!(?error, "outside a project: seeding with no package");
@@ -91,7 +111,70 @@ fn override_value(release: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use fundamental::core::Error as _;
+    use tempfile::TempDir;
+
     use super::*;
+    use crate::helpers::logged;
+
+    fn project_seeding(apps: &[&str]) -> (TempDir, Project) {
+        let tmp = TempDir::new().expect("tempdir");
+        fs::write(tmp.path().join("fun.toml"), "[project]\nname = \"p\"\n").expect("manifest");
+        for app in apps {
+            fs::create_dir_all(tmp.path().join("apps").join(app).join("seeds")).expect("seeds");
+        }
+        let project = Project::discover_from(tmp.path()).expect("discoverable");
+        (tmp, project)
+    }
+
+    fn outside() -> CliResult<Project> {
+        Err(CliError::NotInProject {
+            start: "/nowhere".to_owned(),
+        })
+    }
+
+    #[test]
+    fn outside_a_project_seeds_with_no_package_and_logs_the_fallback() {
+        let (package, logs) = logged(|| resolve_package(None, outside));
+        assert_eq!(package.expect("no package"), None);
+        assert!(
+            logs.contains("DEBUG") && logs.contains("outside a project: seeding with no package"),
+            "{logs}"
+        );
+        assert!(logs.contains("NotInProject"), "{logs}");
+    }
+
+    #[test]
+    fn a_named_app_is_seeded_without_looking_for_a_project() {
+        let (package, logs) = logged(|| {
+            resolve_package(Some("billing"), || -> CliResult<Project> {
+                panic!("no project is looked for when an app is named")
+            })
+        });
+        assert_eq!(package.expect("named"), Some("billing".to_owned()));
+        assert!(!logs.contains("outside a project"), "{logs}");
+    }
+
+    #[test]
+    fn the_sole_app_with_seeds_is_seeded() {
+        let (_tmp, project) = project_seeding(&["main"]);
+        let package = resolve_package(None, || Ok(project)).expect("one app");
+        assert_eq!(package, Some("main".to_owned()));
+    }
+
+    #[test]
+    fn several_apps_with_seeds_and_no_app_named_are_refused() {
+        let (_tmp, project) = project_seeding(&["main", "ops"]);
+        let error = resolve_package(None, || Ok(project)).expect_err("ambiguous");
+        assert!(
+            matches!(error, CliError::AmbiguousSeedApp { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_014");
+        assert_eq!(error.http_status_code(), 400);
+    }
 
     #[test]
     fn override_value_reflects_the_flag() {

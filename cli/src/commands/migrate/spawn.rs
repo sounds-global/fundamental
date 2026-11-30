@@ -28,20 +28,20 @@ pub(crate) fn run(
     spawn(app, bin, words, ctx)
 }
 
-/// What [`run`] does, for `fun migrate verify` to run once per app: an error is left to the
-/// calling command's span to log, so it is logged once.
+/// What [`run`] does, for `fun migrate verify` to run once per app. Its span carries the app,
+/// the binary and the words; an error is left to the calling command's span to log, so it is
+/// logged once.
 ///
 /// # Errors
 /// What [`run`] refuses.
+#[instrument(level = "debug", skip(ctx))]
 pub(super) fn spawn(
     app: Option<&str>,
     bin: Option<&str>,
     words: &[&str],
     ctx: &CommandContext,
 ) -> CliResult<()> {
-    let project = Project::discover()
-        .inspect_err(|error| debug!(?error, "outside a project: running the bare migrate role"))
-        .ok();
+    let project = found(Project::discover());
     let package = resolve_package(app, project.as_ref());
     let bin = resolve_bin(bin, package.as_deref(), project.as_ref())?;
 
@@ -78,6 +78,14 @@ pub(super) fn spawn(
     Ok(())
 }
 
+/// The project `discovered` found, or `None` outside one, which runs the bare role; which way it
+/// went is logged.
+fn found(discovered: CliResult<Project>) -> Option<Project> {
+    discovered
+        .inspect_err(|error| debug!(?error, "outside a project: running the bare migrate role"))
+        .ok()
+}
+
 /// `--app`, else `main` inside a project, else `None` outside one.
 fn resolve_package(app: Option<&str>, project: Option<&Project>) -> Option<String> {
     if let Some(app) = app {
@@ -104,6 +112,7 @@ fn resolve_bin(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::logged;
     use std::fs;
     use tempfile::TempDir;
 
@@ -161,5 +170,27 @@ mod tests {
             Some("main".to_string())
         );
         assert_eq!(resolve_package(None, None), None);
+    }
+
+    #[test]
+    fn outside_a_project_the_bare_role_is_run_and_the_fallback_is_logged() {
+        let missing = CliError::NotInProject {
+            start: "/nowhere".to_owned(),
+        };
+        let (project, logs) = logged(|| found(Err(missing)));
+        assert!(project.is_none());
+        assert!(
+            logs.contains("DEBUG") && logs.contains("running the bare migrate role"),
+            "{logs}"
+        );
+        assert!(logs.contains("NotInProject"), "{logs}");
+    }
+
+    #[test]
+    fn inside_a_project_it_is_used_and_no_fallback_is_logged() {
+        let (_t, project) = project_with("layer0", &["layer0-migrate"]);
+        let (found_project, logs) = logged(|| found(Ok(project)));
+        assert!(found_project.is_some());
+        assert!(!logs.contains("bare migrate role"), "{logs}");
     }
 }

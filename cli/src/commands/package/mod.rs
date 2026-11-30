@@ -11,7 +11,7 @@ use fundamental_package::{
 };
 use tracing::instrument;
 
-use crate::commands::build::BuildArgs;
+use crate::commands::build::{BuildArgs, build};
 use crate::helpers::{Manifest, Project, bin_names, cargo_target_dir, create_parent_dirs, git};
 use crate::{CliError, CliResult, CommandContext};
 use tree_entries::tree_entries;
@@ -47,7 +47,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
     let profile = PackageProfile::Production;
 
     refuse_a_changed_tree(&project)?;
-    crate::commands::build::build(BuildArgs::release(app.clone()), ctx)?;
+    build(BuildArgs::release(app.clone()), ctx)?;
     refuse_a_changed_tree(&project)?;
     let commit = git(project.root(), &["rev-parse", "HEAD"])?;
 

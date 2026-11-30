@@ -79,4 +79,34 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_102");
         assert!(err.source().is_some(), "{err:?}");
     }
+
+    #[test]
+    fn a_read_opens_a_debug_span_naming_the_path() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lib.rs");
+        fs::write(&path, "").unwrap();
+        let (read, logs) = logged(|| read_if_present(&path));
+        read.unwrap();
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("read_if_present{"))
+            .unwrap_or_else(|| panic!("no read_if_present span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("path={}", path.display())),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_to_the_command_to_log() {
+        let tmp = TempDir::new().unwrap();
+        let (read, logs) = logged(|| read_if_present(tmp.path()));
+        assert!(matches!(read, Err(CliError::FileIo { .. })), "{read:?}");
+        assert!(!logs.contains("ERROR"), "{logs}");
+        assert!(
+            logs.contains(&format!("path={}", tmp.path().display())),
+            "{logs}"
+        );
+    }
 }

@@ -288,7 +288,15 @@ impl AppWiring {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the manifest cannot be written; the command's span logs it.
-    #[instrument(level = "debug", skip_all, fields(app = %self.app, package = domain.package()))]
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(
+            app = %self.app,
+            package = domain.package(),
+            path = %self.manifest.path().display(),
+        )
+    )]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the span's expansion and each tracing event's are counted"
@@ -489,6 +497,39 @@ mod tests {
             after.contains("domain_billing = { workspace = true, features = [\"server\"] }"),
             "{after}"
         );
+    }
+
+    #[test]
+    fn saving_an_app_wiring_opens_a_span_naming_the_app_the_package_and_the_manifest() {
+        let shop = ShopProject::new();
+        let wiring = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
+        let manifest = shop.project().app_dir("www").join("Cargo.toml");
+        let (saved, logs) = logged(|| wiring.save(&billing()));
+        saved.unwrap();
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("save{"))
+            .unwrap_or_else(|| panic!("no save span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(opened.contains("app=www"), "{logs}");
+        assert!(opened.contains("package=\"domain_billing\""), "{logs}");
+        assert!(
+            opened.contains(&format!("path={}", manifest.display())),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_app_wiring_that_cannot_be_saved_is_a_file_io_error_logged_by_no_one_but_the_command() {
+        let shop = ShopProject::new();
+        let wiring = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
+        shop.remove("apps/www/Cargo.toml");
+        std::fs::create_dir(shop.project().app_dir("www").join("Cargo.toml")).unwrap();
+        let (saved, logs) = logged(|| wiring.save(&billing()));
+        let err = saved.expect_err("a directory stands where the manifest goes");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        assert!(!logs.contains("ERROR"), "{logs}");
+        assert!(!logs.contains("now depends on the domain"), "{logs}");
     }
 
     #[test]

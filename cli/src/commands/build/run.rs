@@ -29,11 +29,17 @@ pub(crate) fn run(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
     build(args, ctx)
 }
 
-/// What `fun build` does, for `fun package` to build with: an error is left to the calling
-/// command's span to log, so it is logged once.
+/// What `fun build` does, for `fun package` to build with. Its span carries the app, the
+/// profile and the surface; an error is left to the calling command's span to log, so it is
+/// logged once.
 ///
 /// # Errors
 /// What [`run`] refuses.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(app = ?args.app, release = args.release, surface = ?args.surface)
+)]
 pub(crate) fn build(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let ui = ctx.ui();

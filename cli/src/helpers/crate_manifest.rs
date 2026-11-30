@@ -469,6 +469,11 @@ impl CrateManifest {
         Ok(true)
     }
 
+    /// The `Cargo.toml` this manifest was read from, which [`Self::save`] writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The manifest's text as [`Self::save`] would write it.
     #[cfg(test)]
     pub(crate) fn text(&self) -> String {

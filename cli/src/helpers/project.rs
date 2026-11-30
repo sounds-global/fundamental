@@ -368,6 +368,29 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_domain_opens_a_debug_span_naming_the_root_and_logs_no_refusal() {
+        let shop = ShopProject::new();
+        let (chosen, logs) = logged(|| {
+            shop.project().domain_chosen(|_crates| {
+                Err(CliError::PromptFailed {
+                    reason: "no terminal".to_string(),
+                })
+            })
+        });
+        assert!(chosen.is_err());
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("domain_chosen{"))
+            .unwrap_or_else(|| panic!("no domain_chosen span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("root={}", shop.project().root().display())),
+            "{logs}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
+    }
+
+    #[test]
     fn a_refused_choice_of_domain_reads_no_crate() {
         use fundamental::core::Error as _;
 
@@ -652,6 +675,22 @@ mod tests {
         );
         assert_eq!(error.error_code(), "CLI_088");
         assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn choosing_domains_opens_a_debug_span_naming_the_root_and_logs_no_refusal() {
+        let shop = shared_and_billing();
+        let (_error, logs) = logged(|| shop.project().domains_chosen(|_crates| Ok(Vec::new())));
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("domains_chosen{"))
+            .unwrap_or_else(|| panic!("no domains_chosen span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("root={}", shop.project().root().display())),
+            "{logs}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]

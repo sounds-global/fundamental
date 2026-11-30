@@ -385,4 +385,22 @@ mod tests {
         assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
         assert!(!logs.contains("ERROR"), "{logs}");
     }
+
+    #[test]
+    fn ensuring_the_lines_opens_a_debug_span_naming_the_path_and_the_declaration() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lib.rs");
+        let (added, logs) = logged(|| ensure_lines(&path, "pub mod slices;", "pub mod slices;"));
+        assert!(added.unwrap());
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("ensure_lines{"))
+            .unwrap_or_else(|| panic!("no ensure_lines span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("path={}", path.display())),
+            "{logs}"
+        );
+        assert!(opened.contains("decl=\"pub mod slices;\""), "{logs}");
+    }
 }

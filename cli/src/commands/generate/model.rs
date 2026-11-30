@@ -428,4 +428,41 @@ mod tests {
         assert_eq!(mc.models_decl(), "mod models;");
         assert!(mc.entry_file().ends_with("src/main.rs"));
     }
+
+    #[test]
+    fn amending_the_apps_manifest_opens_a_debug_span_naming_its_dir_and_engine() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.toml"),
+            "[package]\nname = \"main\"\n\n[dependencies]\nfundamental = { workspace = true }\n",
+        )
+        .unwrap();
+        let (amended, logs) = logged(|| amend_app_cargo_toml(tmp.path(), &Engine::SqlDb));
+        amended.unwrap();
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("amend_app_cargo_toml{"))
+            .unwrap_or_else(|| panic!("no amend_app_cargo_toml span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("dir={}", tmp.path().display())),
+            "{logs}"
+        );
+        assert!(opened.contains("engine=SqlDb"), "{logs}");
+    }
+
+    #[test]
+    fn an_app_manifest_that_cannot_be_read_is_left_to_the_command_to_log() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (amended, logs) = logged(|| amend_app_cargo_toml(tmp.path(), &Engine::SqlDb));
+        assert!(
+            matches!(amended, Err(CliError::FileIo { .. })),
+            "{amended:?}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
+        assert!(
+            logs.contains(&format!("dir={}", tmp.path().display())),
+            "{logs}"
+        );
+    }
 }
