@@ -57,8 +57,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         .with_tailwind(tailwind);
     // Checked before the review, so a scaffold that would overwrite a file is refused before
     // anything is written.
-    let files = ProjectFiles::of(&plan);
-    files.refuse_existing()?;
+    let files = ProjectFiles::of(&plan).refuse_existing()?;
 
     if !confirm(&prompts, &plan, resolver.interactive())? {
         prompts.ui().status("cancelled — nothing was written");

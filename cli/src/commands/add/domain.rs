@@ -66,6 +66,9 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         .with_bases(bases),
         apps,
     };
+    // Checked before the review, as `fun new` checks its scaffold, since only checked files can
+    // be written. With `domain/<name>/` refused above, none of its files is there yet.
+    let files = domain_crate_scaffold(&addition.plan, project.root()).refuse_existing()?;
     let ui = prompts.ui();
     addition.print_review(ui);
     if resolver.interactive() && !prompts.confirm("domain")? {
@@ -78,7 +81,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         ui.note("non-interactive: creating without confirmation");
     }
 
-    domain_crate_scaffold(&addition.plan, project.root()).write_new()?;
+    files.write_new()?;
     report_given_for_apps(ui, &addition.plan);
     for base in &addition.plan.bases {
         info!(on = base.package(), "the domain now depends on another");
