@@ -35,11 +35,11 @@ use surface::Surface;
 use ui::Ui;
 
 fn main() {
-    let (cli, verb) = Cli::parse_with_verb();
+    let cli = Cli::parse_with_verb();
     init_tracing(cli.verbose, cli.quiet);
     let quiet = cli.quiet;
 
-    if let Err(err) = cli.run(&verb) {
+    if let Err(err) = cli.run() {
         Ui::new(quiet).failure(&err);
         std::process::exit(err.exit_code());
     }

@@ -2,23 +2,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
 use tempfile::TempDir;
 use toml::Table;
 
 mod common;
-use common::{rewrite, single_domain_project};
-
-/// `fun <args>` run in the project at `root`; piped, so it is unattended.
-fn fun_in(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(args)
-        .env("CARGO_NET_OFFLINE", "true")
-        .current_dir(root)
-        .output()
-        .expect("spawn fun")
-}
+use common::{fun_in, rewrite, single_domain_project};
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))

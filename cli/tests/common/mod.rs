@@ -1,4 +1,4 @@
-//! What the integration tests that build a *generated* project share.
+//! What the integration tests of the `fun` binary share.
 
 #[allow(dead_code, reason = "each test binary uses its own subset")]
 #[expect(
@@ -6,6 +6,12 @@
     reason = "an `expect` would fail in the binaries that use all of it"
 )]
 mod cargo_in_generated;
+#[allow(dead_code, reason = "each test binary uses its own subset")]
+#[expect(
+    clippy::allow_attributes,
+    reason = "an `expect` would fail in the binaries that use all of it"
+)]
+mod fun_in;
 #[allow(dead_code, reason = "each test binary uses its own subset")]
 #[expect(
     clippy::allow_attributes,
@@ -23,6 +29,13 @@ mod single_domain_project;
     reason = "each test binary uses its own subset"
 )]
 pub use cargo_in_generated::cargo_in_generated;
+#[allow(unused_imports)]
+#[expect(
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    reason = "each test binary uses its own subset"
+)]
+pub use fun_in::fun_in;
 #[allow(unused_imports)]
 #[expect(
     clippy::allow_attributes,

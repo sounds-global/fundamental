@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use toml::Table;
 
 mod common;
-use common::{cargo_in_generated, manifest_text, rewrite, single_domain_project};
+use common::{cargo_in_generated, fun_in, manifest_text, rewrite, single_domain_project};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1271,15 +1271,6 @@ fn build_against_this_checkout(root: &Path) {
             );
         fs::write(&manifest, patched).unwrap();
     }
-}
-
-fn fun_in(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(args)
-        .env("CARGO_NET_OFFLINE", "true")
-        .current_dir(root)
-        .output()
-        .expect("spawn fun")
 }
 
 fn worker_project() -> (TempDir, PathBuf) {

@@ -31,7 +31,10 @@ use crate::{CliError, CliResult, CommandContext};
     skip(args, ctx),
     fields(name = %args.name, with = ?args.with, app = ?args.app, on = ?args.on, yes = args.yes)
 )]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "each refusal's `?` is counted, with the span's expansion and each tracing event's"
+)]
 pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     let name = DomainName::parse(&args.name)?;
     let project = Project::discover()?;

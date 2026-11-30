@@ -7,6 +7,9 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+mod common;
+use common::fun_in;
+
 /// A committed project whose `fun.toml` is `manifest`, with `files` beside it.
 fn committed_project(manifest: &str, files: &[(&str, &str)]) -> TempDir {
     let tmp = TempDir::new().expect("tempdir");
@@ -37,17 +40,6 @@ fn git(root: &Path, args: &[&str]) {
     assert!(status.success(), "git {args:?}");
 }
 
-fn fun_in(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(args)
-        // Offline: a `fun` verb that ends in cargo must never reach the network.
-        .env("CARGO_NET_OFFLINE", "true")
-        .env_remove("RUST_LOG")
-        .current_dir(root)
-        .output()
-        .expect("spawn fun")
-}
-
 /// The error events `fun` logged on stderr; its own `error[CLI_…]` line is not one.
 fn error_events(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stderr)
@@ -57,13 +49,26 @@ fn error_events(output: &Output) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn a_package_that_fails_in_its_build_is_logged_once() {
-    // A root `Cargo.toml` cargo cannot parse fails `cargo build` before anything compiles.
-    let project = committed_project(
+/// A worker app `main` whose root `Cargo.toml` cargo cannot parse, so `cargo build` fails before
+/// anything compiles.
+fn unbuildable_project() -> TempDir {
+    committed_project(
         "[project]\nname = \"p\"\n\n[apps.main]\nworker = {}\n",
         &[("Cargo.toml", "this is not [ a manifest\n")],
-    );
+    )
+}
+
+/// An app `ops` whose crate declares no `migrate` binary.
+fn project_without_a_migrator() -> TempDir {
+    committed_project(
+        "[project]\nname = \"p\"\n",
+        &[("apps/ops/Cargo.toml", "[package]\nname = \"ops\"\n")],
+    )
+}
+
+#[test]
+fn a_package_that_fails_in_its_build_is_logged_once() {
+    let project = unbuildable_project();
 
     let output = fun_in(project.path(), &["package", "main"]);
 
@@ -77,11 +82,30 @@ fn a_package_that_fails_in_its_build_is_logged_once() {
 }
 
 #[test]
-fn a_migration_verify_that_fails_in_its_spawn_is_logged_once() {
-    let project = committed_project(
-        "[project]\nname = \"p\"\n",
-        &[("apps/ops/Cargo.toml", "[package]\nname = \"ops\"\n")],
+fn a_package_builds_inside_the_build_span_naming_its_app_profile_and_surface() {
+    let project = unbuildable_project();
+
+    let output = fun_in(project.path(), &["--verbose", "package", "main"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let build = ":run{app=Some(\"main\") release=true surface=Some(Web)}:";
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains(" DEBUG ") && line.contains(build)),
+        "{stderr}"
     );
+    assert!(
+        error_events(&output)
+            .iter()
+            .all(|line| !line.contains(build)),
+        "the build span logs no error of its own: {stderr}"
+    );
+}
+
+#[test]
+fn a_migration_verify_that_fails_in_its_spawn_is_logged_once() {
+    let project = project_without_a_migrator();
 
     let output = fun_in(
         project.path(),
@@ -95,4 +119,37 @@ fn a_migration_verify_that_fails_in_its_spawn_is_logged_once() {
     assert_eq!(errors.len(), 1, "{stderr}");
     assert!(errors[0].contains("code=\"CLI_041\""), "{stderr}");
     assert!(errors[0].contains("AppBinMissing"), "{stderr}");
+}
+
+#[test]
+fn a_migration_verify_spawns_inside_the_spawn_span_naming_its_app_bin_and_words() {
+    let project = project_without_a_migrator();
+
+    let output = fun_in(
+        project.path(),
+        &[
+            "--verbose",
+            "migrate",
+            "verify",
+            "--app",
+            "ops",
+            "--base",
+            "main",
+        ],
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let spawn = ":run{app=Some(\"ops\") bin=None words=[\"verify\", ";
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains(" DEBUG ") && line.contains(spawn)),
+        "{stderr}"
+    );
+    assert!(
+        error_events(&output)
+            .iter()
+            .all(|line| !line.contains(spawn)),
+        "the spawn span logs no error of its own: {stderr}"
+    );
 }
