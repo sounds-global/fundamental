@@ -336,6 +336,10 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
 /// about and left there, so the fetch's own error stays the one its caller sees; a download curl
 /// never wrote is nothing to remove.
 #[instrument(skip_all, fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one match; the span's expansion and each tracing event's are counted"
+)]
 fn remove_partial(path: &Path) {
     match remove_file(path) {
         Ok(()) => debug!("partial download removed"),
