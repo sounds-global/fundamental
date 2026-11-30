@@ -1231,6 +1231,11 @@ The first public release.
 
 ### Fixed
 
+- `#[derive(Messages)]`, `#[derive(Model)]`, `#[derive(Schema)]` and `#[derive(Validate)]` read
+  a field as an `Option` the way `#[derive(Error)]` already did: `Option<T>`, `option::Option<T>`,
+  `std::option::Option<T>` or `core::option::Option<T>`. A type named `Option` under another path,
+  such as `my::Option<T>`, is no longer taken for one. `#[derive(Model)]` used to recognise only a
+  bare `Option<T>` as a nullable column, so a `std::option::Option<T>` field is now nullable too.
 - A `fun` prompt that cannot run on the terminal keeps the terminal's error as the cause of its
   `CLI_003` failure, so the failure's log carries the whole chain instead of a flattened string.
   Its code, message and status are unchanged. A domain name the prompt refuses and asks again

@@ -5,6 +5,8 @@ use syn::{Data, DeriveInput, Fields, Ident, Type};
 
 use fundamental_core::model::cql::ClusteringOrder;
 
+use crate::derives::option_inner::option_inner;
+
 use super::{ColumnSpec, DatabaseBinding, FieldAttrs, FieldInfo, SchemaBackend, StructAttrs};
 
 /// The prefix of every table the framework itself owns.
@@ -392,7 +394,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             || f.attrs.skip
             || f.attrs.unbound
             || FieldInfo::is_encrypted_column(f.ty)
-            || !FieldInfo::is_option_type(f.ty)
+            || option_inner(f.ty).is_none()
         {
             return Err(syn::Error::new_spanned(
                 f.ident,
@@ -687,7 +689,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             kind: #core::outbox::RefusalKind::ValueRefused,
                         }
                     };
-                    if FieldInfo::is_option_type(field_ty) {
+                    if option_inner(field_ty).is_some() {
                         quote! {
                             {
                                 let __val: Option<String> = #sql::sqlx::Row::try_get_unchecked(row, #col_name)?;
@@ -1928,7 +1930,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             Some(quote! { self.#field = ::core::default::Default::default(); })
                         } else if !FieldInfo::is_moment_type(f.ty) {
                             None
-                        } else if FieldInfo::is_option_type(f.ty) {
+                        } else if option_inner(f.ty).is_some() {
                             Some(quote! {
                                 self.#field = self.#field.map(#core::model::sql::stored_moment);
                             })
@@ -2735,7 +2737,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 .clone()
                 .unwrap_or_else(|| field.ident.to_string());
             let col_type = FieldInfo::rust_type_to_sqlite(field.ty);
-            let nullable = FieldInfo::is_option_type(field.ty);
+            let nullable = option_inner(field.ty).is_some();
             column_info.push((col_name, col_type.to_string(), nullable));
         }
 
@@ -2891,7 +2893,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         FieldInfo::rust_type_to_sqlite(f.ty)
                     };
-                    let nullable = FieldInfo::is_option_type(f.ty);
+                    let nullable = option_inner(f.ty).is_some();
                     quote! {
                         #sync::SyncColumn {
                             name: #col,

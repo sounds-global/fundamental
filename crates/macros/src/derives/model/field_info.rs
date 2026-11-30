@@ -1,12 +1,13 @@
 //! Per-field helpers shared across the `Model` derive's backend arms.
 
 use quote::quote;
-use syn::{Ident, Type};
+use syn::{GenericArgument, Ident, PathArguments, Type};
 
 use fundamental_core::model::cql::ClusteringOrder;
 use fundamental_core::model::sql::ShardKind;
 
 use super::FieldAttrs;
+use crate::derives::option_inner::option_inner;
 
 /// Information about a parsed field.
 pub(super) struct FieldInfo<'a> {
@@ -59,25 +60,9 @@ impl<'a> FieldInfo<'a> {
         )
     }
 
-    /// The `T` of a leading `Option<T>`.
-    fn option_inner(ty: &Type) -> Option<&Type> {
-        let Type::Path(tp) = ty else { return None };
-        let seg = tp.path.segments.last()?;
-        if seg.ident != "Option" {
-            return None;
-        }
-        match &seg.arguments {
-            syn::PathArguments::AngleBracketed(args) => match args.args.first() {
-                Some(syn::GenericArgument::Type(inner)) => Some(inner),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// The inner secret type of an `Option<Secret*>` field.
     pub fn optional_secret_inner(ty: &Type) -> Option<&Type> {
-        Self::option_inner(ty).filter(|inner| Self::is_secret_type(inner))
+        option_inner(ty).filter(|inner| Self::is_secret_type(inner))
     }
 
     /// Whether this field is encrypted: a secret or an `Option` of one.
@@ -133,11 +118,6 @@ impl<'a> FieldInfo<'a> {
             .encryption_key
             .clone()
             .unwrap_or_else(|| "default".to_string())
-    }
-
-    pub fn is_option_type(ty: &Type) -> bool {
-        let type_str = quote!(#ty).to_string();
-        type_str.starts_with("Option <") || type_str.starts_with("Option<")
     }
 
     /// Whether this is a moment (`DateTime<…>`, or an `Option` of one), which a `TIMESTAMPTZ`
@@ -309,7 +289,7 @@ impl<'a> FieldInfo<'a> {
             storage_type,
             storage_type_expr,
             default: self.attrs.default.clone(),
-            nullable: Self::is_option_type(self.ty),
+            nullable: option_inner(self.ty).is_some(),
             primary_key: self.attrs.is_id,
             shard: self.attrs.shard,
         })
@@ -358,9 +338,9 @@ impl<'a> FieldInfo<'a> {
             };
         }
 
-        if ty_str.starts_with("Option<") {
-            let inner = &ty_str["Option<".len()..ty_str.len() - 1];
-            let extract = Self::cql_value_extract(inner, col_name, idx);
+        if let Some(inner) = option_inner(field_ty) {
+            let inner = quote!(#inner).to_string().replace(' ', "");
+            let extract = Self::cql_value_extract(&inner, col_name, idx);
             // A present value that fails to decode is an error, not `None`; the annotation pins the
             // primitive arms' error type.
             return quote! {
@@ -533,40 +513,26 @@ impl<'a> FieldInfo<'a> {
 impl<'a> FieldInfo<'a> {
     /// The terminal path-segment ident of a type, through one `Option` (`Option<Uuid>` → `Uuid`).
     fn terminal_ident(ty: &Type) -> Option<String> {
-        let Type::Path(tp) = ty else { return None };
-        let seg = tp.path.segments.last()?;
-        if seg.ident == "Option"
-            && let syn::PathArguments::AngleBracketed(args) = &seg.arguments
-            && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
-        {
+        if let Some(inner) = option_inner(ty) {
             return Self::terminal_ident(inner);
         }
-        Some(seg.ident.to_string())
+        let Type::Path(tp) = ty else { return None };
+        tp.path.segments.last().map(|seg| seg.ident.to_string())
     }
 
     /// Whether the type is `Vec<u8>` (after unwrapping `Option`), which maps to BLOB.
     fn is_byte_vec(ty: &Type) -> bool {
-        let inner = match ty {
-            Type::Path(tp) if tp.path.segments.last().is_some_and(|s| s.ident == "Option") => {
-                match &tp.path.segments.last().unwrap().arguments {
-                    syn::PathArguments::AngleBracketed(a) => match a.args.first() {
-                        Some(syn::GenericArgument::Type(t)) => t,
-                        _ => ty,
-                    },
-                    _ => ty,
-                }
-            }
-            other => other,
+        let Type::Path(tp) = option_inner(ty).unwrap_or(ty) else {
+            return false;
         };
-        let Type::Path(tp) = inner else { return false };
         let Some(seg) = tp.path.segments.last() else {
             return false;
         };
         if seg.ident != "Vec" {
             return false;
         }
-        matches!(&seg.arguments, syn::PathArguments::AngleBracketed(a)
-            if matches!(a.args.first(), Some(syn::GenericArgument::Type(Type::Path(p)))
+        matches!(&seg.arguments, PathArguments::AngleBracketed(a)
+            if matches!(a.args.first(), Some(GenericArgument::Type(Type::Path(p)))
                 if p.path.is_ident("u8")))
     }
 
@@ -624,7 +590,7 @@ impl<'a> FieldInfo<'a> {
             return quote! { #value::from(self.#ident.clone()) }; // Vec<u8> / Option<Vec<u8>> → BLOB
         }
 
-        let is_opt = Self::is_option_type(self.ty);
+        let is_opt = option_inner(self.ty).is_some();
         match Self::terminal_ident(self.ty).as_deref() {
             Some("String" | "str" | "bool" | "i32" | "i64" | "f64") => {
                 quote! { #value::from(self.#ident.clone()) }
@@ -664,7 +630,7 @@ impl<'a> FieldInfo<'a> {
             .column
             .clone()
             .unwrap_or_else(|| ident.to_string());
-        let is_opt = Self::is_option_type(self.ty);
+        let is_opt = option_inner(self.ty).is_some();
 
         if let Some(inner) = Self::localized_inner(self.ty) {
             let core = crate::derives::core_path();
@@ -799,7 +765,7 @@ impl<'a> FieldInfo<'a> {
         ident: &syn::Ident,
         core: &proc_macro2::TokenStream,
     ) -> proc_macro2::TokenStream {
-        if Self::is_option_type(ty) {
+        if option_inner(ty).is_some() {
             quote! {
                 self.#ident
                     .as_ref()
@@ -1005,5 +971,33 @@ mod tests {
             "resolution_cache_entries"
         );
         assert_eq!(FieldInfo::infer_table_name("AuditOutbox"), "audit_outboxes");
+    }
+
+    #[test]
+    fn an_optional_byte_vec_is_a_blob_under_any_option_path() {
+        assert_eq!(
+            FieldInfo::rust_type_to_sqlite(&ty("Option<Vec<u8>>")),
+            "BLOB"
+        );
+        assert_eq!(
+            FieldInfo::rust_type_to_sqlite(&ty("std::option::Option<Vec<u8>>")),
+            "BLOB"
+        );
+    }
+
+    #[test]
+    fn a_byte_vec_under_another_option_is_not_a_blob() {
+        assert_ne!(
+            FieldInfo::rust_type_to_sqlite(&ty("my::Option<Vec<u8>>")),
+            "BLOB"
+        );
+    }
+
+    #[test]
+    fn a_std_option_column_reads_its_inner_type() {
+        assert_eq!(
+            FieldInfo::rust_type_to_postgres(&ty("std::option::Option<i64>")),
+            FieldInfo::rust_type_to_postgres(&ty("i64"))
+        );
     }
 }
