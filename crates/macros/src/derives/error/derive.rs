@@ -4,6 +4,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Data, DeriveInput};
 
+use crate::derives::template::option_inner;
+
 use super::{
     ErrorAttr, FieldAnalysis, FromFieldInfo, Interpolate, VariantInfo,
     generate_unauthenticated_impl,
@@ -136,8 +138,8 @@ pub(super) fn error_impl(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             for (idx, field) in variant.fields.iter().enumerate() {
                 let ty = &field.ty;
-                let is_source_like = FieldAnalysis::has_source_attr(&field.attrs)
-                    || FieldAnalysis::has_from_attr(&field.attrs);
+                let is_source = FieldAnalysis::has_source_attr(&field.attrs);
+                let is_source_like = is_source || FieldAnalysis::has_from_attr(&field.attrs);
                 let is_override = FieldAnalysis::has_overrides_attr(&field.attrs)?;
 
                 for (p_idx, param) in type_params.iter().enumerate() {
@@ -149,7 +151,11 @@ pub(super) fn error_impl(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         display_params.insert(p_idx);
                     }
                     // A `#[source] Option<E>` holds an `E`, so `E` is the error bound.
-                    let source_ty = crate::derives::template::option_inner(ty).unwrap_or(ty);
+                    let source_ty = if is_source {
+                        option_inner(ty).unwrap_or(ty)
+                    } else {
+                        ty
+                    };
                     if is_source_like && as_param(source_ty, &type_params) == Some(p_idx) {
                         error_params.insert(p_idx);
                     }

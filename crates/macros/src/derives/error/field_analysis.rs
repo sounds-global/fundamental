@@ -4,6 +4,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Attribute, Fields, Ident, Type};
 
+use crate::derives::template::is_option;
+
 /// A variant's fields, analysed.
 pub(super) struct FieldAnalysis {
     /// Destructures every field by name.
@@ -145,7 +147,7 @@ impl FieldAnalysis {
 
                     bound_idents.push(quote! { #var_name });
                     bound_names.push(var_name.to_string());
-                    bound_is_option.push(crate::derives::template::is_option(&field.ty));
+                    bound_is_option.push(is_option(&field.ty));
                     bound_types.push(field.ty.clone());
                     bound_skip_param.push(Self::has_skip_param_attr(&field.attrs));
 
@@ -169,12 +171,13 @@ impl FieldAnalysis {
                 }
 
                 let source_idx = source_idx.or(implied_source);
-                let source_is_option = source_pos.or(implied_source_pos).is_some_and(|src| {
+                // Only an explicit `#[source]` may be an `Option`; a `#[from]` source is not.
+                let source_is_option = source_pos.is_some_and(|src| {
                     unnamed
                         .unnamed
                         .iter()
                         .nth(src)
-                        .is_some_and(|f| crate::derives::template::is_option(&f.ty))
+                        .is_some_and(|f| is_option(&f.ty))
                 });
                 let pattern = quote! { ( #(#patterns),* ) };
                 let wildcard_pattern = pattern.clone();
@@ -214,8 +217,8 @@ impl FieldAnalysis {
                 let mut source_field = None;
                 // `#[from]` implies `#[source]`; an explicit `#[source]` wins.
                 let mut implied_source = None;
-                let mut source_is_option = None;
-                let mut implied_source_is_option = None;
+                // Only an explicit `#[source]` may be an `Option`; a `#[from]` source is not.
+                let mut source_is_option = false;
                 let mut field_names = Vec::new();
                 let mut from_fields = Vec::new();
                 let mut bound_idents = Vec::new();
@@ -231,20 +234,18 @@ impl FieldAnalysis {
 
                     bound_idents.push(quote! { #name });
                     bound_names.push(name.to_string());
-                    bound_is_option.push(crate::derives::template::is_option(&field.ty));
+                    bound_is_option.push(is_option(&field.ty));
                     bound_types.push(field.ty.clone());
                     bound_skip_param.push(Self::has_skip_param_attr(&field.attrs));
 
                     if Self::has_source_attr(&field.attrs) {
                         source_field = Some(quote! { #name });
-                        source_is_option = Some(crate::derives::template::is_option(&field.ty));
+                        source_is_option = is_option(&field.ty);
                     }
 
                     if Self::has_from_attr(&field.attrs) || implicit_catch_all {
                         from_fields.push((field.ty.clone(), false, Some(name.clone())));
                         implied_source.get_or_insert(quote! { #name });
-                        implied_source_is_option
-                            .get_or_insert(crate::derives::template::is_option(&field.ty));
                     }
 
                     if Self::has_overrides_attr(&field.attrs)? || implicit_catch_all {
@@ -253,9 +254,6 @@ impl FieldAnalysis {
                 }
 
                 let source_field = source_field.or(implied_source);
-                let source_is_option = source_is_option
-                    .or(implied_source_is_option)
-                    .unwrap_or(false);
                 let pattern = quote! { { #(#field_names),*, .. } };
                 let wildcard_pattern = quote! { { .. } };
                 let source_pattern = source_field.as_ref().map(|name| quote! { { #name, .. } });
