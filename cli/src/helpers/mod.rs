@@ -66,7 +66,6 @@ mod shop_project;
 mod staged_domains;
 mod worker_sample;
 mod workspace_manifest;
-mod write_binary_file;
 mod write_file;
 mod write_new_file;
 
@@ -136,6 +135,5 @@ pub(crate) use shop_project::ShopProject;
 pub(crate) use staged_domains::StagedDomains;
 pub(crate) use worker_sample::WorkerSample;
 pub(crate) use workspace_manifest::WorkspaceManifest;
-pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;
 pub(crate) use write_new_file::write_new_file;

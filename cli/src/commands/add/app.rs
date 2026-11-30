@@ -15,10 +15,12 @@ use tracing::{debug, instrument};
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
 /// `--db`, a `--domain` naming no domain, several domains and no `--domain` in an unattended
-/// run, a domain that defines a feature the app needs differently, a failed prompt, or an
-/// unwritable file. A feature a domain lacks is added to it, and reported. A worker's sample
-/// message is written into the `events` module of the app's first domain, with the module and
-/// its feature when the domain lacks them; one the domain already has is kept.
+/// run, a domain that defines a feature the app needs differently, a file already where the app
+/// crate writes one ([`CliError::ScaffoldFilesExist`](crate::CliError::ScaffoldFilesExist)), a
+/// failed prompt, or an unwritable file. No file of the app crate is ever replaced. A feature a
+/// domain lacks is added to it, and reported. A worker's sample message is written into the
+/// `events` module of the app's first domain, with the module and its feature when the domain
+/// lacks them; one the domain already has is kept.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes)
@@ -58,6 +60,10 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         .with_databases(databases)
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
+    // Checked before the review, so a file in the crate's way is refused before anything is
+    // written, as `fun new` refuses one.
+    let files = generate_app_crate(&plan, &app_dir);
+    files.refuse_existing(&app_dir)?;
     // Staged before the review, so a conflicting definition is refused before anything is written.
     let staged = stage_domains(&project, &plan)?;
 
@@ -67,7 +73,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     staged.apply(prompts.ui())?;
-    generate_app_crate(&plan, &app_dir)?;
+    files.write_new()?;
 
     manifest.add_app(&args.name, &surfaces, port)?;
     for engine in &plan.databases {

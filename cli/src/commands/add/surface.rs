@@ -8,6 +8,7 @@ use tracing::{debug, instrument, warn};
 use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::generate::{MountKind, MountedItem};
+use crate::commands::new::ScaffoldFiles;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
@@ -20,8 +21,10 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 
 /// Register the surface in `fun.toml` and add its builder line, handlers and feature to the app.
 ///
-/// The domains of a web surface are resolved, and checked for their `server` feature, before
-/// anything is written: a refusal leaves `fun.toml` and the app as they were. A domain that
+/// The domains of a web surface are resolved, and checked for their `server` feature, and the
+/// native surface's files are checked for one already in their way, before anything is written:
+/// a refusal leaves `fun.toml` and the app as they were. No file of the native crate is ever
+/// replaced. A domain that
 /// lacks the feature (`sync-server` for the sync surface, `events` for a worker) has it added,
 /// and the output says so. A worker's sample message is written into the `events` module of the
 /// app's first domain, which is added when the domain lacks it.
@@ -29,7 +32,9 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 ///
 /// # Errors
 /// A [`CliError`] if the project or app cannot be found, the surface is already declared, a
-/// prompt fails, or a file cannot be read or written. For the web surface also: a `--domain`
+/// prompt fails, or a file cannot be read or written. For the native surface also: a file already
+/// where the native crate writes one ([`CliError::ScaffoldFilesExist`]). For the web surface also:
+/// a `--domain`
 /// naming no domain ([`CliError::UnknownDomain`]), several domains and no `--domain` in an
 /// unattended run ([`CliError::AmbiguousDomainCrate`]), a multi-select confirmed with none ticked
 /// ([`CliError::NoDomainChosen`]), a domain at `domain/<name>/` the workspace does not declare
@@ -56,7 +61,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let resolver = PlanResolver::for_run_without_yes(&prompts);
     let tailwind = resolver.tailwind(args.tailwind, &[args.kind])?;
     let ui = prompts.ui();
-    let (route, staged) = surface_route(&resolver, &args, &project, ui)?;
+    let (route, staged) = surface_route(&resolver, &args, &project, &manifest, ui)?;
 
     // Matches the `fun new` defaults (worker ignores it).
     manifest.add_surface(&args.app, args.kind, args.kind.default_port())?;
@@ -71,7 +76,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
             add_web(&project, &manifest, &args, &domains, ui)?;
             print_web_guidance(ui, &args.app, tailwind, &domains);
         }
-        SurfaceRoute::Native => add_native(&project, &manifest, &args, ui)?,
+        SurfaceRoute::Native(files) => add_native(&project, &args, &files, ui)?,
         SurfaceRoute::BuilderLine => add_builder_line(&project, &manifest, &args, ui)?,
     }
     ui.blank();
@@ -85,8 +90,8 @@ enum SurfaceRoute {
     /// The web surface: its islands crate, depending on these domains, each with its `server`
     /// feature.
     Web(AppDomains),
-    /// The native surface: a sibling crate of all-new files.
-    Native,
+    /// The native surface: a sibling crate of all-new files, none of which is there yet.
+    Native(ScaffoldFiles),
     /// A surface that is one builder line on the app's `App`.
     BuilderLine,
 }
@@ -94,7 +99,8 @@ enum SurfaceRoute {
 /// The way the surface of `args` is added, with what its domains lack for it, staged before
 /// anything is written.
 ///
-/// The web surface resolves its domains and stages the `server` feature each lacks. The sync
+/// The web surface resolves its domains and stages the `server` feature each lacks. The native
+/// surface gathers its crate's files and refuses any already in their way. The sync
 /// surface stages the `sync-server` feature each of the app's domains lacks, and a worker what
 /// [`WorkerSample::stage`] stages: the `events` feature, the `events` module of the first domain
 /// and its sample message. A domain with no manifest is skipped by
@@ -105,12 +111,14 @@ enum SurfaceRoute {
 /// # Errors
 /// For the web surface, what [`PlanResolver::app_domains`] refuses; for the web, sync and worker
 /// surfaces, [`CliError::DomainFeatureConflict`] for a domain that defines the feature
-/// differently, or a manifest that cannot be read.
+/// differently, or a manifest that cannot be read; for the native surface, what
+/// [`native_crate_files`] refuses.
 #[instrument(skip_all, fields(app = %args.app, kind = args.kind.as_str(), domains = ?args.domain))]
 fn surface_route(
     resolver: &PlanResolver<'_>,
     args: &AddSurfaceArgs,
     project: &Project,
+    manifest: &Manifest,
     ui: &Ui,
 ) -> CliResult<(SurfaceRoute, StagedDomains)> {
     let root = project.root();
@@ -120,10 +128,11 @@ fn surface_route(
             let provisions = domains.provision(root, &[DomainCargoFeature::Server])?;
             Ok((SurfaceRoute::Web(domains), provisions.into()))
         }
-        Surface::Native => Ok((
-            reading_the_apps_domains(SurfaceRoute::Native, args, ui),
-            Vec::new().into(),
-        )),
+        Surface::Native => {
+            let files = native_crate_files(project, manifest, &args.app)?;
+            let route = reading_the_apps_domains(SurfaceRoute::Native(files), args, ui);
+            Ok((route, Vec::new().into()))
+        }
         Surface::Sync => {
             let route = reading_the_apps_domains(SurfaceRoute::BuilderLine, args, ui);
             let domains = project.app_domains(&args.app);
@@ -174,16 +183,15 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
     )
 }
 
-/// The native surface: a sibling crate of all-new files, so it is generated outright.
+/// The native surface: its sibling crate of all-new `files`, written outright.
 #[instrument(skip_all, fields(app = %args.app))]
 fn add_native(
     project: &Project,
-    manifest: &Manifest,
     args: &AddSurfaceArgs,
+    files: &ScaffoldFiles,
     ui: &Ui,
 ) -> CliResult<()> {
-    let domains = project.app_domains(&args.app);
-    generate_native_tree(project, manifest, &args.app, domains)?;
+    write_native_tree(project, &args.app, files)?;
     print_added(ui, args);
     print_native_guidance(ui, &args.app);
     Ok(())
@@ -409,19 +417,17 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
     Ok(true)
 }
 
-/// Generate `apps/<app>/native` and register it and its hooks crate in the workspace.
+/// The files of `apps/<app>/native`, none of which is there yet.
 ///
 /// # Errors
-/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
-/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
-/// its `workspace` is not a table or its `members` not an array.
-#[instrument(skip_all, fields(app = app, domains = %domains.packages()))]
-fn generate_native_tree(
+/// [`CliError::ScaffoldFilesExist`] naming each file already in their way, or [`CliError::FileIo`]
+/// when whether one exists cannot be told.
+#[instrument(skip_all, fields(app = app))]
+fn native_crate_files(
     project: &Project,
     manifest: &Manifest,
     app: &str,
-    domains: AppDomains,
-) -> CliResult<()> {
+) -> CliResult<ScaffoldFiles> {
     use crate::commands::new::generate_native_crate;
     use crate::commands::scaffold::ProjectPlan;
 
@@ -431,8 +437,25 @@ fn generate_native_tree(
     let name = manifest
         .project_name()
         .unwrap_or_else(|| fallback_project_name(&root));
+    let domains = project.app_domains(app);
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
-    generate_native_crate(&plan, &root.join("apps").join(app).join("native"))?;
+    let native_dir = root.join("apps").join(app).join("native");
+    let files = generate_native_crate(&plan, &native_dir);
+    files.refuse_existing(&native_dir)?;
+    Ok(files)
+}
+
+/// Write `apps/<app>/native` from `files`, never replacing a file, and register it and its hooks
+/// crate in the workspace.
+///
+/// # Errors
+/// [`CliError::ScaffoldFilesExist`] if a file exists by the time it is written,
+/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
+/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
+/// its `workspace` is not a table or its `members` not an array.
+#[instrument(skip_all, fields(app = app))]
+fn write_native_tree(project: &Project, app: &str, files: &ScaffoldFiles) -> CliResult<()> {
+    files.write_new()?;
     WorkspaceManifest::list_workspace_members(
         project.root(),
         &[
@@ -688,8 +711,16 @@ mod tests {
     fn staged_of(shop: &ShopProject, kind: Surface) -> (StagedDomains, String) {
         let prompts = ScaffoldPrompts::new(CommandContext::new(true));
         let resolver = PlanResolver::new(&prompts, false);
-        let (staged, logs) =
-            logged(|| surface_route(&resolver, &args_of(kind), shop.project(), prompts.ui()));
+        let manifest = manifest_of(shop);
+        let (staged, logs) = logged(|| {
+            surface_route(
+                &resolver,
+                &args_of(kind),
+                shop.project(),
+                &manifest,
+                prompts.ui(),
+            )
+        });
         (staged.expect("staged").1, logs)
     }
 
@@ -1016,7 +1047,9 @@ mod tests {
     fn route_of(shop: &ShopProject, args: &AddSurfaceArgs) -> CliResult<SurfaceRoute> {
         let prompts = ScaffoldPrompts::new(CommandContext::new(true));
         let resolver = PlanResolver::new(&prompts, false);
-        surface_route(&resolver, args, shop.project(), prompts.ui()).map(|(route, _)| route)
+        let manifest = manifest_of(shop);
+        surface_route(&resolver, args, shop.project(), &manifest, prompts.ui())
+            .map(|(route, _)| route)
     }
 
     /// The arguments that add the surface `kind` to `www`, with no flag.
@@ -1036,6 +1069,7 @@ mod tests {
             &resolver,
             &web_args(Some(&["shop", "billing"])),
             shop.project(),
+            &manifest_of(&shop),
             prompts.ui(),
         )
         .expect("billing gains the feature");
@@ -1114,7 +1148,23 @@ mod tests {
     fn a_native_surface_is_added_as_its_own_crate() {
         let shop = ShopProject::beside_a_bare_billing();
         let route = route_of(&shop, &args_of(Surface::Native)).expect("nothing to refuse");
-        assert_eq!(route, SurfaceRoute::Native);
+        assert!(matches!(route, SurfaceRoute::Native(_)), "{route:?}");
+    }
+
+    #[test]
+    fn a_native_surface_over_a_file_of_its_crate_is_refused_naming_it() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::new();
+        shop.put("apps/www/native/Cargo.toml", "# mine\n");
+        let error = route_of(&shop, &args_of(Surface::Native)).expect_err("a file is in the way");
+        let in_the_way = shop.project().root().join("apps/www/native/Cargo.toml");
+        assert!(
+            matches!(&error, CliError::ScaffoldFilesExist { files } if *files == [in_the_way.clone()]),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_105");
+        assert_eq!(error.http_status_code(), 409);
     }
 
     #[test]
@@ -1229,7 +1279,8 @@ mod tests {
             kind: Surface::Native,
             ..sync_args()
         };
-        let (added, logs) = logged(|| add_native(shop.project(), &manifest, &args, ctx.ui()));
+        let files = native_crate_files(shop.project(), &manifest, "www").expect("none in the way");
+        let (added, logs) = logged(|| add_native(shop.project(), &args, &files, ctx.ui()));
         added.expect("added");
         assert!(logs.contains("add_native{app=www}"), "{logs}");
     }

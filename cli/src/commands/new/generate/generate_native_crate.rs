@@ -1,18 +1,18 @@
-//! [`generate_native_crate`]: the native crate tree `fun new` and `fun add surface` write.
+//! [`generate_native_crate`]: the files of the native crate tree `fun new` and `fun add surface`
+//! write.
 
 use std::path::Path;
 
 use super::ProjectPlan;
 use super::native_crate_files::native_crate_files;
 use super::scaffold_files::ScaffoldFiles;
-use crate::CliResult;
 
-/// Write the native crate tree under `native_dir`: host crate, hooks plugin and `platforms/`.
-///
-/// # Errors
-/// [`CliError::FileIo`](crate::CliError::FileIo) if any file cannot be written.
-pub(crate) fn generate_native_crate(plan: &ProjectPlan, native_dir: &Path) -> CliResult<()> {
+/// The files of the native crate tree under `native_dir`: host crate, hooks plugin and
+/// `platforms/`. None is written yet, so the caller can refuse any already in the way before it
+/// changes anything.
+#[must_use]
+pub(crate) fn generate_native_crate(plan: &ProjectPlan, native_dir: &Path) -> ScaffoldFiles {
     let mut files = ScaffoldFiles::default();
     native_crate_files(plan, native_dir, &mut files);
-    files.write()
+    files
 }

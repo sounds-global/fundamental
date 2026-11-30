@@ -21,3 +21,4 @@ pub(crate) use generate_domain_crate::generate_domain_crate;
 pub(crate) use generate_native_crate::generate_native_crate;
 pub(crate) use islands_templates::{islands_cargo_toml, islands_lib_rs};
 pub(crate) use project_files::ProjectFiles;
+pub(crate) use scaffold_files::ScaffoldFiles;

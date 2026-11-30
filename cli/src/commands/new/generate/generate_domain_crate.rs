@@ -1,4 +1,5 @@
-//! [`generate_domain_crate`]: the scaffolded domain crate `fun new` and `fun add domain` write.
+//! [`generate_domain_crate`]: the files of the scaffolded domain crate `fun new` and
+//! `fun add domain` write.
 
 use std::path::Path;
 
@@ -7,16 +8,12 @@ use tracing::instrument;
 use super::ProjectPlan;
 use super::domain_crate_files::domain_crate_files;
 use super::scaffold_files::ScaffoldFiles;
-use crate::CliResult;
 
-/// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
-/// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
-/// same choices. A plan with a worker also writes the sample message its handler takes into the
-/// `events` module, which the plan's contents then hold. With `messages`, it writes the messages
-/// directory and the `build.rs` that builds it.
-///
-/// # Errors
-/// [`CliError::FileIo`](crate::CliError::FileIo) if any directory or file cannot be written.
+/// The files of the plan's scaffolded domain crate under the workspace `root`, holding the plan's
+/// contents, as `fun new` and `fun add domain` both write them, so the two write the same crate
+/// for the same choices. A plan with a worker also has the sample message its handler takes in
+/// the `events` module, which the plan's contents then hold. With `messages`, it has the messages
+/// directory and the `build.rs` that builds it. None is written yet.
 #[instrument(
     skip_all,
     fields(
@@ -26,8 +23,9 @@ use crate::CliResult;
         worker = plan.worker,
     )
 )]
-pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
+#[must_use]
+pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> ScaffoldFiles {
     let mut files = ScaffoldFiles::default();
     domain_crate_files(plan, root, &mut files);
-    files.write()
+    files
 }

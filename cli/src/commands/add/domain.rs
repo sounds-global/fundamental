@@ -78,7 +78,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
         ui.note("non-interactive: creating without confirmation");
     }
 
-    generate_domain_crate(&addition.plan, project.root())?;
+    generate_domain_crate(&addition.plan, project.root()).write_new()?;
     report_given_for_apps(ui, &addition.plan);
     for base in &addition.plan.bases {
         info!(on = base.package(), "the domain now depends on another");

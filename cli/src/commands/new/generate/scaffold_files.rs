@@ -5,29 +5,29 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument};
 
-use crate::helpers::{ExistingFileRefusal, write_binary_file, write_file, write_new_file};
+use crate::helpers::{ExistingFileRefusal, write_new_file};
 use crate::{CliError, CliResult};
 
 /// The files a scaffold writes, each with its contents, in the order they are written.
 ///
-/// Gathering them first lets `fun new` check every target before it writes any, so a scaffold
-/// into a directory that already holds one of its files is refused whole rather than half
-/// written. `fun add app`, `fun add domain` and `fun add surface` write the same crates through
-/// [`Self::write`].
-#[derive(Debug, Default)]
+/// Gathering them first lets `fun new`, `fun add app` and `fun add surface native` check every
+/// target before they write any, so a scaffold that would meet one of its files already there is
+/// refused whole rather than half written. Every scaffold writes through [`Self::write_new`], so
+/// none ever replaces a file.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScaffoldFiles {
     files: Vec<ScaffoldFile>,
 }
 
 /// One file of a [`ScaffoldFiles`]: where it goes and what it holds.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct ScaffoldFile {
     path: PathBuf,
     contents: Contents,
 }
 
 /// A scaffold file's contents: generated text, or a bundled binary such as an icon.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 enum Contents {
     Text(String),
     Bytes(&'static [u8]),
@@ -74,21 +74,6 @@ impl ScaffoldFiles {
         }
         debug!(existing = existing.len(), "scaffold files already exist");
         Err(CliError::scaffold_files_exist(existing))
-    }
-
-    /// Writes every file, replacing one that exists.
-    ///
-    /// # Errors
-    /// [`CliError::FileIo`] if a directory or file cannot be written.
-    #[instrument(skip_all, fields(files = self.files.len()))]
-    pub(crate) fn write(&self) -> CliResult<()> {
-        for file in &self.files {
-            match &file.contents {
-                Contents::Text(text) => write_file(&file.path, text)?,
-                Contents::Bytes(bytes) => write_binary_file(&file.path, bytes)?,
-            }
-        }
-        Ok(())
     }
 
     /// Writes every file, and never replaces one: a file that exists by the time it is written
@@ -256,19 +241,6 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&existing).expect("read fun.toml"),
             "# mine\n"
-        );
-    }
-
-    #[test]
-    fn write_replaces_a_file() {
-        let tmp = TempDir::new().expect("temp dir");
-        fs::write(tmp.path().join("fun.toml"), "# old\n").expect("write fun.toml");
-
-        two_files(tmp.path()).write().expect("written");
-
-        assert_eq!(
-            fs::read_to_string(tmp.path().join("fun.toml")).expect("read fun.toml"),
-            "[project]\n"
         );
     }
 

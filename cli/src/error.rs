@@ -24,12 +24,13 @@ pub(crate) enum CliError {
     NoSuchCommand { name: String },
 
     // CLI_001 is retired, never reused.
-    /// `fun new` would write files that already exist in its target directory, or the target is
-    /// itself a file. `files` holds each, in the order the scaffold writes them, and the message
-    /// lists them separated by commas; nothing is overwritten.
+    /// A scaffold (`fun new`, `fun add app`, `fun add surface native`, `fun add domain`) would
+    /// write files that already exist, or its target directory is itself a file. `files` holds
+    /// each, in the order the scaffold writes them, and the message lists them separated by
+    /// commas; nothing is overwritten.
     #[error(
         code = "CLI_105",
-        message = "{} already exist; `fun new` never overwrites a file. Move them aside, or scaffold into another directory",
+        message = "{} already exist; a scaffold never overwrites a file. Move them aside and run it again",
         joined(files.as_slice()),
         status = 409
     )]
