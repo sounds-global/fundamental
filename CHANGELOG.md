@@ -1326,6 +1326,11 @@ The first public release.
   picking a domain or engine from a prompt carries how many there were to choose from; and
   adding a surface's or a domain's feature to an app's manifest carries the app, surface kind,
   domain package and feature. Nothing else about these steps changed.
+- `fun dev`'s steps now open a `debug` span naming their inputs, so a failure in `fun dev` is
+  logged with the step it came from. Splitting the targets carries the targets; planning the
+  build carries the apps, the surfaces and whether a local instance is set; running a set of
+  servers carries its apps and surfaces; and running a native app carries the app and platform.
+  What `fun dev` runs and prints is unchanged.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,

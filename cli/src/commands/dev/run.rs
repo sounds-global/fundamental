@@ -1,10 +1,12 @@
 //! `fun dev`: run one app or a set from one cargo invocation, rebuilding and restarting on change.
 
+use std::env::var_os;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use clap::ValueEnum;
+use fundamental::config::dev_vars_for_app;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
 use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
@@ -75,6 +77,7 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
 }
 
 /// One cargo invocation, so the set shares one feature resolution and its artifacts.
+#[instrument(level = "debug", skip_all, fields(apps = ?apps, surfaces = ?surfaces))]
 #[expect(clippy::too_many_arguments, reason = "readability baseline")]
 fn run_server_set(
     args: &DevArgs,
@@ -197,6 +200,11 @@ fn web_apps(manifest: &Manifest, apps: &[String], surfaces: &[Surface]) -> Vec<S
 }
 
 /// One `DevApp` per app, with `[dev] features` when declared, else `introspect` for HTTP apps.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(apps = ?apps, surfaces = ?surfaces, instance = instance.is_some())
+)]
 #[expect(clippy::too_many_arguments, reason = "readability baseline")]
 fn build_plan(
     args: &DevArgs,
@@ -245,11 +253,11 @@ fn build_plan(
                 dev_app = dev_app.env("FUNDAMENTAL_SURFACES", list);
             }
             // For apps scaffolded before the template defaulted to `info`.
-            if std::env::var_os("RUST_LOG").is_none() {
+            if var_os("RUST_LOG").is_none() {
                 dev_app = dev_app.env("RUST_LOG", "info");
             }
             // Applied to this app's child only: the process-wide loader would let the first app win for all.
-            dev_app = dev_app.envs(fundamental::config::dev_vars_for_app(project.root(), app));
+            dev_app = dev_app.envs(dev_vars_for_app(project.root(), app));
             // Last: the instance's facts of this checkout outrank a value written for another.
             if let Some(instance) = instance {
                 dev_app = instance.apply(dev_app);
@@ -281,6 +289,7 @@ fn watch_roots(project: &Project, extra: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Split targets into apps and surfaces; a declared app wins over a same-named surface.
+#[instrument(level = "debug", skip(manifest))]
 fn split_targets(
     manifest: &Manifest,
     targets: &[String],
@@ -306,6 +315,7 @@ fn split_targets(
 }
 
 /// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
+#[instrument(level = "debug", skip(args, project, manifest, ui), fields(platform = ?args.platform))]
 fn run_native(
     args: &DevArgs,
     project: &Project,
@@ -383,7 +393,7 @@ fn cargo_run(project: &Project, crate_name: &str, release: bool) -> Command {
 
 /// A default `RUST_LOG` of `info` when the environment sets none.
 fn default_dev_log(cargo: &mut Command) {
-    if std::env::var_os("RUST_LOG").is_none() {
+    if var_os("RUST_LOG").is_none() {
         cargo.env("RUST_LOG", "info");
     }
 }
@@ -404,22 +414,24 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{create_dir_all, write};
+
     use super::cargo_run;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, Project};
+    use crate::helpers::{Manifest, Project, logged};
     use tempfile::TempDir;
 
     fn manifest_with(body: &str) -> (TempDir, Manifest) {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("fun.toml");
-        std::fs::write(&path, body).unwrap();
+        write(&path, body).unwrap();
         let manifest = Manifest::load(&path).unwrap();
         (tmp, manifest)
     }
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("fun.toml"), "[project]\nname = \"acme\"\n").unwrap();
+        write(tmp.path().join("fun.toml"), "[project]\nname = \"acme\"\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
         (tmp, project)
     }
@@ -457,19 +469,19 @@ mod tests {
     #[test]
     fn fun_dev_runs_an_instance_as_its_bases_binary() {
         let tmp = TempDir::new().unwrap();
-        std::fs::write(
+        write(
             tmp.path().join("fun.toml"),
             "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000, css_command = \"true\" }\n\n[apps.www_days]\ninstance_of = \"www\"\nweb = { port = 3001 }\n",
         )
         .unwrap();
-        std::fs::create_dir_all(tmp.path().join("apps/www")).unwrap();
-        std::fs::write(
+        create_dir_all(tmp.path().join("apps/www")).unwrap();
+        write(
             tmp.path().join("apps/www/Cargo.toml"),
             "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
         )
         .unwrap();
-        std::fs::write(tmp.path().join(".dev.vars.www"), "WHO=www\n").unwrap();
-        std::fs::write(tmp.path().join(".dev.vars.www_days"), "WHO=www_days\n").unwrap();
+        write(tmp.path().join(".dev.vars.www"), "WHO=www\n").unwrap();
+        write(tmp.path().join(".dev.vars.www_days"), "WHO=www_days\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
         let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
         assert!(manifest.has_surface("www_days", crate::Surface::Web));
@@ -519,6 +531,42 @@ mod tests {
     }
 
     #[test]
+    fn planning_the_build_is_a_span_naming_the_apps() {
+        let tmp = TempDir::new().unwrap();
+        write(
+            tmp.path().join("fun.toml"),
+            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n",
+        )
+        .unwrap();
+        create_dir_all(tmp.path().join("apps/www")).unwrap();
+        write(
+            tmp.path().join("apps/www/Cargo.toml"),
+            "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
+        )
+        .unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
+        let args = parse_dev_args(&[]).unwrap();
+
+        let (plan, logs) = logged(|| {
+            super::build_plan(
+                &args,
+                &project,
+                &manifest,
+                &["www".to_owned()],
+                &[super::Surface::Web],
+                None,
+            )
+        });
+
+        plan.expect("a plan");
+        assert!(
+            logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn targets_split_into_apps_and_surfaces_against_the_manifest() {
         let (_t, manifest) = manifest_with(
             "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\n",
@@ -532,6 +580,19 @@ mod tests {
             super::split_targets(&manifest, &["layer0".into(), "main".into()]).expect("split");
         assert_eq!(apps.len(), 2);
         assert!(surfaces.is_empty());
+    }
+
+    #[test]
+    fn splitting_targets_is_a_span_naming_the_targets() {
+        let (_t, manifest) =
+            manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
+        let (split, logs) =
+            logged(|| super::split_targets(&manifest, &["main".into(), "web".into()]));
+        split.expect("split");
+        assert!(
+            logs.contains("split_targets{targets=[\"main\", \"web\"]}"),
+            "{logs}"
+        );
     }
 
     #[test]
@@ -555,7 +616,7 @@ mod tests {
     #[test]
     fn dev_watches_every_settings_file() {
         let (_t, project) = project();
-        std::fs::write(project.root().join("fun.local.toml"), "").unwrap();
+        write(project.root().join("fun.local.toml"), "").unwrap();
         let roots = super::watch_roots(&project, &[]);
         for file in ["fun.toml", "fun.local.toml"] {
             assert!(roots.iter().any(|r| r.ends_with(file)), "{file}: {roots:?}");
@@ -577,11 +638,11 @@ mod tests {
     #[test]
     fn watch_roots_are_the_source_trees_that_exist() {
         let (_t, project) = project();
-        std::fs::create_dir_all(project.root().join("domain")).unwrap();
-        std::fs::create_dir_all(project.root().join("apps")).unwrap();
-        std::fs::create_dir_all(project.root().join("assets")).unwrap();
-        std::fs::create_dir_all(project.root().join("styles")).unwrap();
-        std::fs::create_dir_all(project.root().join("volumes/sql")).unwrap();
+        create_dir_all(project.root().join("domain")).unwrap();
+        create_dir_all(project.root().join("apps")).unwrap();
+        create_dir_all(project.root().join("assets")).unwrap();
+        create_dir_all(project.root().join("styles")).unwrap();
+        create_dir_all(project.root().join("volumes/sql")).unwrap();
 
         let roots = super::watch_roots(&project, &[]);
         assert!(roots.iter().any(|r| r.ends_with("domain")));
