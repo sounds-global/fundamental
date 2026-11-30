@@ -7,6 +7,7 @@ use tracing::{debug, instrument, warn};
 
 use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
+use crate::commands::generate::{MountKind, MountedItem};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
@@ -631,12 +632,17 @@ fn server_capability_comment(domains: &AppDomains) -> String {
 
 /// The `mount_actions!` example, with one action of each domain under the domain's own name.
 ///
-/// Each entry is an action's marker type re-exported at the domain crate's root
-/// (`domain_shop::CreateThing`), the form `fun generate action` writes into a mount list.
+/// Each entry is built by [`MountedItem`] as an action, so it is the path `fun generate action`
+/// writes into a mount list: the marker type re-exported at the domain crate's root
+/// (`domain_shop::CreateThing`).
 fn mount_actions_example(domains: &AppDomains) -> String {
     let actions: Vec<String> = domains
         .iter()
-        .map(|domain| format!("{}::CreateThing", domain.crate_name()))
+        .map(|domain| {
+            MountedItem::new(MountKind::Action, domain, "CreateThing")
+                .path()
+                .to_owned()
+        })
         .collect();
     format!("fundamental::mount_actions! {{ {} }}", actions.join(", "))
 }
