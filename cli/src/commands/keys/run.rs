@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::commands::keys::input::{KeysArgs, KeysCommand};
+use super::{KeysArgs, KeysCommand};
 use crate::commands::keys::mint::mint_key_file;
 use crate::{CliResult, CommandContext};
 

@@ -1,12 +1,6 @@
-//! The arguments `fun messages` accepts.
+//! [`MessagesCommand`]: the subcommands of `fun messages`.
 
-use clap::{Args, Subcommand};
-
-#[derive(Debug, Args)]
-pub(crate) struct MessagesArgs {
-    #[command(subcommand)]
-    pub(crate) command: MessagesCommand,
-}
+use clap::Subcommand;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum MessagesCommand {

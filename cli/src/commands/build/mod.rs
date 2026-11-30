@@ -5,72 +5,21 @@ pub(crate) mod native;
 pub(crate) mod wasm;
 pub(crate) mod web;
 
-use std::process::Command;
+mod build_args;
+mod build_surface;
+mod build_target;
 
-use clap::{Args, Subcommand};
+pub use build_args::BuildArgs;
+
+use std::process::Command;
 
 use crate::helpers::{Manifest, Project};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
+use build_surface::BuildSurface;
+use build_target::BuildTarget;
 use native::NativePlatform;
-use wasm::WasmArgs;
 use web::build_bundle;
-
-/// Arguments for `fun build`.
-#[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true)]
-pub struct BuildArgs {
-    /// The app to build (defaults to the project's sole app)
-    #[arg(value_name = "APP")]
-    app: Option<String>,
-
-    /// Build with the release profile (optimized, smaller wasm bundle)
-    #[arg(long)]
-    release: bool,
-
-    /// The native platform to package for (`ios`/`android` through the Tauri CLI; default desktop)
-    #[arg(long, value_enum, default_value_t = NativePlatform::Desktop)]
-    platform: NativePlatform,
-
-    /// Package desktop installers with `cargo tauri build` instead of only compiling the host
-    #[arg(long)]
-    bundle: bool,
-
-    /// Build only one of the app's surfaces (a server image wants only `web`)
-    #[arg(long, value_enum)]
-    surface: Option<BuildSurface>,
-
-    #[command(subcommand)]
-    target: Option<BuildTarget>,
-}
-
-impl BuildArgs {
-    /// `fun build <app> --release --surface web`: what a production package is built from.
-    pub(crate) const fn release(app: String) -> Self {
-        Self {
-            app: Some(app),
-            release: true,
-            platform: NativePlatform::Desktop,
-            bundle: false,
-            surface: Some(BuildSurface::Web),
-            target: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum BuildSurface {
-    /// The browser bundle only: the wasm hydrate build, its stylesheet and assets
-    Web,
-    /// The native webview bundle and host only
-    Native,
-}
-
-#[derive(Debug, Subcommand)]
-enum BuildTarget {
-    /// Build a `#[wasm_bindgen]` crate into a scoped npm package with `wasm-pack`
-    Wasm(WasmArgs),
-}
 
 /// Execute `fun build`.
 ///

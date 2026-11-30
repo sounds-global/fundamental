@@ -1,12 +1,6 @@
-//! The arguments `fun keys` accepts.
+//! [`KeysCommand`]: the subcommands of `fun keys`.
 
-use clap::{Args, Subcommand};
-
-#[derive(Debug, Args)]
-pub(crate) struct KeysArgs {
-    #[command(subcommand)]
-    pub(crate) command: KeysCommand,
-}
+use clap::Subcommand;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum KeysCommand {

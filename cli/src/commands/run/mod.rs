@@ -1,6 +1,6 @@
 //! `fun run`: run a `[commands]` script or a Rust `#[command]` by its address.
 
-mod input;
+mod run_args;
 // The handler is named `run`, like its module.
 #[allow(clippy::module_inception)]
 #[expect(
@@ -10,5 +10,5 @@ mod input;
 )]
 mod run;
 
-pub(crate) use input::RunArgs;
 pub(crate) use run::run;
+pub(crate) use run_args::RunArgs;

@@ -8,9 +8,9 @@ use std::process::Command;
 use fundamental_bench::{Baseline, BenchError, Measured};
 use tracing::{info, instrument};
 
-use super::bench_args::{BenchArgs, BenchLayer};
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
+use super::{BenchArgs, BenchLayer};
 
 use crate::commands::test::metadata;
 use crate::helpers::{Project, WorkspaceManifest};

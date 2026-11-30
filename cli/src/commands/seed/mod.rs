@@ -1,7 +1,7 @@
 //! `fun seed`: run a project's database seeds.
 
-mod input;
 mod run;
+mod seed_args;
 
-pub(crate) use input::SeedArgs;
 pub(crate) use run::run;
+pub(crate) use seed_args::SeedArgs;
