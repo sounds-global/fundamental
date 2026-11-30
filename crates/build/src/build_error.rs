@@ -1,5 +1,6 @@
 //! [`BuildError`], the error returned by every scan and discovery operation.
 
+use std::io::Error as IoError;
 use std::path::PathBuf;
 
 use fundamental_core::{AnyError, Error as _};
@@ -25,7 +26,7 @@ pub enum BuildError {
         path: PathBuf,
         /// The underlying IO error.
         #[source]
-        source: std::io::Error,
+        source: IoError,
     },
 
     /// A page or special `.rs` file did not parse as Rust.
@@ -296,7 +297,7 @@ pub enum BuildError {
         tool: String,
         /// The underlying spawn error.
         #[source]
-        source: std::io::Error,
+        source: IoError,
     },
 
     /// A build tool ran but exited non-zero.
@@ -352,6 +353,21 @@ pub enum BuildError {
         reason: String,
     },
 
+    /// A file or directory the pinned Tailwind works with could not be read or written: a
+    /// scratch directory, the stylesheet's input or output, the binary's cache or its download.
+    #[error(
+        code = "BUILD_041",
+        message = "Tailwind could not read or write '{}': {source}", path.display(),
+        status = 500
+    )]
+    TailwindIo {
+        /// The file or directory concerned.
+        path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: IoError,
+    },
+
     /// No `wasm-bindgen` CLI at the version the lockfile binds is installed.
     #[error(
         code = "BUILD_039",
@@ -381,8 +397,25 @@ pub enum BuildError {
 }
 
 impl BuildError {
-    pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+    pub(crate) fn io(path: impl Into<PathBuf>, source: IoError) -> Self {
         Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
+    /// [`BuildError::Tailwind`]: a failure at `subject` (a file, the binary, a URL or the tool
+    /// itself) told in words.
+    pub(crate) fn tailwind(subject: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::Tailwind {
+            path: subject.into(),
+            reason: reason.into(),
+        }
+    }
+
+    /// [`BuildError::TailwindIo`]: `path` could not be read or written, `source` saying why.
+    pub(crate) fn tailwind_io(path: impl Into<PathBuf>, source: IoError) -> Self {
+        Self::TailwindIo {
             path: path.into(),
             source,
         }

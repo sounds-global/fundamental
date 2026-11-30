@@ -839,6 +839,14 @@ The first public release.
   gate (the step-up gate for `PageError::StepUpRequired`), any other client status the not-found page (`404`), a server status the error page,
   logged once. A page refuses one way whether its loader or its primary query refused, as
   Next.js's `notFound()` and SvelteKit's `error(404)` do.
+- `BuildError::TailwindIo` (`BUILD_041`): a file or directory the pinned Tailwind works with
+  could not be read or written: a scratch directory, the stylesheet's `input.css` or
+  `output.css`, the binary's cache directory, its download or the cached binary itself. It
+  names the path and keeps the `io::Error` as its cause, where these failures were
+  `BuildError::Tailwind` (`BUILD_038`) with the error flattened into its text. `fun build`
+  forwards it as `BUILD_041` with that cause. `BUILD_038` remains for failures told in words:
+  no pinned binary for the platform, no cache directory, a failed or refused download, and a
+  stylesheet build that `tailwindcss` refuses.
 
 ### Changed
 

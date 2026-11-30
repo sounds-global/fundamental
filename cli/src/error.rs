@@ -905,6 +905,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tailwind_file_error_forwards_its_code_and_cause() {
+        use std::error::Error as _;
+        let build = BuildError::TailwindIo {
+            path: "/tmp/fundamental-tailwind-1-0/output.css".into(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        let err = CliError::from(build);
+        assert!(matches!(err, CliError::Build(_)), "{err:?}");
+        assert_eq!(err.error_code(), "BUILD_041");
+        assert_eq!(err.http_status_code(), 500);
+        let cause = err
+            .source()
+            .and_then(|build| build.source())
+            .and_then(|source| source.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
+            "the chain carries the io::Error: {err:?}"
+        );
+    }
+
+    #[test]
     fn a_toml_syntax_error_keeps_its_cause() {
         use std::error::Error as _;
         let source = "not = [toml".parse::<DocumentMut>().unwrap_err();
