@@ -182,14 +182,18 @@ mod tests {
         }
     }
 
-    fn errors_under_run(logs: &str) -> Vec<&str> {
-        logs.lines()
-            .filter(|line| line.contains(" ERROR ") && line.contains(" run{"))
-            .collect()
+    /// The `run` span opened, and no error logged: the dispatch in `Cli::run` logs it.
+    fn assert_run_span_opened_and_nothing_logged_as_an_error(logs: &str, field: &str) {
+        let opened = logs
+            .lines()
+            .find(|line| line.contains(" run{") && line.ends_with("fun::commands::seed::run: new"))
+            .unwrap_or_else(|| panic!("no run span: {logs}"));
+        assert!(opened.contains(field), "{logs}");
+        assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
     #[test]
-    fn a_deployed_environment_is_refused_and_logged_once_by_the_command() {
+    fn a_deployed_environment_is_refused_under_the_commands_span_and_left_to_the_dispatch_to_log() {
         let production = EnvVars::fixed([(Environment::ENV_VAR, "production")]);
         let (answer, logs) = logged(|| {
             run(
@@ -207,15 +211,11 @@ mod tests {
             ),
             "{error:?}"
         );
-        let errors = errors_under_run(&logs);
-        assert_eq!(errors.len(), 1, "{logs}");
-        assert_eq!(logs.matches(" ERROR ").count(), 1, "{logs}");
-        assert!(errors[0].contains("EnvironmentNotAllowed"), "{logs}");
-        assert!(errors[0].contains("release=false"), "{logs}");
+        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, "release=false");
     }
 
     #[test]
-    fn an_ambiguous_app_is_refused_and_logged_once_by_the_command() {
+    fn an_ambiguous_app_is_refused_under_the_commands_span_and_left_to_the_dispatch_to_log() {
         let (_tmp, project) = project_seeding(&["main", "ops"]);
         let (answer, logs) = logged(|| {
             run(
@@ -230,11 +230,7 @@ mod tests {
             matches!(error, CliError::AmbiguousSeedApp { .. }),
             "{error:?}"
         );
-        let errors = errors_under_run(&logs);
-        assert_eq!(errors.len(), 1, "{logs}");
-        assert_eq!(logs.matches(" ERROR ").count(), 1, "{logs}");
-        assert!(errors[0].contains("AmbiguousSeedApp"), "{logs}");
-        assert!(errors[0].contains("bin=seed"), "{logs}");
+        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, "bin=seed");
     }
 
     #[test]
