@@ -5,7 +5,7 @@ use super::ModelName;
 use crate::engine::Engine;
 
 /// The `src/models/<snake>.rs` source: the id is the YSQL primary key or the YCQL partition key.
-pub(super) fn model_source(name: &ModelName, fields: &[Field], engine: &Engine) -> String {
+pub(super) fn model_template(name: &ModelName, fields: &[Field], engine: &Engine) -> String {
     let type_name = name.type_name();
     let snake = name.snake();
     let (db_attr, id_attr) = match engine {
@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn sql_model_uses_id_and_table() {
         let name = ModelName::parse("Post").unwrap();
-        let src = model_source(&name, &fields(), &Engine::SqlDb);
+        let src = model_template(&name, &fields(), &Engine::SqlDb);
         assert!(src.contains("use fundamental::Model;"), "{src}");
         assert!(src.contains("use uuid::Uuid;"), "{src}");
         assert!(
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn cql_model_uses_a_partition_key() {
         let name = ModelName::parse("Event").unwrap();
-        let src = model_source(&name, &[], &Engine::CqlDb);
+        let src = model_template(&name, &[], &Engine::CqlDb);
         assert!(src.contains("#[model(cql, table = \"event\")]"), "{src}");
         assert!(!src.contains("cfg_attr"), "{src}");
         assert!(src.contains("#[model(partition_key)]"), "{src}");
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn no_fields_still_emits_the_id() {
         let name = ModelName::parse("Tag").unwrap();
-        let src = model_source(&name, &[], &Engine::SqlDb);
+        let src = model_template(&name, &[], &Engine::SqlDb);
         assert!(src.contains("pub id: Uuid,"), "{src}");
     }
 }

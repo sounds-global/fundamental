@@ -9,7 +9,7 @@ use super::{ItemName, ProjectionSource};
 /// The model is syncable, so devices pull its rows like any slice's; the handler starts empty,
 /// with what it reads and returns spelled out beside it. The handler is `pub` because the marker
 /// `#[projection]` emits takes its visibility, and an app's `mount_projections!` names the marker.
-pub(super) fn projection_source(name: &ItemName, sources: &[ProjectionSource]) -> String {
+pub(super) fn projection_template(name: &ItemName, sources: &[ProjectionSource]) -> String {
     let (snake, pascal) = (name.snake(), name.pascal());
     let paths: Vec<&str> = sources.iter().map(ProjectionSource::path).collect();
     let listed = paths
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn the_projection_names_its_model_its_sources_and_its_name() {
-        let src = projection_source(&summary(), &sources(&["slices::MineRow"]));
+        let src = projection_template(&summary(), &sources(&["slices::MineRow"]));
         assert!(
             src.contains("#[projection(SummaryRow, sources(crate::slices::MineRow), \"summary\")]"),
             "{src}"
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn several_sources_are_each_listed() {
-        let src = projection_source(&summary(), &sources(&["slices::MineRow", "Message"]));
+        let src = projection_template(&summary(), &sources(&["slices::MineRow", "Message"]));
         assert!(
             src.contains("sources(crate::slices::MineRow, crate::Message)"),
             "{src}"
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn the_model_is_a_syncable_table_keyed_on_an_id_with_an_owner() {
-        let src = projection_source(&summary(), &sources(&["Message"]));
+        let src = projection_template(&summary(), &sources(&["Message"]));
         assert!(
             src.contains(
                 "#[model(offline, syncable, table = \"summary\")]\npub struct SummaryRow {"
@@ -102,19 +102,19 @@ mod tests {
 
     #[test]
     fn the_handler_is_public_so_an_app_can_mount_its_marker() {
-        let src = projection_source(&summary(), &sources(&["Message"]));
+        let src = projection_template(&summary(), &sources(&["Message"]));
         assert!(src.contains("pub async fn summary(\n"), "{src}");
     }
 
     #[test]
     fn the_generated_source_parses() {
-        let src = projection_source(&summary(), &sources(&["slices::MineRow", "Message"]));
+        let src = projection_template(&summary(), &sources(&["slices::MineRow", "Message"]));
         syn::parse_file(&src).expect("generated projection source must parse");
     }
 
     #[test]
     fn the_file_holds_no_gate_of_its_own() {
-        let src = projection_source(&summary(), &sources(&["Message"]));
+        let src = projection_template(&summary(), &sources(&["Message"]));
         assert!(!src.contains("cfg"), "{src}");
     }
 }

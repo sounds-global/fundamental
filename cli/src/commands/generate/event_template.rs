@@ -7,7 +7,7 @@ use super::{EventSubject, ItemName};
 ///
 /// The type is `pub` so an app's `mount_messages!` and its `#[subscribe]` handlers can name it;
 /// its fields start empty, with what belongs there spelled out.
-pub(super) fn event_source(name: &ItemName, subject: &EventSubject) -> String {
+pub(super) fn event_template(name: &ItemName, subject: &EventSubject) -> String {
     let (snake, pascal, subject) = (name.snake(), name.pascal(), subject.as_str());
     format!(
         "//! The `{pascal}` event: the payload its publishers send and its subscribers take.\n\n\
@@ -32,7 +32,7 @@ mod tests {
 
     fn source_on(subject: Option<&str>) -> String {
         let name = placed();
-        event_source(&name, &EventSubject::resolve(subject, &name).unwrap())
+        event_template(&name, &EventSubject::resolve(subject, &name).unwrap())
     }
 
     #[test]

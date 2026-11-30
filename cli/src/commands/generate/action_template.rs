@@ -3,7 +3,7 @@
 use super::ItemName;
 
 /// An action source file: the request/response types and the server-only `#[action]` handler.
-pub(super) fn action_source(name: &ItemName) -> String {
+pub(super) fn action_template(name: &ItemName) -> String {
     let (snake, pascal) = (name.snake(), name.pascal());
     format!(
         "//! The `{snake}` action.\n\n\
@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn renders_dtos_and_a_plain_action_handler() {
-        let src = action_source(&ItemName::parse("greet").unwrap());
+        let src = action_template(&ItemName::parse("greet").unwrap());
         assert!(src.contains("pub struct GreetRequest {"), "{src}");
         assert!(src.contains("pub struct GreetResponse {"), "{src}");
         assert!(
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn a_multiword_name_pascalizes_the_dtos() {
-        let src = action_source(&ItemName::parse("create_user").unwrap());
+        let src = action_template(&ItemName::parse("create_user").unwrap());
         assert!(src.contains("pub struct CreateUserRequest {"), "{src}");
         assert!(src.contains("pub async fn create_user("), "{src}");
         assert!(src.contains("\"/api/create_user\""), "{src}");

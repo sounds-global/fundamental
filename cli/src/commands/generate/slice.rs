@@ -2,7 +2,7 @@
 
 use tracing::{info, instrument};
 
-use super::slice_template::slice_source;
+use super::slice_template::slice_template;
 use super::{DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
@@ -58,7 +58,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let mut provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
     provision.plan_storage(engine.feature())?;
-    let slices_declared = file.write(&slice_source(&name, &engine), &provision, prompts.ui())?;
+    let slices_declared = file.write(&slice_template(&name, &engine), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;
 
