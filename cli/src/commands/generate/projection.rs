@@ -5,9 +5,9 @@ use tracing::{info, instrument};
 use super::projection_template::projection_source;
 use super::{
     DomainModuleFile, GenerateProjectionArgs, ItemName, MountKind, MountWiring, MountedItem,
-    ProjectionSource, generator_resolver,
+    ProjectionSource,
 };
-use crate::commands::scaffold::ScaffoldPrompts;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -51,7 +51,7 @@ pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResul
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = generator_resolver(&prompts);
+    let resolver = PlanResolver::for_run(&prompts, false);
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let src = domain.dir_under(project.root()).join("src");
 

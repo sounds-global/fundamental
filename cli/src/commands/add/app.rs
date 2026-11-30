@@ -38,9 +38,8 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         });
     }
 
-    let interactive = !args.yes && console::user_attended();
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, interactive);
+    let resolver = PlanResolver::for_run(&prompts, args.yes);
 
     let surfaces = resolver.surfaces(args.surfaces.as_deref())?;
     let port = resolver.port(args.port, &surfaces, socket_port_for(&args.name));
@@ -64,7 +63,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     // Staged before the review, so a conflicting definition is refused before anything is written.
     let staged = stage_domains(&project, &plan)?;
 
-    if !confirm(&prompts, &plan, interactive)? {
+    if !confirm(&prompts, &plan, resolver.interactive())? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }

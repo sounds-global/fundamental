@@ -12,6 +12,7 @@ use crate::helpers::{
     Project, ServingApps,
 };
 use crate::{CliError, CliResult, Surface};
+use console::user_attended;
 use fundamental::Validate;
 use tracing::field::Empty;
 use tracing::{Span, debug, instrument};
@@ -23,7 +24,39 @@ pub(crate) struct PlanResolver<'a> {
 }
 
 impl<'a> PlanResolver<'a> {
-    pub(crate) fn new(prompts: &'a ScaffoldPrompts, interactive: bool) -> Self {
+    /// The resolver a scaffolding command resolves every choice through, asking with `prompts`:
+    /// it may prompt and confirm when a person attends the run and `--yes` was not given.
+    ///
+    /// Every scaffolding command builds its resolver here, once, so whether a run may ask is
+    /// decided in one place and logged once at debug with `attended`, `yes` and `interactive`.
+    /// A command without `--yes` (`fun add surface`, every generator) passes `false`. The spans
+    /// of every resolution carry the decision as `interactive`; [`Self::interactive`] answers it
+    /// for the command's own confirmation.
+    pub(crate) fn for_run(prompts: &'a ScaffoldPrompts, yes: bool) -> Self {
+        Self::deciding(prompts, user_attended(), yes)
+    }
+
+    /// A resolver that may ask exactly as given, for a test that drives one branch.
+    #[cfg(test)]
+    pub(crate) const fn new(prompts: &'a ScaffoldPrompts, interactive: bool) -> Self {
+        Self {
+            prompts,
+            interactive,
+        }
+    }
+
+    /// Whether this run may prompt and confirm: attended, and `--yes` not given.
+    pub(crate) const fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// The resolver for a run `attended` or not, with `--yes` given or not, logging the decision.
+    fn deciding(prompts: &'a ScaffoldPrompts, attended: bool, yes: bool) -> Self {
+        let interactive = !yes && attended;
+        debug!(
+            attended,
+            yes, interactive, "decided whether the run may prompt and confirm"
+        );
         Self {
             prompts,
             interactive,
@@ -770,6 +803,48 @@ mod tests {
 
     fn never_selected(_: &DomainListing) -> CliResult<&DomainEntry> {
         panic!("the domain select must not run")
+    }
+
+    #[test]
+    fn yes_makes_an_attended_run_non_interactive() {
+        let p = non_interactive();
+        assert!(!PlanResolver::deciding(&p, true, true).interactive());
+    }
+
+    #[test]
+    fn yes_keeps_an_unattended_run_non_interactive() {
+        let p = non_interactive();
+        assert!(!PlanResolver::deciding(&p, false, true).interactive());
+    }
+
+    #[test]
+    fn without_yes_an_attended_run_is_interactive() {
+        let p = non_interactive();
+        assert!(PlanResolver::deciding(&p, true, false).interactive());
+    }
+
+    #[test]
+    fn without_yes_an_unattended_run_is_non_interactive() {
+        let p = non_interactive();
+        assert!(!PlanResolver::deciding(&p, false, false).interactive());
+    }
+
+    #[test]
+    fn deciding_whether_a_run_may_ask_logs_attendance_yes_and_the_outcome_once_at_debug() {
+        let p = non_interactive();
+        let (_resolver, logs) = logged(|| PlanResolver::deciding(&p, true, false));
+        let decided: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("decided whether the run may prompt and confirm"))
+            .collect();
+        assert_eq!(decided.len(), 1, "{logs}");
+        let line = decided[0];
+        assert!(line.contains("DEBUG"), "{line}");
+        assert!(
+            line.contains("attended=true") && line.contains("yes=false"),
+            "{line}"
+        );
+        assert!(line.contains("interactive=true"), "{line}");
     }
 
     #[test]

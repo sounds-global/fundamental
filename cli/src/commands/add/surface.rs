@@ -56,7 +56,7 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, console::user_attended());
+    let resolver = PlanResolver::for_run(&prompts, false);
     let tailwind = resolver.tailwind(args.tailwind, &[args.kind])?;
     let ui = prompts.ui();
     let (route, staged) = surface_route(&resolver, &args, &project, ui)?;

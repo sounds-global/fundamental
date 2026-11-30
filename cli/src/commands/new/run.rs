@@ -28,8 +28,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
     prompts.intro();
 
     // Prompt only when attended, so a scripted run never blocks.
-    let interactive = !args.yes && console::user_attended();
-    let resolver = PlanResolver::new(&prompts, interactive);
+    let resolver = PlanResolver::for_run(&prompts, args.yes);
 
     let name = resolver.name(args.name.as_deref())?;
     let path = args.path.clone().unwrap_or_else(|| PathBuf::from(&name));
@@ -63,7 +62,7 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
 
-    if !confirm(&prompts, &plan, interactive)? {
+    if !confirm(&prompts, &plan, resolver.interactive())? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }

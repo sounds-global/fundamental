@@ -3,11 +3,8 @@
 use tracing::{info, instrument};
 
 use super::slice_template::slice_source;
-use super::{
-    DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem,
-    generator_resolver,
-};
-use crate::commands::scaffold::ScaffoldPrompts;
+use super::{DomainModuleFile, GenerateSliceArgs, ItemName, MountKind, MountWiring, MountedItem};
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
@@ -40,7 +37,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = generator_resolver(&prompts);
+    let resolver = PlanResolver::for_run(&prompts, false);
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");

@@ -5,9 +5,8 @@ use tracing::{info, instrument};
 use super::namespace_template::namespace_source;
 use super::{
     DomainModuleFile, GenerateNamespaceArgs, ItemName, MountKind, MountWiring, MountedItem,
-    generator_resolver,
 };
-use crate::commands::scaffold::ScaffoldPrompts;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -45,7 +44,7 @@ pub(crate) fn run(args: GenerateNamespaceArgs, ctx: CommandContext) -> CliResult
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = generator_resolver(&prompts);
+    let resolver = PlanResolver::for_run(&prompts, false);
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let src = domain.dir_under(project.root()).join("src");
 

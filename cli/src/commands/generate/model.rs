@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, info, instrument};
 
 use super::model_template::model_source;
-use super::{Field, GenerateModelArgs, ModelName, generator_resolver};
+use super::{Field, GenerateModelArgs, ModelName};
 use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
@@ -88,7 +88,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let prompts = ScaffoldPrompts::new(ctx);
     let model_crate = resolve_model_crate(
         &project,
-        &generator_resolver(&prompts),
+        &PlanResolver::for_run(&prompts, false),
         &args.app,
         args.domain.as_deref(),
     )?;

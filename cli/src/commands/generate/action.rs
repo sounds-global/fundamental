@@ -5,10 +5,7 @@ use std::path::Path;
 use tracing::{info, instrument};
 
 use super::action_template::action_source;
-use super::{
-    DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem,
-    generator_resolver,
-};
+use super::{DomainModuleFile, GenerateActionArgs, ItemName, MountKind, MountWiring, MountedItem};
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     DomainContent, DomainCrate, DomainModule, DomainProvision, Project, ensure_module_decl,
@@ -48,7 +45,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
         &args,
         &project,
         &prompts,
-        &generator_resolver(&prompts),
+        &PlanResolver::for_run(&prompts, false),
     )
 }
 
