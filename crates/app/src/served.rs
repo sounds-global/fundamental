@@ -1,6 +1,7 @@
 use fundamental_config::AppSettings;
 use fundamental_core::Environment;
 use fundamental_sql::{SqlConnections, SqlPool, SqlResult};
+use prometheus::Registry;
 
 /// What an [`App`](crate::App) is served with: its settings, its database pools and its listed pages.
 #[derive(Debug, Clone)]
@@ -8,10 +9,12 @@ pub struct Served {
     settings: AppSettings,
     connections: SqlConnections,
     listed_pages: Vec<String>,
+    /// The process's metrics registry, which the admin port's `/metrics` renders.
+    metrics: Registry,
 }
 
 impl Served {
-    /// What an app is served with.
+    /// What an app is served with, its metrics registry empty.
     #[must_use]
     pub fn new(
         settings: AppSettings,
@@ -22,7 +25,13 @@ impl Served {
             settings,
             connections,
             listed_pages,
+            metrics: Registry::new(),
         }
+    }
+
+    /// The process's metrics registry; a clone shares it.
+    pub(crate) fn metrics(&self) -> &Registry {
+        &self.metrics
     }
 
     /// The app's settings, as loaded for this process.

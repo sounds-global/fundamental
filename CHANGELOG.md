@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- An app's admin port serves `/metrics` and readiness probes it and its parts register.
+  `/metrics` renders the process's metrics registry, which carries the framework's
+  `fundamental_app_info{app, version} 1`, followed by every renderer a part returns from the new
+  `AppPart::metrics`; a renderer that fails fails the scrape with its error logged once.
+  `App::probe` and the new `AppPart::probes` add named `ReadinessProbe`s beside the default
+  pool's `sql` probe: `/ready` answers not-ready (`ADMIN_001`, 503) while any fails, names every
+  failing probe in its answer and logs each in a `readiness probe failed` warning. Two probes
+  sharing a name are refused at start-up with `SERVE_007`, a metric the registry refuses with
+  `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`. Both
+  `AppPart` methods default to none, so existing parts compile unchanged, and `/health` and
+  `/ready` answer as before for an app that registers nothing.
 - `App::async_state` builds an app's state with an async function that receives what the app
   is served with (its settings, its SQL connections and its listed pages), so `main` can stay
   `app().run()` for an app that awaits a vault, a database or a message bus before serving.

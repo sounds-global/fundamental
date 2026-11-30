@@ -2727,6 +2727,7 @@ dependencies = [
  "fundamental_web",
  "fundamental_ws",
  "leptos",
+ "prometheus",
  "reqwest",
  "serde",
  "tempfile",

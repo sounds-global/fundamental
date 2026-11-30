@@ -49,6 +49,7 @@ fundamental_sync_server = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
 fundamental_auth = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
+prometheus.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 

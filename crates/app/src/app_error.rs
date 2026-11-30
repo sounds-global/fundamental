@@ -73,6 +73,43 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// Two readiness probes on the admin port (`App::probe`, `AppPart::probes` or the default
+    /// pool's `sql`) share a name, so readiness could not say which one failed.
+    #[error(
+        code = "SERVE_007",
+        message = "two readiness probes are named {probe}; give each probe on the admin port its own name",
+        status = 500
+    )]
+    ProbeNamedTwice {
+        /// The name both probes give.
+        probe: &'static str,
+    },
+
+    /// The process's metrics registry refused a metric at start-up, most often one registered
+    /// twice.
+    #[error(
+        code = "SERVE_008",
+        message = "the metrics registry refused a metric",
+        status = 500
+    )]
+    MetricsRefused {
+        /// Why the registry refused it.
+        #[source]
+        source: prometheus::Error,
+    },
+
+    /// The admin port's `/metrics` could not encode the process's metrics registry.
+    #[error(
+        code = "SERVE_009",
+        message = "the metrics could not be rendered",
+        status = 500
+    )]
+    MetricsUnrendered {
+        /// Why the registry could not be encoded.
+        #[source]
+        source: prometheus::Error,
+    },
 }
 
 #[cfg(test)]
@@ -105,5 +142,17 @@ mod tests {
         assert_eq!(failed.error_code(), "SERVE_006");
         assert_eq!(failed.http_status_code(), 500);
         assert!(!failed.is_retryable());
+        let twice = AppError::ProbeNamedTwice { probe: "nats" };
+        assert_eq!(twice.error_code(), "SERVE_007");
+        assert_eq!(twice.http_status_code(), 500);
+        let refused = AppError::MetricsRefused {
+            source: prometheus::Error::AlreadyReg,
+        };
+        assert_eq!(refused.error_code(), "SERVE_008");
+        let unrendered = AppError::MetricsUnrendered {
+            source: prometheus::Error::Msg("broken".to_owned()),
+        };
+        assert_eq!(unrendered.error_code(), "SERVE_009");
+        assert_eq!(unrendered.http_status_code(), 500);
     }
 }

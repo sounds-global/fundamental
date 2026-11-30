@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -7,7 +8,7 @@ use fundamental_api::ApiServer;
 use fundamental_config::AppSettings;
 use fundamental_core::address::AddressSpace;
 use fundamental_core::listen::Listen;
-use fundamental_core::{AnyError, ServiceDeclaration, ServiceState};
+use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceState};
 use fundamental_db::PoolProbe;
 use fundamental_i18n::Catalog;
 use fundamental_observability::{ObservabilityBuilder, check_release};
@@ -20,9 +21,11 @@ use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use tracing::{error, info, instrument};
 
+use crate::boxed_probe::BoxedProbe;
 use crate::declared::Declared;
 use crate::launch::Launch;
 use crate::part_surface::PartSurface;
+use crate::scrape::{Scrape, register_app_info};
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
 use crate::{AppError, AppPart, Served};
@@ -36,6 +39,7 @@ const SURFACES: [&str; 6] = [ADMIN, WEB, API, "worker", "socket", "sync"];
 type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
+type Probe = Box<dyn Fn(&Served) -> Result<Box<dyn ReadinessProbe>, AnyError> + Send + Sync>;
 type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 /// The dev tools' drain of the app's logs and traces, when the app serves them.
 #[cfg(feature = "introspect")]
@@ -79,6 +83,7 @@ pub struct App<S> {
     unlisted: Vec<&'static str>,
     state: Option<StateSource<S>>,
     admin: Option<Admin>,
+    probes: Vec<Probe>,
     parts: Vec<Box<dyn AppPart<S>>>,
     actions: Option<fn() -> Vec<ActionDescriptor>>,
     #[cfg(feature = "socket")]
@@ -114,6 +119,7 @@ where
             unlisted: Vec::new(),
             state: None,
             admin: None,
+            probes: Vec::new(),
             parts: Vec::new(),
             actions: None,
             #[cfg(feature = "socket")]
@@ -396,6 +402,49 @@ where
         self.admin = Some(Box::new(move |settings| {
             declaration(settings)
                 .map(|declared| Declared::new(Box::new(declared)))
+                .map_err(Into::into)
+        }));
+        self
+    }
+
+    /// Adds a readiness probe to the admin port, built from what the app is [served with](Served).
+    ///
+    /// The probe is built once per serve or check, only when the app runs its admin listener,
+    /// beside the default pool's `sql` probe and every probe a part adds. `/ready` checks each
+    /// one and answers not-ready while any fails, naming every failing probe in its answer and
+    /// in a `readiness probe failed` warning. Two probes may not share a name: the start is
+    /// refused with [`AppError::ProbeNamedTwice`].
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// use fundamental_app::{App, Served};
+    /// use fundamental_core::{AnyError, ProbeFuture, ReadinessProbe};
+    ///
+    /// /// Ready once the parcel carrier answers.
+    /// struct Carrier;
+    ///
+    /// impl ReadinessProbe for Carrier {
+    ///     fn name(&self) -> &'static str {
+    ///         "carrier"
+    ///     }
+    ///
+    ///     fn check(&self) -> ProbeFuture<'_> {
+    ///         Box::pin(async { Ok(()) })
+    ///     }
+    /// }
+    ///
+    /// let app: App<()> = App::new("www").probe(|_: &Served| Ok::<_, AnyError>(Carrier));
+    /// # let _ = app;
+    /// ```
+    pub fn probe<F, P, E>(mut self, probe: F) -> Self
+    where
+        F: Fn(&Served) -> Result<P, E> + Send + Sync + 'static,
+        P: ReadinessProbe,
+        E: Into<AnyError> + 'static,
+    {
+        self.probes.push(Box::new(move |served| {
+            probe(served)
+                .map(|probe| Box::new(probe) as Box<dyn ReadinessProbe>)
                 .map_err(Into::into)
         }));
         self
@@ -786,10 +835,9 @@ where
             .as_ref()
             .map(|pages| self.listed(pages))
             .unwrap_or_default();
-        Ok(Registered {
-            pages,
-            served: Served::new(settings.clone(), connections, listed),
-        })
+        let served = Served::new(settings.clone(), connections, listed);
+        register_app_info(served.metrics(), self.name, self.version)?;
+        Ok(Registered { pages, served })
     }
 
     /// How the app builds its state, when a surface it runs as `settings` configure it serves
@@ -915,7 +963,18 @@ where
             .live_reload_when(development)?)
     }
 
-    /// The admin listener, probing the default pool when there is one.
+    /// The admin listener: health; readiness over the default pool's `sql` probe, when there
+    /// is one, and every probe the app and its parts add; and `/metrics`, rendering the
+    /// process's metrics registry and then every renderer the parts add.
+    ///
+    /// # Errors
+    /// The declaration or a probe or renderer that cannot be built, or two probes sharing a
+    /// name ([`AppError::ProbeNamedTwice`]).
+    #[instrument(skip_all, fields(app = self.name))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is four steps"
+    )]
     fn admin_surface(
         &self,
         settings: &AppSettings,
@@ -925,11 +984,49 @@ where
             Some(admin) => admin(settings)?,
             None => Declared::named(settings.name()),
         };
-        let mut surface = AdminSurface::from_settings(settings, ServiceState::new(), declared)?;
+        let probes = self.admin_probes(served)?;
+        let renderers = self
+            .parts
+            .iter()
+            .map(|part| part.metrics(served))
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
+        let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
+        info!(
+            probes = ?names,
+            renderers = renderers.len(),
+            "the admin port's readiness probes and metrics"
+        );
+        let scrape = Scrape::new(served.metrics().clone(), renderers);
+        Ok(probes.into_iter().fold(
+            AdminSurface::from_settings(settings, ServiceState::new(), declared)?
+                .metrics(move || scrape.render()),
+            |surface, probe| surface.probe(BoxedProbe(probe)),
+        ))
+    }
+
+    /// The admin port's readiness probes: the default pool's `sql`, when there is one, then
+    /// the app's own, then each part's, in the order they were added.
+    ///
+    /// # Errors
+    /// A probe that cannot be built from `served`, or two probes sharing a name
+    /// ([`AppError::ProbeNamedTwice`]).
+    fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
+        let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
         if let Ok(pool) = served.pool("default") {
-            surface = surface.probe(PoolProbe::new("sql", pool));
+            probes.push(Box::new(PoolProbe::new("sql", pool)));
         }
-        Ok(surface)
+        for probe in &self.probes {
+            probes.push(probe(served)?);
+        }
+        for part in &self.parts {
+            probes.extend(part.probes(served)?);
+        }
+        let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
+        match named_twice(&names) {
+            Some(probe) => Err(AppError::ProbeNamedTwice { probe }.into()),
+            None => Ok(probes),
+        }
     }
 
     /// The dev tools' view of the app: its actions and the drain of its logs and traces.
@@ -965,6 +1062,12 @@ fn declared(settings: &AppSettings) -> Result<(), AppError> {
             app: settings.name().to_owned(),
         })
     }
+}
+
+/// The first of `names` that an earlier one repeats.
+fn named_twice(names: &[&'static str]) -> Option<&'static str> {
+    let mut seen = HashSet::new();
+    names.iter().copied().find(|name| !seen.insert(*name))
 }
 
 /// The exit status for exit code `code`, never `0` for a failure.
