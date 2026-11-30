@@ -981,6 +981,7 @@ mod tests {
             .domain_entry_or_ask(None, &crates, |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_string(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -1148,6 +1149,7 @@ mod tests {
             .apps_or_ask(None, &apps, |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_owned(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -1255,6 +1257,7 @@ mod tests {
             .serving_apps_or_ask(None, serving(), |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_owned(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -1620,6 +1623,7 @@ mod tests {
             .domain_entries_or_ask(None, &crates, |_| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_string(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -1905,6 +1909,7 @@ mod tests {
             .domain_or_ask(None, "acme", |_default| {
                 Err(CliError::PromptFailed {
                     reason: "not a terminal".to_owned(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -2476,6 +2481,7 @@ mod tests {
             .contents_or_ask(None, || {
                 Err(CliError::PromptFailed {
                     reason: "prompt failed: not a terminal".to_owned(),
+                    source: None,
                 })
             })
             .unwrap_err();
@@ -2584,6 +2590,7 @@ mod tests {
             .engine_or_ask(None, wired(&[Engine::SqlDb, Engine::CqlDb]), |_| {
                 Err(CliError::PromptFailed {
                     reason: "prompt failed: not a terminal".to_owned(),
+                    source: None,
                 })
             })
             .unwrap_err();

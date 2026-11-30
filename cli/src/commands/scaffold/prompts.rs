@@ -2,7 +2,7 @@
 
 use dialoguer::{Confirm, Input, MultiSelect, Select};
 use fundamental::Validate;
-use tracing::instrument;
+use tracing::{debug, instrument};
 
 use super::project_name::ProjectName;
 use super::project_plan::DEFAULT_APP;
@@ -43,7 +43,7 @@ impl ScaffoldPrompts {
                     .map_err(|e| e.to_string())
             })
             .interact_text()
-            .map_err(prompt_failed)
+            .map_err(CliError::prompt_failed)
     }
 
     /// Prompt for the domain's name, offering `default`, until it is a valid crate name.
@@ -85,7 +85,7 @@ impl ScaffoldPrompts {
             .items(&labels)
             .defaults(&vec![false; items.len()])
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
 
         Ok(selected.into_iter().map(|i| items[i].0).collect())
     }
@@ -105,7 +105,7 @@ impl ScaffoldPrompts {
             .items(&labels)
             .defaults(&vec![false; labels.len()])
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
         ticked
             .into_iter()
             .map(|index| {
@@ -117,6 +117,7 @@ impl ScaffoldPrompts {
                             "the contents multi-select answered {index}, outside its {} choices",
                             DomainContent::ALL.len()
                         ),
+                        source: None,
                     })
             })
             .collect()
@@ -136,7 +137,7 @@ impl ScaffoldPrompts {
                     .map_err(|e| e.to_string())
             })
             .interact_text()
-            .map_err(prompt_failed)
+            .map_err(CliError::prompt_failed)
     }
 
     /// Prompt for the database engines: none, one, or both.
@@ -155,7 +156,7 @@ impl ScaffoldPrompts {
             .items(&labels)
             .defaults(&vec![false; items.len()])
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
 
         Ok(selected.into_iter().map(|i| items[i].0.clone()).collect())
     }
@@ -174,7 +175,7 @@ impl ScaffoldPrompts {
             .items(&labels)
             .default(0)
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
         selected_engine(engines, index)
     }
 
@@ -191,7 +192,7 @@ impl ScaffoldPrompts {
             .items(&names)
             .default(0)
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
         selected_domain(crates, index)
     }
 
@@ -208,7 +209,7 @@ impl ScaffoldPrompts {
             .items(&names)
             .defaults(&vec![false; names.len()])
             .interact()
-            .map_err(prompt_failed)?;
+            .map_err(CliError::prompt_failed)?;
         ticked
             .into_iter()
             .map(|index| selected_domain(crates, index))
@@ -253,7 +254,7 @@ impl ScaffoldPrompts {
             .with_prompt("Set up Tailwind CSS for the web surface?")
             .default(false)
             .interact()
-            .map_err(prompt_failed)
+            .map_err(CliError::prompt_failed)
     }
 
     /// Confirm the plan before anything is written; `subject` is `"project"` or `"app"`.
@@ -265,7 +266,7 @@ impl ScaffoldPrompts {
             .with_prompt(format!("Create this {subject}?"))
             .default(true)
             .interact()
-            .map_err(prompt_failed)
+            .map_err(CliError::prompt_failed)
     }
 }
 
@@ -289,14 +290,16 @@ fn ask_domain_name(default: &DomainName) -> CliResult<String> {
         .default(default.as_str().to_owned())
         .validate_with(|input: &String| domain_name_answer(input))
         .interact_text()
-        .map_err(prompt_failed)
+        .map_err(CliError::prompt_failed)
 }
 
-/// Whether the prompt takes `input` as the domain's name, or asks again with what it broke.
+/// Whether the prompt takes `input` as the domain's name, or asks again with what it broke,
+/// logging the refusal.
 fn domain_name_answer(input: &str) -> Result<(), String> {
-    DomainName::parse(input)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    DomainName::parse(input).map(|_| ()).map_err(|error| {
+        debug!(answer = input, %error, "domain name refused, asking again");
+        error.to_string()
+    })
 }
 
 /// Multi-select of `apps` under `prompt`, none ticked, returning those ticked.
@@ -310,7 +313,7 @@ fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
         .items(apps)
         .defaults(&vec![false; apps.len()])
         .interact()
-        .map_err(prompt_failed)?;
+        .map_err(CliError::prompt_failed)?;
     ticked
         .into_iter()
         .map(|index| {
@@ -321,15 +324,10 @@ fn ticked_apps(prompt: &str, apps: &[String]) -> CliResult<Vec<String>> {
                         "the apps multi-select answered {index}, outside its {} choices",
                         apps.len()
                     ),
+                    source: None,
                 })
         })
         .collect()
-}
-
-pub(super) fn prompt_failed(e: dialoguer::Error) -> CliError {
-    CliError::PromptFailed {
-        reason: format!("prompt failed: {e}"),
-    }
 }
 
 /// The entry of `crates` at the position the domain select answered with.
@@ -342,6 +340,7 @@ fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEnt
             "the domain select answered {index}, outside its {} choices",
             crates.len()
         ),
+        source: None,
     })
 }
 
@@ -358,6 +357,7 @@ fn selected_engine(engines: &[Engine], index: usize) -> CliResult<Engine> {
                 "the engine select answered {index}, outside its {} choices",
                 engines.len()
             ),
+            source: None,
         })
 }
 
@@ -384,6 +384,24 @@ mod tests {
             refused.contains("name must start with a letter or underscore"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_refused_answer_is_logged_with_the_rule_it_broke() {
+        let (_refused, logs) = logged(|| domain_name_answer("1bad"));
+        assert!(
+            logs.contains("DEBUG")
+                && logs.contains("domain name refused, asking again")
+                && logs.contains("answer=\"1bad\"")
+                && logs.contains("name must start with a letter or underscore"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_accepted_answer_logs_no_refusal() {
+        let (_accepted, logs) = logged(|| domain_name_answer("shop"));
+        assert!(!logs.contains("domain name refused"), "{logs}");
     }
 
     #[test]
@@ -437,6 +455,7 @@ mod tests {
         let error = answered_domain_name(&acme(), |_default| {
             Err(CliError::PromptFailed {
                 reason: "prompt failed: not a terminal".to_owned(),
+                source: None,
             })
         })
         .expect_err("no prompt");
@@ -460,7 +479,7 @@ mod tests {
         let crates = listing(&["billing", "shared"]);
         let err = selected_domain(&crates, 2).unwrap_err();
         assert!(
-            matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices"))
+            matches!(&err, CliError::PromptFailed { reason, source: None } if reason.contains("answered 2, outside its 2 choices"))
         );
         assert_eq!(err.error_code(), "CLI_003");
     }
@@ -482,7 +501,7 @@ mod tests {
     fn an_engine_position_outside_the_choices_is_a_prompt_failure() {
         let err = selected_engine(&[Engine::SqlDb, Engine::CqlDb], 2).unwrap_err();
         assert!(
-            matches!(&err, CliError::PromptFailed { reason } if reason.contains("answered 2, outside its 2 choices")),
+            matches!(&err, CliError::PromptFailed { reason, source: None } if reason.contains("answered 2, outside its 2 choices")),
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_003");

@@ -50,9 +50,15 @@ pub(crate) enum CliError {
     )]
     InvalidDomainName { name: String, reason: String },
 
-    /// An interactive prompt could not be completed.
+    /// An interactive prompt could not be completed: it could not run on the terminal, with the
+    /// `dialoguer` error that says why as its cause (built with [`CliError::prompt_failed`]), or it
+    /// answered outside its choices, with no cause.
     #[error(code = "CLI_003", message = "Prompt failed: {reason}", status = 400)]
-    PromptFailed { reason: String },
+    PromptFailed {
+        reason: String,
+        #[source]
+        source: Option<dialoguer::Error>,
+    },
 
     /// One or more validation checks failed.
     #[error(code = "CLI_004", message = "Validation failed: {0}", status = 400)]
@@ -740,6 +746,15 @@ pub(crate) enum CliError {
 }
 
 impl CliError {
+    /// The [`Self::PromptFailed`] for `source`, the error a terminal prompt could not run with,
+    /// which it keeps as its cause.
+    pub(crate) fn prompt_failed(source: dialoguer::Error) -> Self {
+        Self::PromptFailed {
+            reason: format!("prompt failed: {source}"),
+            source: Some(source),
+        }
+    }
+
     /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
     /// as its cause.
     pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
@@ -775,6 +790,50 @@ mod tests {
     use toml_edit::DocumentMut;
 
     use super::*;
+
+    /// The `dialoguer` error of a prompt run where no terminal is attached.
+    fn no_terminal() -> dialoguer::Error {
+        dialoguer::Error::IO(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "not a terminal",
+        ))
+    }
+
+    #[test]
+    fn a_prompt_that_cannot_run_keeps_its_cause() {
+        use std::error::Error as _;
+        let err = CliError::prompt_failed(no_terminal());
+        assert_eq!(err.error_code(), "CLI_003");
+        let cause = err.source().expect("the prompt's error is its cause");
+        assert!(
+            matches!(
+                cause.downcast_ref::<dialoguer::Error>(),
+                Some(dialoguer::Error::IO(io)) if io.to_string() == "not a terminal"
+            ),
+            "{cause:?}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_cannot_run_reads_as_before() {
+        let err = CliError::prompt_failed(no_terminal());
+        assert_eq!(err.http_status_code(), 400);
+        assert_eq!(
+            err.to_string(),
+            "Prompt failed: prompt failed: IO error: not a terminal"
+        );
+    }
+
+    #[test]
+    fn an_answer_outside_the_choices_has_no_cause() {
+        use std::error::Error as _;
+        let err = CliError::PromptFailed {
+            reason: "the domain select answered 2, outside its 2 choices".to_owned(),
+            source: None,
+        };
+        assert_eq!(err.error_code(), "CLI_003");
+        assert!(err.source().is_none(), "{err:?}");
+    }
 
     #[test]
     fn an_io_failure_keeps_its_cause() {

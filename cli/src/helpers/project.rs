@@ -374,6 +374,7 @@ mod tests {
             shop.project().domain_chosen(|_crates| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_string(),
+                    source: None,
                 })
             })
         });
@@ -400,6 +401,7 @@ mod tests {
             .domain_chosen(|_crates| {
                 Err(CliError::PromptFailed {
                     reason: "no terminal".to_string(),
+                    source: None,
                 })
             })
             .expect_err("the refusal of the choice");

@@ -1231,6 +1231,11 @@ The first public release.
 
 ### Fixed
 
+- A `fun` prompt that cannot run on the terminal keeps the terminal's error as the cause of its
+  `CLI_003` failure, so the failure's log carries the whole chain instead of a flattened string.
+  Its code, message and status are unchanged. A domain name the prompt refuses and asks again
+  for is logged at `debug` with the answer and the rule it broke.
+
 - `fundamental_build::tailwind::utilities` no longer leaves a `fundamental-tailwind-<pid>-<n>`
   directory in the system temp directory when writing its `input.css` fails or `tailwindcss`
   refuses the stylesheet. Its scratch directory, like the one each Tailwind run makes, is now
