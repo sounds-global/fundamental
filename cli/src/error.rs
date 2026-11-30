@@ -915,11 +915,13 @@ mod tests {
         assert!(matches!(err, CliError::Build(_)), "{err:?}");
         assert_eq!(err.error_code(), "BUILD_041");
         assert_eq!(err.http_status_code(), 500);
+        let cause = err
+            .source()
+            .and_then(|build| build.source())
+            .and_then(|source| source.downcast_ref::<io::Error>());
         assert!(
-            err.source()
-                .and_then(|source| source.downcast_ref::<io::Error>())
-                .is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
-            "{err:?}"
+            cause.is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
+            "the chain carries the io::Error: {err:?}"
         );
     }
 
