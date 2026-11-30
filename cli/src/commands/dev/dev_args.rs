@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args};
+#[cfg(test)]
+use clap::{Error, Parser};
 
 use crate::commands::build::native::NativePlatform;
 
@@ -63,8 +65,7 @@ impl DevArgs {
 
 /// Parse a [`DevArgs`] from `fun dev`'s arguments, given without the program name.
 #[cfg(test)]
-pub(super) fn parse_dev_args(argv: &[&str]) -> Result<DevArgs, clap::Error> {
-    use clap::Parser;
+pub(super) fn parse_dev_args(argv: &[&str]) -> Result<DevArgs, Error> {
     use std::iter::once;
 
     #[derive(Parser)]
