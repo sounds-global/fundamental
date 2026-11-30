@@ -4,6 +4,7 @@ use clap::Subcommand;
 
 use super::{EnvArgs, InstanceArgs, SetupArgs};
 
+/// The subcommands of `fun local`, one variant per verb.
 #[derive(Debug, Subcommand)]
 pub(crate) enum LocalCommand {
     /// Once per machine, with `sudo`: route `.test`, and nothing else, to this machine's resolver

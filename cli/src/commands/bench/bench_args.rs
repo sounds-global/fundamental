@@ -2,7 +2,7 @@
 
 use clap::Args;
 
-use super::BenchLayer;
+use super::BenchCommand;
 
 /// Arguments for `fun bench`. With no layer it counts instructions and checks the baseline.
 #[derive(Debug, Args)]
@@ -10,7 +10,7 @@ use super::BenchLayer;
 pub(crate) struct BenchArgs {
     /// The layer to run; instruction counts when none is named
     #[command(subcommand)]
-    pub(crate) layer: Option<BenchLayer>,
+    pub(crate) layer: Option<BenchCommand>,
 
     /// Rewrite this architecture's baseline from the counts instead of checking them; commit it with the reason
     #[arg(long)]
@@ -50,7 +50,7 @@ mod tests {
         let instructions = parse(&["instructions", "--save"]).layer.expect("a layer");
         assert!(matches!(
             instructions,
-            BenchLayer::Instructions { save: true }
+            BenchCommand::Instructions { save: true }
         ));
     }
 

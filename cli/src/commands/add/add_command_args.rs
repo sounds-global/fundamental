@@ -6,6 +6,10 @@
 
 use clap::Args;
 
+/// The arguments of the one `fun add command` verb.
+///
+/// The enum of every `fun add` verb is [`AddCommand`](super::AddCommand), and `fun add commands`
+/// takes [`AddCommandsArgs`](super::AddCommandsArgs).
 #[derive(Debug, Args)]
 pub(crate) struct AddCommandArgs {
     /// The command's address, `<namespace>:<name>`

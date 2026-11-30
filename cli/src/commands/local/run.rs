@@ -11,8 +11,7 @@ use fundamental_local::{
 use time::OffsetDateTime;
 use tracing::instrument;
 
-use super::LocalArgs;
-use super::{InstanceArgs, LocalCommand};
+use super::{InstanceArgs, LocalArgs, LocalCommand};
 use crate::emit::emit;
 use crate::{CliError, CliResult, CommandContext};
 
