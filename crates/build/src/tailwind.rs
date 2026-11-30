@@ -43,7 +43,9 @@ const DIGESTS: [(&str, &str); 4] = [
 ///
 /// # Errors
 /// [`BuildError::Tailwind`] when this platform has no pinned binary, no cache directory is known, the
-/// download fails, or the binary's digest is not the published one.
+/// download fails, or the binary's digest is not the published one; [`BuildError::TailwindIo`]
+/// when the cached binary cannot be read, or the cache directory or the download cannot be
+/// written.
 pub fn pinned_dir() -> Result<PathBuf> {
     let platform = platform(std::env::consts::OS, std::env::consts::ARCH)?;
     let digest = digest_for(&platform)?;
@@ -65,8 +67,9 @@ pub fn pinned_dir() -> Result<PathBuf> {
 /// `@source` lines read from `input`'s directory.
 ///
 /// # Errors
-/// [`BuildError::Tailwind`] when the pinned binary cannot be had (see [`pinned_dir`]), or when
-/// it cannot run or refuses the input.
+/// [`BuildError::Tailwind`] or [`BuildError::TailwindIo`] when the pinned binary cannot be had
+/// (see [`pinned_dir`]); [`BuildError::Tailwind`] when it cannot run or refuses the input;
+/// [`BuildError::TailwindIo`] when its scratch `TMPDIR` cannot be made.
 #[instrument(skip_all, fields(input = %input.display()))]
 pub fn compile(input: &Path, output: &Path) -> Result<()> {
     run(
@@ -80,8 +83,8 @@ pub fn compile(input: &Path, output: &Path) -> Result<()> {
 /// The stylesheet of the utilities `sources` name, over Tailwind's own theme, without preflight.
 ///
 /// # Errors
-/// As [`compile`], and [`BuildError::Tailwind`] when the scratch directory cannot be written
-/// or the stylesheet read back.
+/// As [`compile`], and [`BuildError::TailwindIo`] when the scratch directory cannot be made or
+/// written, or the stylesheet cannot be read back.
 #[instrument(skip_all, fields(sources = sources.len()))]
 pub fn utilities(sources: &[&Path]) -> Result<String> {
     utilities_in(&temp_dir(), sources, compile)
@@ -106,11 +109,9 @@ fn utilities_in(
     Span::current().record("dir", display(dir.path().display()));
     let input = dir.path().join("input.css");
     let output = dir.path().join("output.css");
-    write(&input, utilities_input(sources))
-        .map_err(|e| io(&input.display().to_string(), e.to_string()))?;
+    write(&input, utilities_input(sources)).map_err(|e| file_error(&input, e))?;
     compile(&input, &output)?;
-    let css =
-        read_to_string(&output).map_err(|e| io(&output.display().to_string(), e.to_string()))?;
+    let css = read_to_string(&output).map_err(|e| file_error(&output, e))?;
     debug!(bytes = css.len(), "utilities stylesheet read back");
     Ok(css)
 }
@@ -150,14 +151,14 @@ fn run(binary: &Path, input: &Path, output: &Path, scratch_root: &Path) -> Resul
         .current_dir(input.parent().unwrap_or_else(|| Path::new(".")))
         .output()
         .map_err(|e| {
-            io(
+            failure(
                 &binary.display().to_string(),
                 format!("could not run it: {e}"),
             )
         })?;
     if !ran.status.success() {
         let said = String::from_utf8_lossy(&ran.stderr);
-        return Err(io(
+        return Err(failure(
             &input.display().to_string(),
             format!("tailwindcss refused it: {}", said.trim()),
         ));
@@ -183,7 +184,7 @@ impl ScratchDir {
     fn create(root: &Path, prefix: &str) -> Result<Self> {
         let dir = unique_path(root, prefix);
         Span::current().record("dir", display(dir.display()));
-        create_dir_all(&dir).map_err(|e| io(&dir.display().to_string(), e.to_string()))?;
+        create_dir_all(&dir).map_err(|e| file_error(&dir, e))?;
         debug!("scratch directory made");
         Ok(Self(dir))
     }
@@ -256,7 +257,7 @@ fn digest_for(platform: &str) -> Result<&'static str> {
         .find(|(pinned, _)| *pinned == platform)
         .map(|(_, digest)| *digest)
         .ok_or_else(|| {
-            io(
+            failure(
                 "tailwindcss",
                 format!("no pinned {VERSION} binary for {platform}"),
             )
@@ -264,7 +265,7 @@ fn digest_for(platform: &str) -> Result<&'static str> {
 }
 
 fn unsupported(os: &str, arch: &str) -> BuildError {
-    io(
+    failure(
         "tailwindcss",
         format!("Tailwind {VERSION} has no standalone binary pinned for {os} on {arch}"),
     )
@@ -276,7 +277,7 @@ fn cache_root() -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .map(|base| base.join("fundamental"))
         .ok_or_else(|| {
-            io(
+            failure(
                 "tailwindcss",
                 "neither XDG_CACHE_HOME nor HOME names a cache directory".into(),
             )
@@ -285,7 +286,7 @@ fn cache_root() -> Result<PathBuf> {
 
 /// Downloads the release binary and moves it in only once its digest is the published one.
 fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
-    create_dir_all(dir).map_err(|e| io(&dir.display().to_string(), e.to_string()))?;
+    create_dir_all(dir).map_err(|e| file_error(dir, e))?;
     let url = format!(
         "https://github.com/tailwindlabs/tailwindcss/releases/download/v{VERSION}/tailwindcss-{platform}"
     );
@@ -303,10 +304,10 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
         .arg(&partial)
         .arg(&url)
         .status()
-        .map_err(|e| io("curl", format!("could not run curl to fetch {url}: {e}")))?;
+        .map_err(|e| failure("curl", format!("could not run curl to fetch {url}: {e}")))?;
     if !status.success() {
         let _ = std::fs::remove_file(&partial);
-        return Err(io(
+        return Err(failure(
             "curl",
             format!("could not fetch {url}; check the network and run it again"),
         ));
@@ -314,14 +315,14 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
     let fetched = digest_of(&partial)?;
     if fetched != digest {
         let _ = std::fs::remove_file(&partial);
-        return Err(io(
+        return Err(failure(
             &url,
             format!("the download's SHA-256 is {fetched}, not the published {digest}; refused"),
         ));
     }
     make_executable(&partial)?;
     let binary = dir.join("tailwindcss");
-    std::fs::rename(&partial, &binary).map_err(|e| io(&binary.display().to_string(), e.to_string()))
+    std::fs::rename(&partial, &binary).map_err(|e| file_error(&binary, e))
 }
 
 /// This fetch's own download file, so two fetches at once, in one process or two, never share
@@ -331,7 +332,7 @@ fn partial_in(dir: &Path) -> PathBuf {
 }
 
 fn digest_of(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).map_err(|e| io(&path.display().to_string(), e.to_string()))?;
+    let bytes = std::fs::read(path).map_err(|e| file_error(path, e))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -339,7 +340,7 @@ fn digest_of(path: &Path) -> Result<String> {
 fn make_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| io(&path.display().to_string(), e.to_string()))
+        .map_err(|e| file_error(path, e))
 }
 
 #[cfg(not(unix))]
@@ -347,7 +348,16 @@ fn make_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn io(path: &str, reason: String) -> BuildError {
+/// [`BuildError::TailwindIo`]: `path` could not be read or written, `source` saying why.
+fn file_error(path: &Path, source: std::io::Error) -> BuildError {
+    BuildError::TailwindIo {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// [`BuildError::Tailwind`]: a failure at `path` (a file, the binary or a URL) told in words.
+fn failure(path: &str, reason: String) -> BuildError {
     BuildError::Tailwind {
         path: path.to_owned(),
         reason,
@@ -548,13 +558,10 @@ mod tests {
 
         let failed = run(&binary, &input, &output, &not_a_directory);
 
-        let Err(BuildError::Tailwind { path, .. }) = failed else {
-            panic!("expected BuildError::Tailwind, got {failed:?}");
+        let Err(BuildError::TailwindIo { path, .. }) = failed else {
+            panic!("expected BuildError::TailwindIo, got {failed:?}");
         };
-        assert!(
-            path.starts_with(&not_a_directory.display().to_string()),
-            "{path}"
-        );
+        assert!(path.starts_with(&not_a_directory), "{}", path.display());
         assert!(!output.exists(), "tailwindcss is not started");
     }
 
@@ -579,7 +586,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
 
         let refused = utilities_in(root.path(), &[Path::new("src")], |input, _| {
-            Err(io(
+            Err(failure(
                 &input.display().to_string(),
                 "tailwindcss refused it".into(),
             ))
@@ -626,25 +633,59 @@ mod tests {
     }
 
     #[test]
-    fn a_scratch_directory_that_cannot_be_made_is_a_tailwind_error() {
+    fn a_scratch_directory_that_cannot_be_made_is_a_tailwind_io_error() {
+        use std::error::Error as _;
         let root = tempfile::tempdir().unwrap();
         let not_a_directory = root.path().join("plain-file");
         write(&not_a_directory, "").unwrap();
 
         let failed = ScratchDir::create(&not_a_directory, "fundamental-tailwind");
 
-        let Err(error @ BuildError::Tailwind { .. }) = failed else {
-            panic!("expected BuildError::Tailwind");
+        let Err(error @ BuildError::TailwindIo { .. }) = failed else {
+            panic!("expected BuildError::TailwindIo");
         };
-        assert_eq!(error.error_code(), "BUILD_038");
+        assert_eq!(error.error_code(), "BUILD_041");
         assert_eq!(error.http_status_code(), 500);
-        let BuildError::Tailwind { path, .. } = error else {
-            unreachable!("matched as BuildError::Tailwind above");
-        };
         assert!(
-            path.starts_with(&not_a_directory.display().to_string()),
-            "{path}"
+            error
+                .source()
+                .is_some_and(|source| source.is::<std::io::Error>()),
+            "{error:?}"
         );
+        let BuildError::TailwindIo { path, .. } = error else {
+            unreachable!("matched as BuildError::TailwindIo above");
+        };
+        assert!(path.starts_with(&not_a_directory), "{}", path.display());
+    }
+
+    #[test]
+    fn a_stylesheet_that_cannot_be_read_back_is_a_tailwind_io_error() {
+        use std::error::Error as _;
+        let root = tempfile::tempdir().unwrap();
+        let mut expected = None;
+
+        let failed = utilities_in(root.path(), &[Path::new("src")], |_, output| {
+            expected = Some(output.to_path_buf());
+            Ok(())
+        });
+
+        let Err(error @ BuildError::TailwindIo { .. }) = failed else {
+            panic!("expected BuildError::TailwindIo, got {failed:?}");
+        };
+        assert_eq!(error.error_code(), "BUILD_041");
+        assert_eq!(error.http_status_code(), 500);
+        assert!(
+            error
+                .source()
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some_and(|source| source.kind() == std::io::ErrorKind::NotFound),
+            "{error:?}"
+        );
+        let BuildError::TailwindIo { path, .. } = error else {
+            unreachable!("matched as BuildError::TailwindIo above");
+        };
+        assert_eq!(Some(path), expected);
+        assert_eq!(read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[traced_test]

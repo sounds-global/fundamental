@@ -352,6 +352,21 @@ pub enum BuildError {
         reason: String,
     },
 
+    /// A file or directory the pinned Tailwind works with could not be read or written: a
+    /// scratch directory, the stylesheet's input or output, the binary's cache or its download.
+    #[error(
+        code = "BUILD_041",
+        message = "Tailwind could not read or write '{}': {source}", path.display(),
+        status = 500
+    )]
+    TailwindIo {
+        /// The file or directory concerned.
+        path: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: std::io::Error,
+    },
+
     /// No `wasm-bindgen` CLI at the version the lockfile binds is installed.
     #[error(
         code = "BUILD_039",
