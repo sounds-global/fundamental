@@ -403,6 +403,23 @@ impl BuildError {
         }
     }
 
+    /// [`BuildError::Tailwind`]: a failure at `subject` (a file, the binary, a URL or the tool
+    /// itself) told in words.
+    pub(crate) fn tailwind(subject: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::Tailwind {
+            path: subject.into(),
+            reason: reason.into(),
+        }
+    }
+
+    /// [`BuildError::TailwindIo`]: `path` could not be read or written, `source` saying why.
+    pub(crate) fn tailwind_io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::TailwindIo {
+            path: path.into(),
+            source,
+        }
+    }
+
     pub(crate) fn island_in_pages(files: Vec<PathBuf>) -> Self {
         let listing = files
             .iter()
