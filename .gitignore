@@ -2,3 +2,13 @@
 # their own `target/` beside their crate.
 target/
 .DS_Store
+
+# Gortex: per-machine hooks and the files `gortex init` generates for each assistant. The
+# shared wiring (.mcp.json, .claude/settings.json) is committed.
+.claude/settings.local.json
+.claude/skills/generated/
+.agents/
+.opencode/
+.pi/
+.rules
+opencode.json
