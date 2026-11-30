@@ -33,11 +33,7 @@ impl MessageId {
     /// [`CliError::InvalidMessageName`] for an empty value, an empty part, a part that is not
     /// a lowercase letter then lowercase letters, digits and underscores, or a part that is one
     /// of the path keywords `self`, `super` and `crate`, which no raw identifier can spell.
-    #[instrument(level = "debug", err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(level = "debug")]
     pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
         let refuse = |reason: String| CliError::InvalidMessageName {
             value: value.to_owned(),

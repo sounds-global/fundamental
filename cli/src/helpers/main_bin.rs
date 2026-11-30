@@ -14,7 +14,7 @@ const ROLES: &[&str] = &["migrate", "commands"];
 /// # Errors
 /// [`CliError::FileIo`] if the package manifest cannot be read, [`CliError::AppBinMissing`] when no
 /// candidate, or more than one, remains.
-#[instrument(skip(project), fields(app), err(Debug))]
+#[instrument(skip(project), fields(app))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn resolve_main_bin(project: &Project, app: &str) -> CliResult<String> {
     let manifest_path = project.app_dir(app).join("Cargo.toml");

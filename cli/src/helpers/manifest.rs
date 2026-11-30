@@ -27,8 +27,7 @@ impl Manifest {
     ///
     /// # Errors
     /// [`CliError::Manifest`] when the manifest cannot be read or is refused.
-    #[instrument(skip_all, fields(path = %path.display()), err(Debug))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+    #[instrument(skip_all, fields(path = %path.display()))]
     pub(crate) fn load(path: &Path) -> Result<Self, CliError> {
         let root = path.parent().unwrap_or_else(|| Path::new(""));
         let editor = ManifestEditor::open(root)?;

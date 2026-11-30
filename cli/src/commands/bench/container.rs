@@ -64,7 +64,7 @@ impl Container {
         clippy::cognitive_complexity,
         reason = "the span and events expand into branches"
     )]
-    #[instrument(skip_all, fields(engine = %self.engine, image = %self.image), err(Debug))]
+    #[instrument(skip_all, fields(engine = %self.engine, image = %self.image))]
     pub(crate) fn ensure_image(&self) -> CliResult<()> {
         if answers(&self.engine, &["image", "inspect", &self.image]) {
             return Ok(());

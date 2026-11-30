@@ -100,12 +100,11 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
 /// [`CliError::SingleDomainLayout`] naming its package, which is read when it can be.
 #[instrument(
     skip(project),
-    fields(root = %project.root().display(), dir = %project.domain_dir().display()),
-    err(Debug)
+    fields(root = %project.root().display(), dir = %project.domain_dir().display())
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn refuse_single_layout(project: &Project) -> CliResult<()> {
     let single = project.domain_dir();
@@ -142,12 +141,11 @@ fn refuse_single_layout(project: &Project) -> CliResult<()> {
         domain = name.as_str(),
         dir = domain.dir(),
         package = domain.package(),
-    ),
-    err(Debug)
+    )
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -> CliResult<()> {
     let dir = domain.dir_under(project.root());
@@ -289,7 +287,12 @@ impl AppWiring {
     /// Writes the staged manifest, so the app depends on `domain`.
     ///
     /// # Errors
-    /// [`CliError::FileIo`] when the manifest cannot be written.
+    /// [`CliError::FileIo`] when the manifest cannot be written; the command's span logs it.
+    #[instrument(level = "debug", skip_all, fields(app = %self.app, package = domain.package()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's expansion and each tracing event's are counted"
+    )]
     fn save(&self, domain: &DomainCrate) -> CliResult<()> {
         self.manifest.save()?;
         info!(

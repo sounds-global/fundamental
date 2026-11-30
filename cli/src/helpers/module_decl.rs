@@ -17,8 +17,7 @@ use crate::helpers::{ModuleCheck, ModuleSource};
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
-#[instrument(skip_all, fields(path = %path.display(), gate, decl), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip_all, fields(path = %path.display(), gate, decl))]
 pub(crate) fn ensure_module_decl(
     path: &Path,
     gate: Option<&str>,
@@ -32,10 +31,15 @@ pub(crate) fn ensure_module_decl(
 
 /// Append `lines` to the file at `path` unless it already declares `decl`, as [`declares`]
 /// decides; `true` when they were appended. Which check decided, and whether the lines were
-/// added, is logged inside the caller's span.
+/// added, is logged inside its span, which carries the path and the declaration.
 ///
 /// # Errors
-/// [`CliError::FileIo`] if the file cannot be read or written.
+/// [`CliError::FileIo`] if the file cannot be read or written; the command's span logs it.
+#[instrument(level = "debug", skip(path, lines), fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn ensure_lines(path: &Path, decl: &str, lines: &str) -> Result<bool, CliError> {
     let source = ModuleSource::read(path)?;
     let (check, declared) = declares(&source, decl);
@@ -361,22 +365,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_logged_with_its_error() {
+    fn a_failure_is_left_to_the_command_to_log_under_its_path() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("models"), "a file, not a directory").unwrap();
         let path = tmp.path().join("models").join("mod.rs");
         let (result, logs) = logged(|| ensure_module_decl(&path, None, "pub mod post;"));
         assert!(matches!(result, Err(CliError::FileIo { .. })), "{result:?}");
-        assert!(logs.contains("error=") && logs.contains("Io"), "{logs}");
+        assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]
-    fn gated_a_failure_is_logged_with_its_error() {
+    fn gated_a_failure_is_left_to_the_command_to_log_under_its_path() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("src"), "a file, not a directory").unwrap();
         let path = tmp.path().join("src").join("lib.rs");
         let (result, logs) = logged(|| ensure_module_decl(&path, Some("sync"), "pub mod slices;"));
         assert!(matches!(result, Err(CliError::FileIo { .. })), "{result:?}");
-        assert!(logs.contains("error=") && logs.contains("Io"), "{logs}");
+        assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 }

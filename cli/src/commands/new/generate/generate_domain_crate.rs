@@ -24,12 +24,11 @@ use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, write_file
         domain = %plan.scaffolded_domain().dir(),
         contents = ?plan.contents.as_slice(),
         worker = plan.worker,
-    ),
-    err(Debug)
+    )
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
     let domain = root.join(plan.scaffolded_domain().dir());
@@ -58,12 +57,7 @@ pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResul
 /// [`CliError::FileIo`](crate::CliError::FileIo) if a directory or file cannot be written.
 #[instrument(
     skip_all,
-    fields(domain = %domain.display(), module = module.name()),
-    err(Debug)
-)]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    fields(domain = %domain.display(), module = module.name())
 )]
 fn write_module(plan: &ProjectPlan, domain: &Path, module: DomainModule) -> CliResult<()> {
     let dir = domain.join("src").join(module.name());

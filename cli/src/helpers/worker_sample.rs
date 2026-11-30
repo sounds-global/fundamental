@@ -195,10 +195,10 @@ impl WorkerSample {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be read or written.
-    #[instrument(skip(root, ui), fields(package = domain.package()), err(Debug))]
+    #[instrument(skip(root, ui), fields(package = domain.package()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn write_into(root: &Path, domain: &DomainCrate, ui: &Ui) -> Result<(), CliError> {
         let events = domain
@@ -228,12 +228,11 @@ impl WorkerSample {
     /// [`CliError::FileIo`] when the file cannot be read.
     #[instrument(
         skip_all,
-        fields(path = %file.display(), package = domain.package()),
-        err(Debug)
+        fields(path = %file.display(), package = domain.package())
     )]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn check_kept(file: &Path, domain: &DomainCrate, ui: &Ui) -> Result<(), CliError> {
         let kept = fs::read_to_string(file).map_err(|e| CliError::file_io(file, e))?;
@@ -634,9 +633,10 @@ mod tests {
             "{result:?}"
         );
         assert!(
-            logs.contains("check_kept") && logs.contains("error="),
+            logs.contains("check_kept{path=") && logs.contains("events/hello.rs"),
             "{logs}"
         );
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]

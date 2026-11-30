@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use tracing::debug;
+use tracing::{debug, instrument};
 
 use crate::CliError;
 
@@ -12,7 +12,13 @@ use crate::CliError;
 /// caller decides, and logs, what a missing file stands for.
 ///
 /// # Errors
-/// [`CliError::FileIo`] with the I/O error as its cause when the file exists but cannot be read.
+/// [`CliError::FileIo`] with the I/O error as its cause when the file exists but cannot be read;
+/// the command's span logs it.
+#[instrument(level = "debug", skip_all, fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 pub(crate) fn read_if_present(path: &Path) -> Result<Option<String>, CliError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),

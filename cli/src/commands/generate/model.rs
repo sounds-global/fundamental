@@ -149,12 +149,11 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         root = %project.root().display(),
         dir = %model_crate.dir().display(),
         engine = engine.feature(),
-    ),
-    err(Debug)
+    )
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn models_provision(
     project: &Project,
@@ -236,7 +235,9 @@ fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
 /// holds the model; a domain crate gets these through its [`DomainProvision`].
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written.
+/// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written;
+/// the command's span logs it.
+#[instrument(level = "debug", skip(engine), fields(dir = %dir.display(), ?engine))]
 fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
     let mut manifest = CrateManifest::load(&dir.join("Cargo.toml"))?;
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.

@@ -196,3 +196,54 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     }
     ui.blank();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::helpers::logged;
+
+    fn args_for(path: PathBuf) -> NewArgs {
+        NewArgs {
+            name: Some("shop".to_owned()),
+            path: Some(path),
+            domain: None,
+            with: None,
+            surfaces: None,
+            app: None,
+            port: None,
+            db: None,
+            sync_store: None,
+            tailwind: false,
+            yes: true,
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_logged_once_by_the_command_with_its_cause_under_the_helper_span() {
+        let tmp = TempDir::new().expect("tempdir");
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
+
+        let (result, logs) =
+            logged(|| run(args_for(blocker.join("shop")), CommandContext::new(true)));
+
+        let err = result.expect_err("the project directory cannot be created under a file");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        let errors: Vec<&str> = logs.lines().filter(|line| line.contains("ERROR")).collect();
+        assert_eq!(errors.len(), 1, "{logs}");
+        assert!(errors[0].contains(" run{"), "{logs}");
+        assert!(errors[0].contains("Not a directory"), "{logs}");
+        let helper_opened = logs.lines().position(|line| {
+            line.contains(" run{") && line.contains(":write_file{") && line.ends_with("new")
+        });
+        let error_at = logs.lines().position(|line| line.contains("ERROR"));
+        assert!(
+            matches!((helper_opened, error_at), (Some(opened), Some(at)) if opened < at),
+            "{logs}"
+        );
+    }
+}

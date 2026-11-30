@@ -32,12 +32,7 @@ impl AppDomainFeatureEdit {
     /// be read, or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax) when it is not valid TOML.
     #[instrument(
         skip_all,
-        fields(package = domain.package(), feature = feature.name()),
-        err(Debug)
-    )]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        fields(package = domain.package(), feature = feature.name())
     )]
     pub(crate) fn plan<'a>(
         project: &Project,
@@ -104,11 +99,7 @@ impl AppDomainFeatureEdit {
     ///
     /// # Errors
     /// [`CliError::FileIo`](crate::CliError::FileIo) when the manifest cannot be written.
-    #[instrument(skip_all, fields(app = %self.app, package = domain.package()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip_all, fields(app = %self.app, package = domain.package()))]
     pub(crate) fn apply(
         &self,
         manifest: &CrateManifest,

@@ -61,11 +61,7 @@ impl DomainMessages {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a directory or file cannot be written.
-    #[instrument(fields(dir = %dir.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(fields(dir = %dir.display()))]
     pub(crate) fn write_new(dir: &Path) -> Result<(), CliError> {
         for part in [MessagesPart::Directory, MessagesPart::BuildScript] {
             Self::add(part, dir)?;
@@ -79,10 +75,10 @@ impl DomainMessages {
     /// # Errors
     /// [`CliError::BuildScriptTaken`] when the crate has a `build.rs` that does not build its
     /// messages; [`CliError::FileIo`] when it has one that cannot be read.
-    #[instrument(skip(root), fields(dir = %dir.display()), err(Debug))]
+    #[instrument(skip(root), fields(dir = %dir.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn lacking(dir: &Path, root: &str) -> Result<Vec<MessagesPart>, CliError> {
         let has_directory = Self::source_dir(dir).is_dir();
@@ -119,10 +115,10 @@ impl DomainMessages {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be read or written.
-    #[instrument(skip(dir), fields(dir = %dir.display()), err(Debug))]
+    #[instrument(skip(dir), fields(dir = %dir.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn add(part: MessagesPart, dir: &Path) -> Result<(), CliError> {
         match part {

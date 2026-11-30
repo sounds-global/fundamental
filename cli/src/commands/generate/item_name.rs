@@ -20,11 +20,7 @@ impl ItemName {
     /// # Errors
     /// [`CliError::InvalidModelName`] unless `value` is an ASCII letter then letters, digits and
     /// underscores.
-    #[instrument(level = "debug", err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(level = "debug")]
     pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
         let snake = ModelName::parse(value)?.snake().to_owned();
         let pascal = pascalize(&snake);

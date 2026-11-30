@@ -2,6 +2,8 @@
 
 use std::process::Command;
 
+use tracing::instrument;
+
 use super::native::{self, NativePlatform};
 use super::web::build_bundle;
 use super::{BuildArgs, BuildSurface, BuildTarget, wasm};
@@ -13,7 +15,26 @@ use crate::{CliError, CliResult, CommandContext, Surface};
 ///
 /// # Errors
 /// A [`CliError`] for no or an ambiguous app, a failed web bundle, or a failed `cargo build`.
+/// Its span is the one that logs it.
+#[instrument(
+    skip_all,
+    fields(app = ?args.app, release = args.release, surface = ?args.surface),
+    err(Debug)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
+    build(args, ctx)
+}
+
+/// What `fun build` does, for `fun package` to build with: an error is left to the calling
+/// command's span to log, so it is logged once.
+///
+/// # Errors
+/// What [`run`] refuses.
+pub(crate) fn build(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let ui = ctx.ui();
 

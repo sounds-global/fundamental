@@ -3,11 +3,17 @@
 use super::AddSeedsArgs;
 use crate::helpers::{Project, write_file};
 use crate::{CliResult, CommandContext};
+use tracing::instrument;
 
 /// Create `apps/<app>/seeds/` with a sample seed and a README on wiring a seeder binary.
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) if the project cannot be found or a file cannot be written.
+#[instrument(skip_all, fields(app = %args.app), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: AddSeedsArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let seeds_dir = project.app_dir(&args.app).join("seeds");

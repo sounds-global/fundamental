@@ -29,11 +29,7 @@ impl DomainModuleFile {
     /// # Errors
     /// [`CliError::GeneratedFileExists`] when the file exists, or [`CliError::FileIo`] when that
     /// cannot be told.
-    #[instrument(skip(src, name), fields(module = module.name(), name = name.snake()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(src, name), fields(module = module.name(), name = name.snake()))]
     pub(crate) fn claim(
         src: &Path,
         module: DomainModule,
@@ -57,10 +53,10 @@ impl DomainModuleFile {
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be read or written, or any error of
     /// [`DomainProvision::apply`].
-    #[instrument(skip_all, fields(path = %self.path.display()), err(Debug))]
+    #[instrument(skip_all, fields(path = %self.path.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn write(
         &self,

@@ -32,7 +32,13 @@ pub struct PackageArgs {
 /// # Errors
 /// [`CliError::PackageFromChangedTree`] (`CLI_072`), what `fun build --release` refuses,
 /// [`CliError::FileIo`] (`CLI_102`) when the app's files or the package's directory cannot be read
-/// or created, or a package refused by its bounds, paths or files (`PKG_0xx`).
+/// or created, or a package refused by its bounds, paths or files (`PKG_0xx`). Its span is the
+/// one that logs it.
+#[instrument(skip_all, fields(app = ?args.app, out = ?args.out), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let ui = ctx.ui();
@@ -41,7 +47,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
     let profile = PackageProfile::Production;
 
     refuse_a_changed_tree(&project)?;
-    crate::commands::build::run(BuildArgs::release(app.clone()), ctx)?;
+    crate::commands::build::build(BuildArgs::release(app.clone()), ctx)?;
     refuse_a_changed_tree(&project)?;
     let commit = git(project.root(), &["rev-parse", "HEAD"])?;
 

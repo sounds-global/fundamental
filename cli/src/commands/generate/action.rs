@@ -104,11 +104,7 @@ fn generate(
 /// # Errors
 /// What [`DomainModuleFile::write`] refuses, or [`CliError::FileIo`](crate::CliError::FileIo)
 /// when `src/lib.rs` cannot be read or written.
-#[instrument(skip_all, fields(name = name.snake(), src = %src.display()), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip_all, fields(name = name.snake(), src = %src.display()))]
 fn write_action(
     file: &DomainModuleFile,
     src: &Path,

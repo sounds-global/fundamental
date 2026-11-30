@@ -1228,6 +1228,15 @@ The first public release.
 
 ### Fixed
 
+- `fun` logs a failure once, as one error event from the command that failed, carrying the
+  whole cause. A failed write under `fun new`, `fun add` or `fun generate` used to log the same
+  error again from every step between the failing one and the command. Each step below the
+  command still opens its span with its path or root, so the error event follows the span of the
+  step that failed. `fun build`, `fun package`, `fun dev`, `fun migrate create`, `list`,
+  `check`, `apply`, `status` and `resolve`, and `fun add migrations` and `seeds` now log their
+  failure the same way, where it used to be logged only when a shared step failed. `fun migrate
+  verify` logs each app's failure after the first as a warning. `fun seed` and `fun migrate`
+  run outside a project log that they fall back, at `debug`, where they logged an error.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,

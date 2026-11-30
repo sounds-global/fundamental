@@ -41,12 +41,11 @@ impl DomainProvision {
     /// manifest that is to gain something is not a table.
     #[instrument(
         skip_all,
-        fields(package = domain.package(), contents = ?contents, features = ?features),
-        err(Debug)
+        fields(package = domain.package(), contents = ?contents, features = ?features)
     )]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn plan(
         root: &Path,
@@ -80,10 +79,10 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `dependencies` or `features` entry is not a table.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn plan_storage(&mut self, engine: &'static str) -> Result<(), CliError> {
         self.plan_dependencies(&[DomainDependency::Uuid])?;
@@ -133,11 +132,7 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be written.
-    #[instrument(skip_all, fields(package = %self.package, additions = self.additions.len()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip_all, fields(package = %self.package, additions = self.additions.len()))]
     pub(crate) fn apply(&self, ui: &Ui) -> Result<(), CliError> {
         if self
             .additions
@@ -167,10 +162,10 @@ impl DomainProvision {
     /// [`CliError::FileIo`] when the crate root exists but cannot be read, and
     /// [`CliError::BuildScriptTaken`] for messages in a crate whose `build.rs` builds something
     /// else.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
         let root = read_or_empty(&self.src.join("lib.rs"))?;
@@ -203,10 +198,10 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the table a dependency belongs in is not a table.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn plan_dependencies(&mut self, dependencies: &[DomainDependency]) -> Result<(), CliError> {
         for &dependency in dependencies {
@@ -237,10 +232,10 @@ impl DomainProvision {
     /// # Errors
     /// [`CliError::DomainFeatureConflict`] for one it defines without an entry it needs;
     /// [`CliError::TomlParse`] when its `features` entry is not a table.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn plan_features(&mut self, features: &[DomainCargoFeature]) -> Result<(), CliError> {
         for feature in features {
@@ -264,10 +259,10 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::DomainFeatureConflict`] when `listed` lacks an entry the feature needs.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn keep_or_refuse(
         &self,
@@ -300,10 +295,10 @@ impl DomainProvision {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when either cannot be written.
-    #[instrument(skip(self), fields(package = %self.package), err(Debug))]
+    #[instrument(skip(self), fields(package = %self.package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn write_module(&self, module: DomainModule) -> Result<(), CliError> {
         let mod_rs = self.mod_rs(module);
@@ -326,11 +321,7 @@ impl DomainProvision {
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the file exists but cannot be read.
-#[instrument(skip_all, fields(path = %path.display()), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip_all, fields(path = %path.display()))]
 fn read_or_empty(path: &Path) -> Result<String, CliError> {
     Ok(read_if_present(path)?.unwrap_or_else(|| {
         debug!("no crate root yet; every module is to declare");

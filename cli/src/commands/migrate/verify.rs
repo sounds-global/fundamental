@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tracing::{info, instrument};
+use tracing::{info, instrument, warn};
 
 use super::revision::commit_of;
 use super::{MigrateVerifyArgs, spawn};
@@ -28,9 +28,17 @@ pub(crate) fn run(args: MigrateVerifyArgs, ctx: CommandContext) -> CliResult<()>
     info!(base, apps = apps.len(), "verifying migrations");
     let failures: Vec<CliError> = apps
         .iter()
-        .filter_map(|app| spawn::run(Some(app), None, &["verify", &base], &ctx).err())
+        .filter_map(|app| spawn::spawn(Some(app), None, &["verify", &base], &ctx).err())
         .collect();
-    failures.into_iter().next().map_or(Ok(()), Err)
+    let mut failures = failures.into_iter();
+    let first = failures.next();
+    for error in failures {
+        warn!(
+            ?error,
+            "another app's migrations failed verification too; the first is returned"
+        );
+    }
+    first.map_or(Ok(()), Err)
 }
 
 /// The app named, or every app with a migration binary.

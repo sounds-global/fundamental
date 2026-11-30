@@ -15,10 +15,10 @@ use crate::helpers::{CrateManifest, FeatureListEdit, FeatureListGrowth};
 /// [`CrateManifest::ensure_crate_feature`] and [`CrateManifest::ensure_dependency_feature`]
 /// refuse a manifest: a `features` or `dependencies` entry that is not a table, or no `key`
 /// dependency to ask.
-#[instrument(skip(manifest), err(Debug))]
+#[instrument(skip(manifest))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span and each tracing event's expansion are counted"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn ask_app_feature(
     manifest: &mut CrateManifest,

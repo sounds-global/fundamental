@@ -6,6 +6,7 @@ use fundamental::config::{AppSettings, ResolvedEnvironment};
 use fundamental::core::BuildProfile;
 use fundamental::core::env::EnvVars;
 use fundamental::seed::{RELEASE_OVERRIDE_VAR, SeedError, guard_environment};
+use tracing::debug;
 
 use super::SeedArgs;
 use crate::helpers::Project;
@@ -55,8 +56,12 @@ fn resolve_package(app: Option<&str>) -> Result<Option<String>, CliError> {
     if let Some(app) = app {
         return Ok(Some(app.to_string()));
     }
-    let Ok(project) = Project::discover() else {
-        return Ok(None);
+    let project = match Project::discover() {
+        Ok(project) => project,
+        Err(error) => {
+            debug!(?error, "outside a project: seeding with no package");
+            return Ok(None);
+        }
     };
     let mut apps = project.apps_with_seeds();
     match apps.len() {

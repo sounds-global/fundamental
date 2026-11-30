@@ -11,7 +11,7 @@ use crate::{CliError, CliResult};
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the package manifest cannot be read, [`CliError::AppBinMissing`] for neither.
-#[instrument(skip(project), fields(app, role), err(Debug))]
+#[instrument(skip(project), fields(app, role))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn resolve_app_bin(project: &Project, app: &str, role: &str) -> CliResult<String> {
     let manifest_path = project.app_dir(app).join("Cargo.toml");

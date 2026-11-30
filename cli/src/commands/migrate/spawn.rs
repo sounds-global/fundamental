@@ -2,6 +2,8 @@
 
 use std::process::Command;
 
+use tracing::{debug, instrument};
+
 use crate::helpers::{Project, resolve_app_bin};
 use crate::{CliError, CliResult, CommandContext};
 
@@ -10,14 +12,36 @@ const ROLE: &str = "migrate";
 /// Runs `cargo run [-p <app>] --bin <bin> -- <words…>`, each word one argument, never through a shell.
 ///
 /// # Errors
-/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`].
+/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`]. Its
+/// span is the one that logs it.
+#[instrument(skip(ctx), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(
     app: Option<&str>,
     bin: Option<&str>,
     words: &[&str],
     ctx: &CommandContext,
 ) -> CliResult<()> {
-    let project = Project::discover().ok();
+    spawn(app, bin, words, ctx)
+}
+
+/// What [`run`] does, for `fun migrate verify` to run once per app: an error is left to the
+/// calling command's span to log, so it is logged once.
+///
+/// # Errors
+/// What [`run`] refuses.
+pub(super) fn spawn(
+    app: Option<&str>,
+    bin: Option<&str>,
+    words: &[&str],
+    ctx: &CommandContext,
+) -> CliResult<()> {
+    let project = Project::discover()
+        .inspect_err(|error| debug!(?error, "outside a project: running the bare migrate role"))
+        .ok();
     let package = resolve_package(app, project.as_ref());
     let bin = resolve_bin(bin, package.as_deref(), project.as_ref())?;
 
