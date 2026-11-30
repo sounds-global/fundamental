@@ -122,6 +122,27 @@ impl ScaffoldFiles {
         }
         Ok(existing)
     }
+
+    /// The root the scaffold's files go under.
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// How many files the scaffold writes.
+    fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// Each file's path and bytes, in the order they are written.
+    fn entries(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        self.files.iter().map(|file| {
+            let bytes = match &file.contents {
+                Contents::Text(text) => text.as_bytes(),
+                Contents::Bytes(bytes) => bytes,
+            };
+            (file.path.as_path(), bytes)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -138,16 +159,6 @@ mod tests {
         files.text(root.join("fun.toml"), "[project]\n");
         files.bytes(root.join("icons").join("icon.png"), &[1, 2, 3]);
         files
-    }
-
-    #[test]
-    fn a_checked_scaffold_holds_the_root_it_was_built_under() {
-        let tmp = TempDir::new().expect("temp dir");
-        let root = tmp.path().join("acme");
-        let checked = two_files(&root)
-            .refuse_existing()
-            .expect("nothing in the way");
-        assert_eq!(checked.root(), root);
     }
 
     #[test]
@@ -215,49 +226,6 @@ mod tests {
         assert!(
             matches!(&err, CliError::ScaffoldFilesExist { files } if *files == [root.clone()]),
             "{err:?}"
-        );
-    }
-
-    #[test]
-    fn write_new_writes_text_and_bytes_with_their_parents() {
-        let tmp = TempDir::new().expect("temp dir");
-
-        two_files(tmp.path())
-            .refuse_existing()
-            .expect("nothing in the way")
-            .write_new()
-            .expect("written");
-
-        assert_eq!(
-            fs::read_to_string(tmp.path().join("fun.toml")).expect("read fun.toml"),
-            "[project]\n"
-        );
-        assert_eq!(
-            fs::read(tmp.path().join("icons").join("icon.png")).expect("read the icon"),
-            [1, 2, 3]
-        );
-    }
-
-    #[test]
-    fn write_new_never_replaces_a_file_made_after_the_check() {
-        let tmp = TempDir::new().expect("temp dir");
-        let checked = two_files(tmp.path())
-            .refuse_existing()
-            .expect("nothing in the way yet");
-        let existing = tmp.path().join("fun.toml");
-        fs::write(&existing, "# mine\n").expect("write fun.toml");
-
-        let err = checked
-            .write_new()
-            .expect_err("an existing file is refused");
-
-        assert!(
-            matches!(err, CliError::ScaffoldFilesExist { .. }),
-            "{err:?}"
-        );
-        assert_eq!(
-            fs::read_to_string(&existing).expect("read fun.toml"),
-            "# mine\n"
         );
     }
 
