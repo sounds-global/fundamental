@@ -32,6 +32,7 @@ mod declared;
 mod deferred;
 mod launch;
 mod part_surface;
+mod register_app_info;
 mod scrape;
 mod served;
 #[cfg(feature = "socket")]

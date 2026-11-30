@@ -19,13 +19,14 @@ use fundamental_server::{
 };
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
-use tracing::{error, info, instrument};
+use tracing::{debug, error, info, instrument};
 
 use crate::boxed_probe::BoxedProbe;
 use crate::declared::Declared;
 use crate::launch::Launch;
 use crate::part_surface::PartSurface;
-use crate::scrape::{Scrape, register_app_info};
+use crate::register_app_info::register_app_info;
+use crate::scrape::Scrape;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
 use crate::{AppError, AppPart, Served};
@@ -1011,11 +1012,10 @@ where
     /// # Errors
     /// A probe that cannot be built from `served`, or two probes sharing a name
     /// ([`AppError::ProbeNamedTwice`]).
+    #[instrument(skip_all, fields(app = self.name, probes = self.probes.len(), parts = self.parts.len()))]
     fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
-        if let Ok(pool) = served.pool("default") {
-            probes.push(Box::new(PoolProbe::new("sql", pool)));
-        }
+        probes.extend(default_pool_probe(served));
         for probe in &self.probes {
             probes.push(probe(served)?);
         }
@@ -1062,6 +1062,24 @@ fn declared(settings: &AppSettings) -> Result<(), AppError> {
             app: settings.name().to_owned(),
         })
     }
+}
+
+/// The `sql` probe over the default pool `served` holds; none, logged with why, when it holds
+/// none.
+fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
+    served
+        .pool("default")
+        .inspect_err(|error| {
+            debug!(
+                error = ?error,
+                "the app has no default pool, so readiness has no sql probe"
+            );
+        })
+        .ok()
+        .map(|pool| {
+            debug!("the default pool is probed as sql");
+            Box::new(PoolProbe::new("sql", pool)) as Box<dyn ReadinessProbe>
+        })
 }
 
 /// The first of `names` that an earlier one repeats.

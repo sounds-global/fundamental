@@ -2,8 +2,8 @@
 
 use fundamental_core::AnyError;
 use fundamental_runtime::MetricsRenderer;
-use prometheus::{Encoder, IntGaugeVec, Opts, Registry, TextEncoder};
-use tracing::error;
+use prometheus::{Encoder, Registry, TextEncoder};
+use tracing::{error, instrument};
 
 use crate::AppError;
 
@@ -28,18 +28,12 @@ impl Scrape {
     /// A failure is logged here with its whole chain, since the admin listener only answers it.
     ///
     /// # Errors
-    /// [`AppError::MetricsUnrendered`] when the registry cannot be encoded, or the error of the
-    /// first renderer that fails.
+    /// [`AppError::MetricsUnrendered`] when the registry cannot be encoded,
+    /// [`AppError::MetricsNotText`] when it encodes as bytes that are not UTF-8, or the error of
+    /// the first renderer that fails.
+    #[instrument(level = "debug", skip_all, fields(renderers = self.renderers.len()))]
     pub(crate) fn render(&self) -> Result<String, AnyError> {
-        let outcome = self.rendered();
-        if let Err(failure) = &outcome {
-            error!(
-                error_code = failure.get().error_code(),
-                error = ?failure,
-                "the metrics scrape failed"
-            );
-        }
-        outcome
+        self.rendered().inspect_err(logged)
     }
 
     fn rendered(&self) -> Result<String, AnyError> {
@@ -48,9 +42,7 @@ impl Scrape {
             .encode(&self.registry.gather(), &mut encoded)
             .map_err(|source| AppError::MetricsUnrendered { source })?;
         let mut text =
-            String::from_utf8(encoded).map_err(|source| AppError::MetricsUnrendered {
-                source: prometheus::Error::Msg(source.to_string()),
-            })?;
+            String::from_utf8(encoded).map_err(|source| AppError::MetricsNotText { source })?;
         for render in &self.renderers {
             let rendered = render()?;
             if !text.is_empty() && !text.ends_with('\n') {
@@ -62,26 +54,13 @@ impl Scrape {
     }
 }
 
-/// Registers the framework's `fundamental_app_info{app, version} 1` in `registry`.
-///
-/// # Errors
-/// [`AppError::MetricsRefused`] when the registry refuses it, as it does a second time.
-pub(crate) fn register_app_info(
-    registry: &Registry,
-    app: &str,
-    version: &str,
-) -> Result<(), AppError> {
-    let refused = |source| AppError::MetricsRefused { source };
-    let info = IntGaugeVec::new(
-        Opts::new(
-            "fundamental_app_info",
-            "The app this process serves and its version; always 1.",
-        ),
-        &["app", "version"],
-    )
-    .map_err(refused)?;
-    info.with_label_values(&[app, version]).set(1);
-    registry.register(Box::new(info)).map_err(refused)
+/// Logs `failure`, the scrape's, once with its whole chain.
+fn logged(failure: &AnyError) {
+    error!(
+        error_code = failure.get().error_code(),
+        error = ?failure,
+        "the metrics scrape failed"
+    );
 }
 
 #[cfg(test)]
@@ -98,13 +77,5 @@ mod tests {
             .render()
             .expect("both render");
         assert_eq!(text, "a_total 1\nb_total 2\n");
-    }
-
-    #[test]
-    fn the_app_info_is_registered_once_per_registry() {
-        let registry = Registry::new();
-        register_app_info(&registry, "www", "1.0.0").expect("the first time");
-        let again = register_app_info(&registry, "www", "1.0.0").expect_err("a second time");
-        assert!(matches!(again, AppError::MetricsRefused { .. }));
     }
 }

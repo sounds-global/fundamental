@@ -1,6 +1,8 @@
 //! The admin port of an app served on loopback: health, readiness with its named probes, and
 //! `/metrics`.
 
+use std::error::Error as StdError;
+use std::fs::write;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +15,8 @@ use fundamental_runtime::MetricsRenderer;
 use fundamental_server::{Router, ServerConfig};
 use reqwest::StatusCode;
 use tokio::sync::oneshot;
+use tokio::time::sleep;
+use tokio::{select, spawn};
 use tracing::debug;
 use tracing_test::traced_test;
 
@@ -88,7 +92,7 @@ fn free_port() -> u16 {
 fn settings(port: u16) -> AppSettings {
     let dir = tempfile::tempdir().expect("a directory");
     let manifest = dir.path().join(AppSettings::MANIFEST);
-    std::fs::write(
+    write(
         &manifest,
         format!(
             "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nadmin = {{ host = \"127.0.0.1\", port = {port} }}\n"
@@ -121,7 +125,7 @@ async fn admin_answer(make: impl Fn() -> App<()>, path: &str) -> (StatusCode, St
 /// could not bind `port`.
 async fn answer_once(app: App<()>, port: u16, path: &str) -> Option<(StatusCode, String)> {
     let (stop, stopped) = oneshot::channel::<()>();
-    let mut served = tokio::spawn(async move {
+    let mut served = spawn(async move {
         app.serve_until(&settings(port), async move {
             if stopped.await.is_err() {
                 debug!("the stop sender was dropped, so the app stops");
@@ -129,7 +133,7 @@ async fn answer_once(app: App<()>, port: u16, path: &str) -> Option<(StatusCode,
         })
         .await
     });
-    let answer = tokio::select! {
+    let answer = select! {
         answer = fetch(port, path) => answer,
         outcome = &mut served => {
             bound(outcome.expect("the app's task ends"))?;
@@ -156,7 +160,7 @@ fn bound(outcome: Result<(), AnyError>) -> Option<()> {
 
 /// Whether `error`, or a cause in its chain, is a listener's failure to bind its address.
 fn taken(error: &AnyError) -> bool {
-    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    let mut link: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(current) = link {
         if current
             .downcast_ref::<AnyError>()
@@ -181,7 +185,7 @@ async fn fetch(port: u16, path: &str) -> (StatusCode, String) {
             let status = response.status();
             return (status, response.text().await.expect("a body"));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        sleep(Duration::from_millis(50)).await;
     }
     panic!("the admin listener on {port} never answered");
 }
@@ -369,4 +373,83 @@ async fn a_renderer_that_fails_fails_the_scrape_and_is_logged() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(logs_contain("the metrics scrape failed"));
     assert!(logs_contain("TEST_002"));
+}
+
+/// Why a test's probe or renderer could not be built from what the app is served with.
+#[derive(Debug, Error)]
+enum UnbuiltError {
+    #[error(
+        code = "TEST_003",
+        message = "the dependency's client could not be built"
+    )]
+    Unbuilt,
+}
+
+/// A part whose probes or metrics, as `probes` and `metrics` say, cannot be built.
+struct Unbuildable {
+    probes: bool,
+    metrics: bool,
+}
+
+impl AppPart<()> for Unbuildable {
+    fn install(
+        &self,
+        _served: &Served,
+        router: Router<()>,
+        server: ServerConfig,
+    ) -> Result<(Router<()>, ServerConfig), AnyError> {
+        Ok((router, server))
+    }
+
+    fn probes(&self, _served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
+        if self.probes {
+            Err(AnyError::new(UnbuiltError::Unbuilt))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    fn metrics(&self, _served: &Served) -> Result<Vec<MetricsRenderer>, AnyError> {
+        if self.metrics {
+            Err(AnyError::new(UnbuiltError::Unbuilt))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
+#[test]
+fn a_probe_the_builder_cannot_build_refuses_the_start_with_its_error() {
+    let error = App::<()>::new("www")
+        .probe(|_: &Served| Err::<Dependency, _>(UnbuiltError::Unbuilt))
+        .check(&settings(free_port()))
+        .expect_err("the probe could not be built");
+
+    assert_eq!(error.get().error_code(), "TEST_003", "{error:?}");
+}
+
+#[test]
+fn probes_a_part_cannot_build_refuse_the_start_with_its_error() {
+    let error = App::<()>::new("www")
+        .part(Unbuildable {
+            probes: true,
+            metrics: false,
+        })
+        .check(&settings(free_port()))
+        .expect_err("the part's probes could not be built");
+
+    assert_eq!(error.get().error_code(), "TEST_003", "{error:?}");
+}
+
+#[test]
+fn metrics_a_part_cannot_build_refuse_the_start_with_its_error() {
+    let error = App::<()>::new("www")
+        .part(Unbuildable {
+            probes: false,
+            metrics: true,
+        })
+        .check(&settings(free_port()))
+        .expect_err("the part's renderers could not be built");
+
+    assert_eq!(error.get().error_code(), "TEST_003", "{error:?}");
 }

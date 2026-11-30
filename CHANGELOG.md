@@ -16,10 +16,15 @@ The first public release.
   `App::probe` and the new `AppPart::probes` add named `ReadinessProbe`s beside the default
   pool's `sql` probe: `/ready` answers not-ready (`ADMIN_001`, 503) while any fails, names every
   failing probe in its answer and logs each in a `readiness probe failed` warning. Two probes
-  sharing a name are refused at start-up with `SERVE_007`, a metric the registry refuses with
-  `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`. Both
-  `AppPart` methods default to none, so existing parts compile unchanged, and `/health` and
-  `/ready` answer as before for an app that registers nothing.
+  sharing a name, the default pool's `sql` among them, are refused at start-up with `SERVE_007`,
+  since `/ready` reports each probe by its name; a probe or renderer that cannot be built
+  refuses the start with its own error. A metric the registry refuses is refused with
+  `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`, or
+  `SERVE_010` when it encodes as bytes that are not UTF-8. Both `AppPart` methods default to
+  none, so existing parts compile unchanged, and `/health` and `/ready` answer as before for an
+  app that registers nothing. `/metrics` is always on: every app, one that registers nothing
+  included, now answers it with 200 and at least `fundamental_app_info`, where it answered 404
+  (`ADMIN_003`) before.
 - `App::async_state` builds an app's state with an async function that receives what the app
   is served with (its settings, its SQL connections and its listed pages), so `main` can stay
   `app().run()` for an app that awaits a vault, a database or a message bus before serving.
