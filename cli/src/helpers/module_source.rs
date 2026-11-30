@@ -4,14 +4,14 @@
 use std::fs;
 use std::path::Path;
 
-use syn::{File, Item, parse_file};
+use syn::parse_file;
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::{create_parent_dirs, read_if_present};
+use crate::helpers::{ModuleScan, create_parent_dirs, read_if_present};
 
 /// The text of the Rust source at `path`, read once and empty when there is no file yet, which
-/// answers whether it declares a module or holds a line and appends lines to it.
+/// answers whether it holds a line, scans once for its modules, and appends lines to it.
 ///
 /// It is shared by [`ensure_module_decl`](fn@crate::helpers::ensure_module_decl) and
 /// [`ensure_re_exported_module`](fn@crate::helpers::ensure_re_exported_module), so both read,
@@ -39,33 +39,25 @@ impl<'p> ModuleSource<'p> {
         Ok(Self { path, text })
     }
 
-    /// The source parsed as a Rust file, or `None` when it does not parse, which is logged as a
-    /// warning with its error inside the caller's span, since the caller then falls back to
-    /// [`ModuleSource::has_line`].
-    pub(crate) fn parsed(&self) -> Option<File> {
-        parse_file(&self.text)
+    /// The source parsed once, as a [`ModuleScan`] that answers whether it declares or
+    /// re-exports a module. A source that does not parse is logged as a warning with its error
+    /// inside the caller's span, and the scan then counts only whole lines.
+    pub(crate) fn scan(&self) -> ModuleScan<'_> {
+        let file = parse_file(&self.text)
             .inspect_err(|e| {
                 warn!(
                     error = %e,
                     "the module file does not parse; falling back to the whole-line check"
                 );
             })
-            .ok()
+            .ok();
+        ModuleScan::new(self, file)
     }
 
     /// Whether some line of the source, trimmed, is exactly `wanted`: the check for a line that
     /// is not a module declaration, and for every line of a file that does not parse.
     pub(crate) fn has_line(&self, wanted: &str) -> bool {
         self.text.lines().any(|line| line.trim() == wanted)
-    }
-
-    /// Whether `file` has a top-level `mod <name>`, whatever its visibility, attributes or `cfg`
-    /// gate, inline or not. The one decision every module-declaration helper makes about a
-    /// module.
-    pub(crate) fn declares_module(file: &File, name: &str) -> bool {
-        file.items
-            .iter()
-            .any(|item| matches!(item, Item::Mod(module) if module.ident == name))
     }
 
     /// Write the source with `lines` appended on a line of their own, creating the file's
@@ -91,7 +83,7 @@ impl<'p> ModuleSource<'p> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{ModuleCheck, logged};
     use tempfile::TempDir;
 
     /// A source holding `text`, as if read from `path`.
@@ -132,17 +124,20 @@ mod tests {
     }
 
     #[test]
-    fn source_that_parses_is_a_file() {
+    fn source_that_parses_is_scanned_item_by_item() {
         let path = Path::new("mod.rs");
-        assert!(source(path, "mod hello;\n").parsed().is_some());
+        assert_eq!(
+            source(path, "mod hello;\n").scan().check(),
+            ModuleCheck::ItemScan
+        );
     }
 
     #[test]
-    fn source_that_does_not_parse_is_none_and_a_warning_with_its_error() {
+    fn source_that_does_not_parse_is_scanned_by_whole_lines_and_a_warning_with_its_error() {
         let path = Path::new("mod.rs");
         let unparsed = source(path, "fn broken() {\n");
-        let (parsed, logs) = logged(|| unparsed.parsed());
-        assert!(parsed.is_none());
+        let (check, logs) = logged(|| unparsed.scan().check());
+        assert_eq!(check, ModuleCheck::WholeLine);
         assert!(
             logs.contains("WARN")
                 && logs.contains("does not parse; falling back to the whole-line check")
@@ -167,24 +162,6 @@ mod tests {
     fn an_empty_source_has_no_line() {
         let path = Path::new("mod.rs");
         assert!(!source(path, "").has_line("mod hello;"));
-    }
-
-    #[test]
-    fn a_top_level_module_of_the_name_is_declared() {
-        let file = parse_file("#[cfg(test)]\npub(crate) mod hello;\n").unwrap();
-        assert!(ModuleSource::declares_module(&file, "hello"));
-    }
-
-    #[test]
-    fn a_module_of_another_name_is_not_declared() {
-        let file = parse_file("mod hellos;\n").unwrap();
-        assert!(!ModuleSource::declares_module(&file, "hello"));
-    }
-
-    #[test]
-    fn a_nested_module_is_not_declared_at_the_top_level() {
-        let file = parse_file("mod inner {\n    mod hello;\n}\n").unwrap();
-        assert!(!ModuleSource::declares_module(&file, "hello"));
     }
 
     #[test]

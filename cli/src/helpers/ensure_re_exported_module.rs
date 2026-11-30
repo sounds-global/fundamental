@@ -6,16 +6,17 @@ use std::path::Path;
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{ModuleCheck, ModuleSource, glob_of};
+use crate::helpers::ModuleSource;
 
 /// Ensure the Rust source at `path` declares the child module `module` and re-exports it whole,
 /// as `mod <module>;` and `pub use <module>::*;`, appending whichever is missing (or creating
 /// the file). `true` when a line was added, `false` when the file already has both.
 ///
-/// The file is read and parsed once. The module counts as declared by any top-level
-/// `mod <module>`, decided by the same function
+/// The file is read and parsed once, as a [`ModuleScan`](crate::helpers::ModuleScan). The module
+/// counts as declared by any top-level `mod <module>`, decided by the same scan
 /// [`ensure_module_decl`](fn@crate::helpers::ensure_module_decl) uses, and as re-exported by any
-/// top-level public `use` item that is a glob of it, as [`glob_of()`] decides, so
+/// top-level public `use` item that is a glob of it, as
+/// [`glob_of()`](fn@crate::helpers::glob_of) decides, so
 /// `pub use hello :: *; // greeting` counts, while a glob inside an inline `mod` or a comment
 /// does not. A file that does not parse (which is logged as a warning with its error) counts
 /// only the two whole lines.
@@ -28,19 +29,13 @@ pub(crate) fn ensure_re_exported_module(path: &Path, module: &str) -> Result<boo
     let mod_line = format!("mod {module};");
     let glob_line = format!("pub use {module}::*;");
     let source = ModuleSource::read(path)?;
-    let (check, declared, re_exported) = match source.parsed() {
-        Some(file) => (
-            ModuleCheck::ItemScan,
-            ModuleSource::declares_module(&file, module),
-            file.items
-                .iter()
-                .any(|item| glob_of(item).is_some_and(|globbed| globbed == module)),
-        ),
-        None => (
-            ModuleCheck::WholeLine,
-            source.has_line(&mod_line),
-            source.has_line(&glob_line),
-        ),
+    let (check, declared, re_exported) = {
+        let scan = source.scan();
+        (
+            scan.check(),
+            scan.declares_module(module, &mod_line),
+            scan.re_exports(module, &glob_line),
+        )
     };
     let missing: Vec<&str> = [(!declared, &mod_line), (!re_exported, &glob_line)]
         .into_iter()

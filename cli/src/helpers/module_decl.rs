@@ -61,13 +61,8 @@ fn declares(source: &ModuleSource<'_>, decl: &str) -> (ModuleCheck, bool) {
     let Some(name) = declared_module(decl) else {
         return (ModuleCheck::WholeLine, source.has_line(decl));
     };
-    match source.parsed() {
-        Some(file) => (
-            ModuleCheck::ItemScan,
-            ModuleSource::declares_module(&file, &name.to_string()),
-        ),
-        None => (ModuleCheck::WholeLine, source.has_line(decl)),
-    }
+    let scan = source.scan();
+    (scan.check(), scan.declares_module(&name.to_string(), decl))
 }
 
 /// The module name `decl` declares when it is a bare `[vis] mod <name>;` line, with no
