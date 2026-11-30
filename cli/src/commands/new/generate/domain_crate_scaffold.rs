@@ -1,4 +1,4 @@
-//! [`generate_domain_crate`]: the files of the scaffolded domain crate `fun new` and
+//! [`domain_crate_scaffold`]: the files of the scaffolded domain crate `fun new` and
 //! `fun add domain` write.
 
 use std::path::Path;
@@ -24,7 +24,7 @@ use super::scaffold_files::ScaffoldFiles;
     )
 )]
 #[must_use]
-pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> ScaffoldFiles {
+pub(crate) fn domain_crate_scaffold(plan: &ProjectPlan, root: &Path) -> ScaffoldFiles {
     let mut files = ScaffoldFiles::default();
     domain_crate_files(plan, root, &mut files);
     files

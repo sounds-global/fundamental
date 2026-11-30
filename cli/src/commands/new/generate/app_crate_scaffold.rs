@@ -1,4 +1,4 @@
-//! [`generate_app_crate`]: the files of the app crate `fun new` and `fun add app` write.
+//! [`app_crate_scaffold`]: the files of the app crate `fun new` and `fun add app` write.
 
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use super::scaffold_files::ScaffoldFiles;
 /// none is written yet, so the caller can refuse any already in the way before it changes
 /// anything.
 #[must_use]
-pub(crate) fn generate_app_crate(plan: &ProjectPlan, app_dir: &Path) -> ScaffoldFiles {
+pub(crate) fn app_crate_scaffold(plan: &ProjectPlan, app_dir: &Path) -> ScaffoldFiles {
     let mut files = ScaffoldFiles::default();
     app_crate_files(plan, app_dir, &mut files);
     files

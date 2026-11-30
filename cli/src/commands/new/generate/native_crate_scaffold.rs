@@ -1,4 +1,4 @@
-//! [`generate_native_crate`]: the files of the native crate tree `fun new` and `fun add surface`
+//! [`native_crate_scaffold`]: the files of the native crate tree `fun new` and `fun add surface`
 //! write.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ use super::scaffold_files::ScaffoldFiles;
 /// `platforms/`. None is written yet, so the caller can refuse any already in the way before it
 /// changes anything.
 #[must_use]
-pub(crate) fn generate_native_crate(plan: &ProjectPlan, native_dir: &Path) -> ScaffoldFiles {
+pub(crate) fn native_crate_scaffold(plan: &ProjectPlan, native_dir: &Path) -> ScaffoldFiles {
     let mut files = ScaffoldFiles::default();
     native_crate_files(plan, native_dir, &mut files);
     files

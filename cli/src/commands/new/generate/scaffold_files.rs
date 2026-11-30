@@ -14,20 +14,20 @@ use crate::{CliError, CliResult};
 /// target before they write any, so a scaffold that would meet one of its files already there is
 /// refused whole rather than half written. Every scaffold writes through [`Self::write_new`], so
 /// none ever replaces a file.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct ScaffoldFiles {
     files: Vec<ScaffoldFile>,
 }
 
 /// One file of a [`ScaffoldFiles`]: where it goes and what it holds.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct ScaffoldFile {
     path: PathBuf,
     contents: Contents,
 }
 
 /// A scaffold file's contents: generated text, or a bundled binary such as an icon.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Contents {
     Text(String),
     Bytes(&'static [u8]),
