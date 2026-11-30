@@ -1,5 +1,6 @@
 //! [`BuildError`], the error returned by every scan and discovery operation.
 
+use std::io::Error as IoError;
 use std::path::PathBuf;
 
 use fundamental_core::{AnyError, Error as _};
@@ -25,7 +26,7 @@ pub enum BuildError {
         path: PathBuf,
         /// The underlying IO error.
         #[source]
-        source: std::io::Error,
+        source: IoError,
     },
 
     /// A page or special `.rs` file did not parse as Rust.
@@ -296,7 +297,7 @@ pub enum BuildError {
         tool: String,
         /// The underlying spawn error.
         #[source]
-        source: std::io::Error,
+        source: IoError,
     },
 
     /// A build tool ran but exited non-zero.
@@ -364,7 +365,7 @@ pub enum BuildError {
         path: PathBuf,
         /// The underlying IO error.
         #[source]
-        source: std::io::Error,
+        source: IoError,
     },
 
     /// No `wasm-bindgen` CLI at the version the lockfile binds is installed.
@@ -396,7 +397,7 @@ pub enum BuildError {
 }
 
 impl BuildError {
-    pub(crate) fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+    pub(crate) fn io(path: impl Into<PathBuf>, source: IoError) -> Self {
         Self::Io {
             path: path.into(),
             source,
@@ -413,7 +414,7 @@ impl BuildError {
     }
 
     /// [`BuildError::TailwindIo`]: `path` could not be read or written, `source` saying why.
-    pub(crate) fn tailwind_io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+    pub(crate) fn tailwind_io(path: impl Into<PathBuf>, source: IoError) -> Self {
         Self::TailwindIo {
             path: path.into(),
             source,
