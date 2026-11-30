@@ -125,6 +125,23 @@ pub enum AppError {
         #[source]
         source: FromUtf8Error,
     },
+
+    /// The credential source an SQL pool's settings name (Vault dynamic credentials) could not
+    /// be reached, refused the app's login or refused to lease a credential, so no pool opened
+    /// and the app does not serve.
+    ///
+    /// It answers 503 and is not retryable whatever its cause; the cause keeps its own code
+    /// (`SECRETS_…` for the login, `SQL_020` for the lease) and `retryable` flag in the chain.
+    #[error(
+        code = "SERVE_011",
+        message = "the credential source the database pools lease from could not be used",
+        status = 503
+    )]
+    CredentialSourceUnreachable {
+        /// Why no credential came from the source.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -210,6 +227,18 @@ mod tests {
             source: prometheus::Error::Msg("broken".to_owned()),
         };
         assert_eq!(metadata(&unrendered), ("SERVE_009", 500, false));
+    }
+
+    #[test]
+    fn a_credential_source_that_could_not_be_used_is_serve_011_and_keeps_its_cause() {
+        let unreachable = AppError::CredentialSourceUnreachable {
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(metadata(&unreachable), ("SERVE_011", 503, false));
+        assert!(
+            StdError::source(&unreachable).is_some(),
+            "the cause stays in the chain"
+        );
     }
 
     #[test]

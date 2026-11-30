@@ -5,6 +5,7 @@ use fundamental_core::outbox::RefusalKind;
 use fundamental_db::migration::{GuardError, LedgerError};
 use fundamental_db::{ConstraintKind, DatabaseError};
 use fundamental_macros::Error;
+use fundamental_secrets::SecretError;
 
 /// The code [`DatabaseError::PoolExhausted`] carries; a test keeps the two in step.
 const POOL_EXHAUSTED: &str = "DB_007";
@@ -161,6 +162,22 @@ pub enum SqlError {
     /// Configuration error.
     #[error(code = "SQL_008", message = "Configuration error: {0}", status = 500)]
     Config(String),
+
+    /// No database credential could be leased from the credential source a pool names: the
+    /// vault could not be reached, or it refused the lease.
+    ///
+    /// It answers 503 and is not retryable whatever its cause; the cause keeps its own code and
+    /// `retryable` flag in the chain.
+    #[error(
+        code = "SQL_020",
+        message = "No database credential could be leased from the credential source",
+        status = 503
+    )]
+    CredentialUnleased {
+        /// Why the credential source gave no credential.
+        #[source]
+        source: SecretError,
+    },
 
     /// The live schema could not be read back into a comparable form.
     #[error(
@@ -574,6 +591,22 @@ mod tests {
 
     use super::*;
     use fundamental_core::Error;
+
+    #[test]
+    fn a_credential_the_source_would_not_lease_is_sql_020_and_keeps_its_cause() {
+        let unleased = SqlError::CredentialUnleased {
+            source: SecretError::Auth("permission denied".to_owned()),
+        };
+
+        assert_eq!(unleased.error_code(), "SQL_020");
+        assert_eq!(unleased.http_status_code(), 503);
+        assert!(!unleased.is_retryable());
+        assert!(
+            std::error::Error::source(&unleased)
+                .is_some_and(|cause| cause.to_string().contains("permission denied")),
+            "the vault's refusal stays in the chain"
+        );
+    }
 
     #[test]
     fn test_serialization_conflict() {

@@ -2724,16 +2724,19 @@ dependencies = [
  "fundamental_sql",
  "fundamental_sync",
  "fundamental_sync_server",
+ "fundamental_test_containers",
  "fundamental_web",
  "fundamental_ws",
  "leptos",
  "prometheus",
  "reqwest",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-test",
+ "uuid",
 ]
 
 [[package]]

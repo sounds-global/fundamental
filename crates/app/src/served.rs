@@ -21,11 +21,21 @@ impl Served {
         connections: SqlConnections,
         listed_pages: Vec<String>,
     ) -> Self {
+        Self::with_metrics(settings, connections, listed_pages, Registry::new())
+    }
+
+    /// What an app is served with, its metrics registered in `metrics`.
+    pub(crate) fn with_metrics(
+        settings: AppSettings,
+        connections: SqlConnections,
+        listed_pages: Vec<String>,
+        metrics: Registry,
+    ) -> Self {
         Self {
             settings,
             connections,
             listed_pages,
-            metrics: Registry::new(),
+            metrics,
         }
     }
 

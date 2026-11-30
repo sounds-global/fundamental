@@ -24,9 +24,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 introspect = ["dep:fundamental_introspect"]
-worker = ["dep:fundamental_nats", "dep:fundamental_secrets", "fundamental_runtime/nats"]
+worker = ["dep:fundamental_nats", "fundamental_runtime/nats"]
 sync = ["dep:fundamental_sync_server", "dep:fundamental_sync", "dep:fundamental_auth", "dep:fundamental_ws", "fundamental_runtime/ws"]
-cql = ["dep:fundamental_cql", "dep:fundamental_secrets"]
+cql = ["dep:fundamental_cql"]
 socket = ["dep:fundamental_ws", "fundamental_runtime/ws"]
 
 [dependencies]
@@ -38,13 +38,13 @@ fundamental_db.workspace = true
 fundamental_i18n.workspace = true
 fundamental_observability.workspace = true
 fundamental_runtime = { workspace = true, features = ["api", "web"] }
+fundamental_secrets.workspace = true
 fundamental_server.workspace = true
 fundamental_sql.workspace = true
 fundamental_web = { workspace = true, features = ["ssr"] }
 fundamental_introspect = { workspace = true, optional = true, features = ["ssr"] }
 fundamental_ws = { workspace = true, optional = true }
 fundamental_nats = { workspace = true, optional = true }
-fundamental_secrets = { workspace = true, optional = true }
 fundamental_sync_server = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
 fundamental_auth = { workspace = true, optional = true }
@@ -64,4 +64,7 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 fundamental_core.workspace = true
 leptos = { workspace = true, features = ["islands"] }
 tempfile.workspace = true
+fundamental_test_containers = { workspace = true, features = ["sql", "openbao"] }
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
