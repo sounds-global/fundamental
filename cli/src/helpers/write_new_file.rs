@@ -19,8 +19,7 @@ use crate::helpers::{ExistingFileRefusal, create_parent_dirs};
 /// # Errors
 /// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::FileIo`]
 /// if a parent directory or the file cannot be written.
-#[instrument(skip_all, fields(path = %path.display(), ?refusal), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip_all, fields(path = %path.display(), ?refusal))]
 pub(crate) fn write_new_file(
     path: &Path,
     contents: &str,

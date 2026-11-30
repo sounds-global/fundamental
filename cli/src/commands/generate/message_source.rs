@@ -25,10 +25,10 @@ impl MessageSource {
     /// # Errors
     /// [`CliError::FileIo`] when the file exists but cannot be read; [`CliError::MessagesUnreadable`]
     /// when it is not MessageFormat 2, with each problem.
-    #[instrument(skip_all, fields(path = %path.display(), package), err(Debug))]
+    #[instrument(skip_all, fields(path = %path.display(), package))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn read(path: &Path, package: &str) -> Result<Self, CliError> {
         let text = read_if_present(path)?.unwrap_or_else(|| {
@@ -64,11 +64,7 @@ impl MessageSource {
     /// # Errors
     /// [`CliError::InvalidMessageText`] when `text` spans more than one line, is not a
     /// MessageFormat 2 message, or does not read back as exactly the one message added.
-    #[instrument(skip(self), fields(path = %self.path.display(), id = id.as_str()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display(), id = id.as_str()))]
     pub(crate) fn adding(&self, id: &MessageId, text: &str) -> Result<String, CliError> {
         let refuse = |problems: String| CliError::InvalidMessageText {
             id: id.as_str().to_owned(),

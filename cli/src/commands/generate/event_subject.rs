@@ -21,10 +21,10 @@ impl EventSubject {
     /// # Errors
     /// [`CliError::InvalidEventSubject`] for a `flag` that is empty, has a leading, trailing or
     /// doubled dot, holds a wildcard, or holds a character outside `[A-Za-z0-9._-]`.
-    #[instrument(level = "debug", skip(name), fields(name = name.snake()), err(Debug))]
+    #[instrument(level = "debug", skip(name), fields(name = name.snake()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn resolve(flag: Option<&str>, name: &ItemName) -> Result<Self, CliError> {
         let value = flag.map_or_else(|| format!("events.{}", name.snake()), str::to_owned);

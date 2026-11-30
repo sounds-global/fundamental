@@ -1,6 +1,7 @@
 //! `fun migrate list`: list the migrations discovered for an app.
 
 use fundamental::build::discover_migrations;
+use tracing::instrument;
 
 use super::MigrateListArgs;
 use crate::helpers::Project;
@@ -12,6 +13,11 @@ use crate::{CliResult, CommandContext};
 /// A [`CliError`](crate::CliError) if the project cannot be found, and
 /// [`CliError::Build`](crate::CliError::Build) forwarding the
 /// `BUILD_0xx` code, with its cause, when the migrations tree cannot be read.
+#[instrument(skip_all, fields(app = %args.app), err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+)]
 pub(crate) fn run(args: MigrateListArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let app_dir = project.app_dir(&args.app);

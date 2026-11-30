@@ -31,10 +31,10 @@ impl SourceLanguage {
     /// # Errors
     /// [`CliError::FileIo`] when the directory or a file exists but cannot be listed or read;
     /// [`CliError::MessagesUnreadable`] when a file is not MessageFormat 2, with each problem.
-    #[instrument(skip(dir), fields(dir = %dir.display()), err(Debug))]
+    #[instrument(skip(dir), fields(dir = %dir.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn read(dir: &Path, package: &str) -> Result<Self, CliError> {
         let target_file = DomainMessages::source_file(dir);
@@ -64,11 +64,7 @@ impl SourceLanguage {
     /// # Errors
     /// [`CliError::MessageExists`] naming the first file that declares `id`, checked before the
     /// text; [`CliError::InvalidMessageText`] when `text` is no one-line MessageFormat 2 message.
-    #[instrument(skip(self), fields(id = id.as_str()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(id = id.as_str()))]
     pub(crate) fn adding(&self, id: &MessageId, text: &str) -> Result<(&Path, String), CliError> {
         self.refuse_declared(id)?;
         let target = &self.sources[self.target];
@@ -79,11 +75,7 @@ impl SourceLanguage {
     ///
     /// # Errors
     /// [`CliError::MessageExists`] naming the first file, in name order, that declares it.
-    #[instrument(skip(self, id), fields(id = id.as_str()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self, id), fields(id = id.as_str()))]
     fn refuse_declared(&self, id: &MessageId) -> Result<(), CliError> {
         match self.sources.iter().find(|source| source.declares(id)) {
             Some(source) => Err(CliError::MessageExists {
@@ -100,10 +92,10 @@ impl SourceLanguage {
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the directory exists but cannot be listed.
-#[instrument(fields(dir = %dir.display()), err(Debug))]
+#[instrument(fields(dir = %dir.display()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn source_files(dir: &Path) -> Result<Vec<PathBuf>, CliError> {
     let entries = match fs::read_dir(dir) {

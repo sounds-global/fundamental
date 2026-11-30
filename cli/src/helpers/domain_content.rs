@@ -185,10 +185,10 @@ impl DomainContent {
     ///
     /// # Errors
     /// [`CliError::UnknownDomainContent`] for a name that is no choice, with the valid names.
-    #[instrument(err(Debug))]
+    #[instrument]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn parse_list(values: &[String]) -> Result<Vec<Self>, CliError> {
         let mut chosen = Vec::new();

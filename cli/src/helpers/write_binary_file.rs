@@ -11,8 +11,8 @@ use crate::CliError;
 /// Write `bytes` to `path`, creating any missing parent directories.
 ///
 /// # Errors
-/// [`CliError::FileIo`] if a parent directory or the file cannot be written; the caller's span logs
-/// it where it is handled.
+/// [`CliError::FileIo`] if a parent directory or the file cannot be written; the command's span
+/// logs it.
 #[instrument(level = "debug", skip_all, fields(path = %path.display(), len = bytes.len()))]
 pub(crate) fn write_binary_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
     create_parent_dirs(path)?;

@@ -2,6 +2,9 @@
 
 use clap::Parser;
 
+use fundamental::core::env::EnvVars;
+
+use crate::helpers::Project;
 use crate::{CliResult, Command, context::CommandContext};
 
 #[derive(Debug, Parser)]
@@ -36,7 +39,9 @@ impl Cli {
             Command::Add(args) => crate::commands::add::run(args, ctx),
             Command::Generate(args) => crate::commands::generate::run(args, ctx),
             Command::Migrate(args) => crate::commands::migrate::run(args, ctx),
-            Command::Seed(args) => crate::commands::seed::run(args, ctx),
+            Command::Seed(args) => {
+                crate::commands::seed::run(args, &EnvVars::process(), Project::discover, ctx)
+            }
             Command::Run(args) => crate::commands::run::run(args, ctx),
             Command::Manifest(args) => crate::commands::manifest::run(args, ctx),
             Command::Test(args) => crate::commands::test::run(args, ctx),

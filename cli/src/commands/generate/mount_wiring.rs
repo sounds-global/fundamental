@@ -51,12 +51,7 @@ impl MountWiring {
     /// [`CliError::PromptFailed`](crate::CliError::PromptFailed), or a `fun.toml` that cannot be read.
     #[instrument(
         skip(resolver, project, domain, item),
-        fields(package = domain.package(), item = item.path()),
-        err(Debug)
-    )]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        fields(package = domain.package(), item = item.path())
     )]
     pub(crate) fn resolve(
         resolver: &PlanResolver<'_>,

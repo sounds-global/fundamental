@@ -23,8 +23,7 @@ impl Project {
     ///
     /// # Errors
     /// [`CliError::NotInProject`] if no ancestor holds one, [`CliError::FileIo`] if the cwd cannot be read.
-    #[instrument(err(Debug))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+    #[instrument]
     pub(crate) fn discover() -> Result<Self, CliError> {
         let start = env::current_dir().map_err(|e| CliError::file_io(Path::new("."), e))?;
         Self::discover_from(&start)
@@ -75,13 +74,14 @@ impl Project {
     /// The domain crate `choose` answers among the project's, read.
     ///
     /// The one place a command's one domain is listed, chosen and read: a generator chooses by
-    /// name or a select. It opens no span of its own; each caller's span carries what was asked
-    /// for.
+    /// name or a select. Its span carries the root; the caller's span carries what was asked
+    /// for, and the command's span logs an error.
     ///
     /// # Errors
     /// What `choose` refuses, [`CliError::FileIo`] or [`CliError::TomlSyntax`] when the chosen
     /// crate's `Cargo.toml` cannot be read or is not valid TOML, and [`CliError::TomlParse`] when
     /// it names no package.
+    #[instrument(level = "debug", skip(self, choose), fields(root = %self.root.display()))]
     pub(crate) fn domain_chosen(
         &self,
         choose: impl for<'c> FnOnce(&'c DomainListing) -> Result<&'c DomainEntry, CliError>,
@@ -94,8 +94,8 @@ impl Project {
     /// The domain crates `choose` answers among the project's, each read, in the order chosen.
     ///
     /// The one place an app's domains are listed, chosen and read: `fun add app` and
-    /// `fun add surface web` choose by name or a multi-select. It opens no span of its own; each
-    /// caller's span carries what was asked for.
+    /// `fun add surface web` choose by name or a multi-select. Its span carries the root; the
+    /// caller's span carries what was asked for, and the command's span logs an error.
     ///
     /// # Errors
     /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none,
@@ -103,6 +103,7 @@ impl Project {
     /// not declare one of them (the single crate at `domain/` needs no such line), and
     /// [`CliError::FileIo`] or [`CliError::TomlParse`] when a chosen crate's `Cargo.toml` cannot be read or names no
     /// package.
+    #[instrument(level = "debug", skip(self, choose), fields(root = %self.root.display()))]
     pub(crate) fn domains_chosen(
         &self,
         choose: impl for<'c> FnOnce(&'c DomainListing) -> Result<Vec<&'c DomainEntry>, CliError>,
@@ -364,6 +365,29 @@ mod tests {
             })
             .expect("the chosen crate");
         assert_eq!(domain.package(), "domain_shop");
+    }
+
+    #[test]
+    fn choosing_a_domain_opens_a_debug_span_naming_the_root_and_logs_no_refusal() {
+        let shop = ShopProject::new();
+        let (chosen, logs) = logged(|| {
+            shop.project().domain_chosen(|_crates| {
+                Err(CliError::PromptFailed {
+                    reason: "no terminal".to_string(),
+                })
+            })
+        });
+        assert!(chosen.is_err());
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("domain_chosen{"))
+            .unwrap_or_else(|| panic!("no domain_chosen span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("root={}", shop.project().root().display())),
+            "{logs}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]
@@ -651,6 +675,22 @@ mod tests {
         );
         assert_eq!(error.error_code(), "CLI_088");
         assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn choosing_domains_opens_a_debug_span_naming_the_root_and_logs_no_refusal() {
+        let shop = shared_and_billing();
+        let (_error, logs) = logged(|| shop.project().domains_chosen(|_crates| Ok(Vec::new())));
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("domains_chosen{"))
+            .unwrap_or_else(|| panic!("no domains_chosen span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("root={}", shop.project().root().display())),
+            "{logs}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]

@@ -20,10 +20,10 @@ use crate::helpers::{DomainCrate, DomainModule, glob_of, read_if_present};
 ///
 /// # Errors
 /// [`CliError::FileIo`] when a file of the module exists and cannot be read.
-#[instrument(skip(root), fields(package = domain.package()), err(Debug))]
+#[instrument(skip(root), fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn domain_namespaces(
     root: &Path,

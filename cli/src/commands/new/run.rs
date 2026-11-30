@@ -196,3 +196,72 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     }
     ui.blank();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::helpers::logged;
+
+    fn args_for(path: PathBuf) -> NewArgs {
+        NewArgs {
+            name: Some("shop".to_owned()),
+            path: Some(path),
+            domain: None,
+            with: None,
+            surfaces: None,
+            app: None,
+            port: None,
+            db: None,
+            sync_store: None,
+            tailwind: false,
+            yes: true,
+        }
+    }
+
+    /// The error is logged once, by `run`'s span, as the error leaves it, by which time the
+    /// failing helper's span has closed. So the event carries `run`'s context, and the helper's
+    /// span is shown to be the write that failed by the path it names: the one write attempted,
+    /// of a file inside the directory the error's cause could not create.
+    #[test]
+    fn a_failed_write_is_logged_once_by_the_command_with_its_cause_after_the_failing_helpers_span()
+    {
+        let tmp = TempDir::new().expect("tempdir");
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
+        let root = blocker.join("shop");
+
+        let (result, logs) = logged(|| run(args_for(root.clone()), CommandContext::new(true)));
+
+        let err = result.expect_err("the project directory cannot be created under a file");
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if *path == root.display().to_string()),
+            "{err:?}"
+        );
+        let lines: Vec<&str> = logs.lines().collect();
+        let errors: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].contains(" ERROR "))
+            .collect();
+        assert_eq!(errors.len(), 1, "{logs}");
+        let error = lines[errors[0]];
+        assert!(error.contains(" run{"), "{logs}");
+        assert!(
+            error.contains(&format!("path: \"{}\"", root.display())),
+            "{logs}"
+        );
+        assert!(error.contains("kind: NotADirectory"), "{logs}");
+        assert!(!error.contains(":write_file{"), "{logs}");
+
+        let writes: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].contains(" run{"))
+            .filter(|at| lines[*at].ends_with("fun::helpers::write_file: new"))
+            .collect();
+        assert_eq!(writes.len(), 1, "one write is attempted: {logs}");
+        let failing = format!("write_file{{path={}}}", root.join("fun.toml").display());
+        assert!(lines[writes[0]].contains(&failing), "{logs}");
+        assert!(writes[0] < errors[0], "{logs}");
+    }
+}

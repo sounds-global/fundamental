@@ -4,7 +4,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use tracing::debug;
+use tracing::{debug, instrument};
 
 use crate::CliError;
 
@@ -12,7 +12,13 @@ use crate::CliError;
 /// caller decides, and logs, what a missing file stands for.
 ///
 /// # Errors
-/// [`CliError::FileIo`] with the I/O error as its cause when the file exists but cannot be read.
+/// [`CliError::FileIo`] with the I/O error as its cause when the file exists but cannot be read;
+/// the command's span logs it.
+#[instrument(level = "debug", skip_all, fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 pub(crate) fn read_if_present(path: &Path) -> Result<Option<String>, CliError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
@@ -72,5 +78,35 @@ mod tests {
         );
         assert_eq!(err.error_code(), "CLI_102");
         assert!(err.source().is_some(), "{err:?}");
+    }
+
+    #[test]
+    fn a_read_opens_a_debug_span_naming_the_path() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lib.rs");
+        fs::write(&path, "").unwrap();
+        let (read, logs) = logged(|| read_if_present(&path));
+        read.unwrap();
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("read_if_present{"))
+            .unwrap_or_else(|| panic!("no read_if_present span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("path={}", path.display())),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_to_the_command_to_log() {
+        let tmp = TempDir::new().unwrap();
+        let (read, logs) = logged(|| read_if_present(tmp.path()));
+        assert!(matches!(read, Err(CliError::FileIo { .. })), "{read:?}");
+        assert!(!logs.contains("ERROR"), "{logs}");
+        assert!(
+            logs.contains(&format!("path={}", tmp.path().display())),
+            "{logs}"
+        );
     }
 }

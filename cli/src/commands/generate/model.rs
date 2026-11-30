@@ -149,12 +149,11 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         root = %project.root().display(),
         dir = %model_crate.dir().display(),
         engine = engine.feature(),
-    ),
-    err(Debug)
+    )
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn models_provision(
     project: &Project,
@@ -236,7 +235,9 @@ fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
 /// holds the model; a domain crate gets these through its [`DomainProvision`].
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written.
+/// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written;
+/// the command's span logs it.
+#[instrument(level = "debug", skip(engine), fields(dir = %dir.display(), ?engine))]
 fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
     let mut manifest = CrateManifest::load(&dir.join("Cargo.toml"))?;
     // `js` gives `uuid`'s `v4` randomness on `wasm32`, where the model also compiles.
@@ -317,6 +318,10 @@ fn print_success(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
     use crate::CliError;
     use crate::helpers::{DomainsProject, ShopProject, logged};
@@ -426,5 +431,42 @@ mod tests {
         };
         assert_eq!(mc.models_decl(), "mod models;");
         assert!(mc.entry_file().ends_with("src/main.rs"));
+    }
+
+    #[test]
+    fn amending_the_apps_manifest_opens_a_debug_span_naming_its_dir_and_engine() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join("Cargo.toml"),
+            "[package]\nname = \"main\"\n\n[dependencies]\nfundamental = { workspace = true }\n",
+        )
+        .unwrap();
+        let (amended, logs) = logged(|| amend_app_cargo_toml(tmp.path(), &Engine::SqlDb));
+        amended.unwrap();
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("amend_app_cargo_toml{"))
+            .unwrap_or_else(|| panic!("no amend_app_cargo_toml span: {logs}"));
+        assert!(opened.contains("DEBUG"), "{logs}");
+        assert!(
+            opened.contains(&format!("dir={}", tmp.path().display())),
+            "{logs}"
+        );
+        assert!(opened.contains("engine=SqlDb"), "{logs}");
+    }
+
+    #[test]
+    fn an_app_manifest_that_cannot_be_read_is_left_to_the_command_to_log() {
+        let tmp = TempDir::new().unwrap();
+        let (amended, logs) = logged(|| amend_app_cargo_toml(tmp.path(), &Engine::SqlDb));
+        assert!(
+            matches!(amended, Err(CliError::FileIo { .. })),
+            "{amended:?}"
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
+        assert!(
+            logs.contains(&format!("dir={}", tmp.path().display())),
+            "{logs}"
+        );
     }
 }

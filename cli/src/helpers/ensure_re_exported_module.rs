@@ -23,7 +23,7 @@ use crate::helpers::ModuleSource;
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
-#[instrument(skip_all, fields(path = %path.display(), module), err(Debug))]
+#[instrument(skip_all, fields(path = %path.display(), module))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn ensure_re_exported_module(path: &Path, module: &str) -> Result<bool, CliError> {
     let mod_line = format!("mod {module};");
@@ -233,12 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_to_write_the_module_file_is_logged_with_its_error() {
+    fn a_failure_to_write_the_module_file_is_left_to_the_command_to_log_under_its_path() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("events"), "a file, not a directory").unwrap();
         let path = tmp.path().join("events").join("mod.rs");
         let (result, logs) = logged(|| ensure_re_exported_module(&path, "hello"));
         assert!(matches!(result, Err(CliError::FileIo { .. })), "{result:?}");
-        assert!(logs.contains("error=") && logs.contains("Io"), "{logs}");
+        assert!(logs.contains(&format!("path={}", path.display())), "{logs}");
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 }

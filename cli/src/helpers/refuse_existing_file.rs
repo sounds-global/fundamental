@@ -17,8 +17,7 @@ use crate::helpers::ExistingFileRefusal;
 /// # Errors
 /// The [refusal](ExistingFileRefusal::error) naming `path` when it exists, and [`CliError::FileIo`]
 /// when whether it exists cannot be told.
-#[instrument(skip_all, fields(path = %path.display(), ?refusal), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip_all, fields(path = %path.display(), ?refusal))]
 pub(crate) fn refuse_existing_file(
     path: &Path,
     refusal: ExistingFileRefusal,

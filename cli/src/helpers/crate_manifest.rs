@@ -26,8 +26,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::FileIo`] if it cannot be read, [`CliError::TomlSyntax`] if it is not valid TOML.
-    #[instrument(skip_all, fields(path = %path.display()), err(Debug))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+    #[instrument(skip_all, fields(path = %path.display()))]
     pub(crate) fn load(path: &Path) -> Result<Self, CliError> {
         let text = fs::read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
         Self::parse(path, &text)
@@ -74,11 +73,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `dependencies` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn ensure_dependency(
         &mut self,
         name: &str,
@@ -114,10 +109,10 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `features` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     pub(crate) fn insert_feature(&mut self, feature: DomainCargoFeature) -> Result<(), CliError> {
         let mut entries = Array::new();
@@ -163,11 +158,7 @@ impl CrateManifest {
     /// # Errors
     /// [`CliError::TomlParse`] when the table it belongs in, or the dependency already there, is
     /// not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn insert_domain_dependency(
         &mut self,
         dependency: DomainDependency,
@@ -206,11 +197,7 @@ impl CrateManifest {
     /// With [`FeatureListGrowth::Appended`] only: [`CliError::TomlParse`] when the crate's
     /// `dependencies` entry is not a table, it has no `key` dependency, or that dependency is
     /// neither a table nor a version string.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn ensure_dependency_feature(
         &mut self,
         key: &str,
@@ -256,11 +243,7 @@ impl CrateManifest {
     /// # Errors
     /// With [`FeatureListGrowth::Appended`] only: [`CliError::TomlParse`] when the crate's
     /// `features` entry is not a table.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn ensure_crate_feature(
         &mut self,
         name: &str,
@@ -486,6 +469,11 @@ impl CrateManifest {
         Ok(true)
     }
 
+    /// The `Cargo.toml` this manifest was read from, which [`Self::save`] writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The manifest's text as [`Self::save`] would write it.
     #[cfg(test)]
     pub(crate) fn text(&self) -> String {
@@ -517,7 +505,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `build-dependencies` entry is not a table; the
-    /// caller's span logs it, since a span that logs its error cannot lend out the table.
+    /// command's span logs it.
     #[instrument(skip_all, fields(path = %self.path.display()))]
     fn build_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
         let path = self.path.clone();
@@ -545,7 +533,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when `target`, or its table for that `cfg`, is not a table; the
-    /// caller's span logs it, since a span that logs its error cannot lend out the table.
+    /// command's span logs it.
     #[instrument(skip_all, fields(path = %self.path.display()))]
     fn off_wasm_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
         let path = self.path.clone();

@@ -33,8 +33,7 @@ impl WorkspaceManifest {
     ///
     /// # Errors
     /// [`CliError::FileIo`] if it cannot be read, [`CliError::TomlSyntax`] if it is not valid TOML.
-    #[instrument(skip_all, fields(path = %Self::path_in(root).display()), err(Debug))]
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+    #[instrument(skip_all, fields(path = %Self::path_in(root).display()))]
     pub(crate) fn load(root: &Path) -> Result<Self, CliError> {
         Self::read(root)
     }
@@ -190,17 +189,14 @@ impl WorkspaceManifest {
     ///
     /// # Errors
     /// [`CliError::FileIo`] if the file cannot be written.
-    #[instrument(skip(self), fields(path = %self.path.display()), err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the span's error event expansion is counted"
-    )]
+    #[instrument(skip(self), fields(path = %self.path.display()))]
     pub(crate) fn save(&self) -> Result<(), CliError> {
         fs::write(&self.path, self.doc.to_string()).map_err(|e| CliError::file_io(&self.path, e))
     }
 
-    /// Read and parse the root manifest under `root`, with no span of its own: [`Self::load`]
-    /// gives it one that logs the error, [`Self::declares_profile`] one that logs it as a warning.
+    /// Read and parse the root manifest under `root`, with no span of its own: it runs inside
+    /// [`Self::load`]'s span, whose error the command's span logs, or [`Self::declares_profile`]'s,
+    /// which logs it as a warning.
     fn read(root: &Path) -> Result<Self, CliError> {
         let path = Self::path_in(root);
         let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;

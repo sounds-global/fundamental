@@ -25,7 +25,7 @@ impl CommandIndex {
     /// [`CliError::ManifestCommandShape`] for an unreadable entry, [`CliError::DuplicateCommandAddress`]
     /// when two sources claim one address, [`CliError::FileIo`] when an app's command sources or
     /// their directory cannot be read.
-    #[instrument(skip_all, fields(root = %project.root().display()), err(Debug))]
+    #[instrument(skip_all, fields(root = %project.root().display()))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub(crate) fn build(project: &Project, manifest: &Manifest) -> Result<Self, CliError> {
         let mut index = Self::default();

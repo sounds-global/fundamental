@@ -19,11 +19,7 @@ impl ProjectionSource {
     /// # Errors
     /// [`CliError::InvalidProjectionSource`] for an empty value or a segment that is no Rust
     /// identifier.
-    #[instrument(level = "debug", err(Debug))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-    )]
+    #[instrument(level = "debug")]
     pub(crate) fn parse(value: &str) -> Result<Self, CliError> {
         let trimmed = value.trim();
         let path = trimmed.strip_prefix("crate::").unwrap_or(trimmed);

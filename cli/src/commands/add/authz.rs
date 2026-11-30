@@ -88,10 +88,10 @@ struct ContributingDomain {
 ///
 /// # Errors
 /// [`CliError::FileIo`] when a file of a domain's `authz` module cannot be read.
-#[instrument(skip(project), fields(root = %project.root().display()), err(Debug))]
+#[instrument(skip(project), fields(root = %project.root().display()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn contributing_domains(project: &Project, app: &str) -> CliResult<Vec<ContributingDomain>> {
     let mut contributing = Vec::new();
@@ -132,10 +132,10 @@ impl<'a> AppManifestEdit<'a> {
     /// [`CliError::FileIo`] when the manifest cannot be read, [`CliError::TomlSyntax`] when it
     /// is not valid TOML, or [`CliError::TomlParse`] when it cannot be edited, as when it has no
     /// `fundamental` dependency.
-    #[instrument(skip(cargo_path, contributing), fields(path = %cargo_path.display()), err(Debug))]
+    #[instrument(skip(cargo_path, contributing), fields(path = %cargo_path.display()))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn plan(
         cargo_path: &Path,
@@ -180,10 +180,10 @@ impl<'a> AppManifestEdit<'a> {
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the manifest cannot be written.
-    #[instrument(skip(self, ui), fields(edited = self.edited), err(Debug))]
+    #[instrument(skip(self, ui), fields(edited = self.edited))]
     #[expect(
         clippy::cognitive_complexity,
-        reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+        reason = "the span's expansion and each tracing event's are counted"
     )]
     fn apply(&self, app: &str, web: bool, ui: &Ui) -> CliResult<()> {
         if self.edited {
@@ -217,10 +217,10 @@ impl<'a> AppManifestEdit<'a> {
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the library cannot be read or written.
-#[instrument(skip(lib, ui), fields(lib = %lib.display()), err(Debug))]
+#[instrument(skip(lib, ui), fields(lib = %lib.display()))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 fn declare_module(lib: &Path, app: &str, web: bool, ui: &Ui) -> CliResult<()> {
     let added = ensure_module_decl(lib, web.then_some("ssr"), DECLARATION)?;
