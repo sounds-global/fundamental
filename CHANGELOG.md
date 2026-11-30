@@ -1236,6 +1236,10 @@ The first public release.
   Its code, message and status are unchanged. A domain name the prompt refuses and asks again
   for is logged at `debug` with the answer and the rule it broke.
 
+- The surfaces and databases multi-selects that `fun new` and `fun add app` offer turn an answer
+  outside their choices into a `CLI_003` failure naming the select, the position and the number
+  of choices, as every other `fun` select does, instead of panicking.
+
 - `fundamental_build::tailwind::utilities` no longer leaves a `fundamental-tailwind-<pid>-<n>`
   directory in the system temp directory when writing its `input.css` fails or `tailwindcss`
   refuses the stylesheet. Its scratch directory, like the one each Tailwind run makes, is now
