@@ -1228,6 +1228,12 @@ The first public release.
 
 ### Fixed
 
+- `fundamental_build::tailwind::utilities` no longer leaves a `fundamental-tailwind-<pid>-<n>`
+  directory in the system temp directory when writing its `input.css` fails or `tailwindcss`
+  refuses the stylesheet. Its scratch directory, like the one each Tailwind run makes, is now
+  removed on every path out, and a directory that cannot be removed is logged as a warning with
+  its path and the error.
+
 - Tailwind runs started at the same time no longer fail to load their native addon. The
   standalone `tailwindcss` extracts that addon to a fixed name under the temp directory, so two
   processes raced on one file; `fun build` could hit this when it builds the stylesheets of

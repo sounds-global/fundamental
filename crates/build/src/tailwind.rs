@@ -82,58 +82,67 @@ pub fn compile(input: &Path, output: &Path) -> Result<()> {
 /// # Errors
 /// As [`compile`], and [`BuildError::Tailwind`] when the scratch directory cannot be written
 /// or the stylesheet read back.
+#[instrument(skip_all, fields(sources = sources.len()))]
 pub fn utilities(sources: &[&Path]) -> Result<String> {
-    let dir = scratch_dir(&temp_dir(), "fundamental-tailwind");
-    create_dir_all(&dir).map_err(|e| io(&dir.display().to_string(), e.to_string()))?;
-    let lines: String = sources
-        .iter()
-        .map(|source| format!("@source \"{}\";\n", source.display()))
-        .collect();
-    let input = dir.join("input.css");
-    let output = dir.join("output.css");
-    write(
-        &input,
-        format!(
-            "@import \"tailwindcss/theme.css\";\n@import \"tailwindcss/utilities.css\";\n{lines}"
-        ),
-    )
-    .map_err(|e| io(&input.display().to_string(), e.to_string()))?;
-    compile(&input, &output)?;
-    let css = read_to_string(&output).map_err(|e| io(&output.display().to_string(), e.to_string()));
-    remove_scratch(&dir);
-    css
+    utilities_in(&temp_dir(), sources, compile)
 }
 
-/// Runs `binary` on `input` with a temp directory of its own under `scratch_root`: the
-/// standalone `tailwindcss` is a Bun executable that extracts its native addon to a fixed name
-/// under the temp directory, so two processes sharing one race on that file and one fails to
-/// load it.
-#[instrument(skip_all, fields(input = %input.display(), temp_dir = Empty))]
-fn run(binary: &Path, input: &Path, output: &Path, scratch_root: &Path) -> Result<()> {
-    let temp_dir = scratch_dir(scratch_root, "fundamental-tailwind-tmp");
-    Span::current().record("temp_dir", display(temp_dir.display()));
-    create_dir_all(&temp_dir).map_err(|e| io(&temp_dir.display().to_string(), e.to_string()))?;
-    let ran = run_in(binary, input, output, &temp_dir);
-    remove_scratch(&temp_dir);
-    ran
-}
-
-/// Runs `binary` on `input` with `temp_dir` as its `TMPDIR`, from `input`'s directory.
+/// [`utilities`] with its scratch directory under `scratch_root` and its stylesheet built by
+/// `compile`; the scratch directory is removed on every path out.
 #[instrument(
     skip_all,
-    fields(
-        binary = %binary.display(),
-        input = %input.display(),
-        temp_dir = %temp_dir.display(),
-    )
+    fields(scratch_root = %scratch_root.display(), sources = sources.len(), dir = Empty)
 )]
 #[expect(
     clippy::cognitive_complexity,
     reason = "the span's expansion and each tracing event's are counted"
 )]
-fn run_in(binary: &Path, input: &Path, output: &Path, temp_dir: &Path) -> Result<()> {
+fn utilities_in(
+    scratch_root: &Path,
+    sources: &[&Path],
+    compile: impl FnOnce(&Path, &Path) -> Result<()>,
+) -> Result<String> {
+    let dir = ScratchDir::create(scratch_root, "fundamental-tailwind")?;
+    Span::current().record("dir", display(dir.path().display()));
+    let input = dir.path().join("input.css");
+    let output = dir.path().join("output.css");
+    write(&input, utilities_input(sources))
+        .map_err(|e| io(&input.display().to_string(), e.to_string()))?;
+    compile(&input, &output)?;
+    let css =
+        read_to_string(&output).map_err(|e| io(&output.display().to_string(), e.to_string()))?;
+    debug!(bytes = css.len(), "utilities stylesheet read back");
+    Ok(css)
+}
+
+/// The `input.css` of [`utilities`]: Tailwind's theme and utilities, and one `@source` line for
+/// each of `sources`.
+fn utilities_input(sources: &[&Path]) -> String {
+    let lines: String = sources
+        .iter()
+        .map(|source| format!("@source \"{}\";\n", source.display()))
+        .collect();
+    format!("@import \"tailwindcss/theme.css\";\n@import \"tailwindcss/utilities.css\";\n{lines}")
+}
+
+/// Runs `binary` on `input` with a temp directory of its own under `scratch_root`: the
+/// standalone `tailwindcss` is a Bun executable that extracts its native addon to a fixed name
+/// under the temp directory, so two processes sharing one race on that file and one fails to
+/// load it. The directory is `binary`'s `TMPDIR`, `binary` runs from `input`'s directory, and
+/// the directory is removed on every path out.
+#[instrument(
+    skip_all,
+    fields(binary = %binary.display(), input = %input.display(), temp_dir = Empty)
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
+fn run(binary: &Path, input: &Path, output: &Path, scratch_root: &Path) -> Result<()> {
+    let temp_dir = ScratchDir::create(scratch_root, "fundamental-tailwind-tmp")?;
+    Span::current().record("temp_dir", display(temp_dir.path().display()));
     let ran = Command::new(binary)
-        .env("TMPDIR", temp_dir)
+        .env("TMPDIR", temp_dir.path())
         .arg("--input")
         .arg(input)
         .arg("--output")
@@ -157,22 +166,51 @@ fn run_in(binary: &Path, input: &Path, output: &Path, temp_dir: &Path) -> Result
     Ok(())
 }
 
+/// A scratch directory this process made and owns: it is removed when the guard drops, so
+/// every path out of its holder, early returns included, cleans it up.
+///
+/// `tempfile::TempDir` would do the same, but it is only a dev-dependency here, and its `Drop`
+/// ignores a failed removal without a word.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    /// Makes a directory under `root` no other call in this process or any other names.
+    #[instrument(skip_all, fields(root = %root.display(), prefix = %prefix, dir = Empty))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "straight-line; the span's and the event's expansions are counted"
+    )]
+    fn create(root: &Path, prefix: &str) -> Result<Self> {
+        let dir = unique_path(root, prefix);
+        Span::current().record("dir", display(dir.display()));
+        create_dir_all(&dir).map_err(|e| io(&dir.display().to_string(), e.to_string()))?;
+        debug!("scratch directory made");
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    /// Removes the directory, warning when it is left behind.
+    fn drop(&mut self) {
+        if let Err(error) = remove_dir_all(&self.0) {
+            warn!(dir = %self.0.display(), %error, "the scratch directory was left behind");
+        }
+    }
+}
+
 /// A path under `root` that no other call in this process or any other names: `prefix`, the
 /// process id and a per-process count.
-fn scratch_dir(root: &Path, prefix: &str) -> PathBuf {
+fn unique_path(root: &Path, prefix: &str) -> PathBuf {
     static RUN: AtomicU32 = AtomicU32::new(0);
     root.join(format!(
         "{prefix}-{}-{}",
         id(),
         RUN.fetch_add(1, Ordering::Relaxed)
     ))
-}
-
-/// Removes a scratch directory, warning when it is left behind.
-fn remove_scratch(dir: &Path) {
-    if let Err(error) = remove_dir_all(dir) {
-        warn!(dir = %dir.display(), %error, "the scratch directory was left behind");
-    }
 }
 
 /// The directory of an installed `tailwindcss` whose SHA-256 is `digest`: `env_bin` first, then
@@ -289,7 +327,7 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
 /// This fetch's own download file, so two fetches at once, in one process or two, never share
 /// one.
 fn partial_in(dir: &Path) -> PathBuf {
-    scratch_dir(dir, ".tailwindcss.download")
+    unique_path(dir, ".tailwindcss.download")
 }
 
 fn digest_of(path: &Path) -> Result<String> {
@@ -319,6 +357,9 @@ fn io(path: &str, reason: String) -> BuildError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::read_dir;
+
+    use fundamental_core::Error as _;
     use tracing_test::traced_test;
 
     #[test]
@@ -531,6 +572,131 @@ mod tests {
 
         assert!(logs_contain("WARN"));
         assert!(logs_contain("the scratch directory was left behind"));
+    }
+
+    #[test]
+    fn a_refused_utilities_compile_leaves_no_scratch_directory() {
+        let root = tempfile::tempdir().unwrap();
+
+        let refused = utilities_in(root.path(), &[Path::new("src")], |input, _| {
+            Err(io(
+                &input.display().to_string(),
+                "tailwindcss refused it".into(),
+            ))
+        });
+
+        let Err(error @ BuildError::Tailwind { .. }) = refused else {
+            panic!("expected BuildError::Tailwind, got {refused:?}");
+        };
+        assert_eq!(error.error_code(), "BUILD_038");
+        assert_eq!(error.http_status_code(), 500);
+        assert_eq!(
+            read_dir(root.path()).unwrap().count(),
+            0,
+            "the scratch directory is removed after a refusal"
+        );
+    }
+
+    #[test]
+    fn utilities_reads_back_the_compiled_stylesheet_and_removes_its_scratch_directory() {
+        let root = tempfile::tempdir().unwrap();
+
+        let css = utilities_in(root.path(), &[Path::new("src")], |input, output| {
+            let written = read_to_string(input).unwrap();
+            assert!(written.contains("@source \"src\";"), "{written}");
+            write(output, ".p-4{padding:1rem}").unwrap();
+            Ok(())
+        });
+
+        assert_eq!(css.unwrap(), ".p-4{padding:1rem}");
+        assert_eq!(read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_scratch_directory_exists_while_held_and_is_gone_once_dropped() {
+        let root = tempfile::tempdir().unwrap();
+
+        let scratch = ScratchDir::create(root.path(), "fundamental-tailwind").unwrap();
+        let path = scratch.path().to_path_buf();
+        assert!(path.is_dir(), "{} exists while held", path.display());
+        assert_eq!(path.parent(), Some(root.path()));
+        drop(scratch);
+
+        assert!(!path.exists(), "{} is removed on drop", path.display());
+    }
+
+    #[test]
+    fn a_scratch_directory_that_cannot_be_made_is_a_tailwind_error() {
+        let root = tempfile::tempdir().unwrap();
+        let not_a_directory = root.path().join("plain-file");
+        write(&not_a_directory, "").unwrap();
+
+        let failed = ScratchDir::create(&not_a_directory, "fundamental-tailwind");
+
+        let Err(error @ BuildError::Tailwind { .. }) = failed else {
+            panic!("expected BuildError::Tailwind");
+        };
+        assert_eq!(error.error_code(), "BUILD_038");
+        assert_eq!(error.http_status_code(), 500);
+        let BuildError::Tailwind { path, .. } = error else {
+            unreachable!("matched as BuildError::Tailwind above");
+        };
+        assert!(
+            path.starts_with(&not_a_directory.display().to_string()),
+            "{path}"
+        );
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_scratch_directorys_span_carries_its_root_prefix_and_path() {
+        let root = tempfile::tempdir().unwrap();
+
+        let scratch = ScratchDir::create(root.path(), "fundamental-tailwind").unwrap();
+
+        assert!(logs_contain(&format!("root={}", root.path().display())));
+        assert!(logs_contain("prefix=fundamental-tailwind"));
+        assert!(logs_contain(&format!("dir={}", scratch.path().display())));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_utilities_span_carries_its_sources_and_scratch_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut scratch = None;
+
+        utilities_in(
+            root.path(),
+            &[Path::new("src"), Path::new("pages")],
+            |input, output| {
+                scratch = input.parent().map(Path::to_path_buf);
+                write(output, "").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let scratch = scratch.unwrap();
+        assert!(logs_contain("utilities_in"));
+        assert!(logs_contain("sources=2"));
+        assert!(logs_contain(&format!("dir={}", scratch.display())));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_scratch_directory_left_behind_is_warned_about_with_its_path_and_error() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = ScratchDir::create(root.path(), "fundamental-tailwind").unwrap();
+        let path = scratch.path().to_path_buf();
+        remove_dir_all(&path).unwrap();
+        let error = remove_dir_all(&path).unwrap_err();
+
+        drop(scratch);
+
+        assert!(logs_contain("WARN"));
+        assert!(logs_contain("the scratch directory was left behind"));
+        assert!(logs_contain(&format!("dir={}", path.display())));
+        assert!(logs_contain(&format!("error={error}")));
     }
 
     /// Fetches the real release once; run with `--run-ignored only` where the network is up.
