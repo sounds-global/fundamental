@@ -1,6 +1,7 @@
 //! The pinned Tailwind builds a stylesheet from an input and the sources it scans.
 
 use std::fs;
+use std::thread::scope;
 
 use fundamental_build::tailwind;
 
@@ -65,11 +66,11 @@ fn several_compiles_started_together_each_succeed() {
             dir
         })
         .collect();
-    let outcomes: Vec<_> = std::thread::scope(|scope| {
+    let outcomes: Vec<_> = scope(|threads| {
         let handles: Vec<_> = dirs
             .iter()
             .map(|dir| {
-                scope.spawn(move || {
+                threads.spawn(move || {
                     let out = dir.path().join("out.css");
                     tailwind::compile(&dir.path().join("input.css"), &out)
                         .map(|()| fs::read_to_string(&out))
