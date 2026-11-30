@@ -8,11 +8,11 @@ use super::native_crate_files::native_crate_files;
 use super::scaffold_files::ScaffoldFiles;
 
 /// The files of the native crate tree under `native_dir`: host crate, hooks plugin and
-/// `platforms/`. None is written yet, so the caller can refuse any already in the way before it
+/// `platforms/`, held with `native_dir` as their root. None is written yet, so the caller can refuse any already in the way before it
 /// changes anything.
 #[must_use]
 pub(crate) fn native_crate_scaffold(plan: &ProjectPlan, native_dir: &Path) -> ScaffoldFiles {
-    let mut files = ScaffoldFiles::default();
+    let mut files = ScaffoldFiles::under(native_dir);
     native_crate_files(plan, native_dir, &mut files);
     files
 }

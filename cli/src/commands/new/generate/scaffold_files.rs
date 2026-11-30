@@ -8,14 +8,17 @@ use tracing::{debug, instrument};
 use crate::helpers::{ExistingFileRefusal, write_new_file};
 use crate::{CliError, CliResult};
 
-/// The files a scaffold writes, each with its contents, in the order they are written.
+/// The files a scaffold writes under its root, each with its contents, in the order they are
+/// written.
 ///
-/// Gathering them first lets `fun new`, `fun add app` and `fun add surface native` check every
+/// The root is held with the files, so the check that none of them exists and the write that
+/// follows read the one root the scaffold was built under. Gathering them first lets `fun new`, `fun add app` and `fun add surface native` check every
 /// target before they write any, so a scaffold that would meet one of its files already there is
 /// refused whole rather than half written. Every scaffold writes through [`Self::write_new`], so
 /// none ever replaces a file.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ScaffoldFiles {
+    root: PathBuf,
     files: Vec<ScaffoldFile>,
 }
 
@@ -34,6 +37,21 @@ enum Contents {
 }
 
 impl ScaffoldFiles {
+    /// An empty scaffold whose files go under `root`.
+    #[must_use]
+    pub(crate) fn under(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            files: Vec::new(),
+        }
+    }
+
+    /// The root the scaffold's files go under.
+    #[must_use]
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Adds the text file at `path`.
     pub(crate) fn text(&mut self, path: PathBuf, contents: impl Into<String>) {
         self.files.push(ScaffoldFile {
@@ -50,18 +68,19 @@ impl ScaffoldFiles {
         });
     }
 
-    /// Refuses, naming every file that already exists under `root`, before anything is written.
-    /// A `root` that exists but is no directory is itself the file in the way.
+    /// Refuses, naming every file that already exists under the root, before anything is
+    /// written. A root that exists but is no directory is itself the file in the way.
     ///
     /// # Errors
     /// [`CliError::ScaffoldFilesExist`] naming each existing file, and [`CliError::FileIo`] when
     /// whether a file exists cannot be told.
-    #[instrument(skip(self), fields(root = %root.display(), files = self.files.len()))]
+    #[instrument(skip(self), fields(root = %self.root.display(), files = self.files.len()))]
     #[expect(
         clippy::cognitive_complexity,
         reason = "the span's expansion and each tracing event's are counted"
     )]
-    pub(crate) fn refuse_existing(&self, root: &Path) -> CliResult<()> {
+    pub(crate) fn refuse_existing(&self) -> CliResult<()> {
+        let root = self.root.as_path();
         let root_exists = root.try_exists().map_err(|e| CliError::file_io(root, e))?;
         if root_exists && !root.is_dir() {
             debug!("the target exists and is no directory");
@@ -134,23 +153,29 @@ mod tests {
     use super::*;
 
     fn two_files(root: &Path) -> ScaffoldFiles {
-        let mut files = ScaffoldFiles::default();
+        let mut files = ScaffoldFiles::under(root);
         files.text(root.join("fun.toml"), "[project]\n");
         files.bytes(root.join("icons").join("icon.png"), &[1, 2, 3]);
         files
     }
 
     #[test]
+    fn a_scaffold_holds_the_root_it_was_built_under() {
+        let root = Path::new("/work/acme");
+        assert_eq!(two_files(root).root(), root);
+    }
+
+    #[test]
     fn a_missing_root_has_nothing_in_the_way() {
         let tmp = TempDir::new().expect("temp dir");
         let root = tmp.path().join("acme");
-        assert!(two_files(&root).refuse_existing(&root).is_ok());
+        assert!(two_files(&root).refuse_existing().is_ok());
     }
 
     #[test]
     fn an_empty_root_has_nothing_in_the_way() {
         let tmp = TempDir::new().expect("temp dir");
-        assert!(two_files(tmp.path()).refuse_existing(tmp.path()).is_ok());
+        assert!(two_files(tmp.path()).refuse_existing().is_ok());
     }
 
     #[test]
@@ -162,7 +187,7 @@ mod tests {
         fs::write(root.join("icons").join("icon.png"), "mine").expect("write the icon");
 
         let err = two_files(root)
-            .refuse_existing(root)
+            .refuse_existing()
             .expect_err("existing files are refused");
 
         assert!(
@@ -183,7 +208,7 @@ mod tests {
         files.text(root.join("icons").join("icon.ico"), "ico");
 
         let err = files
-            .refuse_existing(root)
+            .refuse_existing()
             .expect_err("a file in place of a directory is refused");
 
         assert!(
@@ -199,7 +224,7 @@ mod tests {
         fs::write(&root, "a file where the project goes\n").expect("write the file");
 
         let err = two_files(&root)
-            .refuse_existing(&root)
+            .refuse_existing()
             .expect_err("a file in place of the root is refused");
 
         assert!(
@@ -253,11 +278,11 @@ mod tests {
     fn a_file_whose_existence_cannot_be_told_is_a_file_io_error() {
         let tmp = TempDir::new().expect("temp dir");
         let unreadable = too_long(tmp.path()).join("fun.toml");
-        let mut files = ScaffoldFiles::default();
+        let mut files = ScaffoldFiles::under(tmp.path());
         files.text(unreadable.clone(), "[project]\n");
 
         let err = files
-            .refuse_existing(tmp.path())
+            .refuse_existing()
             .expect_err("a file that cannot be looked up is refused");
 
         assert!(
@@ -274,7 +299,7 @@ mod tests {
         let root = too_long(tmp.path());
 
         let err = two_files(&root)
-            .refuse_existing(&root)
+            .refuse_existing()
             .expect_err("a root that cannot be looked up is refused");
 
         assert!(

@@ -96,7 +96,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 #[instrument(skip_all, fields(app = %plan.app_name, path = %plan.path.display()))]
 fn planned_app_crate(plan: &ProjectPlan) -> CliResult<ScaffoldFiles> {
     let files = app_crate_scaffold(plan, &plan.path);
-    files.refuse_existing(&plan.path)?;
+    files.refuse_existing()?;
     Ok(files)
 }
 

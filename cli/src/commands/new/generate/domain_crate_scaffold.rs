@@ -13,7 +13,8 @@ use super::scaffold_files::ScaffoldFiles;
 /// contents, as `fun new` and `fun add domain` both write them, so the two write the same crate
 /// for the same choices. A plan with a worker also has the sample message its handler takes in
 /// the `events` module, which the plan's contents then hold. With `messages`, it has the messages
-/// directory and the `build.rs` that builds it. None is written yet.
+/// directory and the `build.rs` that builds it. The files are held with `root` as their root.
+/// None is written yet.
 #[instrument(
     skip_all,
     fields(
@@ -25,7 +26,7 @@ use super::scaffold_files::ScaffoldFiles;
 )]
 #[must_use]
 pub(crate) fn domain_crate_scaffold(plan: &ProjectPlan, root: &Path) -> ScaffoldFiles {
-    let mut files = ScaffoldFiles::default();
+    let mut files = ScaffoldFiles::under(root);
     domain_crate_files(plan, root, &mut files);
     files
 }

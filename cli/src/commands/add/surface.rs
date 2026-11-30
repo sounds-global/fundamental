@@ -442,7 +442,7 @@ fn planned_native_crate(
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     let native_dir = root.join("apps").join(app).join("native");
     let files = native_crate_scaffold(&plan, &native_dir);
-    files.refuse_existing(&native_dir)?;
+    files.refuse_existing()?;
     Ok(files)
 }
 
