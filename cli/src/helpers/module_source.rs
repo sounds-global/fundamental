@@ -1,11 +1,11 @@
 //! [`ModuleSource`]: a Rust module file read once, which the module-declaration helpers check
-//! and append to, and [`ModuleCheck`], which says how they decided.
+//! and append to.
 
 use std::fs;
 use std::path::Path;
 
 use syn::{File, Item, parse_file};
-use tracing::{debug, warn};
+use tracing::{debug, instrument, warn};
 
 use crate::CliError;
 use crate::helpers::{create_parent_dirs, read_if_present};
@@ -25,10 +25,12 @@ pub(crate) struct ModuleSource<'p> {
 }
 
 impl<'p> ModuleSource<'p> {
-    /// The source at `path`, or an empty one when there is no file yet (which is logged).
+    /// The source at `path`, or an empty one when there is no file yet (which is logged). Its
+    /// span carries the path; an error is logged once, by the calling helper's span.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the file exists but cannot be read.
+    #[instrument(level = "debug", skip_all, fields(path = %path.display()))]
     pub(crate) fn read(path: &'p Path) -> Result<Self, CliError> {
         let text = read_if_present(path)?.unwrap_or_else(|| {
             debug!(path = %path.display(), "no file yet; starting from empty");
@@ -67,11 +69,13 @@ impl<'p> ModuleSource<'p> {
     }
 
     /// Write the source with `lines` appended on a line of their own, creating the file's
-    /// parent directory.
+    /// parent directory. Its span carries the path; an error is logged once, by the calling
+    /// helper's span.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the parent directory cannot be created or the file cannot be
     /// written.
+    #[instrument(level = "debug", skip_all, fields(path = %self.path.display()))]
     pub(crate) fn append(self, lines: &str) -> Result<(), CliError> {
         let Self { path, mut text } = self;
         create_parent_dirs(path)?;
@@ -84,29 +88,120 @@ impl<'p> ModuleSource<'p> {
     }
 }
 
-/// How a module-declaration helper decided whether a [`ModuleSource`] declares a line.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum ModuleCheck {
-    /// A top-level item of the declared name, in whatever form.
-    ItemScan,
-    /// The whole line, trimmed.
-    WholeLine,
-}
-
-impl ModuleCheck {
-    /// The name the log records the check under.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ItemScan => "item scan",
-            Self::WholeLine => "whole line",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::logged;
     use tempfile::TempDir;
+
+    /// A source holding `text`, as if read from `path`.
+    fn source<'p>(path: &'p Path, text: &str) -> ModuleSource<'p> {
+        ModuleSource {
+            path,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn reading_an_existing_file_holds_its_text() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, "mod hello;\n").unwrap();
+        let read = ModuleSource::read(&path).unwrap();
+        assert!(read.has_line("mod hello;"), "{read:?}");
+    }
+
+    #[test]
+    fn reading_a_missing_file_starts_from_empty_and_logs_it() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        let (read, logs) = logged(|| ModuleSource::read(&path));
+        assert_eq!(read.unwrap().text, "");
+        assert!(
+            logs.contains("no file yet; starting from empty") && logs.contains("read"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn reading_a_directory_is_a_file_io_error_naming_it() {
+        use crate::helpers::assert_file_io;
+        let tmp = TempDir::new().unwrap();
+        let err = ModuleSource::read(tmp.path()).expect_err("a directory is not a file");
+        assert_file_io(&err, tmp.path());
+    }
+
+    #[test]
+    fn source_that_parses_is_a_file() {
+        let path = Path::new("mod.rs");
+        assert!(source(path, "mod hello;\n").parsed().is_some());
+    }
+
+    #[test]
+    fn source_that_does_not_parse_is_none_and_a_warning_with_its_error() {
+        let path = Path::new("mod.rs");
+        let unparsed = source(path, "fn broken() {\n");
+        let (parsed, logs) = logged(|| unparsed.parsed());
+        assert!(parsed.is_none());
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("does not parse; falling back to the whole-line check")
+                && logs.contains("error="),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_line_with_surrounding_whitespace_is_the_line() {
+        let path = Path::new("mod.rs");
+        assert!(source(path, "  mod hello;  \n").has_line("mod hello;"));
+    }
+
+    #[test]
+    fn a_line_that_only_contains_the_wanted_text_is_not_the_line() {
+        let path = Path::new("mod.rs");
+        assert!(!source(path, "mod hellos;\n").has_line("mod hello;"));
+    }
+
+    #[test]
+    fn an_empty_source_has_no_line() {
+        let path = Path::new("mod.rs");
+        assert!(!source(path, "").has_line("mod hello;"));
+    }
+
+    #[test]
+    fn a_top_level_module_of_the_name_is_declared() {
+        let file = parse_file("#[cfg(test)]\npub(crate) mod hello;\n").unwrap();
+        assert!(ModuleSource::declares_module(&file, "hello"));
+    }
+
+    #[test]
+    fn a_module_of_another_name_is_not_declared() {
+        let file = parse_file("mod hellos;\n").unwrap();
+        assert!(!ModuleSource::declares_module(&file, "hello"));
+    }
+
+    #[test]
+    fn a_nested_module_is_not_declared_at_the_top_level() {
+        let file = parse_file("mod inner {\n    mod hello;\n}\n").unwrap();
+        assert!(!ModuleSource::declares_module(&file, "hello"));
+    }
+
+    #[test]
+    fn appending_to_text_without_a_final_newline_starts_a_line_of_its_own() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        source(&path, "mod a;").append("mod b;").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mod a;\nmod b;\n");
+    }
+
+    #[test]
+    fn appending_to_an_empty_source_creates_the_file_and_its_parent() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("events").join("mod.rs");
+        source(&path, "").append("mod b;").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mod b;\n");
+    }
 
     #[test]
     fn a_parent_that_is_a_file_is_a_file_io_error_naming_it() {
