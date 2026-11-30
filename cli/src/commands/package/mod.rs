@@ -47,7 +47,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
     let profile = PackageProfile::Production;
 
     refuse_a_changed_tree(&project)?;
-    build(BuildArgs::release(app.clone()), ctx)?;
+    build(BuildArgs::release(app.clone()), &project, ctx)?;
     refuse_a_changed_tree(&project)?;
     let commit = git(project.root(), &["rev-parse", "HEAD"])?;
 

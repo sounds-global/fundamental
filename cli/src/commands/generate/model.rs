@@ -318,6 +318,10 @@ fn print_success(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
     use crate::CliError;
     use crate::helpers::{DomainsProject, ShopProject, logged};
@@ -431,8 +435,8 @@ mod tests {
 
     #[test]
     fn amending_the_apps_manifest_opens_a_debug_span_naming_its_dir_and_engine() {
-        let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::write(
+        let tmp = TempDir::new().unwrap();
+        fs::write(
             tmp.path().join("Cargo.toml"),
             "[package]\nname = \"main\"\n\n[dependencies]\nfundamental = { workspace = true }\n",
         )
@@ -453,7 +457,7 @@ mod tests {
 
     #[test]
     fn an_app_manifest_that_cannot_be_read_is_left_to_the_command_to_log() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         let (amended, logs) = logged(|| amend_app_cargo_toml(tmp.path(), &Engine::SqlDb));
         assert!(
             matches!(amended, Err(CliError::FileIo { .. })),

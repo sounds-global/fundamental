@@ -12,7 +12,8 @@ use super::SeedArgs;
 use crate::helpers::Project;
 use crate::{CliError, CliResult, CommandContext};
 
-/// Gate the environment, resolve the app whose seeds to run, and launch its seeder.
+/// Gate the environment `vars` names, resolve the app whose seeds to run in the project
+/// `discover` finds, and launch its seeder.
 ///
 /// # Errors
 /// [`SeedError`](fundamental::seed::SeedError) when the environment cannot be resolved or may
@@ -29,17 +30,19 @@ use crate::{CliError, CliResult, CommandContext};
     clippy::cognitive_complexity,
     reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
 )]
-pub(crate) fn run(args: SeedArgs, ctx: CommandContext) -> CliResult<()> {
+pub(crate) fn run(
+    args: SeedArgs,
+    vars: &EnvVars,
+    discover: impl FnOnce() -> CliResult<Project>,
+    ctx: CommandContext,
+) -> CliResult<()> {
     // A fast pre-check before any compile; the seeder re-checks in-process with the same resolver.
-    let environment = ResolvedEnvironment::for_manifest(
-        &EnvVars::process(),
-        AppSettings::MANIFEST,
-        BuildProfile::Debug,
-    )
-    .map_err(SeedError::from)?;
+    let environment =
+        ResolvedEnvironment::for_manifest(vars, AppSettings::MANIFEST, BuildProfile::Debug)
+            .map_err(SeedError::from)?;
     guard_environment(&environment, args.release)?;
 
-    let package = resolve_package(args.app.as_deref(), Project::discover)?;
+    let package = resolve_package(args.app.as_deref(), discover)?;
     let cargo_args = cargo_args(package.as_deref(), &args.bin);
 
     let ui = ctx.ui();
@@ -113,6 +116,7 @@ fn override_value(release: bool) -> &'static str {
 mod tests {
     use std::fs;
 
+    use fundamental::core::Environment;
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 
@@ -174,6 +178,69 @@ mod tests {
         );
         assert_eq!(error.error_code(), "CLI_014");
         assert_eq!(error.http_status_code(), 400);
+    }
+
+    fn args(app: Option<&str>) -> SeedArgs {
+        SeedArgs {
+            bin: "seed".to_owned(),
+            app: app.map(str::to_owned),
+            release: false,
+        }
+    }
+
+    fn errors_under_run(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains(" ERROR ") && line.contains(" run{"))
+            .collect()
+    }
+
+    #[test]
+    fn a_deployed_environment_is_refused_and_logged_once_by_the_command() {
+        let production = EnvVars::fixed([(Environment::ENV_VAR, "production")]);
+        let (answer, logs) = logged(|| {
+            run(
+                args(None),
+                &production,
+                || -> CliResult<Project> { panic!("no project is looked for once refused") },
+                CommandContext::new(true),
+            )
+        });
+        let error = answer.expect_err("production is refused");
+        assert!(
+            matches!(
+                error,
+                CliError::Seed(SeedError::EnvironmentNotAllowed { .. })
+            ),
+            "{error:?}"
+        );
+        let errors = errors_under_run(&logs);
+        assert_eq!(errors.len(), 1, "{logs}");
+        assert_eq!(logs.matches(" ERROR ").count(), 1, "{logs}");
+        assert!(errors[0].contains("EnvironmentNotAllowed"), "{logs}");
+        assert!(errors[0].contains("release=false"), "{logs}");
+    }
+
+    #[test]
+    fn an_ambiguous_app_is_refused_and_logged_once_by_the_command() {
+        let (_tmp, project) = project_seeding(&["main", "ops"]);
+        let (answer, logs) = logged(|| {
+            run(
+                args(None),
+                &EnvVars::none(),
+                || Ok(project),
+                CommandContext::new(true),
+            )
+        });
+        let error = answer.expect_err("ambiguous");
+        assert!(
+            matches!(error, CliError::AmbiguousSeedApp { .. }),
+            "{error:?}"
+        );
+        let errors = errors_under_run(&logs);
+        assert_eq!(errors.len(), 1, "{logs}");
+        assert_eq!(logs.matches(" ERROR ").count(), 1, "{logs}");
+        assert!(errors[0].contains("AmbiguousSeedApp"), "{logs}");
+        assert!(errors[0].contains("bin=seed"), "{logs}");
     }
 
     #[test]

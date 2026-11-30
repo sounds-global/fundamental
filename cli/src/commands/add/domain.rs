@@ -524,7 +524,7 @@ mod tests {
         let shop = ShopProject::new();
         let wiring = AppWiring::staged(shop.project(), "www", &billing(), &[]).unwrap();
         shop.remove("apps/www/Cargo.toml");
-        std::fs::create_dir(shop.project().app_dir("www").join("Cargo.toml")).unwrap();
+        fs::create_dir(shop.project().app_dir("www").join("Cargo.toml")).unwrap();
         let (saved, logs) = logged(|| wiring.save(&billing()));
         let err = saved.expect_err("a directory stands where the manifest goes");
         assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");

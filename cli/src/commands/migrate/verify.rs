@@ -31,7 +31,7 @@ pub(crate) fn run(args: MigrateVerifyArgs, ctx: CommandContext) -> CliResult<()>
     let apps = apps_to_verify(&project, args.app)?;
     info!(base, apps = apps.len(), "verifying migrations");
     first_failure(&apps, |app| {
-        spawn(Some(app), None, &["verify", &base], &ctx)
+        spawn(Some(app), None, &["verify", &base], Some(&project), &ctx)
     })
 }
 
