@@ -2,6 +2,7 @@
 
 mod dev_args;
 mod dev_instance;
+mod dev_run;
 mod run;
 
 pub use dev_args::DevArgs;

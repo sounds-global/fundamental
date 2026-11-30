@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use clap::ValueEnum;
 use fundamental::config::dev_vars_for_app;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
@@ -14,6 +13,7 @@ use tracing::{info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
+use super::dev_run::DevRun;
 use crate::commands::build::native::{
     NativePlatform, build_native_bundle, ensure_mobile_project, ensure_tauri_cli,
     native_crate_name, native_dir,
@@ -28,52 +28,22 @@ const INTROSPECT: &str = "introspect";
 /// Execute `fun dev`.
 ///
 /// # Errors
-/// A [`CliError`] for an unknown target, no or an ambiguous app, a surface subset with several
-/// apps or an undeclared surface, a failed bundle build, or a dev loop that cannot start.
+/// A [`CliError`] for targets [`DevRun::resolve`] refuses (an unknown target, no or an ambiguous
+/// app, a surface subset with several apps, an undeclared surface, or native named with another
+/// surface), a failed bundle build, or a dev loop that cannot start.
 #[instrument(skip_all, fields(targets = ?args.targets, release = args.release))]
 pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let manifest = Manifest::load(&project.manifest_path())?;
-    let (apps, surfaces) = split_targets(&manifest, &args.targets)?;
 
-    // A surface subset is a property of one app.
-    if apps.len() > 1 {
-        if !surfaces.is_empty() {
-            return Err(CliError::SurfaceSubsetNeedsOneApp {
-                apps: apps.join(", "),
-                surfaces: surfaces
-                    .iter()
-                    .map(|s| s.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            });
-        }
+    match DevRun::resolve(&manifest, &args.targets)? {
         // A set runs every declared surface of each of its apps.
-        return run_server_set(&args, &project, &manifest, apps, &[], ctx);
-    }
-
-    let app = manifest.resolve_app(apps.into_iter().next())?;
-
-    for surface in &surfaces {
-        if !manifest.has_surface(&app, *surface) {
-            return Err(CliError::SurfaceNotDeclared {
-                app: app.clone(),
-                surface: surface.as_str().to_string(),
-            });
+        DevRun::Set(apps) => run_server_set(&args, &project, &manifest, apps, &[], ctx),
+        DevRun::Servers { app, surfaces } => {
+            run_server_set(&args, &project, &manifest, vec![app], &surfaces, ctx)
         }
+        DevRun::Native { app } => run_native(&args, &project, &manifest, &app, ctx.ui()),
     }
-    // The native surface is its own process with its own tooling's dev loop, so it runs alone.
-    if surfaces.contains(&Surface::Native) {
-        if surfaces.len() > 1 {
-            return Err(CliError::SurfaceRunsAlone {
-                app,
-                surface: "native".to_owned(),
-            });
-        }
-        return run_native(&args, &project, &manifest, &app, ctx.ui());
-    }
-
-    run_server_set(&args, &project, &manifest, vec![app], &surfaces, ctx)
 }
 
 /// One cargo invocation, so the set shares one feature resolution and its artifacts.
@@ -288,32 +258,6 @@ fn watch_roots(project: &Project, extra: &[PathBuf]) -> Vec<PathBuf> {
     roots
 }
 
-/// Split targets into apps and surfaces; a declared app wins over a same-named surface.
-#[instrument(level = "debug", skip(manifest))]
-fn split_targets(
-    manifest: &Manifest,
-    targets: &[String],
-) -> CliResult<(Vec<String>, Vec<Surface>)> {
-    let mut apps = Vec::new();
-    let mut surfaces = Vec::new();
-    for target in targets {
-        if manifest.has_app(target) {
-            apps.push(target.clone());
-            continue;
-        }
-        match Surface::from_str(target, true) {
-            Ok(surface) => surfaces.push(surface),
-            // A typo here is almost always of an app.
-            Err(_) => {
-                return Err(CliError::AppNotFound {
-                    app: target.clone(),
-                });
-            }
-        }
-    }
-    Ok((apps, surfaces))
-}
-
 /// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
 #[instrument(level = "debug", skip(args, project, manifest, ui), fields(platform = ?args.platform))]
 fn run_native(
@@ -419,21 +363,12 @@ mod tests {
     use std::process::Command;
     use std::slice::from_ref;
 
-    use fundamental::core::Error as _;
     use tempfile::TempDir;
 
-    use super::{build_plan, cargo_run, is_stylesheet, split_targets, watch_roots};
+    use super::{build_plan, cargo_run, is_stylesheet, watch_roots};
     use crate::Surface;
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, Project, logged};
-
-    fn manifest_with(body: &str) -> (TempDir, Manifest) {
-        let tmp = TempDir::new().unwrap();
-        let path = tmp.path().join("fun.toml");
-        write(&path, body).unwrap();
-        let manifest = Manifest::load(&path).unwrap();
-        (tmp, manifest)
-    }
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().unwrap();
@@ -562,51 +497,6 @@ mod tests {
             logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
             "{logs}"
         );
-    }
-
-    #[test]
-    fn targets_split_into_apps_and_surfaces_against_the_manifest() {
-        let (_t, manifest) = manifest_with(
-            "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\n",
-        );
-        let (apps, surfaces) =
-            split_targets(&manifest, &["main".into(), "web".into()]).expect("split");
-        assert_eq!(apps, vec!["main".to_string()]);
-        assert_eq!(surfaces, vec![Surface::Web]);
-
-        let (apps, surfaces) =
-            split_targets(&manifest, &["layer0".into(), "main".into()]).expect("split");
-        assert_eq!(apps.len(), 2);
-        assert!(surfaces.is_empty());
-    }
-
-    #[test]
-    fn splitting_targets_is_a_span_naming_the_targets() {
-        let (_t, manifest) =
-            manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
-        let (split, logs) = logged(|| split_targets(&manifest, &["main".into(), "web".into()]));
-        split.expect("split");
-        assert!(
-            logs.contains("split_targets{targets=[\"main\", \"web\"]}"),
-            "{logs}"
-        );
-    }
-
-    #[test]
-    fn an_app_named_like_a_surface_is_still_the_app() {
-        let (_t, manifest) =
-            manifest_with("[project]\nname = \"acme\"\n\n[apps.web]\napi = { port = 16000 }\n");
-        let (apps, surfaces) = split_targets(&manifest, &["web".into()]).expect("split");
-        assert_eq!(apps, vec!["web".to_string()]);
-        assert!(surfaces.is_empty());
-    }
-
-    #[test]
-    fn a_target_that_is_neither_is_a_typed_error() {
-        let (_t, manifest) =
-            manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
-        let err = split_targets(&manifest, &["layer9".into()]).expect_err("unknown");
-        assert_eq!(err.error_code(), "CLI_009");
     }
 
     #[test]
