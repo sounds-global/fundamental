@@ -1,9 +1,7 @@
 //! The admin port of an app served on loopback: health, readiness with its named probes, and
 //! `/metrics`.
 
-use std::error::Error as StdError;
 use std::fs::write;
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +17,10 @@ use tokio::time::sleep;
 use tokio::{select, spawn};
 use tracing::debug;
 use tracing_test::traced_test;
+
+use support::{cause_codes, free_port};
+
+mod support;
 
 /// Why a test probe's dependency cannot serve.
 #[derive(Debug, Error)]
@@ -78,14 +80,6 @@ impl AppPart<()> for Parcels {
             Arc::new(|| Ok("# TYPE parcels_sent_total counter\nparcels_sent_total 3\n".to_owned()));
         Ok(vec![parcels])
     }
-}
-
-/// A loopback port nothing listens on.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free loopback port")
 }
 
 /// The app `www` running only its admin listener, on `port`.
@@ -160,17 +154,7 @@ fn bound(outcome: Result<(), AnyError>) -> Option<()> {
 
 /// Whether `error`, or a cause in its chain, is a listener's failure to bind its address.
 fn taken(error: &AnyError) -> bool {
-    let mut link: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(current) = link {
-        if current
-            .downcast_ref::<AnyError>()
-            .is_some_and(|carried| carried.get().error_code() == "API_010")
-        {
-            return true;
-        }
-        link = current.source();
-    }
-    false
+    cause_codes(error).contains(&"API_010")
 }
 
 /// The status and body of `path` on `port`, once a listener answers it.

@@ -64,7 +64,6 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 fundamental_core.workspace = true
 leptos = { workspace = true, features = ["islands"] }
 tempfile.workspace = true
-fundamental_sql.workspace = true
 fundamental_test_containers = { workspace = true, features = ["sql", "openbao"] }
 serde_json.workspace = true
 uuid = { workspace = true, features = ["v4"] }

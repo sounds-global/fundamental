@@ -847,7 +847,7 @@ where
             .unwrap_or_default();
         let metrics = Registry::new();
         let connections = register_pool_metrics(&metrics, connections)?;
-        let served = Served::over(settings.clone(), connections, listed, metrics);
+        let served = Served::with_metrics(settings.clone(), connections, listed, metrics);
         register_app_info(served.metrics(), self.name, self.version)?;
         Ok(Registered { pages, served })
     }

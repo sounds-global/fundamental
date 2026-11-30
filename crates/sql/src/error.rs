@@ -5,6 +5,7 @@ use fundamental_core::outbox::RefusalKind;
 use fundamental_db::migration::{GuardError, LedgerError};
 use fundamental_db::{ConstraintKind, DatabaseError};
 use fundamental_macros::Error;
+use fundamental_secrets::SecretError;
 
 /// The code [`DatabaseError::PoolExhausted`] carries; a test keeps the two in step.
 const POOL_EXHAUSTED: &str = "DB_007";
@@ -175,7 +176,7 @@ pub enum SqlError {
     CredentialUnleased {
         /// Why the credential source gave no credential.
         #[source]
-        source: fundamental_secrets::SecretError,
+        source: SecretError,
     },
 
     /// The live schema could not be read back into a comparable form.
@@ -594,7 +595,7 @@ mod tests {
     #[test]
     fn a_credential_the_source_would_not_lease_is_sql_020_and_keeps_its_cause() {
         let unleased = SqlError::CredentialUnleased {
-            source: fundamental_secrets::SecretError::Auth("permission denied".to_owned()),
+            source: SecretError::Auth("permission denied".to_owned()),
         };
 
         assert_eq!(unleased.error_code(), "SQL_020");

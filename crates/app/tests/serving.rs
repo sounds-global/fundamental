@@ -17,6 +17,10 @@ use tokio::task::JoinHandle;
 use tracing::debug;
 use tracing_test::traced_test;
 
+use support::{cause_codes, free_port};
+
+mod support;
+
 /// What every page of the test app greets its reader with.
 #[derive(Clone)]
 struct Greeting(String);
@@ -46,14 +50,6 @@ async fn greeting(
     tokio::task::yield_now().await;
     opened.fetch_or(listening(port), Ordering::SeqCst);
     Ok(Greeting(format!("hello from {}", served.settings().name())))
-}
-
-/// A loopback port nothing listens on.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free loopback port")
 }
 
 /// The app `www`, its web listener on `port`, from a manifest in a directory dropped once loaded.
@@ -157,17 +153,7 @@ fn bound(outcome: Result<(), AnyError>) -> Option<()> {
 /// Whether `error`, or a cause in its chain, is a listener's failure to bind its address
 /// (`API_010`, [`ServerError::Bind`]).
 fn taken(error: &AnyError) -> bool {
-    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(error);
-    while let Some(current) = link {
-        if current
-            .downcast_ref::<AnyError>()
-            .is_some_and(|carried| carried.get().error_code() == "API_010")
-        {
-            return true;
-        }
-        link = current.source();
-    }
-    false
+    cause_codes(error).contains(&"API_010")
 }
 
 /// Asserts from the logs a test's `logs_contain` reads that the app's runtime never started, so

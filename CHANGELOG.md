@@ -47,10 +47,7 @@ The first public release.
   their credential in their URL starts exactly as before. A vault that cannot be reached or
   refuses the login or the lease stops the start with `SERVE_011`
   (`AppError::CredentialSourceUnreachable`, 503, not retryable), logged once with its cause
-  chain on the line that says the app stopped. In `fundamental_sql`, a lease the vault refuses
-  is now `SQL_020` (`SqlError::CredentialUnleased`, 503) with the vault's error kept as its
-  source, where it was `SQL_008` (`SqlError::Config`) carrying only its text; match on
-  `CredentialUnleased` where code matched a lease failure as `Config`.
+  chain on the line that says the app stopped.
 - Every SQL pool `App` opens reports its metrics on the admin port's `/metrics`:
   `fundamental_sql_pool_connections{instance, state}`, `fundamental_sql_pool_connections_max`
   and `fundamental_sql_pool_waiters` by `instance`, read at the scrape, and the
@@ -914,6 +911,12 @@ The first public release.
   stylesheet build that `tailwindcss` refuses.
 
 ### Changed
+
+- **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
+  `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
+  its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.
+  Code that matched a lease failure as `SqlError::Config` matches `SqlError::CredentialUnleased`
+  instead, and reads the vault's own error from its `source`.
 
 - `App::state` now runs where `App::async_state` does: once the app's pages are registered, and
   before the web router is built over them and the admin surface is declared, where it ran after

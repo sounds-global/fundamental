@@ -4,8 +4,7 @@
 //! Starts an OpenBao server and a YSQL node with authentication on, so it runs only under the
 //! release profile.
 
-use std::error::Error as StdError;
-use std::net::TcpListener;
+use std::fs::write;
 use std::time::Duration;
 
 use fundamental_app::{App, Served};
@@ -16,11 +15,18 @@ use fundamental_sql::sqlx::Row;
 use fundamental_test_containers::container_name::OPENBAO_02_LEASES;
 use fundamental_test_containers::openbao::OpenBaoServer;
 use fundamental_test_containers::sql::SqlAuthNode;
-use reqwest::StatusCode;
+use reqwest::{Client, StatusCode};
 use serde_json::json;
+use tempfile::tempdir;
 use tokio::sync::oneshot;
+use tokio::time::sleep;
 use tracing::debug;
 use tracing_test::traced_test;
+use uuid::Uuid;
+
+use support::{cause_codes, free_port};
+
+mod support;
 
 /// The database role the app's state was built on.
 #[derive(Clone)]
@@ -56,7 +62,7 @@ impl Engine {
         let bao = OpenBaoServer::shared(OPENBAO_02_LEASES)
             .await
             .expect("the leases server");
-        let mount = format!("db-{}", uuid::Uuid::new_v4().simple());
+        let mount = format!("db-{}", Uuid::new_v4().simple());
         bao.enable_engine(&mount, "database")
             .await
             .expect("a database engine");
@@ -101,9 +107,9 @@ impl Engine {
 
     /// The app `www` on `web` and `admin`, its default pool leasing from this engine.
     fn settings(&self, web: u16, admin: u16) -> AppSettings {
-        let dir = tempfile::tempdir().expect("a directory");
+        let dir = tempdir().expect("a directory");
         let manifest = dir.path().join(AppSettings::MANIFEST);
-        std::fs::write(
+        write(
             &manifest,
             format!(
                 "[server]\ntls = \"terminated_upstream\"\n\
@@ -126,17 +132,9 @@ impl Engine {
     }
 }
 
-/// A loopback port nothing listens on.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free loopback port")
-}
-
 /// The status and body of `path` on `port`, once a listener answers it.
 async fn fetch(port: u16, path: &str) -> (StatusCode, String) {
-    let client = reqwest::Client::new();
+    let client = Client::new();
     for _ in 0..200 {
         if let Ok(response) = client
             .get(format!("http://127.0.0.1:{port}{path}"))
@@ -146,24 +144,14 @@ async fn fetch(port: u16, path: &str) -> (StatusCode, String) {
             let status = response.status();
             return (status, response.text().await.expect("a body"));
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        sleep(Duration::from_millis(50)).await;
     }
     panic!("the listener on {port} never answered");
 }
 
 /// Whether `error`, or a cause in its chain, is a listener's failure to bind its address.
 fn taken(error: &AnyError) -> bool {
-    let mut link: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(current) = link {
-        if current
-            .downcast_ref::<AnyError>()
-            .is_some_and(|carried| carried.get().error_code() == "API_010")
-        {
-            return true;
-        }
-        link = current.source();
-    }
-    false
+    cause_codes(error).contains(&"API_010")
 }
 
 /// The front page and `/metrics` of the app served as `engine` configures it, the app stopped

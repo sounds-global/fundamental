@@ -1,29 +1,25 @@
 //! An app whose SQL pools lease their credential from the credential source its settings name,
 //! started against a source that cannot be reached, a source it never needs, and none at all.
 
-use std::error::Error as StdError;
-use std::net::TcpListener;
+use std::fs::write;
 
 use fundamental_app::App;
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, Environment};
+use tempfile::tempdir;
 use tracing::debug;
 use tracing_test::traced_test;
 
-/// A loopback port nothing listens on.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .expect("a free loopback port")
-}
+use support::{cause_codes, free_port};
+
+mod support;
 
 /// The app `www`, running only its admin listener, with `sections` added to its manifest.
 fn settings(sections: &str) -> AppSettings {
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempdir().expect("a directory");
     let manifest = dir.path().join(AppSettings::MANIFEST);
     let admin = free_port();
-    std::fs::write(
+    write(
         &manifest,
         format!(
             "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nadmin = {{ host = \"127.0.0.1\", port = {admin} }}\n{sections}"
@@ -59,19 +55,6 @@ async fn start(app: App<()>, settings: &AppSettings) -> Result<(), AnyError> {
         debug!("the test stops the app as soon as it serves");
     })
     .await
-}
-
-/// The codes of every coded error in `error`'s chain, outermost first.
-fn cause_codes(error: &AnyError) -> Vec<&'static str> {
-    let mut codes = Vec::new();
-    let mut link: Option<&(dyn StdError + 'static)> = Some(error);
-    while let Some(current) = link {
-        if let Some(carried) = current.downcast_ref::<AnyError>() {
-            codes.push(carried.get().error_code());
-        }
-        link = current.source();
-    }
-    codes
 }
 
 /// Asserts the logs hold exactly one `the app stopped` line, carrying `code` and `cause`.
