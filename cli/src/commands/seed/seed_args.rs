@@ -1,4 +1,4 @@
-//! Command-line arguments of `fun seed` ([`SeedArgs`]).
+//! [`SeedArgs`]: the arguments of `fun seed`.
 
 use clap::Args;
 

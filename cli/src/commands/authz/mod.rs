@@ -17,6 +17,6 @@ pub(crate) use authz_args::AuthzArgs;
 pub(crate) use run::run;
 pub(crate) use schema_validate::SchemaValidateArgs;
 
-use authz_command::AuthzCommand;
-use client::DEFAULT_NATS_URL;
-use service_error::service_error;
+pub(super) use authz_command::AuthzCommand;
+pub(super) use client::DEFAULT_NATS_URL;
+pub(super) use service_error::service_error;

@@ -5,7 +5,7 @@ use tokio::runtime::Runtime;
 
 use crate::CliError;
 
-pub(super) const DEFAULT_NATS_URL: &str = "nats://127.0.0.1:4222";
+pub(crate) const DEFAULT_NATS_URL: &str = "nats://127.0.0.1:4222";
 
 /// Sends `request` to the authorization service at `nats_url` on a short-lived runtime.
 ///

@@ -1,3 +1,5 @@
+//! [`BenchArgs`]: the arguments of `fun bench`, one layer or none.
+
 use clap::Args;
 
 use super::BenchLayer;

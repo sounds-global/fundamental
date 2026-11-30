@@ -23,3 +23,47 @@ pub(crate) struct MigrateResolveArgs {
     #[arg(long)]
     pub bin: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Probe {
+        #[command(flatten)]
+        args: MigrateResolveArgs,
+    }
+
+    #[test]
+    fn resolve_takes_one_act_and_a_reason() {
+        let probe = Probe::try_parse_from([
+            "fun",
+            "0007_index_orders",
+            "--retry",
+            "--reason",
+            "timeout at peak",
+            "--app",
+            "ops",
+        ])
+        .expect("resolve parses");
+        assert!(matches!(
+            probe.args,
+            MigrateResolveArgs { ref name, retry: true, applied: false, ref reason, app: Some(ref app), .. }
+                if name == "0007_index_orders" && reason == "timeout at peak" && app == "ops"
+        ));
+    }
+
+    #[test]
+    fn resolve_without_exactly_one_act_and_a_reason_is_refused() {
+        for refused in [
+            &["fun", "a", "--reason", "why"][..],
+            &["fun", "a", "--retry", "--applied", "--reason", "why"],
+            &["fun", "a", "--retry"],
+            &["fun", "a", "--rolled-back", "--reason", "why"],
+            &["fun", "--retry", "--reason", "why"],
+        ] {
+            assert!(Probe::try_parse_from(refused).is_err(), "{refused:?}");
+        }
+    }
+}

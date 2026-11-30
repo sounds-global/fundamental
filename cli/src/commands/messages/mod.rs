@@ -7,4 +7,4 @@ mod messages_command;
 pub(crate) use check::run;
 pub(crate) use messages_args::MessagesArgs;
 
-use messages_command::MessagesCommand;
+pub(super) use messages_command::MessagesCommand;

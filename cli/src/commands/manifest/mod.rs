@@ -8,4 +8,4 @@ mod show;
 pub(crate) use manifest_args::ManifestArgs;
 pub(crate) use run::run;
 
-use manifest_command::ManifestCommand;
+pub(super) use manifest_command::ManifestCommand;

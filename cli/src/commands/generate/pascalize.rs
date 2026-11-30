@@ -2,7 +2,7 @@
 //! name, as [`ItemName`](super::ItemName) derives it.
 
 /// `snake` in PascalCase: each segment between underscores capitalised, the underscores dropped.
-pub(super) fn pascalize(snake: &str) -> String {
+pub(crate) fn pascalize(snake: &str) -> String {
     snake
         .split('_')
         .filter(|segment| !segment.is_empty())

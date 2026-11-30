@@ -9,4 +9,4 @@ mod run;
 pub(crate) use bench_args::BenchArgs;
 pub(crate) use run::run;
 
-use bench_layer::BenchLayer;
+pub(super) use bench_layer::BenchLayer;

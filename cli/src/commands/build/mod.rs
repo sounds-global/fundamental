@@ -13,5 +13,5 @@ mod run;
 pub use build_args::BuildArgs;
 pub(crate) use run::run;
 
-use build_surface::BuildSurface;
-use build_target::BuildTarget;
+pub(super) use build_surface::BuildSurface;
+pub(super) use build_target::BuildTarget;

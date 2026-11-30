@@ -1,4 +1,4 @@
-//! Command-line arguments of `fun run` ([`RunArgs`]).
+//! [`RunArgs`]: the arguments of `fun run`.
 
 use clap::Args;
 

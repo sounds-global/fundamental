@@ -8,4 +8,4 @@ mod run;
 pub(crate) use keys_args::KeysArgs;
 pub(crate) use run::run;
 
-use keys_command::KeysCommand;
+pub(super) use keys_command::KeysCommand;

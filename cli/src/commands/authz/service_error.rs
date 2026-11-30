@@ -5,7 +5,7 @@ use fundamental::authz::service::RpcError;
 use crate::CliError;
 
 /// Keeps the service's own stable code: a backend failure is surfaced, never a silent deny.
-pub(super) fn service_error(error: RpcError) -> CliError {
+pub(crate) fn service_error(error: RpcError) -> CliError {
     CliError::AuthzServiceError {
         code: error.code,
         message: error.message,

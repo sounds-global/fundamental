@@ -10,7 +10,7 @@ mod setup_args;
 pub(crate) use local_args::LocalArgs;
 pub(crate) use run::run;
 
-use env_args::EnvArgs;
-use instance_args::InstanceArgs;
-use local_verb::LocalVerb;
-use setup_args::SetupArgs;
+pub(super) use env_args::EnvArgs;
+pub(super) use instance_args::InstanceArgs;
+pub(super) use local_verb::LocalVerb;
+pub(super) use setup_args::SetupArgs;
