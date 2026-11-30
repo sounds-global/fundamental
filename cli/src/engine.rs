@@ -1,5 +1,7 @@
 //! The [`Engine`] of a database migration directory and its file extension.
 
+use tracing::instrument;
+
 use crate::{CliError, CliResult};
 
 /// A database engine a migration set targets; an unknown name is kept as [`Other`](Engine::Other).
@@ -28,6 +30,7 @@ impl Engine {
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] (`CLI_016`) for any other value, kept as given.
+    #[instrument(level = "debug")]
     pub(crate) fn parse_flag(value: &str) -> CliResult<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "sql" => Ok(Engine::SqlDb),
@@ -43,6 +46,7 @@ impl Engine {
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] (`CLI_016`) for a value that is not `none`, `sql` or `cql`.
+    #[instrument(level = "debug")]
     pub(crate) fn parse_flag_or_none(value: &str) -> CliResult<Option<Self>> {
         match value.trim().to_ascii_lowercase().as_str() {
             "none" | "" => Ok(None),
@@ -126,6 +130,17 @@ impl DbConfigValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::helpers::logged;
+
+    #[test]
+    fn parsing_a_flag_opens_a_span_naming_the_value() {
+        let (_, logs) = logged(|| Engine::parse_flag("Mongo"));
+        assert!(
+            logs.lines()
+                .any(|line| line.contains("parse_flag{value=\"Mongo\"}") && line.contains("DEBUG")),
+            "{logs}"
+        );
+    }
 
     #[test]
     fn known_engines_map_to_extensions() {

@@ -355,6 +355,7 @@ fn ticked_choices<'c, T>(
 ///
 /// # Errors
 /// [`CliError::PromptFailed`] for a position outside the listing.
+#[instrument(level = "debug", skip(crates), fields(domains = crates.len()))]
 fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEntry> {
     crates
         .get(index)
@@ -365,6 +366,7 @@ fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEnt
 ///
 /// # Errors
 /// [`CliError::PromptFailed`] for a position outside `engines`.
+#[instrument(level = "debug", skip(engines), fields(engines = engines.len()))]
 fn selected_engine(engines: &[Engine], index: usize) -> CliResult<Engine> {
     engines
         .get(index)

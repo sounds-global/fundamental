@@ -1,5 +1,7 @@
 //! Adding a surface to the `App` an app's `lib.rs` declares, with its handlers and feature.
 
+use tracing::instrument;
+
 use super::SurfaceAddition;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::AppSurfaces;
@@ -65,6 +67,7 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
 /// # Errors
 /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
+#[instrument(level = "debug", skip(manifest), fields(kind = kind.as_str()))]
 pub(crate) fn add_feature(
     manifest: &mut CrateManifest,
     kind: Surface,
@@ -94,6 +97,16 @@ pub(crate) fn add_feature(
 /// # Errors
 /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(
+        app = addition.app,
+        kind = addition.kind.as_str(),
+        web = addition.web,
+        domains = %addition.domains.packages()
+    )
+)]
 pub(crate) fn add_domain_feature(
     manifest: &mut CrateManifest,
     addition: &SurfaceAddition<'_>,
