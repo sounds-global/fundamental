@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use tracing::instrument;
 
 use super::LocalArgs;
-use super::input::{InstanceArgs, LocalVerb};
+use super::{InstanceArgs, LocalVerb};
 use crate::emit::emit;
 use crate::{CliError, CliResult, CommandContext};
 

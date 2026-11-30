@@ -1,4 +1,4 @@
-//! Command-line arguments of `fun new` ([`NewArgs`]).
+//! [`NewArgs`]: the arguments of `fun new`.
 
 use std::path::PathBuf;
 

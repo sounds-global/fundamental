@@ -5,7 +5,7 @@ use std::process::Command;
 
 use fundamental_messages_build::{Environment, Finding, Level, Policy, check};
 
-use super::input::{MessagesArgs, MessagesCommand};
+use super::{MessagesArgs, MessagesCommand};
 use crate::{CliError, CliResult, CommandContext};
 
 /// The crates with a `locales/` folder beside their manifest, in name order; only `package` if named.

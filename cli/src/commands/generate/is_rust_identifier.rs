@@ -3,7 +3,7 @@
 
 /// Whether `segment` is an ASCII Rust identifier: a letter or `_`, then letters, digits and `_`,
 /// and not `_` alone, which Rust reserves and no path segment can be.
-pub(super) fn is_rust_identifier(segment: &str) -> bool {
+pub(crate) fn is_rust_identifier(segment: &str) -> bool {
     let mut chars = segment.chars();
     segment != "_"
         && chars
