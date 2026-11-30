@@ -12,12 +12,6 @@ mod cargo_in_generated;
     reason = "an `expect` would fail in the binaries that use all of it"
 )]
 mod fun_in;
-#[allow(dead_code, reason = "each test binary uses its own subset")]
-#[expect(
-    clippy::allow_attributes,
-    reason = "an `expect` would fail in the binaries that use all of it"
-)]
-mod generated_build_dir;
 mod manifest_text;
 mod rewrite;
 mod single_domain_project;
@@ -36,13 +30,6 @@ pub use cargo_in_generated::cargo_in_generated;
     reason = "each test binary uses its own subset"
 )]
 pub use fun_in::fun_in;
-#[allow(unused_imports)]
-#[expect(
-    clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
-    reason = "each test binary uses its own subset"
-)]
-pub use generated_build_dir::generated_build_dir;
 #[allow(unused_imports)]
 #[expect(
     clippy::allow_attributes,
