@@ -12,6 +12,8 @@ pub(crate) struct LocalArgs {
 
 #[cfg(test)]
 mod tests {
+    use std::iter::once;
+
     use clap::Parser;
     use clap::error::ErrorKind;
 
@@ -25,7 +27,7 @@ mod tests {
     }
 
     fn parse(words: &[&str]) -> LocalCommand {
-        Probe::try_parse_from(std::iter::once("local").chain(words.iter().copied()))
+        Probe::try_parse_from(once("local").chain(words.iter().copied()))
             .expect("parses")
             .args
             .command
