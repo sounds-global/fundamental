@@ -415,11 +415,17 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::fs::{create_dir_all, write};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::slice::from_ref;
 
-    use super::cargo_run;
+    use fundamental::core::Error as _;
+    use tempfile::TempDir;
+
+    use super::{build_plan, cargo_run, is_stylesheet, split_targets, watch_roots};
+    use crate::Surface;
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, Project, logged};
-    use tempfile::TempDir;
 
     fn manifest_with(body: &str) -> (TempDir, Manifest) {
         let tmp = TempDir::new().unwrap();
@@ -436,7 +442,22 @@ mod tests {
         (tmp, project)
     }
 
-    fn args(cargo: &std::process::Command) -> Vec<String> {
+    /// A project declaring `fun_toml`, with `apps/www` a crate whose binary is `www`.
+    fn www_project(fun_toml: &str) -> (TempDir, Project, Manifest) {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path().join("fun.toml"), fun_toml).unwrap();
+        create_dir_all(tmp.path().join("apps/www")).unwrap();
+        write(
+            tmp.path().join("apps/www/Cargo.toml"),
+            "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
+        )
+        .unwrap();
+        let project = Project::discover_from(tmp.path()).unwrap();
+        let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
+        (tmp, project, manifest)
+    }
+
+    fn args(cargo: &Command) -> Vec<String> {
         cargo
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -468,29 +489,18 @@ mod tests {
 
     #[test]
     fn fun_dev_runs_an_instance_as_its_bases_binary() {
-        let tmp = TempDir::new().unwrap();
-        write(
-            tmp.path().join("fun.toml"),
+        let (_t, project, manifest) = www_project(
             "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000, css_command = \"true\" }\n\n[apps.www_days]\ninstance_of = \"www\"\nweb = { port = 3001 }\n",
-        )
-        .unwrap();
-        create_dir_all(tmp.path().join("apps/www")).unwrap();
-        write(
-            tmp.path().join("apps/www/Cargo.toml"),
-            "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
-        )
-        .unwrap();
-        write(tmp.path().join(".dev.vars.www"), "WHO=www\n").unwrap();
-        write(tmp.path().join(".dev.vars.www_days"), "WHO=www_days\n").unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
-        let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
-        assert!(manifest.has_surface("www_days", crate::Surface::Web));
+        );
+        write(project.root().join(".dev.vars.www"), "WHO=www\n").unwrap();
+        write(project.root().join(".dev.vars.www_days"), "WHO=www_days\n").unwrap();
+        assert!(manifest.has_surface("www_days", Surface::Web));
         assert_eq!(
             manifest.web_css_command("www_days").as_deref(),
             Some("true")
         );
         let args = parse_dev_args(&[]).unwrap();
-        let plan = super::build_plan(
+        let plan = build_plan(
             &args,
             &project,
             &manifest,
@@ -532,29 +542,17 @@ mod tests {
 
     #[test]
     fn planning_the_build_is_a_span_naming_the_apps() {
-        let tmp = TempDir::new().unwrap();
-        write(
-            tmp.path().join("fun.toml"),
-            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n",
-        )
-        .unwrap();
-        create_dir_all(tmp.path().join("apps/www")).unwrap();
-        write(
-            tmp.path().join("apps/www/Cargo.toml"),
-            "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
-        )
-        .unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
-        let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
+        let (_t, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
         let args = parse_dev_args(&[]).unwrap();
 
         let (plan, logs) = logged(|| {
-            super::build_plan(
+            build_plan(
                 &args,
                 &project,
                 &manifest,
                 &["www".to_owned()],
-                &[super::Surface::Web],
+                &[Surface::Web],
                 None,
             )
         });
@@ -572,12 +570,12 @@ mod tests {
             "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\n",
         );
         let (apps, surfaces) =
-            super::split_targets(&manifest, &["main".into(), "web".into()]).expect("split");
+            split_targets(&manifest, &["main".into(), "web".into()]).expect("split");
         assert_eq!(apps, vec!["main".to_string()]);
-        assert_eq!(surfaces, vec![super::Surface::Web]);
+        assert_eq!(surfaces, vec![Surface::Web]);
 
         let (apps, surfaces) =
-            super::split_targets(&manifest, &["layer0".into(), "main".into()]).expect("split");
+            split_targets(&manifest, &["layer0".into(), "main".into()]).expect("split");
         assert_eq!(apps.len(), 2);
         assert!(surfaces.is_empty());
     }
@@ -586,8 +584,7 @@ mod tests {
     fn splitting_targets_is_a_span_naming_the_targets() {
         let (_t, manifest) =
             manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
-        let (split, logs) =
-            logged(|| super::split_targets(&manifest, &["main".into(), "web".into()]));
+        let (split, logs) = logged(|| split_targets(&manifest, &["main".into(), "web".into()]));
         split.expect("split");
         assert!(
             logs.contains("split_targets{targets=[\"main\", \"web\"]}"),
@@ -599,17 +596,16 @@ mod tests {
     fn an_app_named_like_a_surface_is_still_the_app() {
         let (_t, manifest) =
             manifest_with("[project]\nname = \"acme\"\n\n[apps.web]\napi = { port = 16000 }\n");
-        let (apps, surfaces) = super::split_targets(&manifest, &["web".into()]).expect("split");
+        let (apps, surfaces) = split_targets(&manifest, &["web".into()]).expect("split");
         assert_eq!(apps, vec!["web".to_string()]);
         assert!(surfaces.is_empty());
     }
 
     #[test]
     fn a_target_that_is_neither_is_a_typed_error() {
-        use fundamental::core::Error as _;
         let (_t, manifest) =
             manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
-        let err = super::split_targets(&manifest, &["layer9".into()]).expect_err("unknown");
+        let err = split_targets(&manifest, &["layer9".into()]).expect_err("unknown");
         assert_eq!(err.error_code(), "CLI_009");
     }
 
@@ -617,7 +613,7 @@ mod tests {
     fn dev_watches_every_settings_file() {
         let (_t, project) = project();
         write(project.root().join("fun.local.toml"), "").unwrap();
-        let roots = super::watch_roots(&project, &[]);
+        let roots = watch_roots(&project, &[]);
         for file in ["fun.toml", "fun.local.toml"] {
             assert!(roots.iter().any(|r| r.ends_with(file)), "{file}: {roots:?}");
         }
@@ -625,14 +621,11 @@ mod tests {
 
     #[test]
     fn a_stylesheet_under_a_styles_tree_is_answered_by_the_styles_step_alone() {
-        use std::path::Path;
-        assert!(super::is_stylesheet(Path::new(
-            "domain/brand/styles/brand.css"
-        )));
-        assert!(super::is_stylesheet(Path::new("apps/www/styles/input.css")));
-        assert!(super::is_stylesheet(Path::new("styles/app.css")));
-        assert!(!super::is_stylesheet(Path::new("domain/brand/src/lib.rs")));
-        assert!(!super::is_stylesheet(Path::new("crates/ui/src/look.css")));
+        assert!(is_stylesheet(Path::new("domain/brand/styles/brand.css")));
+        assert!(is_stylesheet(Path::new("apps/www/styles/input.css")));
+        assert!(is_stylesheet(Path::new("styles/app.css")));
+        assert!(!is_stylesheet(Path::new("domain/brand/src/lib.rs")));
+        assert!(!is_stylesheet(Path::new("crates/ui/src/look.css")));
     }
 
     #[test]
@@ -644,7 +637,7 @@ mod tests {
         create_dir_all(project.root().join("styles")).unwrap();
         create_dir_all(project.root().join("volumes/sql")).unwrap();
 
-        let roots = super::watch_roots(&project, &[]);
+        let roots = watch_roots(&project, &[]);
         assert!(roots.iter().any(|r| r.ends_with("domain")));
         assert!(roots.iter().any(|r| r.ends_with("apps")));
         assert!(roots.iter().any(|r| r.ends_with("fun.toml")));
@@ -660,8 +653,8 @@ mod tests {
     #[test]
     fn extra_watch_paths_are_appended() {
         let (_t, project) = project();
-        let extra = std::path::PathBuf::from("/elsewhere/fundamental");
-        let roots = super::watch_roots(&project, std::slice::from_ref(&extra));
+        let extra = PathBuf::from("/elsewhere/fundamental");
+        let roots = watch_roots(&project, from_ref(&extra));
         assert!(roots.contains(&extra));
     }
 }
