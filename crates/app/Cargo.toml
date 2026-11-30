@@ -58,6 +58,8 @@ fundamental_sync_server.workspace = true
 fundamental_ws.workspace = true
 fundamental_nats.workspace = true
 serde = { workspace = true, features = ["derive"] }
+reqwest.workspace = true
+tracing-test = { workspace = true, features = ["no-env-filter"] }
 fundamental_core.workspace = true
 leptos = { workspace = true, features = ["islands"] }
 tempfile.workspace = true

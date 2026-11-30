@@ -9,6 +9,18 @@ The first public release.
 
 ### Added
 
+- `App::async_state` builds an app's state with an async function that receives what the app
+  is served with (its settings, its SQL connections and its listed pages), so `main` can stay
+  `app().run()` for an app that awaits a vault, a database or a message bus before serving.
+  It runs once per serve, after the telemetry, the catalog and the SQL connections, and before
+  any listener opens. A failure stops the start with `SERVE_006` (`AppError::StateFailed`),
+  its cause chain kept and logged once with the line that says the app stopped. A check never
+  runs it, since it does I/O. The synchronous `App::state` works as before.
+
+- `App::serve_until` serves an app under the telemetry its caller installed until a given
+  future completes, for a host that owns its runtime, such as a test serving the app on
+  loopback.
+
 - `fun new` scaffolds into a directory that already exists, including a git repository, so an
   existing repository can be brought onto the current scaffold with its remote and history. It
   writes every scaffold file and never overwrites one: when any of them exists already, it

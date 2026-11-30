@@ -1,5 +1,6 @@
 //! [`AppError`] — what an app refuses at start-up.
 
+use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
 /// What an [`App`](crate::App) refuses to build or serve.
@@ -13,7 +14,7 @@ pub enum AppError {
     )]
     ChoiceUnremembered,
 
-    /// The app declares no state for its pages to be served over (`App::state`).
+    /// The app declares no state for its pages to be served over (`App::state` or `App::async_state`).
     #[error(
         code = "SERVE_002",
         message = "the app declares no state to serve its pages over"
@@ -53,6 +54,14 @@ pub enum AppError {
         /// The store named, as the manifest spells it.
         store: &'static str,
     },
+
+    /// The app's async state (`App::async_state`) could not be built, so the app does not serve.
+    #[error(code = "SERVE_006", message = "the app's state could not be built")]
+    StateFailed {
+        /// Why the state could not be built.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -79,5 +88,10 @@ mod tests {
             store: "cql",
         };
         assert_eq!(store.error_code(), "SERVE_005");
+        let failed = AppError::StateFailed {
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(failed.error_code(), "SERVE_006");
+        assert_eq!(failed.http_status_code(), 500);
     }
 }

@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -21,6 +23,7 @@ use tracing::{error, info, instrument};
 use crate::declared::Declared;
 use crate::launch::Launch;
 use crate::part_surface::PartSurface;
+use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
 use crate::{AppError, AppPart, Served};
 
@@ -32,8 +35,13 @@ const SURFACES: [&str; 6] = [ADMIN, WEB, API, "worker", "socket", "sync"];
 
 type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
-type State<S> = Box<dyn Fn(&Served) -> Result<S, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
+type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+/// The dev tools' drain of the app's logs and traces, when the app serves them.
+#[cfg(feature = "introspect")]
+type Drain = Option<fundamental_introspect::Drain>;
+#[cfg(not(feature = "introspect"))]
+type Drain = Option<()>;
 
 /// One app as one value, served by [`run`](Self::run) and answered in tests by [`router`](Self::router).
 ///
@@ -69,7 +77,7 @@ pub struct App<S> {
     image_sources: Vec<CspSource>,
     indexing: Indexing,
     unlisted: Vec<&'static str>,
-    state: Option<State<S>>,
+    state: Option<StateSource<S>>,
     admin: Option<Admin>,
     parts: Vec<Box<dyn AppPart<S>>>,
     actions: Option<fn() -> Vec<ActionDescriptor>>,
@@ -309,11 +317,62 @@ where
     }
 
     /// The state every page is served over, built from what the app is [served with](Served).
+    ///
+    /// It replaces an [`async_state`](Self::async_state) given before it. A
+    /// [`check`](Self::check) builds it too.
     pub fn state<F>(mut self, state: F) -> Self
     where
         F: Fn(&Served) -> Result<S, AnyError> + Send + Sync + 'static,
     {
-        self.state = Some(Box::new(state));
+        self.state = Some(StateSource::Ready(Box::new(state)));
+        self
+    }
+
+    /// The state every page is served over, awaited from what the app is [served with](Served).
+    ///
+    /// It runs once per serve, after the telemetry, the catalog and the SQL connections, and
+    /// before any listener opens, so it may await a vault, a database or a message bus. A
+    /// failure stops the start with [`AppError::StateFailed`], its cause kept. A
+    /// [`check`](Self::check) never runs it, since it does I/O. It replaces a
+    /// [`state`](Self::state) given before it.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// # extern crate fundamental_server;
+    /// use fundamental_app::{App, Served};
+    /// use fundamental_core::AnyError;
+    /// use fundamental_server::{HttpContext, Route, Router, ServerError};
+    ///
+    /// #[derive(Clone)]
+    /// struct Site {
+    ///     name: String,
+    /// }
+    ///
+    /// async fn build_state(served: Served) -> Result<Site, AnyError> {
+    ///     // Await what the pages need here: a vault, a database, a message bus.
+    ///     Ok(Site { name: served.settings().name().to_owned() })
+    /// }
+    ///
+    /// fn register_pages(router: Router<Site>) -> Result<Router<Site>, ServerError> {
+    ///     router.route(Route::html("/", |ctx: HttpContext<Site>| async move {
+    ///         Ok(format!("<h1>{}</h1>", ctx.state().name))
+    ///     }))
+    /// }
+    ///
+    /// let app = App::new("www").pages(register_pages).async_state(build_state);
+    /// assert_eq!(app.router()?.page_paths(), ["/"]);
+    /// # Ok::<(), AnyError>(())
+    /// ```
+    pub fn async_state<F, Fut, E>(mut self, state: F) -> Self
+    where
+        F: Fn(Served) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S, E>> + Send + 'static,
+        E: Into<AnyError> + 'static,
+    {
+        self.state = Some(StateSource::Awaited(Box::new(move |served| {
+            let built = state(served);
+            Box::pin(async move { built.await.map_err(Into::into) })
+        })));
         self
     }
 
@@ -421,7 +480,14 @@ where
         self.build_catalog()?;
         let connections =
             SqlConnections::unconnected(&settings.config().database, settings.environment())?;
-        drop(self.assemble(settings, connections, None)?);
+        let mut drain = None;
+        let opened = self.open(settings, connections, &mut drain)?;
+        let state = if self.serves_over_state(settings) {
+            self.state_source()?.checked(&opened.served)?
+        } else {
+            None
+        };
+        drop(self.assemble(settings, opened, state, drain)?);
         self.parts
             .iter()
             .try_for_each(|part| part.check(settings))?;
@@ -436,9 +502,13 @@ where
 
     /// Serves the app until the process is told to stop.
     ///
+    /// It boots the telemetry the app's settings configure; to serve under telemetry the
+    /// caller installed, use [`serve_until`](Self::serve_until).
+    ///
     /// # Errors
     /// The configuration, the telemetry, the catalog, a database or anything
-    /// [`check`](Self::check) refuses; a surface that fails while running.
+    /// [`check`](Self::check) refuses; a state that cannot be built
+    /// ([`AppError::StateFailed`]); a surface that fails while running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -447,22 +517,53 @@ where
         let telemetry = telemetry.with_layer(drain.clone());
         let _telemetry = telemetry.init()?;
         #[cfg(feature = "introspect")]
-        let outcome = self.serve_with(&settings, Some(drain)).await;
+        let drain = Some(drain);
         #[cfg(not(feature = "introspect"))]
-        let outcome = self.serve_with(&settings, None).await;
-        // Logged here, while the telemetry it reaches the collector through is still installed.
+        let drain = None;
+        // Served while the telemetry a failure reaches the collector through is still installed.
+        self.serve_logged(&settings, drain, None).await
+    }
+
+    /// Serves the app as `settings` configure it until `shutdown` completes, under the
+    /// telemetry the caller installed.
+    ///
+    /// It is [`serve`](Self::serve) for a host that owns its runtime and its telemetry, such as
+    /// a test serving the app on loopback.
+    ///
+    /// # Errors
+    /// As [`serve`](Self::serve), short of booting the telemetry.
+    pub async fn serve_until<F>(self, settings: &AppSettings, shutdown: F) -> Result<(), AnyError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let shutdown: Shutdown = Box::pin(async move {
+            shutdown.await;
+            Ok(())
+        });
+        self.serve_logged(settings, None, Some(shutdown)).await
+    }
+
+    /// Serves the app, logging once why it stopped when it fails.
+    async fn serve_logged(
+        &self,
+        settings: &AppSettings,
+        drain: Drain,
+        shutdown: Option<Shutdown>,
+    ) -> Result<(), AnyError> {
+        let outcome = self.serve_with(settings, drain, shutdown).await;
         if let Err(failure) = &outcome {
             stopped(self.name, failure);
         }
         outcome
     }
 
-    /// Serves the app as `settings` configure it, its telemetry installed.
+    /// Serves the app as `settings` configure it, its telemetry installed, until `shutdown`
+    /// completes or, when `None`, the process is told to stop.
     async fn serve_with(
         &self,
         settings: &AppSettings,
-        #[cfg(feature = "introspect")] drain: Option<fundamental_introspect::Drain>,
-        #[cfg(not(feature = "introspect"))] drain: Option<()>,
+        mut drain: Drain,
+        shutdown: Option<Shutdown>,
     ) -> Result<(), AnyError> {
         declared(settings)?;
         self.runs_every_named(settings)?;
@@ -475,7 +576,17 @@ where
             None,
         )
         .await?;
-        let runtime = self.assemble(settings, connections, drain)?;
+        let opened = self.open(settings, connections, &mut drain)?;
+        // Built before the runtime runs, so no listener opens until the state exists.
+        let state = if self.serves_over_state(settings) {
+            Some(self.state_source()?.build(&opened.served).await?)
+        } else {
+            None
+        };
+        let mut runtime = self.assemble(settings, opened, state, drain)?;
+        if let Some(shutdown) = shutdown {
+            runtime = runtime.with_shutdown_signal(shutdown);
+        }
         info!(
             app = settings.name(),
             environment = %settings.environment(),
@@ -623,19 +734,16 @@ where
         declared && settings.surface_enabled(surface)
     }
 
-    /// Every surface the app runs as `settings` configure it, over `connections`.
-    fn assemble(
+    /// The router the web listener serves, when the app runs one, and what the app is served
+    /// with over `connections`.
+    fn open(
         &self,
         settings: &AppSettings,
         connections: SqlConnections,
-        #[cfg(feature = "introspect")] drain: Option<fundamental_introspect::Drain>,
-        #[cfg(not(feature = "introspect"))] _drain: Option<()>,
-    ) -> Result<Runtime, AnyError> {
-        #[cfg(feature = "introspect")]
-        let mut drain = drain;
-        let web = self.runs(settings, WEB);
-        let api = self.runs(settings, API);
-        let router = if web {
+        #[cfg(feature = "introspect")] drain: &mut Drain,
+        #[cfg(not(feature = "introspect"))] _drain: &mut Drain,
+    ) -> Result<Opened<S>, AnyError> {
+        let router = if self.runs(settings, WEB) {
             let router = self.bundled_router(settings)?;
             #[cfg(feature = "introspect")]
             let router = self.introspection(drain.take()).mount(router)?;
@@ -647,24 +755,52 @@ where
             .as_ref()
             .map(|router| self.listed(router))
             .unwrap_or_default();
-        let served = Served::new(settings.clone(), connections, listed);
+        Ok(Opened {
+            router,
+            served: Served::new(settings.clone(), connections, listed),
+        })
+    }
+
+    /// Whether a surface the app runs as `settings` configure it serves over the app's state.
+    fn serves_over_state(&self, settings: &AppSettings) -> bool {
+        self.runs(settings, WEB) || self.runs(settings, API)
+    }
+
+    /// How the app builds its state; refused when it declares none.
+    fn state_source(&self) -> Result<&StateSource<S>, AppError> {
+        self.state.as_ref().ok_or(AppError::Stateless)
+    }
+
+    /// Every surface the app runs as `settings` configure it, over what it `opened`.
+    ///
+    /// A listener serving over the state is left out when `state` is `None`: a check of an
+    /// app whose state is awaited.
+    fn assemble(
+        &self,
+        settings: &AppSettings,
+        opened: Opened<S>,
+        state: Option<S>,
+        #[cfg(feature = "introspect")] mut drain: Drain,
+        #[cfg(not(feature = "introspect"))] _drain: Drain,
+    ) -> Result<Runtime, AnyError> {
+        let Opened { router, served } = opened;
+        let served = &served;
+        #[cfg(feature = "introspect")]
+        let web = router.is_some();
         let mut runtime = Runtime::new();
         if self.runs(settings, ADMIN) {
-            runtime = runtime.with_admin(self.admin_surface(settings, &served)?)?;
+            runtime = runtime.with_admin(self.admin_surface(settings, served)?)?;
         }
-        let state = if web || api {
-            Some(self.build_state(&served)?)
-        } else {
-            None
-        };
-        if let (Some(router), Some(state)) = (router, state.clone()) {
+        if let Some(router) = router {
             let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
             for part in &self.parts {
-                (router, server) = part.install(&served, router, server)?;
+                (router, server) = part.install(served, router, server)?;
             }
-            runtime = runtime.with(WebServer::new(server, state, router));
+            if let Some(state) = state.clone() {
+                runtime = runtime.with(WebServer::new(server, state, router));
+            }
         }
-        if let (true, Some(state)) = (api, state) {
+        if let (true, Some(state)) = (self.runs(settings, API), state) {
             // The dev tools ride the web listener when there is one, else this one.
             let router = self.api_router()?;
             #[cfg(feature = "introspect")]
@@ -676,9 +812,9 @@ where
                 .with_allow_dev_tools_cors(cfg!(feature = "introspect"));
             runtime = runtime.with(ApiServer::new(config, state, router));
         }
-        runtime = self.with_background(runtime, settings, &served)?;
+        runtime = self.with_background(runtime, settings, served)?;
         for part in &self.parts {
-            for surface in part.surfaces(&served)? {
+            for surface in part.surfaces(served)? {
                 runtime = runtime.with(PartSurface::new(surface));
             }
         }
@@ -735,10 +871,6 @@ where
             .live_reload_when(development)?)
     }
 
-    fn build_state(&self, served: &Served) -> Result<S, AnyError> {
-        self.state.as_ref().ok_or(AppError::Stateless)?(served)
-    }
-
     /// The admin listener, probing the default pool when there is one.
     fn admin_surface(
         &self,
@@ -771,6 +903,13 @@ where
             None => introspection,
         }
     }
+}
+
+/// What an app opens before its state is built: the router its web listener serves, when it
+/// runs one, and what it is served with.
+struct Opened<S> {
+    router: Option<Router<S>>,
+    served: Served,
 }
 
 /// Refuses `settings` when their manifest declares no section for the app they were loaded for.
