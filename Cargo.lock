@@ -2727,10 +2727,12 @@ dependencies = [
  "fundamental_web",
  "fundamental_ws",
  "leptos",
+ "reqwest",
  "serde",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-test",
 ]
 
 [[package]]
