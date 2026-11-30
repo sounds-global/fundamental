@@ -20,6 +20,7 @@ use serde_json::json;
 use tempfile::tempdir;
 use tokio::sync::oneshot;
 use tokio::time::sleep;
+use tokio::{select, spawn};
 use tracing::debug;
 use tracing_test::traced_test;
 use uuid::Uuid;
@@ -177,9 +178,8 @@ async fn serve_once(settings: AppSettings, web: u16, admin: u16) -> Option<(Stri
         .pages(register_pages)
         .async_state(current_role);
     let (stop, stopped) = oneshot::channel::<()>();
-    let mut served =
-        tokio::spawn(async move { app.serve_until(&settings, stop_on(stopped)).await });
-    let ((page_status, page), (metrics_status, metrics)) = tokio::select! {
+    let mut served = spawn(async move { app.serve_until(&settings, stop_on(stopped)).await });
+    let ((page_status, page), (metrics_status, metrics)) = select! {
         answers = async { (fetch(web, "/").await, fetch(admin, "/metrics").await) } => answers,
         outcome = &mut served => {
             bound(outcome.expect("the app's task ends"))?;
