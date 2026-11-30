@@ -10,7 +10,7 @@ use tracing::{info, instrument};
 
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
-use super::{BenchArgs, BenchLayer};
+use super::{BenchArgs, BenchCommand};
 
 use crate::commands::test::metadata;
 use crate::helpers::{Project, WorkspaceManifest};
@@ -35,8 +35,8 @@ pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
     let root = project.root();
     let layer = args
         .layer
-        .unwrap_or(BenchLayer::Instructions { save: args.save });
-    let save = args.save || matches!(layer, BenchLayer::Instructions { save: true });
+        .unwrap_or(BenchCommand::Instructions { save: args.save });
+    let save = args.save || matches!(layer, BenchCommand::Instructions { save: true });
     let metadata = metadata(root, &["--no-deps"])?;
     let target_dir = metadata["target_directory"]
         .as_str()
@@ -50,7 +50,7 @@ pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
         )));
     }
     match layer {
-        BenchLayer::Instructions { .. } => instructions(root, &target_dir, &targets, save, &ctx),
+        BenchCommand::Instructions { .. } => instructions(root, &target_dir, &targets, save, &ctx),
         _ => programs(root, &target_dir, &targets, &layer, &ctx),
     }
 }
@@ -59,7 +59,7 @@ fn programs(
     root: &Path,
     target_dir: &Path,
     targets: &[BenchTarget],
-    layer: &BenchLayer,
+    layer: &BenchCommand,
     ctx: &CommandContext,
 ) -> CliResult<()> {
     if layer.is_live() && !declares_live_profile(root) {

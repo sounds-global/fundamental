@@ -1,10 +1,10 @@
-//! [`BenchLayer`]: the layers `fun bench` runs, one per bench target.
+//! [`BenchCommand`]: the layers `fun bench` runs, one per bench target.
 
 use clap::Subcommand;
 
 /// One layer of the benchmarks, each a bench target of the same name in a workspace package.
 #[derive(Debug, Subcommand)]
-pub(crate) enum BenchLayer {
+pub(crate) enum BenchCommand {
     /// Each hot path's instruction count under callgrind, checked against `benches/baseline/<arch>.json`
     Instructions {
         /// Rewrite the baseline from the counts instead of checking them
@@ -36,7 +36,7 @@ pub(crate) enum BenchLayer {
     },
 }
 
-impl BenchLayer {
+impl BenchCommand {
     pub(crate) fn target(&self) -> &'static str {
         match self {
             Self::Instructions { .. } => "instructions",

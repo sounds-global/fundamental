@@ -6,7 +6,7 @@ use tracing::instrument;
 
 use super::native::{self, NativePlatform};
 use super::web::build_bundle;
-use super::{BuildArgs, BuildSurface, BuildTarget, wasm};
+use super::{BuildArgs, BuildCommand, BuildSurface, wasm};
 use crate::helpers::{Manifest, Project};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -44,7 +44,7 @@ pub(crate) fn run(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
 pub(crate) fn build(args: BuildArgs, project: &Project, ctx: &CommandContext) -> CliResult<()> {
     let ui = ctx.ui();
 
-    if let Some(BuildTarget::Wasm(wasm_args)) = args.target {
+    if let Some(BuildCommand::Wasm(wasm_args)) = args.target {
         return wasm::run(wasm_args, project, ui);
     }
 

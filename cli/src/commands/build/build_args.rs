@@ -3,7 +3,7 @@
 use clap::Args;
 
 use super::native::NativePlatform;
-use super::{BuildSurface, BuildTarget};
+use super::{BuildCommand, BuildSurface};
 
 /// Arguments for `fun build`.
 #[derive(Debug, Args)]
@@ -30,7 +30,7 @@ pub struct BuildArgs {
     pub(super) surface: Option<BuildSurface>,
 
     #[command(subcommand)]
-    pub(super) target: Option<BuildTarget>,
+    pub(super) target: Option<BuildCommand>,
 }
 
 impl BuildArgs {

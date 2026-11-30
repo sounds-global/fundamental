@@ -11,8 +11,7 @@ use fundamental_local::{
 use time::OffsetDateTime;
 use tracing::instrument;
 
-use super::LocalArgs;
-use super::{InstanceArgs, LocalVerb};
+use super::{InstanceArgs, LocalArgs, LocalCommand};
 use crate::emit::emit;
 use crate::{CliError, CliResult, CommandContext};
 
@@ -28,8 +27,8 @@ use crate::{CliError, CliResult, CommandContext};
 )]
 pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
     let ui = ctx.ui();
-    match args.verb {
-        LocalVerb::Setup(setup) if setup.print => {
+    match args.command {
+        LocalCommand::Setup(setup) if setup.print => {
             let (_, files) = MachineSetup::plan()?;
             for (path, contents) in files.files() {
                 emit(&format!("# {}", path.display()));
@@ -39,7 +38,7 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 emit("");
             }
         }
-        LocalVerb::Setup(_) => {
+        LocalCommand::Setup(_) => {
             let machine = LocalMachine::for_user()?;
             let report = MachineSetup::run(&RegistryStore::new(machine.store().state().clone()))?;
             ui.section(format!(
@@ -51,7 +50,7 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
             }
             ui.note("every project and apex under .test now resolves without sudo");
         }
-        LocalVerb::Trust => {
+        LocalCommand::Trust => {
             let machine = LocalMachine::for_user()?;
             let project = LocalProject::load(&env::current_dir().map_err(io)?)?;
             let plan = machine.plan_trust(&project, OffsetDateTime::now_utc())?;
@@ -72,7 +71,7 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 ui.note("a new root was minted for this; run `fun local up` in each checkout");
             }
         }
-        LocalVerb::Up(instance) => {
+        LocalCommand::Up(instance) => {
             let (machine, project, checkout) = open(&instance)?;
             let report = machine.up(&project, &checkout, OffsetDateTime::now_utc())?;
             ui.section(format!(
@@ -94,14 +93,14 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 ui.status(ui.warn(&format!("{}: {warning}", warning.error_code())));
             }
         }
-        LocalVerb::Env(args) if args.names => {
+        LocalCommand::Env(args) if args.names => {
             let project = LocalProject::load(&env::current_dir().map_err(io)?)?;
             let checkout = Checkout::detect(project.root(), args.instance.label.as_deref())?;
             for line in InstanceNames::new(&project, &checkout).shell().lines() {
                 emit(line);
             }
         }
-        LocalVerb::Env(args) => {
+        LocalCommand::Env(args) => {
             let (machine, project, checkout) = open(&args.instance)?;
             let facts = machine.facts(&project, &checkout)?;
             for line in facts.shell().lines() {
@@ -111,7 +110,7 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 emit(&format!("{var}='{url}'"));
             }
         }
-        LocalVerb::Status(instance) => {
+        LocalCommand::Status(instance) => {
             let (machine, project, checkout) = open(&instance)?;
             let registry = machine.store().read()?;
             ui.section("This machine's local origins");
@@ -177,7 +176,7 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 }
             }
         }
-        LocalVerb::Forget(instance) => {
+        LocalCommand::Forget(instance) => {
             let (machine, project, checkout) = open(&instance)?;
             match machine.forget(&project, &checkout)? {
                 Some(address) => ui.section(format!("Gave back {address} and its names")),
