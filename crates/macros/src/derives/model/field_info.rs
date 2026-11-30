@@ -1,7 +1,7 @@
 //! Per-field helpers shared across the `Model` derive's backend arms.
 
 use quote::quote;
-use syn::{GenericArgument, Ident, PathArguments, Type};
+use syn::{GenericArgument, Ident, PathArguments, Type, parse_str};
 
 use fundamental_core::model::cql::ClusteringOrder;
 use fundamental_core::model::sql::ShardKind;
@@ -96,8 +96,8 @@ impl<'a> FieldInfo<'a> {
             return None;
         }
         match &seg.arguments {
-            syn::PathArguments::AngleBracketed(args) => match args.args.first() {
-                Some(syn::GenericArgument::Type(inner)) => Some(inner),
+            PathArguments::AngleBracketed(args) => match args.args.first() {
+                Some(GenericArgument::Type(inner)) => Some(inner),
                 _ => None,
             },
             _ => None,
@@ -138,8 +138,8 @@ impl<'a> FieldInfo<'a> {
             return None;
         }
         match &seg.arguments {
-            syn::PathArguments::AngleBracketed(args) => match args.args.first() {
-                Some(syn::GenericArgument::Type(inner)) => Some(inner),
+            PathArguments::AngleBracketed(args) => match args.args.first() {
+                Some(GenericArgument::Type(inner)) => Some(inner),
                 _ => None,
             },
             _ => None,
@@ -405,7 +405,7 @@ impl<'a> FieldInfo<'a> {
             _ => {
                 // `FromCqlValue`, which `#[derive(Identifier)]` implements; text `From<String>`
                 // when the type cannot be parsed.
-                match syn::parse_str::<syn::Type>(ty_str) {
+                match parse_str::<Type>(ty_str) {
                     Ok(ty) => {
                         quote! { ::core::result::Result::Ok(<#ty as #cql::FromCqlValue>::from_cql_value(v)) }
                     }
@@ -762,7 +762,7 @@ impl<'a> FieldInfo<'a> {
     /// A `Variant` field's stored value: its `value()` as a `String`, or an `Option<String>`.
     pub fn variant_value(
         ty: &Type,
-        ident: &syn::Ident,
+        ident: &Ident,
         core: &proc_macro2::TokenStream,
     ) -> proc_macro2::TokenStream {
         if option_inner(ty).is_some() {
@@ -867,7 +867,7 @@ mod tests {
     use super::*;
 
     fn ty(s: &str) -> Type {
-        syn::parse_str(s).expect("type parses")
+        parse_str(s).expect("type parses")
     }
 
     #[test]
@@ -999,5 +999,29 @@ mod tests {
             FieldInfo::rust_type_to_postgres(&ty("std::option::Option<i64>")),
             FieldInfo::rust_type_to_postgres(&ty("i64"))
         );
+    }
+
+    fn column_is_nullable(field_ty: &str) -> bool {
+        let ident: Ident = parse_str("note").expect("ident parses");
+        let field_ty = ty(field_ty);
+        let field = FieldInfo {
+            ident: &ident,
+            ty: &field_ty,
+            attrs: FieldAttrs::default(),
+        };
+        field
+            .column_spec(SchemaBackend::Postgres)
+            .expect("an unskipped field has a column")
+            .nullable
+    }
+
+    #[test]
+    fn a_std_option_column_is_nullable() {
+        assert!(column_is_nullable("std::option::Option<String>"));
+    }
+
+    #[test]
+    fn a_column_under_another_option_is_not_nullable() {
+        assert!(!column_is_nullable("my::Option<String>"));
     }
 }
