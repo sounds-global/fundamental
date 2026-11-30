@@ -181,16 +181,12 @@ mod tests {
             .expect_err("existing files are refused");
 
         assert!(
-            matches!(err, CliError::ScaffoldFilesExist { .. }),
+            matches!(&err, CliError::ScaffoldFilesExist { files }
+                if *files == [root.join("fun.toml"), root.join("icons").join("icon.png")]),
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_105");
         assert_eq!(err.http_status_code(), 409);
-        let message = err.to_string();
-        assert!(
-            message.contains("fun.toml") && message.contains("icon.png"),
-            "{message}"
-        );
     }
 
     #[test]
@@ -206,7 +202,7 @@ mod tests {
             .expect_err("a file in place of a directory is refused");
 
         assert!(
-            matches!(&err, CliError::ScaffoldFilesExist { files } if *files == root.join("icons").display().to_string()),
+            matches!(&err, CliError::ScaffoldFilesExist { files } if *files == [root.join("icons")]),
             "{err:?}"
         );
     }
@@ -222,7 +218,7 @@ mod tests {
             .expect_err("a file in place of the root is refused");
 
         assert!(
-            matches!(&err, CliError::ScaffoldFilesExist { files } if *files == root.display().to_string()),
+            matches!(&err, CliError::ScaffoldFilesExist { files } if *files == [root.clone()]),
             "{err:?}"
         );
     }
@@ -273,6 +269,45 @@ mod tests {
         assert_eq!(
             fs::read_to_string(tmp.path().join("fun.toml")).expect("read fun.toml"),
             "[project]\n"
+        );
+    }
+
+    /// A path no file system can hold: one name longer than any allows.
+    fn too_long(root: &Path) -> PathBuf {
+        root.join("x".repeat(300))
+    }
+
+    #[test]
+    fn a_file_whose_existence_cannot_be_told_is_a_file_io_error() {
+        let tmp = TempDir::new().expect("temp dir");
+        let unreadable = too_long(tmp.path()).join("fun.toml");
+        let mut files = ScaffoldFiles::default();
+        files.text(unreadable.clone(), "[project]\n");
+
+        let err = files
+            .refuse_existing(tmp.path())
+            .expect_err("a file that cannot be looked up is refused");
+
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if *path == unreadable.display().to_string()),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_102");
+        assert_eq!(err.http_status_code(), 500);
+    }
+
+    #[test]
+    fn a_root_whose_existence_cannot_be_told_is_a_file_io_error() {
+        let tmp = TempDir::new().expect("temp dir");
+        let root = too_long(tmp.path());
+
+        let err = two_files(&root)
+            .refuse_existing(&root)
+            .expect_err("a root that cannot be looked up is refused");
+
+        assert!(
+            matches!(&err, CliError::FileIo { path, .. } if *path == root.display().to_string()),
+            "{err:?}"
         );
     }
 }

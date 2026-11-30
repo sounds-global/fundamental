@@ -16,9 +16,11 @@ The first public release.
   (`ScaffoldFilesExist`), which names every file in the way. It runs `git init` only when the
   target is not inside a git work tree, so an existing repository, its `.git` and its history
   are left as they are and no repository is nested in another; whether `git init` ran or was
-  skipped, and why, is logged. A path that does not exist yet is scaffolded as before. This
-  replaces `CLI_001` (`DirectoryExists`), which `fun new` no longer returns: a run that relied
-  on it to stop at an existing directory now stops only on a file in the way.
+  skipped, and why, is logged, with git's stderr when git fails or cannot tell. A path that
+  does not exist yet is scaffolded as before, with one change: a new path inside a git work
+  tree no longer gets a repository of its own. This replaces `CLI_001` (`DirectoryExists`),
+  which `fun new` no longer returns: a run that relied on it to stop at an existing directory
+  now stops only on a file in the way.
 
 - `fun new --with models,actions,slices` chooses what the domain crate is set up for. Each
   choice brings its module, its dependencies and its Cargo features together, and the domain

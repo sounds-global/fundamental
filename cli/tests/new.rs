@@ -2735,3 +2735,128 @@ fn a_missing_path_is_created_and_made_a_repository() {
     assert!(root.join("fun.toml").is_file());
     assert!(root.join(".git").is_dir(), "git init must run");
 }
+
+/// `fun new acme <root> --yes --verbose` run unattended with `path` as its whole `PATH`, so the
+/// only `git` it finds is one placed there.
+fn new_into_with_path(root: &Path, path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUST_LOG")
+        .env("PATH", path)
+        .args(["--verbose", "new", "acme"])
+        .arg(root)
+        .arg("--yes")
+        .output()
+        .expect("spawn fun")
+}
+
+/// A directory holding a `git` that answers `rev-parse` and `init` with the given shell lines,
+/// and fails anything else.
+#[cfg(unix)]
+fn fake_git(tmp: &TempDir, rev_parse: &str, init: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).expect("create the bin directory");
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rev-parse) {rev_parse} ;;\n  init) {init} ;;\n  *) exit 2 ;;\nesac\n"
+        ),
+    )
+    .expect("write the fake git");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("make the fake git run");
+    bin
+}
+
+/// Git's answer outside any repository, as `rev-parse` gives it.
+#[cfg(unix)]
+const NOT_A_REPOSITORY: &str =
+    "echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128";
+
+#[test]
+fn a_missing_git_is_logged_and_the_project_is_still_scaffolded() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty).expect("create the empty PATH directory");
+
+    let out = new_into_with_path(&root, &empty);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("WARN") && stderr.contains("git not available; skipping repository init"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_git_init_is_logged_with_gits_stderr() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        NOT_A_REPOSITORY,
+        "echo 'fatal: cannot mkdir .git: Permission denied' >&2; exit 1",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("git init failed; skipping")
+            && stderr.contains("fatal: cannot mkdir .git: Permission denied"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_git_declines_to_read_gets_no_nested_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        "echo \"fatal: detected dubious ownership in repository at '/srv/acme'\" >&2; exit 128",
+        "echo 'Initialized empty Git repository'",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "git could not tell whether the project is inside a git work tree; skipping git init"
+        ) && stderr.contains("detected dubious ownership"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("git init ran"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_directory_that_is_no_work_tree_gets_a_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        "echo false",
+        "echo 'Initialized empty Git repository'",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("the project is in a git directory, not a work tree; running git init")
+            && stderr.contains("git init ran"),
+        "{stderr}"
+    );
+}

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use tracing::instrument;
 
 use super::NewArgs;
-use super::generate::{generate, project_files};
+use super::generate::ProjectFiles;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{AppDomains, DomainCrate};
@@ -57,15 +57,15 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         .with_tailwind(tailwind);
     // Checked before the review, so a scaffold that would overwrite a file is refused before
     // anything is written.
-    let files = project_files(&plan);
-    files.refuse_existing(&plan.path)?;
+    let files = ProjectFiles::of(&plan);
+    files.refuse_existing()?;
 
     if !confirm(&prompts, &plan, resolver.interactive())? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }
 
-    generate(&plan, &files)?;
+    files.write()?;
     print_success(prompts.ui(), &plan);
     Ok(())
 }
