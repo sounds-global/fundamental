@@ -1290,6 +1290,7 @@ The first public release.
   and whose partial file cannot then be removed from the cache directory, is now logged as a
   warning with the file's path and the error, instead of leaving the file there without a word.
   The fetch still fails with its own `BUILD_038` error.
+
 - `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
   one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
   `fun generate action` writes into a mount list. It used to print
