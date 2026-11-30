@@ -2704,7 +2704,7 @@ fn an_existing_scaffold_file_is_refused_naming_every_conflict() {
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     let conflicts = format!(
-        "{}, {} already exist",
+        "{}, {} already exist; a scaffold never overwrites a file. Move them aside and run it again",
         root.join("fun.toml").display(),
         root.join("README.md").display()
     );

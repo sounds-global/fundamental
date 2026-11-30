@@ -100,7 +100,10 @@ impl Refused {
         assert!(!self.out.status.success(), "{:?}", self.out);
         let stderr = self.stderr();
         assert!(stderr.contains("error[CLI_105]:"), "{stderr}");
-        let named = format!("{} already exist", self.in_the_way.display());
+        let named = format!(
+            "{} already exists; a scaffold never overwrites a file. Move it aside and run it again",
+            self.in_the_way.display()
+        );
         assert!(stderr.contains(&named), "{stderr}");
     }
 

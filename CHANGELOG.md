@@ -1255,6 +1255,11 @@ The first public release.
 
 ### Fixed
 
+- The `CLI_105` (`ScaffoldFilesExist`) message agrees with the number of files in the way. With
+  one, the usual case for `fun add app` and `fun add surface native`, it reads "<file> already
+  exists; a scaffold never overwrites a file. Move it aside and run it again"; with several it
+  lists every file as before. Its code, status (409) and `files` field are unchanged.
+
 - `fun add app` and `fun add surface native` never replace a file, as `fun new` never does.
   Before, a file already under `apps/<name>/` or `apps/<app>/native/` that `fun.toml` did not
   list, such as a leftover, was silently overwritten. Now each command checks every file of its
