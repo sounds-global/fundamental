@@ -507,8 +507,10 @@ mod tests {
     #[test]
     fn a_domain_select_outside_the_listing_is_a_span_counting_the_domains() {
         let crates = listing(&["billing", "shared"]);
-        let (selected, logs) = logged(|| selected_domain(&crates, 2).map(|_| ()));
-        assert!(selected.is_err(), "{selected:?}");
+        let (selected, logs) = logged(|| selected_domain(&crates, 2).err());
+        let err = selected.expect("a position outside the listing fails");
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
         assert!(
             logs.contains("selected_domain{index=2 domains=2}"),
             "{logs}"
@@ -534,7 +536,9 @@ mod tests {
     #[test]
     fn an_engine_select_outside_the_choices_is_a_span_counting_the_engines() {
         let (selected, logs) = logged(|| selected_engine(&[Engine::SqlDb, Engine::CqlDb], 2));
-        assert!(selected.is_err(), "{selected:?}");
+        let err = selected.expect_err("a position outside the choices fails");
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
         assert!(
             logs.contains("selected_engine{index=2 engines=2}"),
             "{logs}"

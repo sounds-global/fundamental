@@ -135,6 +135,7 @@ fn default_out(
 mod tests {
     use std::fs;
 
+    use fundamental::core::Error as _;
     use fundamental_package::PackageProfile;
     use tempfile::TempDir;
 
@@ -179,10 +180,12 @@ mod tests {
 
         let (refused, logs) = logged(|| refuse_a_changed_tree(&project));
 
+        let err = refused.expect_err("an untracked fun.toml is a changed tree");
         assert!(
-            matches!(refused, Err(CliError::PackageFromChangedTree { .. })),
-            "{refused:?}"
+            matches!(err, CliError::PackageFromChangedTree { .. }),
+            "{err:?}"
         );
+        assert_eq!(err.error_code(), "CLI_072");
         assert!(
             logs.contains(&format!(
                 "refuse_a_changed_tree{{root={}}}",
@@ -193,13 +196,15 @@ mod tests {
     }
 
     #[test]
-    fn a_package_path_with_no_build_directory_is_a_span_naming_the_app_and_commit() {
+    fn a_package_path_without_a_workspace_manifest_is_a_span_naming_the_app_and_commit() {
         let (_t, project) = project();
 
         let (out, logs) =
             logged(|| default_out(&project, "acme-web", PackageProfile::Production, "0123abcd"));
 
-        assert!(matches!(out, Err(CliError::CommandSpawn { .. })), "{out:?}");
+        let err = out.expect_err("cargo metadata finds no workspace manifest");
+        assert!(matches!(err, CliError::CommandSpawn { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_032");
         assert!(
             logs.contains(&format!(
                 "default_out{{app=\"acme-web\" commit=\"0123abcd\" root={} profile=\"production\"}}",
