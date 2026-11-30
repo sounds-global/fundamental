@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use console::user_attended;
 use tracing::{debug, info, instrument, warn};
 
 use super::AddDomainArgs;
@@ -45,16 +44,8 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     refuse_existing(&project, &name, &domain)?;
     let manifest = Manifest::load(&project.manifest_path())?;
 
-    let attended = user_attended();
-    let interactive = !args.yes && attended;
-    debug!(
-        interactive,
-        attended,
-        yes = args.yes,
-        "resolved whether to prompt and confirm"
-    );
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::new(&prompts, interactive);
+    let resolver = PlanResolver::for_run(&prompts, args.yes);
     let contents = resolver.domain_contents(args.with.as_deref())?;
     let bases = resolver.domain_bases(args.on.as_deref(), &project)?;
     let apps = resolver.domain_apps(args.app.as_deref(), &manifest.app_names())?;
@@ -78,12 +69,12 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     };
     let ui = prompts.ui();
     addition.print_review(ui);
-    if interactive && !prompts.confirm("domain")? {
+    if resolver.interactive() && !prompts.confirm("domain")? {
         info!("cancelled at the review; nothing was written");
         ui.status("cancelled — nothing was written");
         return Ok(());
     }
-    if !interactive {
+    if !resolver.interactive() {
         debug!("not interactive: creating without confirmation");
         ui.note("non-interactive: creating without confirmation");
     }

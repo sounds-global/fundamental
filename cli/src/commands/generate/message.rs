@@ -4,8 +4,8 @@ use std::path::Path;
 
 use tracing::{debug, info, instrument};
 
-use super::{GenerateMessageArgs, MessageId, SourceLanguage, generator_resolver};
-use crate::commands::scaffold::ScaffoldPrompts;
+use super::{GenerateMessageArgs, MessageId, SourceLanguage};
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{DomainContent, DomainCrate, DomainProvision, Project, write_file};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -38,7 +38,8 @@ pub(crate) fn run(args: GenerateMessageArgs, ctx: CommandContext) -> CliResult<(
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let domain = generator_resolver(&prompts).domain_crate(args.domain.as_deref(), &project)?;
+    let domain = PlanResolver::for_run_without_yes(&prompts)
+        .domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
 
     // Planned and checked before anything is written, so a refusal leaves the domain as it was.

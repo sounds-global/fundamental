@@ -5,9 +5,9 @@ use tracing::{info, instrument};
 use super::event_template::event_source;
 use super::{
     DomainModuleFile, EventSubject, GenerateEventArgs, ItemName, MountKind, MountWiring,
-    MountedItem, generator_resolver,
+    MountedItem,
 };
-use crate::commands::scaffold::ScaffoldPrompts;
+use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{DomainContent, DomainCrate, DomainModule, DomainProvision, Project};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
@@ -49,7 +49,7 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = generator_resolver(&prompts);
+    let resolver = PlanResolver::for_run_without_yes(&prompts);
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let src = domain.dir_under(project.root()).join("src");
 
