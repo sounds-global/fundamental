@@ -58,6 +58,7 @@ pub(crate) fn run(args: PackageArgs, ctx: &CommandContext) -> CliResult<()> {
 ///
 /// # Errors
 /// [`CliError::PackageFromChangedTree`] naming the changes.
+#[instrument(level = "debug", skip(project), fields(root = %project.root().display()))]
 fn refuse_a_changed_tree(project: &Project) -> CliResult<()> {
     let changes = git(project.root(), &["status", "--porcelain"])?;
     if changes.is_empty() {
@@ -113,6 +114,11 @@ fn app_bins(project: &Project, app: &str) -> CliResult<Vec<String>> {
 ///
 /// # Errors
 /// As [`cargo_target_dir`].
+#[instrument(
+    level = "debug",
+    skip(project, profile),
+    fields(root = %project.root().display(), profile = profile.as_str())
+)]
 fn default_out(
     project: &Project,
     app: &str,

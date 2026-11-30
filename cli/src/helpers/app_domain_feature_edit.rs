@@ -60,6 +60,11 @@ impl AppDomainFeatureEdit {
     /// # Errors
     /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
     /// manifest already writes ([`FeatureListGrowth::FirstInExisting`]) raises none.
+    #[instrument(
+        level = "debug",
+        skip(manifest, domain, feature),
+        fields(package = domain.package(), feature = feature.name())
+    )]
     pub(crate) fn plan_in(
         app: &str,
         manifest: &mut CrateManifest,
