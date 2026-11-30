@@ -19,16 +19,10 @@ use crate::{CliError, CliResult, CommandContext};
 /// [`SeedError`](fundamental::seed::SeedError) when the environment cannot be resolved or may
 /// not be seeded, [`CliError::AmbiguousSeedApp`] when several apps define seeds and no `--app`
 /// was given, [`CliError::SeedSpawn`] when `cargo` cannot be launched, and
-/// [`CliError::SeedFailed`] when the seeder exits unsuccessfully. Its span is the one that logs
-/// it.
+/// [`CliError::SeedFailed`] when the seeder exits unsuccessfully.
 #[instrument(
     skip_all,
-    fields(app = ?args.app, bin = %args.bin, release = args.release),
-    err(Debug)
-)]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    fields(app = ?args.app, bin = %args.bin, release = args.release)
 )]
 pub(crate) fn run(
     args: SeedArgs,

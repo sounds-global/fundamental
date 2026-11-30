@@ -36,12 +36,11 @@ const EVENTS: DomainModule = DomainModule::Events;
 /// Each is refused before anything is written.
 #[instrument(
     skip(args, ctx),
-    fields(name = %args.name, subject = args.subject, domain = args.domain, app = ?args.app),
-    err(Debug)
+    fields(name = %args.name, subject = args.subject, domain = args.domain, app = ?args.app)
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;

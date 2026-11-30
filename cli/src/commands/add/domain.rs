@@ -29,13 +29,9 @@ use crate::{CliError, CliResult, CommandContext};
 /// failed prompt, or a file that cannot be read or written.
 #[instrument(
     skip(args, ctx),
-    fields(name = %args.name, with = ?args.with, app = ?args.app, on = ?args.on, yes = args.yes),
-    err(Debug)
+    fields(name = %args.name, with = ?args.with, app = ?args.app, on = ?args.on, yes = args.yes)
 )]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     let name = DomainName::parse(&args.name)?;
     let project = Project::discover()?;
@@ -287,7 +283,8 @@ impl AppWiring {
     /// Writes the staged manifest, so the app depends on `domain`.
     ///
     /// # Errors
-    /// [`CliError::FileIo`] when the manifest cannot be written; the command's span logs it.
+    /// [`CliError::FileIo`] when the manifest cannot be written; the dispatch in `Cli::run`
+    /// logs it.
     #[instrument(
         level = "debug",
         skip_all,

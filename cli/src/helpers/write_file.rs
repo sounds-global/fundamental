@@ -11,8 +11,8 @@ use crate::CliError;
 /// Write `contents` to `path`, creating any missing parent directories.
 ///
 /// # Errors
-/// [`CliError::FileIo`] if a parent directory or the file cannot be written; the command's span
-/// logs it.
+/// [`CliError::FileIo`] if a parent directory or the file cannot be written; the dispatch in
+/// `Cli::run` logs it.
 #[instrument(level = "debug", skip_all, fields(path = %path.display()))]
 pub(crate) fn write_file(path: &Path, contents: &str) -> Result<(), CliError> {
     create_parent_dirs(path)?;

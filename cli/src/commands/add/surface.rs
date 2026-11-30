@@ -34,11 +34,7 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 /// ([`CliError::NoDomainChosen`]), a domain at `domain/<name>/` the workspace does not declare
 /// ([`CliError::UndeclaredDomain`]). For the web and sync surfaces, a domain that defines the
 /// feature differently ([`CliError::DomainFeatureConflict`]).
-#[instrument(skip(args, ctx), fields(app = %args.app, kind = args.kind.as_str()), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip(args, ctx), fields(app = %args.app, kind = args.kind.as_str()))]
 pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let mut manifest = Manifest::load(&project.manifest_path())?;

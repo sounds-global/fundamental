@@ -505,7 +505,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when the crate's `build-dependencies` entry is not a table; the
-    /// command's span logs it.
+    /// dispatch in `Cli::run` logs it.
     #[instrument(skip_all, fields(path = %self.path.display()))]
     fn build_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
         let path = self.path.clone();
@@ -533,7 +533,7 @@ impl CrateManifest {
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when `target`, or its table for that `cfg`, is not a table; the
-    /// command's span logs it.
+    /// dispatch in `Cli::run` logs it.
     #[instrument(skip_all, fields(path = %self.path.display()))]
     fn off_wasm_dependencies_mut(&mut self) -> Result<&mut Table, CliError> {
         let path = self.path.clone();

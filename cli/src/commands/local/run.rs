@@ -19,7 +19,7 @@ use crate::{CliError, CliResult, CommandContext};
 ///
 /// # Errors
 /// [`CliError::Local`] carrying the verb's `LOCAL_0xx` refusal.
-#[instrument(skip_all, err(Debug))]
+#[instrument(skip_all)]
 #[expect(
     clippy::too_many_lines,
     clippy::cognitive_complexity,

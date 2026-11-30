@@ -19,8 +19,7 @@ pub(crate) struct ShowArgs {
 /// # Errors
 /// [`CliError::NotInProject`], [`CliError::Manifest`] for a bad manifest or key, or
 /// [`CliError::ManifestKeyAbsent`].
-#[instrument(skip_all, fields(key = %args.key), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip_all, fields(key = %args.key))]
 pub(crate) fn run(args: &ShowArgs, ctx: &CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let manifest = Manifest::load(project.root())?;

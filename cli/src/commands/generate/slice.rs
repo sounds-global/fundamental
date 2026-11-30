@@ -30,7 +30,7 @@ const SLICES: DomainModule = DomainModule::Slices;
 /// file that already exists, an unknown or ambiguous database, a sync feature the domain defines
 /// differently (`CLI_091`), an app's `src/lib.rs` or `native/src/lib.rs` that cannot be read, or
 /// an unwritable file. An `--app` is refused before anything is written.
-#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;

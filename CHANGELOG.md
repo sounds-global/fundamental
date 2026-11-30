@@ -1228,6 +1228,13 @@ The first public release.
 
 ### Fixed
 
+- Every failed `fun` command is now logged, once, as one error event under a `command` span
+  that names the verb (`migrate verify`) and carries the parsed arguments, with the error's code
+  and its whole cause. `fun keys`, `fun messages check`, `fun migrate generate`, `rebase` and
+  `resolve`, and the `fun authz` verbs used to report their failure on the terminal without
+  logging it. `fun package` failing in its build and `fun migrate verify` failing in an app's
+  migration binary still log one event, not two. What `fun` prints and its exit codes are
+  unchanged.
 - `fun` logs a failure once, as one error event from the command that failed, carrying the
   whole cause. A failed write under `fun new`, `fun add` or `fun generate` used to log the same
   error again from every step between the failing one and the command. Each step below the

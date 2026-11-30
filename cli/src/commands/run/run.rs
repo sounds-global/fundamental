@@ -22,8 +22,7 @@ const ROLE: &str = "commands";
 
 #[instrument(
     skip(ctx),
-    fields(name = ?args.name, app = ?args.app, release = args.release),
-    err(Debug)
+    fields(name = ?args.name, app = ?args.app, release = args.release)
 )]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: RunArgs, ctx: CommandContext) -> CliResult<()> {

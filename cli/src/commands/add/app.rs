@@ -21,10 +21,8 @@ use tracing::{debug, instrument};
 /// its feature when the domain lacks them; one the domain already has is kept.
 #[instrument(
     skip(args, ctx),
-    fields(name = %args.name, domain = ?args.domain, yes = args.yes),
-    err(Debug)
+    fields(name = %args.name, domain = ?args.domain, yes = args.yes)
 )]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     ProjectName::new(&args.name).validate()?;
 

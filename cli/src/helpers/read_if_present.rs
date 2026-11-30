@@ -13,7 +13,7 @@ use crate::CliError;
 ///
 /// # Errors
 /// [`CliError::FileIo`] with the I/O error as its cause when the file exists but cannot be read;
-/// the command's span logs it.
+/// the dispatch in `Cli::run` logs it.
 #[instrument(level = "debug", skip_all, fields(path = %path.display()))]
 #[expect(
     clippy::cognitive_complexity,

@@ -1,8 +1,10 @@
 //! The top-level [`clap`] parser for the `fun` tool, and its dispatch.
 
-use clap::Parser;
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
+use tracing::{error, info_span};
 
 use fundamental::core::env::EnvVars;
+use fundamental::core::error::Error as _;
 
 use crate::helpers::Project;
 use crate::{CliResult, Command, context::CommandContext};
@@ -30,8 +32,46 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Build the shared [`CommandContext`] and dispatch to the selected subcommand's handler.
-    pub fn run(self) -> CliResult<()> {
+    /// Parse the process's command line as [`Parser::parse`] does, with the verb it named
+    /// (`migrate verify`), for [`Cli::run`] to log under.
+    ///
+    /// On a command line it refuses, it prints clap's usage message and exits, as
+    /// [`Parser::parse`] does.
+    pub fn parse_with_verb() -> (Self, String) {
+        Self::parsed(&Self::command().get_matches()).unwrap_or_else(|error| error.exit())
+    }
+
+    /// The parsed command line `matches` holds, with the verb it named.
+    ///
+    /// # Errors
+    /// clap's error, formatted for the `fun` command, when `matches` is not a [`Cli`].
+    fn parsed(matches: &ArgMatches) -> Result<(Self, String), clap::Error> {
+        let cli =
+            Self::from_arg_matches(matches).map_err(|error| error.format(&mut Self::command()))?;
+        Ok((cli, verb_of(matches)))
+    }
+
+    /// Dispatch to the selected subcommand's handler, inside one span for the command, and log
+    /// its error once.
+    ///
+    /// The `command` span carries `verb` and the parsed arguments as `command`, so the error event
+    /// keeps the command's inputs after the command's own span has closed. A returned error is
+    /// logged here at `error!`, with its code and its whole source chain, and nowhere else: a
+    /// command's own span carries no `err`. No argument type holds a secret; one that ever does
+    /// is held in `SecretString`, which redacts on `Debug`.
+    ///
+    /// # Errors
+    /// The command's [`CliError`](crate::CliError), for `main` to report and exit on.
+    pub fn run(self, verb: &str) -> CliResult<()> {
+        let span = info_span!("command", verb, command = ?self.command);
+        let _entered = span.enter();
+        self.dispatch().inspect_err(|error| {
+            error!(code = error.error_code(), error = ?error, "the command failed");
+        })
+    }
+
+    /// Build the shared [`CommandContext`] and run the selected subcommand's handler.
+    fn dispatch(self) -> CliResult<()> {
         let ctx = CommandContext::new(self.quiet);
 
         match self.command {
@@ -58,14 +98,126 @@ impl Cli {
     }
 }
 
+/// The subcommand words `matches` names, outermost first: `migrate verify`.
+fn verb_of(matches: &ArgMatches) -> String {
+    let mut words = Vec::new();
+    let mut at = matches;
+    while let Some((name, sub)) = at.subcommand() {
+        words.push(name);
+        at = sub;
+    }
+    words.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::panic::catch_unwind;
 
     use clap::{Command as ClapCommand, CommandFactory};
+    use fundamental::core::error::Error as _;
+    use tempfile::TempDir;
 
     use super::*;
+    use crate::CliError;
+    use crate::helpers::logged;
+
+    fn parsed(argv: &[&str]) -> (Cli, String) {
+        let matches = Cli::command()
+            .try_get_matches_from(argv)
+            .expect("the command line parses");
+        Cli::parsed(&matches).expect("the command line parses")
+    }
+
+    fn error_lines(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains(" ERROR "))
+            .collect()
+    }
+
+    /// The index of the one error event among `lines`.
+    fn only_error(lines: &[&str], logs: &str) -> usize {
+        let errors: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].contains(" ERROR "))
+            .collect();
+        assert_eq!(errors.len(), 1, "{logs}");
+        errors[0]
+    }
+
+    #[test]
+    fn the_verb_is_every_subcommand_word_the_command_line_named() {
+        assert_eq!(parsed(&["fun", "keys", "mint", "acme.v1"]).1, "keys mint");
+        assert_eq!(
+            parsed(&["fun", "--quiet", "migrate", "verify", "--base", "main"]).1,
+            "migrate verify"
+        );
+        assert_eq!(parsed(&["fun", "new", "shop", "--yes"]).1, "new");
+    }
+
+    /// The error is logged as it leaves the dispatch, by which time the failing helper's span has
+    /// closed. So the event carries the dispatch span's context, and the helper's span is shown
+    /// to be the write that failed by the path it names: the one write attempted, of a file inside
+    /// the directory the error's cause could not create.
+    #[test]
+    fn a_failed_command_is_logged_once_under_the_dispatch_span_with_its_cause() {
+        let tmp = TempDir::new().expect("tempdir");
+        let blocker = tmp.path().join("blocker");
+        std::fs::write(&blocker, b"a file, not a directory").expect("writes the blocker");
+        let root = blocker.join("shop");
+        let path = root.display().to_string();
+        let (cli, verb) = parsed(&["fun", "--quiet", "new", "shop", &path, "--yes"]);
+
+        let (result, logs) = logged(|| cli.run(&verb));
+
+        let err = result.expect_err("the project directory cannot be created under a file");
+        assert!(
+            matches!(&err, CliError::FileIo { path: failed, .. } if *failed == path),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_102");
+        let lines: Vec<&str> = logs.lines().collect();
+        let error = only_error(&lines, &logs);
+        for logged in [
+            " command{verb=\"new\"",
+            "command=New(NewArgs {",
+            "code=\"CLI_102\"",
+            &format!("path: \"{path}\""),
+            "kind: NotADirectory",
+        ] {
+            assert!(lines[error].contains(logged), "{logged}: {logs}");
+        }
+        assert!(!lines[error].contains(":run{"), "{logs}");
+        assert!(!lines[error].contains(":write_file{"), "{logs}");
+
+        let writes: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].contains(" command{"))
+            .filter(|at| lines[*at].ends_with("fun::helpers::write_file: new"))
+            .collect();
+        assert_eq!(writes.len(), 1, "one write is attempted: {logs}");
+        let failing = format!("write_file{{path={}}}", root.join("fun.toml").display());
+        assert!(lines[writes[0]].contains(&failing), "{logs}");
+        assert!(writes[0] < error, "{logs}");
+    }
+
+    #[test]
+    fn a_command_with_no_span_of_its_own_still_logs_its_failure_once() {
+        let (cli, verb) = parsed(&["fun", "--quiet", "keys", "mint", "../escape"]);
+
+        let (result, logs) = logged(|| cli.run(&verb));
+
+        let err = result.expect_err("a path is no key purpose");
+        assert!(
+            matches!(&err, CliError::KeyPurposeInvalid { purpose } if purpose == "../escape"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_075");
+        assert_eq!(err.http_status_code(), 400);
+        let errors = error_lines(&logs);
+        assert_eq!(errors.len(), 1, "{logs}");
+        assert!(errors[0].contains(" command{verb=\"keys mint\""), "{logs}");
+        assert!(errors[0].contains("code=\"CLI_075\""), "{logs}");
+        assert!(errors[0].contains("purpose: \"../escape\""), "{logs}");
+    }
 
     fn verbs(command: &clap::Command, path: &[String], found: &mut Vec<Vec<String>>) {
         let here: Vec<String> = path
