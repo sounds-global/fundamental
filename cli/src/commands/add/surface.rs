@@ -630,10 +630,13 @@ fn server_capability_comment(domains: &AppDomains) -> String {
 }
 
 /// The `mount_actions!` example, with one action of each domain under the domain's own name.
+///
+/// Each entry is an action's marker type re-exported at the domain crate's root
+/// (`domain_shop::CreateThing`), the form `fun generate action` writes into a mount list.
 fn mount_actions_example(domains: &AppDomains) -> String {
     let actions: Vec<String> = domains
         .iter()
-        .map(|domain| format!("{}::actions::create_thing", domain.crate_name()))
+        .map(|domain| format!("{}::CreateThing", domain.crate_name()))
         .collect();
     format!("fundamental::mount_actions! {{ {} }}", actions.join(", "))
 }
@@ -1177,7 +1180,7 @@ mod tests {
     fn the_mount_example_names_an_action_of_the_one_domain() {
         assert_eq!(
             mount_actions_example(&AppDomains::single()),
-            "fundamental::mount_actions! { domain::actions::create_thing }"
+            "fundamental::mount_actions! { domain::CreateThing }"
         );
     }
 
@@ -1185,7 +1188,7 @@ mod tests {
     fn the_mount_example_names_an_action_of_each_of_several_domains() {
         assert_eq!(
             mount_actions_example(&AppDomains::scaffolded_as(&["shared", "billing"])),
-            "fundamental::mount_actions! { domain_shared::actions::create_thing, domain_billing::actions::create_thing }"
+            "fundamental::mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"
         );
     }
 

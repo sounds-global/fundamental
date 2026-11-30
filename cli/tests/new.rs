@@ -1664,7 +1664,7 @@ fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_i
 
     let stdout = add_web_surface(&root);
     assert!(
-        stdout.contains("mount_actions! { domain_app::actions::create_thing }"),
+        stdout.contains("mount_actions! { domain_app::CreateThing }"),
         "{stdout}"
     );
 }
@@ -2144,7 +2144,7 @@ fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(
-            "mount_actions! { domain_shared::actions::create_thing, domain_billing::actions::create_thing }"
+            "mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"
         ),
         "{stdout}"
     );

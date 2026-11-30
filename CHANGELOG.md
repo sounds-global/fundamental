@@ -1228,6 +1228,11 @@ The first public release.
 
 ### Fixed
 
+- `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
+  one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
+  `fun generate action` writes into a mount list. It used to print
+  `domain_<name>::actions::create_thing`, a path into a private module that names the action's
+  function instead of its marker type.
 - Every failed `fun` command is now logged, once, as one error event under a `command` span
   that names the verb (`migrate verify`) and carries the parsed arguments, with the error's code
   and its whole cause. `fun keys`, `fun messages check`, `fun migrate generate`, `rebase` and
