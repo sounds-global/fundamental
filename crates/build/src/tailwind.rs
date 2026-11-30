@@ -1,10 +1,14 @@
 //! The pinned Tailwind CSS standalone binary a web app's `css_command` runs, checked against
 //! the release's published digest before every use.
 
+use std::fs::read_to_string;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
+use tracing::field::{Empty, display};
+use tracing::{Span, debug, instrument, warn};
 
 use crate::BuildError;
 
@@ -62,7 +66,7 @@ pub fn pinned_dir() -> Result<PathBuf> {
 /// # Errors
 /// [`BuildError::Tailwind`] when the pinned binary cannot be had (see [`pinned_dir`]), or when
 /// it cannot run or refuses the input.
-#[tracing::instrument(skip_all, fields(input = %input.display()))]
+#[instrument(skip_all, fields(input = %input.display()))]
 pub fn compile(input: &Path, output: &Path) -> Result<()> {
     run(&pinned_dir()?.join("tailwindcss"), input, output)
 }
@@ -73,12 +77,7 @@ pub fn compile(input: &Path, output: &Path) -> Result<()> {
 /// As [`compile`], and [`BuildError::Tailwind`] when the scratch directory cannot be written
 /// or the stylesheet read back.
 pub fn utilities(sources: &[&Path]) -> Result<String> {
-    static RUN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "fundamental-tailwind-{}-{}",
-        std::process::id(),
-        RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = scratch_dir("fundamental-tailwind");
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir.display().to_string(), e.to_string()))?;
     let lines: String = sources
         .iter()
@@ -94,16 +93,28 @@ pub fn utilities(sources: &[&Path]) -> Result<String> {
     )
     .map_err(|e| io(&input.display().to_string(), e.to_string()))?;
     compile(&input, &output)?;
-    let css = std::fs::read_to_string(&output)
-        .map_err(|e| io(&output.display().to_string(), e.to_string()));
-    if let Err(error) = std::fs::remove_dir_all(&dir) {
-        tracing::warn!(dir = %dir.display(), %error, "the scratch directory was left behind");
-    }
+    let css = read_to_string(&output).map_err(|e| io(&output.display().to_string(), e.to_string()));
+    remove_scratch(&dir);
     css
 }
 
+/// Runs `binary` on `input` with a temp directory of its own: the standalone `tailwindcss` is a
+/// Bun executable that extracts its native addon to a fixed name under the temp directory, so
+/// two processes sharing one race on that file and one fails to load it.
+#[instrument(skip_all, fields(input = %input.display(), temp_dir = Empty))]
 fn run(binary: &Path, input: &Path, output: &Path) -> Result<()> {
+    let temp_dir = scratch_dir("fundamental-tailwind-tmp");
+    Span::current().record("temp_dir", display(temp_dir.display()));
+    std::fs::create_dir_all(&temp_dir)
+        .map_err(|e| io(&temp_dir.display().to_string(), e.to_string()))?;
+    let ran = run_in(binary, input, output, &temp_dir);
+    remove_scratch(&temp_dir);
+    ran
+}
+
+fn run_in(binary: &Path, input: &Path, output: &Path, temp_dir: &Path) -> Result<()> {
     let ran = Command::new(binary)
+        .env("TMPDIR", temp_dir)
         .arg("--input")
         .arg(input)
         .arg("--output")
@@ -123,8 +134,26 @@ fn run(binary: &Path, input: &Path, output: &Path) -> Result<()> {
             format!("tailwindcss refused it: {}", said.trim()),
         ));
     }
-    tracing::debug!(output = %output.display(), "stylesheet compiled");
+    debug!(output = %output.display(), "stylesheet compiled");
     Ok(())
+}
+
+/// A directory under the system temp directory that no other call in this process or any
+/// other names: `prefix`, the process id and a per-process count.
+fn scratch_dir(prefix: &str) -> PathBuf {
+    static RUN: AtomicU32 = AtomicU32::new(0);
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        RUN.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Removes a scratch directory, warning when it is left behind.
+fn remove_scratch(dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(dir) {
+        warn!(dir = %dir.display(), %error, "the scratch directory was left behind");
+    }
 }
 
 /// The directory of an installed `tailwindcss` whose SHA-256 is `digest`: `env_bin` first, then
@@ -270,6 +299,7 @@ fn io(path: &str, reason: String) -> BuildError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tracing_test::traced_test;
 
     #[test]
     fn each_supported_platform_has_its_pinned_digest() {
@@ -351,6 +381,69 @@ mod tests {
         let only_wrong = std::env::join_paths([wrong.path()]).unwrap();
         assert_eq!(installed_dir(None, Some(&only_wrong), abc), None);
         assert_eq!(installed_dir(None, None, abc), None);
+    }
+
+    /// A stand-in `tailwindcss` that writes the `TMPDIR` it was given to its `--output`, then
+    /// exits with `code`.
+    #[cfg(unix)]
+    fn reporting_tmpdir(dir: &Path, code: u8) -> PathBuf {
+        let binary = tailwind_in(
+            dir,
+            format!("#!/bin/sh\nprintf '%s' \"$TMPDIR\" > \"$4\"\nexit {code}\n").as_bytes(),
+        );
+        make_executable(&binary).unwrap();
+        binary
+    }
+
+    #[cfg(unix)]
+    #[traced_test]
+    #[test]
+    fn each_run_has_a_temp_directory_of_its_own_removed_afterwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = reporting_tmpdir(dir.path(), 0);
+        let input = dir.path().join("input.css");
+        std::fs::write(&input, "").unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        run(&binary, &input, &first).unwrap();
+        run(&binary, &input, &second).unwrap();
+        let first = read_to_string(first).unwrap();
+        let second = read_to_string(second).unwrap();
+
+        assert!(!first.is_empty(), "the process is given a TMPDIR");
+        assert_ne!(first, second, "no two runs share a temp directory");
+        assert_ne!(Path::new(&first), std::env::temp_dir());
+        assert!(
+            !Path::new(&first).exists(),
+            "{first} is removed after the run"
+        );
+        assert!(
+            !Path::new(&second).exists(),
+            "{second} is removed after the run"
+        );
+        assert!(logs_contain(&format!("temp_dir={first}")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_run_still_removes_its_temp_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = reporting_tmpdir(dir.path(), 1);
+        let input = dir.path().join("input.css");
+        std::fs::write(&input, "").unwrap();
+        let output = dir.path().join("output");
+
+        let refused = run(&binary, &input, &output);
+
+        assert!(
+            matches!(refused, Err(BuildError::Tailwind { .. })),
+            "{refused:?}"
+        );
+        let temp = read_to_string(output).unwrap();
+        assert!(!temp.is_empty());
+        assert!(
+            !Path::new(&temp).exists(),
+            "{temp} is removed after a refusal"
+        );
     }
 
     /// Fetches the real release once; run with `--run-ignored only` where the network is up.

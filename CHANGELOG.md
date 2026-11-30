@@ -1228,6 +1228,11 @@ The first public release.
 
 ### Fixed
 
+- Tailwind runs started at the same time no longer fail to load their native addon. The
+  standalone `tailwindcss` extracts that addon to a fixed name under the temp directory, so two
+  processes raced on one file; `fun build` could hit this when it builds the stylesheets of
+  several apps at once. Each run now gets a temp directory of its own, removed afterwards, and
+  the directory is a field of its span.
 - `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
   one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
   `fun generate action` writes into a mount list. It used to print
