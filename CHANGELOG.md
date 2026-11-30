@@ -39,6 +39,24 @@ The first public release.
   does I/O, but still builds every router and listener setting, so a broken page or API
   registration is still found. The synchronous `App::state` keeps working.
 
+- `App` opens an app's SQL pools through the credential source their settings name. A pool
+  whose `[database.sql.credentials]` (or a named pool's) says `source = "vault_dynamic"` now
+  connects on a credential leased from the `[vault]` the settings configure, renewed and rotated
+  while the app serves, where `App` used to open every pool without a vault and refuse such a
+  pool. The vault is logged in to only when a pool leases from it, so an app whose pools carry
+  their credential in their URL starts exactly as before. A vault that cannot be reached or
+  refuses the login or the lease stops the start with `SERVE_011`
+  (`AppError::CredentialSourceUnreachable`, 503, not retryable), logged once with its cause
+  chain on the line that says the app stopped. In `fundamental_sql`, a lease the vault refuses
+  is now `SQL_020` (`SqlError::CredentialUnleased`, 503) with the vault's error kept as its
+  source, where it was `SQL_008` (`SqlError::Config`) carrying only its text; match on
+  `CredentialUnleased` where code matched a lease failure as `Config`.
+- Every SQL pool `App` opens reports its metrics on the admin port's `/metrics`:
+  `fundamental_sql_pool_connections{instance, state}`, `fundamental_sql_pool_connections_max`
+  and `fundamental_sql_pool_waiters` by `instance`, read at the scrape, and the
+  `fundamental_sql_*` counters and histograms the pools' queries, transactions and connection
+  acquires record. An app that declares no pool registers none of them.
+
 - `App::serve_until` serves an app under the telemetry its caller installed until a given
   future completes, for a host that owns its runtime and its telemetry, such as a test driving
   the app on loopback. The dev tools' log and trace drain is not mounted under it.

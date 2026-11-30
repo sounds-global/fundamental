@@ -31,8 +31,10 @@ mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;
 mod launch;
+mod open_pools;
 mod part_surface;
 mod register_app_info;
+mod register_pool_metrics;
 mod scrape;
 mod served;
 #[cfg(feature = "socket")]

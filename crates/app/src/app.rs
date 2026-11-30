@@ -19,13 +19,16 @@ use fundamental_server::{
 };
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
+use prometheus::Registry;
 use tracing::{debug, error, info, instrument};
 
 use crate::boxed_probe::BoxedProbe;
 use crate::declared::Declared;
 use crate::launch::Launch;
+use crate::open_pools::open_pools;
 use crate::part_surface::PartSurface;
 use crate::register_app_info::register_app_info;
+use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
@@ -563,10 +566,20 @@ where
     /// It boots the telemetry the app's settings configure; to serve under telemetry the
     /// caller installed, use [`serve_until`](Self::serve_until).
     ///
+    /// Each SQL pool the settings declare opens through the credential source it names: a pool
+    /// whose `[database.sql.credentials]` names `vault_dynamic` connects on a credential leased
+    /// from the `[vault]` the settings configure, renewed and rotated while the app serves; the
+    /// vault is logged in to only when a pool leases from it. Every pool's metrics are
+    /// registered in the process's metrics registry, so the admin port's `/metrics` shows
+    /// `fundamental_sql_pool_connections`, `fundamental_sql_pool_connections_max` and
+    /// `fundamental_sql_pool_waiters` by `instance`, and the `fundamental_sql_*` counters and
+    /// histograms the pools' queries, transactions and acquires record.
+    ///
     /// # Errors
     /// The configuration, the telemetry, the catalog, a database or anything
-    /// [`check`](Self::check) refuses; a state that cannot be built
-    /// ([`AppError::StateFailed`]); a surface that fails while running.
+    /// [`check`](Self::check) refuses; a credential source the pools lease from that cannot be
+    /// reached or refuses the app ([`AppError::CredentialSourceUnreachable`]); a state that
+    /// cannot be built ([`AppError::StateFailed`]); a surface that fails while running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -638,12 +651,7 @@ where
         if let Some(catalog) = self.build_catalog()? {
             fundamental_i18n::install_catalog(catalog);
         }
-        let connections = SqlConnections::from_settings(
-            &settings.config().database,
-            settings.environment(),
-            None,
-        )
-        .await?;
+        let connections = open_pools(settings).await?;
         let registered = self.register(settings, connections)?;
         // Built before the web router is built from the registered pages and the runtime
         // assembled, so no listener opens until the state exists.
@@ -818,7 +826,8 @@ where
     }
 
     /// The app's pages registered, when it runs a web listener, and what it is served with over
-    /// `connections`, its listed pages read from those pages.
+    /// `connections`, its listed pages read from those pages, and every pool's metrics and the
+    /// app's own registered in the process's metrics registry.
     ///
     /// No router is built here: the router the web listener serves is built over these pages
     /// in [`assemble`](Self::assemble), after the state is built.
@@ -836,7 +845,9 @@ where
             .as_ref()
             .map(|pages| self.listed(pages))
             .unwrap_or_default();
-        let served = Served::new(settings.clone(), connections, listed);
+        let metrics = Registry::new();
+        let connections = register_pool_metrics(&metrics, connections)?;
+        let served = Served::over(settings.clone(), connections, listed, metrics);
         register_app_info(served.metrics(), self.name, self.version)?;
         Ok(Registered { pages, served })
     }
