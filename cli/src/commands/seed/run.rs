@@ -16,10 +16,10 @@ use crate::{CliError, CliResult, CommandContext};
 /// `discover` finds, and launch its seeder.
 ///
 /// # Errors
-/// [`SeedError`](fundamental::seed::SeedError) when the environment cannot be resolved or may
-/// not be seeded, [`CliError::AmbiguousSeedApp`] when several apps define seeds and no `--app`
-/// was given, [`CliError::SeedSpawn`] when `cargo` cannot be launched, and
-/// [`CliError::SeedFailed`] when the seeder exits unsuccessfully.
+/// [`SeedError`] when the environment cannot be resolved or may not be seeded,
+/// [`CliError::AmbiguousSeedApp`] when several apps define seeds and no `--app` was given,
+/// [`CliError::SeedSpawn`] when `cargo` cannot be launched, and [`CliError::SeedFailed`] when
+/// the seeder exits unsuccessfully.
 #[instrument(
     skip_all,
     fields(app = ?args.app, bin = %args.bin, release = args.release)
