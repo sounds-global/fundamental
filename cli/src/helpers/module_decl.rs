@@ -36,7 +36,7 @@ pub(crate) fn ensure_module_decl(
 /// added, is logged inside its span, which carries the path and the declaration.
 ///
 /// # Errors
-/// [`CliError::FileIo`] if the file cannot be read or written; the command's span logs it.
+/// [`CliError::FileIo`] if the file cannot be read or written; the dispatch in `Cli::run` logs it.
 #[instrument(level = "debug", skip(path, lines), fields(path = %path.display()))]
 #[expect(
     clippy::cognitive_complexity,

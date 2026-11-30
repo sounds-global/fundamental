@@ -12,8 +12,7 @@ use crate::{CliError, CliResult, CommandContext};
 /// # Errors
 /// [`CliError::ManifestCommandShape`] for an address not in kebab-case `<namespace>:<name>`, or a
 /// [`CliError`] for a missing project or unreadable manifest.
-#[instrument(skip(ctx), fields(name = %args.name), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip(ctx), fields(name = %args.name))]
 pub(crate) fn run(args: AddCommandArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let mut manifest = Manifest::load(&project.manifest_path())?;

@@ -11,38 +11,20 @@ const ROLE: &str = "migrate";
 
 /// Runs `cargo run [-p <app>] --bin <bin> -- <words…>`, each word one argument, never through a shell.
 ///
+/// Inside a project it runs `--app`, else `main`; outside one, the bare role. `fun migrate verify`
+/// runs it once per app.
+///
 /// # Errors
-/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`]. Its
-/// span is the one that logs it.
-#[instrument(skip(ctx), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`].
+#[instrument(skip(ctx))]
 pub(crate) fn run(
     app: Option<&str>,
     bin: Option<&str>,
     words: &[&str],
     ctx: &CommandContext,
 ) -> CliResult<()> {
-    let project = found(Project::discover());
-    spawn(app, bin, words, project.as_ref(), ctx)
-}
-
-/// What [`run`] does in `project`, or with the bare role outside one, for `fun migrate verify`
-/// to run once per app. Its span carries the app, the binary and the words; an error is left to
-/// the calling command's span to log, so it is logged once.
-///
-/// # Errors
-/// What [`run`] refuses.
-#[instrument(level = "debug", skip(project, ctx))]
-pub(super) fn spawn(
-    app: Option<&str>,
-    bin: Option<&str>,
-    words: &[&str],
-    project: Option<&Project>,
-    ctx: &CommandContext,
-) -> CliResult<()> {
+    let discovered = found(Project::discover());
+    let project = discovered.as_ref();
     let package = resolve_package(app, project);
     let bin = resolve_bin(bin, package.as_deref(), project)?;
 
@@ -193,26 +175,5 @@ mod tests {
         let (found_project, logs) = logged(|| found(Ok(project)));
         assert!(found_project.is_some());
         assert!(!logs.contains("bare migrate role"), "{logs}");
-    }
-
-    #[test]
-    fn an_app_without_a_migrator_opens_a_debug_span_naming_it_and_logs_no_error() {
-        use fundamental::core::Error as _;
-        let (_t, project) = project_with("layer0", &["layer0"]);
-        let ctx = CommandContext::new(true);
-        let (answer, logs) =
-            logged(|| spawn(Some("layer0"), None, &["check"], Some(&project), &ctx));
-        let error = answer.expect_err("no migrator");
-        assert!(matches!(error, CliError::AppBinMissing { .. }), "{error:?}");
-        assert_eq!(error.error_code(), "CLI_041");
-        let opened = logs
-            .lines()
-            .find(|line| line.contains("spawn{"))
-            .unwrap_or_else(|| panic!("no spawn span: {logs}"));
-        assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(opened.contains("app=Some(\"layer0\")"), "{logs}");
-        assert!(opened.contains("bin=None"), "{logs}");
-        assert!(opened.contains("words=[\"check\"]"), "{logs}");
-        assert!(!logs.contains("ERROR"), "{logs}");
     }
 }

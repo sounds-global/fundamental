@@ -7,7 +7,7 @@ use tracing::{Span, error, info, instrument};
 
 use super::MigrateVerifyArgs;
 use super::revision::commit_of;
-use super::spawn::spawn;
+use super::spawn;
 use crate::helpers::{Project, git};
 use crate::{CliError, CliResult, CommandContext};
 
@@ -15,12 +15,13 @@ const MAIN: &str = "origin/main";
 
 /// Runs every app's `migrate verify <sha>` against one resolved base, returning the first failure.
 ///
-/// Its span records the app whose failure is returned as `failed_app`, and logs that error.
+/// Its span records the app whose failure is returned as `failed_app`; the dispatch in
+/// [`Cli::run`](crate::cli::Cli::run) logs that error.
 ///
 /// # Errors
 /// [`CliError::VerifyBaseUnresolved`], [`CliError::NoMigrator`], or the first failure
 /// ([`CliError::MigrateFailed`]).
-#[instrument(skip(ctx), fields(failed_app = Empty), err(Debug))]
+#[instrument(skip(ctx), fields(failed_app = Empty))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "straight-line; each tracing event's expansion is counted"
@@ -31,7 +32,7 @@ pub(crate) fn run(args: MigrateVerifyArgs, ctx: CommandContext) -> CliResult<()>
     let apps = apps_to_verify(&project, args.app)?;
     info!(base, apps = apps.len(), "verifying migrations");
     first_failure(&apps, |app| {
-        spawn(Some(app), None, &["verify", &base], Some(&project), &ctx)
+        spawn::run(Some(app), None, &["verify", &base], &ctx)
     })
 }
 
@@ -39,7 +40,8 @@ pub(crate) fn run(args: MigrateVerifyArgs, ctx: CommandContext) -> CliResult<()>
 /// current span's `failed_app`.
 ///
 /// Every app is verified whatever the others answer. A failure after the first is not returned,
-/// so it is logged here, at `error!` with its app, as the returned one is by the command's span.
+/// so it is logged here, at `error!` with its app, as the returned one is by the dispatch in
+/// [`Cli::run`](crate::cli::Cli::run).
 ///
 /// # Errors
 /// The first app's failure.

@@ -82,13 +82,8 @@ impl DevArgs {
 ///
 /// # Errors
 /// A [`CliError`] for an unknown target, no or an ambiguous app, a surface subset with several
-/// apps or an undeclared surface, a failed bundle build, or a dev loop that cannot start. Its
-/// span is the one that logs it.
-#[instrument(skip_all, fields(targets = ?args.targets, release = args.release), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+/// apps or an undeclared surface, a failed bundle build, or a dev loop that cannot start.
+#[instrument(skip_all, fields(targets = ?args.targets, release = args.release))]
 pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let manifest = Manifest::load(&project.manifest_path())?;

@@ -35,10 +35,10 @@ const REFUSAL: ExistingFileRefusal = ExistingFileRefusal::AuthzModule;
 /// already has `src/authz.rs` (`CLI_097`), a domain or app file that cannot be read, an app
 /// manifest with no `fundamental` dependency, or an unwritable file. Each is refused before
 /// anything is written.
-#[instrument(skip(ctx), fields(app = %args.app), err(Debug))]
+#[instrument(skip(ctx), fields(app = %args.app))]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn run(args: AddAuthzArgs, ctx: CommandContext) -> CliResult<()> {
     let app = args.app.as_str();

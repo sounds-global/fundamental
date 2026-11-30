@@ -31,7 +31,7 @@ pub(crate) struct ModuleSource<'p> {
 
 impl<'p> ModuleSource<'p> {
     /// The source at `path`, or an empty one when there is no file yet (which is logged). Its
-    /// span carries the path; an error is logged once, by the command's span.
+    /// span carries the path; an error is logged once, by the dispatch in `Cli::run`.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the file exists but cannot be read.
@@ -67,8 +67,8 @@ impl<'p> ModuleSource<'p> {
     }
 
     /// Write the source with `lines` appended on a line of their own, creating the file's
-    /// parent directory. Its span carries the path; an error is logged once, by the command's
-    /// span.
+    /// parent directory. Its span carries the path; an error is logged once, by the dispatch
+    /// in `Cli::run`.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when the parent directory cannot be created or the file cannot be

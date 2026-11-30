@@ -26,12 +26,11 @@ use crate::{CliResult, CommandContext};
 /// is refused before anything is written.
 #[instrument(
     skip(args, ctx),
-    fields(name = %args.name, domain = args.domain, text = args.text),
-    err(Debug)
+    fields(name = %args.name, domain = args.domain, text = args.text)
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn run(args: GenerateMessageArgs, ctx: CommandContext) -> CliResult<()> {
     let id = MessageId::parse(&args.name)?;

@@ -16,11 +16,7 @@ use crate::{CliError, CliResult, CommandContext};
 /// A [`CliError`] if the project cannot be found; [`CliError::FileIo`] if the migrations directory
 /// or a migration file cannot be written; [`CliError::Build`] forwarding the `BUILD_0xx` code
 /// when the migrations cannot be read.
-#[instrument(skip_all, fields(app = %args.app, engine = %args.engine), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip_all, fields(app = %args.app, engine = %args.engine))]
 pub(crate) fn run(args: AddMigrationsArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let app_dir = project.app_dir(&args.app);

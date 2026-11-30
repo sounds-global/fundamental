@@ -75,7 +75,7 @@ impl Project {
     ///
     /// The one place a command's one domain is listed, chosen and read: a generator chooses by
     /// name or a select. Its span carries the root; the caller's span carries what was asked
-    /// for, and the command's span logs an error.
+    /// for, and the dispatch in `Cli::run` logs an error.
     ///
     /// # Errors
     /// What `choose` refuses, [`CliError::FileIo`] or [`CliError::TomlSyntax`] when the chosen
@@ -95,7 +95,7 @@ impl Project {
     ///
     /// The one place an app's domains are listed, chosen and read: `fun add app` and
     /// `fun add surface web` choose by name or a multi-select. Its span carries the root; the
-    /// caller's span carries what was asked for, and the command's span logs an error.
+    /// caller's span carries what was asked for, and the dispatch in `Cli::run` logs an error.
     ///
     /// # Errors
     /// What `choose` refuses, [`CliError::NoDomainChosen`] when it answers with none,

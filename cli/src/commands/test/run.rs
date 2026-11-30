@@ -24,8 +24,7 @@ pub(crate) const PROFILE: &str = "agent";
 ///
 /// # Errors
 /// [`CliError::TestsDidNotRun`] without a readable report, [`CliError::TestsFailed`] on a failure.
-#[instrument(skip_all, fields(filters = ?args.filters), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip_all, fields(filters = ?args.filters))]
 pub(crate) fn run(args: TestArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     test(project.root(), &args, &ctx)

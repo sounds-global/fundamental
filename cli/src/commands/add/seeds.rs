@@ -9,11 +9,7 @@ use tracing::instrument;
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) if the project cannot be found or a file cannot be written.
-#[instrument(skip_all, fields(app = %args.app), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip_all, fields(app = %args.app))]
 pub(crate) fn run(args: AddSeedsArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let seeds_dir = project.app_dir(&args.app).join("seeds");

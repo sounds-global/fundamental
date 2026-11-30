@@ -73,7 +73,7 @@ impl ModelCrate {
 /// [`CliError::InvalidDatabase`](crate::CliError::InvalidDatabase) (`CLI_016`) for a `--db` that
 /// names no backend, no project, what [`resolve_model_crate`] refuses, a model file that already
 /// exists, or an unwritable file.
-#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain), err(Debug))]
+#[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
@@ -236,7 +236,7 @@ fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
 ///
 /// # Errors
 /// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written;
-/// the command's span logs it.
+/// the dispatch in `Cli::run` logs it.
 #[instrument(level = "debug", skip(engine), fields(dir = %dir.display(), ?engine))]
 fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
     let mut manifest = CrateManifest::load(&dir.join("Cargo.toml"))?;

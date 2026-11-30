@@ -25,11 +25,7 @@ const BASELINE_DIR: &str = "benches/baseline";
 ///
 /// # Errors
 /// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`].
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the span expands into branches"
-)]
-#[instrument(skip_all, fields(layer = ?args.layer, save = args.save), err(Debug))]
+#[instrument(skip_all, fields(layer = ?args.layer, save = args.save))]
 pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let root = project.root();

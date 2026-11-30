@@ -31,11 +31,7 @@ const ACTIONS: DomainModule = DomainModule::Actions;
 /// `Cargo.toml` cannot be read, an app's `src/lib.rs` that cannot be read, or an unwritable file.
 /// An existing action file is refused before the apps are asked for, and an `--app` before
 /// anything is written.
-#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app), err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
-)]
+#[instrument(skip(args, ctx), fields(name = %args.name, domain = args.domain, app = ?args.app))]
 pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;
     let project = Project::discover()?;

@@ -11,8 +11,7 @@ use crate::{CliResult, CommandContext};
 /// # Errors
 /// A [`CliError`](crate::CliError) for a missing project or app, an unwritable file, or no
 /// `fundamental` dependency.
-#[instrument(skip(ctx), fields(app = %args.app), err(Debug))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+#[instrument(skip(ctx), fields(app = %args.app))]
 pub(crate) fn run(args: AddCommandsArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
     let app_dir = project.app_dir(&args.app);

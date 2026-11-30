@@ -34,12 +34,11 @@ const PROJECTIONS: DomainModule = DomainModule::Projections;
 /// refused before anything is written.
 #[instrument(
     skip(args, ctx),
-    fields(name = %args.name, source = ?args.source, domain = args.domain, app = ?args.app),
-    err(Debug)
+    fields(name = %args.name, source = ?args.source, domain = args.domain, app = ?args.app)
 )]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "the `err(Debug)` span expands past the threshold whatever the body holds"
+    reason = "the span's expansion and each tracing event's are counted"
 )]
 pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ItemName::parse(&args.name)?;

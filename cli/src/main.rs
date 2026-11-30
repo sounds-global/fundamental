@@ -22,7 +22,6 @@ mod surface;
 mod ui;
 mod version;
 
-use clap::Parser;
 use fundamental::core::error::Error as _;
 use std::io::IsTerminal;
 use tracing_subscriber::EnvFilter;
@@ -36,7 +35,7 @@ use surface::Surface;
 use ui::Ui;
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::parse_with_verb();
     init_tracing(cli.verbose, cli.quiet);
     let quiet = cli.quiet;
 

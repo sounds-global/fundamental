@@ -195,8 +195,8 @@ impl WorkspaceManifest {
     }
 
     /// Read and parse the root manifest under `root`, with no span of its own: it runs inside
-    /// [`Self::load`]'s span, whose error the command's span logs, or [`Self::declares_profile`]'s,
-    /// which logs it as a warning.
+    /// [`Self::load`]'s span, whose error the dispatch in `Cli::run` logs, or
+    /// [`Self::declares_profile`]'s, which logs it as a warning.
     fn read(root: &Path) -> Result<Self, CliError> {
         let path = Self::path_in(root);
         let text = fs::read_to_string(&path).map_err(|e| CliError::file_io(&path, e))?;
