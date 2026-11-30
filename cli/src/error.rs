@@ -27,11 +27,11 @@ pub(crate) enum CliError {
     /// A scaffold (`fun new`, `fun add app`, `fun add surface native`, `fun add domain`) would
     /// write files that already exist, or its target directory is itself a file. `files` holds
     /// each, in the order the scaffold writes them, and the message lists them separated by
-    /// commas; nothing is overwritten.
+    /// commas, its verb and pronoun agreeing with their number; nothing is overwritten.
     #[error(
         code = "CLI_105",
-        message = "{} already exist; a scaffold never overwrites a file. Move them aside and run it again",
-        joined(files.as_slice()),
+        message = "{}",
+        scaffold_files_in_the_way(files.as_slice()),
         status = 409
     )]
     ScaffoldFilesExist { files: Vec<PathBuf> },
@@ -802,6 +802,19 @@ impl CliError {
     }
 }
 
+/// The [`CliError::ScaffoldFilesExist`] message for `files`, its verb and pronoun singular for
+/// one file and plural for several.
+fn scaffold_files_in_the_way(files: &[PathBuf]) -> String {
+    let (exist, them) = match files {
+        [_] => ("exists", "it"),
+        _ => ("exist", "them"),
+    };
+    format!(
+        "{} already {exist}; a scaffold never overwrites a file. Move {them} aside and run it again",
+        joined(files)
+    )
+}
+
 /// `paths` as one line, separated by commas, as an error message lists them.
 fn joined(paths: &[PathBuf]) -> String {
     paths
@@ -1075,6 +1088,30 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_092");
         assert_eq!(err.http_status_code(), 409);
         assert!(err.to_string().contains("domain/shared/ is there"));
+    }
+
+    #[test]
+    fn one_scaffold_file_in_the_way_is_a_conflict_named_in_the_singular() {
+        let err = CliError::scaffold_files_exist([Path::new("apps/billing/Cargo.toml")]);
+        assert_eq!(err.error_code(), "CLI_105");
+        assert_eq!(err.http_status_code(), 409);
+        assert_eq!(
+            err.to_string(),
+            "apps/billing/Cargo.toml already exists; a scaffold never overwrites a file. \
+             Move it aside and run it again"
+        );
+    }
+
+    #[test]
+    fn several_scaffold_files_in_the_way_are_a_conflict_named_in_the_plural() {
+        let err = CliError::scaffold_files_exist([Path::new("fun.toml"), Path::new("README.md")]);
+        assert_eq!(err.error_code(), "CLI_105");
+        assert_eq!(err.http_status_code(), 409);
+        assert_eq!(
+            err.to_string(),
+            "fun.toml, README.md already exist; a scaffold never overwrites a file. \
+             Move them aside and run it again"
+        );
     }
 
     #[test]
