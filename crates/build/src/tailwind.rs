@@ -2,7 +2,11 @@
 //! the release's published digest before every use.
 
 use std::env::temp_dir;
-use std::fs::{create_dir_all, read_to_string, remove_dir_all, write};
+use std::fs::{
+    Permissions, create_dir_all, read, read_to_string, remove_dir_all, remove_file, rename,
+    set_permissions, write,
+};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, id};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -309,7 +313,7 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
             BuildError::tailwind("curl", format!("could not run curl to fetch {url}: {e}"))
         })?;
     if !status.success() {
-        let _ = std::fs::remove_file(&partial);
+        remove_partial(&partial);
         return Err(BuildError::tailwind(
             "curl",
             format!("could not fetch {url}; check the network and run it again"),
@@ -317,7 +321,7 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
     }
     let fetched = digest_of(&partial)?;
     if fetched != digest {
-        let _ = std::fs::remove_file(&partial);
+        remove_partial(&partial);
         return Err(BuildError::tailwind(
             url.as_str(),
             format!("the download's SHA-256 is {fetched}, not the published {digest}; refused"),
@@ -325,7 +329,21 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
     }
     make_executable(&partial)?;
     let binary = dir.join("tailwindcss");
-    std::fs::rename(&partial, &binary).map_err(|e| BuildError::tailwind_io(&binary, e))
+    rename(&partial, &binary).map_err(|e| BuildError::tailwind_io(&binary, e))
+}
+
+/// Removes the partial download at `path` after a failed fetch. A removal that fails is warned
+/// about and left there, so the fetch's own error stays the one its caller sees; a download curl
+/// never wrote is nothing to remove.
+#[instrument(skip_all, fields(path = %path.display()))]
+fn remove_partial(path: &Path) {
+    match remove_file(path) {
+        Ok(()) => debug!("partial download removed"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            debug!("no partial download to remove");
+        }
+        Err(error) => warn!(path = %path.display(), %error, "the partial download was left behind"),
+    }
 }
 
 /// This fetch's own download file, so two fetches at once, in one process or two, never share
@@ -337,7 +355,7 @@ fn partial_in(dir: &Path) -> PathBuf {
 /// The SHA-256 of the file at `path`, in lower-case hex.
 #[instrument(skip_all, fields(path = %path.display()))]
 fn digest_of(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).map_err(|e| BuildError::tailwind_io(path, e))?;
+    let bytes = read(path).map_err(|e| BuildError::tailwind_io(path, e))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -346,7 +364,7 @@ fn digest_of(path: &Path) -> Result<String> {
 #[instrument(skip_all, fields(path = %path.display()))]
 fn make_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+    set_permissions(path, Permissions::from_mode(0o755))
         .map_err(|e| BuildError::tailwind_io(path, e))
 }
 
@@ -361,7 +379,7 @@ mod tests {
     use std::error::Error as _;
     use std::fmt::Debug;
     use std::fs::read_dir;
-    use std::io::{Error as IoError, ErrorKind};
+    use std::io::Error as IoError;
 
     use fundamental_core::Error as _;
     use tracing_test::traced_test;
@@ -738,6 +756,46 @@ mod tests {
         assert!(logs_contain("the scratch directory was left behind"));
         assert!(logs_contain(&format!("dir={}", path.display())));
         assert!(logs_contain(&format!("error={error}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_partial_download_that_cannot_be_removed_is_warned_about_with_its_path_and_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = partial_in(dir.path());
+        create_dir_all(&partial).unwrap();
+        let error = remove_file(&partial).unwrap_err();
+
+        remove_partial(&partial);
+
+        assert!(logs_contain("WARN"));
+        assert!(logs_contain("the partial download was left behind"));
+        assert!(logs_contain(&format!("path={}", partial.display())));
+        assert!(logs_contain(&format!("error={error}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_partial_download_is_removed_without_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = partial_in(dir.path());
+        write(&partial, b"half").unwrap();
+
+        remove_partial(&partial);
+
+        assert!(!partial.exists(), "{} is removed", partial.display());
+        assert!(!logs_contain("WARN"));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_partial_download_curl_never_wrote_is_not_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = partial_in(dir.path());
+
+        remove_partial(&partial);
+
+        assert!(!logs_contain("WARN"));
     }
 
     /// Fetches the real release once; run with `--run-ignored only` where the network is up.
