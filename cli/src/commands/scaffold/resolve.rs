@@ -207,8 +207,13 @@ impl<'a> PlanResolver<'a> {
         )
     }
 
-    /// The engine [`Self::slice_engine`] resolves, with the project's databases read by `wired`
-    /// and the select given as `ask`; the branch taken is logged with what chose it.
+    /// The engine [`Self::slice_engine`] resolves through [`Self::resolve`], with the project's
+    /// databases read by `wired` and the select given as `ask`; the branch taken is logged with
+    /// what chose it.
+    ///
+    /// `wired` runs only without the flag, which wins over the databases it would read. The
+    /// select is offered only among several databases; otherwise the default is the one the
+    /// databases decide: YSQL for none, the only one, or the ambiguous-database refusal.
     ///
     /// # Errors
     /// What [`Self::slice_engine`] refuses, or what `wired` or `ask` returns.
@@ -218,14 +223,24 @@ impl<'a> PlanResolver<'a> {
         wired: impl FnOnce() -> CliResult<Vec<Engine>>,
         ask: impl FnOnce(&[Engine]) -> CliResult<Engine>,
     ) -> CliResult<Engine> {
-        if let Some(value) = flag {
-            return engine_from_flag(value);
-        }
-        let engines = wired()?;
-        match engines.as_slice() {
+        let engines = if flag.is_some() { Vec::new() } else { wired()? };
+        self.resolve(
+            "the slice model's engine",
+            flag.map(engine_from_flag),
+            (engines.len() > 1).then_some(|| engine_from_select(&engines, ask)),
+            || self.engine_from_wired(&engines),
+        )
+    }
+
+    /// The engine `engines`, the databases `fun.toml` wires, decide without a select: YSQL for
+    /// none, the only one, or a refusal among several.
+    ///
+    /// # Errors
+    /// [`CliError::AmbiguousDatabase`] for several databases.
+    fn engine_from_wired(&self, engines: &[Engine]) -> CliResult<Engine> {
+        match engines {
             [] => Ok(self.default_engine()),
             [only] => Ok(only_engine(only)),
-            many if self.interactive => engine_from_select(many, ask),
             many => Err(ambiguous_engine(many)),
         }
     }
@@ -514,10 +529,10 @@ impl<'a> PlanResolver<'a> {
 ///
 /// The project, domain and app names, the domain's contents, the surfaces, the databases,
 /// Tailwind, the socket port, the apps a new domain or item is added to, the domain crate a
-/// generator writes into, the domains an app depends on and the slice store's backend are
-/// resolved and logged this way. The slice model's engine, whose select depends on `fun.toml`,
-/// read only without `--db`, and the domains a new domain depends on, which have no prompt, are
-/// decided by steps of their own.
+/// generator writes into, the domains an app depends on, the slice store's backend and the
+/// slice model's engine, whose select and default depend on `fun.toml`, read only without
+/// `--db`, are resolved and logged this way. The domains a new domain depends on, which have no
+/// prompt, are decided by a step of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ValueSource {
     /// The choice's flag, such as `--domain <name>` or `--with <contents>`.
@@ -2543,6 +2558,71 @@ mod tests {
         let (engine, logs) = logged(|| r.slice_engine(None, shop.project()));
         assert_eq!(engine.unwrap(), Engine::CqlDb);
         assert!(logs.contains("slice_engine{"), "{logs}");
+    }
+
+    #[test]
+    fn the_slice_engine_logs_that_the_flag_gave_it_without_reading_fun_toml() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let mut reads = 0;
+        let (engine, logs) = logged(|| {
+            r.engine_or_ask(
+                Some("cql"),
+                || {
+                    reads += 1;
+                    Ok(vec![Engine::SqlDb, Engine::CqlDb])
+                },
+                never_asked_for_an_engine,
+            )
+        });
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert_eq!(reads, 0, "fun.toml was read although --db was given");
+        assert!(
+            logs_choice(&logs, "the slice model's engine", "CqlDb", "flag"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_slice_engine_logs_that_the_select_gave_it() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) = logged(|| {
+            r.engine_or_ask(None, wired(&[Engine::SqlDb, Engine::CqlDb]), |_| {
+                Ok(Engine::SqlDb)
+            })
+        });
+        assert_eq!(engine.unwrap(), Engine::SqlDb);
+        assert!(
+            logs_choice(&logs, "the slice model's engine", "SqlDb", "prompt"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_slice_engine_logs_that_no_database_gives_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(None, wired(&[]), never_asked_for_an_engine));
+        assert_eq!(engine.unwrap(), Engine::SqlDb);
+        assert!(
+            logs_choice(&logs, "the slice model's engine", "SqlDb", "default"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn the_slice_engine_logs_that_the_only_database_is_the_default() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(None, wired(&[Engine::CqlDb]), never_asked_for_an_engine));
+        assert_eq!(engine.unwrap(), Engine::CqlDb);
+        assert!(
+            logs_choice(&logs, "the slice model's engine", "CqlDb", "default"),
+            "{logs}"
+        );
     }
 
     #[test]
