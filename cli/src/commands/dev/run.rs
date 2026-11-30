@@ -46,7 +46,8 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
                     .join(", "),
             });
         }
-        return run_set(&args, &project, &manifest, apps, ctx);
+        // A set runs every declared surface of each of its apps.
+        return run_server_set(&args, &project, &manifest, apps, &[], ctx);
     }
 
     let app = manifest.resolve_app(apps.into_iter().next())?;
@@ -71,16 +72,6 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     run_server_set(&args, &project, &manifest, vec![app], &surfaces, ctx)
-}
-
-fn run_set(
-    args: &DevArgs,
-    project: &Project,
-    manifest: &Manifest,
-    apps: Vec<String>,
-    ctx: CommandContext,
-) -> CliResult<()> {
-    run_server_set(args, project, manifest, apps, &[], ctx)
 }
 
 /// One cargo invocation, so the set shares one feature resolution and its artifacts.
