@@ -12,15 +12,21 @@ pub(crate) enum ExistingFileRefusal {
     /// The app's `src/authz.rs` that `fun add authz` writes ([`CliError::AuthzModuleExists`],
     /// `CLI_097`).
     AuthzModule,
+    /// A file `fun new` scaffolds ([`CliError::ScaffoldFilesExist`], `CLI_105`).
+    Scaffolded,
 }
 
 impl ExistingFileRefusal {
     /// The refusal of the existing file at `path`.
     pub(crate) fn error(self, path: &Path) -> CliError {
-        let path = path.display().to_string();
         match self {
-            Self::Generated => CliError::GeneratedFileExists { path },
-            Self::AuthzModule => CliError::AuthzModuleExists { path },
+            Self::Generated => CliError::GeneratedFileExists {
+                path: path.display().to_string(),
+            },
+            Self::AuthzModule => CliError::AuthzModuleExists {
+                path: path.display().to_string(),
+            },
+            Self::Scaffolded => CliError::scaffold_files_exist([path]),
         }
     }
 }
@@ -50,6 +56,17 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_097");
+        assert_eq!(err.http_status_code(), 409);
+    }
+
+    #[test]
+    fn a_scaffolded_file_is_refused_as_cli_105() {
+        let err = ExistingFileRefusal::Scaffolded.error(Path::new("acme/fun.toml"));
+        assert!(
+            matches!(&err, CliError::ScaffoldFilesExist { files } if *files == [Path::new("acme/fun.toml")]),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_105");
         assert_eq!(err.http_status_code(), 409);
     }
 }

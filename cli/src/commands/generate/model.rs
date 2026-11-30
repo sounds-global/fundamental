@@ -101,7 +101,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let provision = models_provision(&project, &model_crate, &engine)?;
     write_new_file(
         &model_path,
-        &model_template(&name, &fields, &engine),
+        model_template(&name, &fields, &engine),
         ExistingFileRefusal::Generated,
     )?;
     if let Some(provision) = &provision {

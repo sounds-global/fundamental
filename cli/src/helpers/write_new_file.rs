@@ -22,7 +22,7 @@ use crate::helpers::{ExistingFileRefusal, create_parent_dirs};
 #[instrument(skip_all, fields(path = %path.display(), ?refusal))]
 pub(crate) fn write_new_file(
     path: &Path,
-    contents: &str,
+    contents: impl AsRef<[u8]>,
     refusal: ExistingFileRefusal,
 ) -> Result<(), CliError> {
     create_parent_dirs(path)?;
@@ -31,7 +31,7 @@ pub(crate) fn write_new_file(
         .create_new(true)
         .open(path)
         .map_err(|e| open_error(path, e, refusal))?;
-    file.write_all(contents.as_bytes())
+    file.write_all(contents.as_ref())
         .map_err(|e| CliError::file_io(path, e))
 }
 

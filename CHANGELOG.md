@@ -9,6 +9,19 @@ The first public release.
 
 ### Added
 
+- `fun new` scaffolds into a directory that already exists, including a git repository, so an
+  existing repository can be brought onto the current scaffold with its remote and history. It
+  writes every scaffold file and never overwrites one: when any of them exists already, it
+  refuses before the review and before writing anything, with `CLI_105`
+  (`ScaffoldFilesExist`), which names every file in the way. It runs `git init` only when the
+  target is not inside a git work tree, so an existing repository, its `.git` and its history
+  are left as they are and no repository is nested in another; whether `git init` ran or was
+  skipped, and why, is logged, with git's stderr when git fails or cannot tell. A path that
+  does not exist yet is scaffolded as before, with one change: a new path inside a git work
+  tree no longer gets a repository of its own. This replaces `CLI_001` (`DirectoryExists`),
+  which `fun new` no longer returns: a run that relied on it to stop at an existing directory
+  now stops only on a file in the way.
+
 - `fun new --with models,actions,slices` chooses what the domain crate is set up for. Each
   choice brings its module, its dependencies and its Cargo features together, and the domain
   holds only what was chosen: `models` writes `src/models/` with `fundamental` and `serde`;
@@ -1198,6 +1211,9 @@ The first public release.
   `role="status"` line.
 
 ### Removed
+
+- `CLI_001` (`DirectoryExists`): `fun new` no longer refuses a directory for existing. Match
+  `CLI_105` (`ScaffoldFilesExist`) instead, which it returns when a file it writes is in the way.
 
 - `fundamental_db::migration::DestructivePolicy`, replaced by the `destructive` lint's level.
 

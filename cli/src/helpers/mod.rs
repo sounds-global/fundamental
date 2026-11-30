@@ -39,7 +39,9 @@ mod existing_file_refusal;
 mod feature_list_edit;
 mod feature_list_growth;
 mod git;
+mod git_command;
 mod glob_of;
+mod init_git;
 #[cfg(test)]
 mod logged;
 mod main_bin;
@@ -107,7 +109,9 @@ pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use feature_list_edit::FeatureListEdit;
 pub(crate) use feature_list_growth::FeatureListGrowth;
 pub(crate) use git::git;
+pub(crate) use git_command::git_command;
 pub(crate) use glob_of::glob_of;
+pub(crate) use init_git::init_git;
 #[cfg(test)]
 pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;

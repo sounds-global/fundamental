@@ -1,7 +1,7 @@
 //! The [`CliError`] type returned by `fun` command handlers.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fundamental::Error;
 use fundamental::authz::AuthzError;
@@ -23,14 +23,17 @@ pub(crate) enum CliError {
     )]
     NoSuchCommand { name: String },
 
-    /// The target directory for a new project already exists.
+    // CLI_001 is retired, never reused.
+    /// `fun new` would write files that already exist in its target directory, or the target is
+    /// itself a file. `files` holds each, in the order the scaffold writes them, and the message
+    /// lists them separated by commas; nothing is overwritten.
     #[error(
-        code = "CLI_001",
-        message = "Directory already exists",
-        developer_message = "Directory already exists: {path}",
-        status = 400
+        code = "CLI_105",
+        message = "{} already exist; `fun new` never overwrites a file. Move them aside, or scaffold into another directory",
+        joined(files.as_slice()),
+        status = 409
     )]
-    DirectoryExists { path: String },
+    ScaffoldFilesExist { files: Vec<PathBuf> },
 
     /// The supplied project name failed validation.
     #[error(
@@ -764,6 +767,12 @@ impl CliError {
         }
     }
 
+    /// The [`Self::ScaffoldFilesExist`] naming each of `paths`, the files in a scaffold's way.
+    pub(crate) fn scaffold_files_exist<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
+        let files = paths.into_iter().map(Path::to_path_buf).collect();
+        Self::ScaffoldFilesExist { files }
+    }
+
     /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
     /// as its cause.
     pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
@@ -790,6 +799,15 @@ impl CliError {
             source,
         }
     }
+}
+
+/// `paths` as one line, separated by commas, as an error message lists them.
+fn joined(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]

@@ -5,18 +5,19 @@ use std::path::PathBuf;
 use tracing::instrument;
 
 use super::NewArgs;
-use super::generate::generate;
+use super::generate::ProjectFiles;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{AppDomains, DomainCrate};
 use crate::ui::Ui;
-use crate::{CliError, CliResult, CommandContext};
+use crate::{CliResult, CommandContext};
 
 /// Resolve every choice, confirm the plan, and scaffold the project.
 ///
 /// # Errors
-/// A [`CliError`] for an invalid or missing name, an invalid `--domain`, an existing directory,
-/// an unknown `--with` or `--db`, a failed prompt, or unwritable files.
+/// A [`CliError`](crate::CliError) for an invalid or missing name, an invalid `--domain`, a
+/// scaffold file that already exists in the target directory, an unknown `--with` or `--db`, a
+/// failed prompt, or unwritable files.
 #[instrument(
     skip(args, ctx),
     fields(name = ?args.name, domain = ?args.domain, with = ?args.with, app = ?args.app, yes = args.yes)
@@ -30,11 +31,6 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
 
     let name = resolver.name(args.name.as_deref())?;
     let path = args.path.clone().unwrap_or_else(|| PathBuf::from(&name));
-    if path.exists() {
-        return Err(CliError::DirectoryExists {
-            path: path.display().to_string(),
-        });
-    }
 
     let domain = resolver.domain(args.domain.as_deref(), &name)?;
     let contents = resolver.domain_contents(args.with.as_deref())?;
@@ -59,13 +55,17 @@ pub(crate) fn run(args: NewArgs, ctx: CommandContext) -> CliResult<()> {
         .with_databases(databases)
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
+    // Checked before the review, so a scaffold that would overwrite a file is refused before
+    // anything is written.
+    let files = ProjectFiles::of(&plan);
+    files.refuse_existing()?;
 
     if !confirm(&prompts, &plan, resolver.interactive())? {
         prompts.ui().status("cancelled — nothing was written");
         return Ok(());
     }
 
-    generate(&plan)?;
+    files.write()?;
     print_success(prompts.ui(), &plan);
     Ok(())
 }
