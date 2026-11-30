@@ -157,8 +157,8 @@ fn run_in(binary: &Path, input: &Path, output: &Path, temp_dir: &Path) -> Result
     Ok(())
 }
 
-/// A directory under `root` that no other call in this process or any other names: `prefix`,
-/// the process id and a per-process count.
+/// A path under `root` that no other call in this process or any other names: `prefix`, the
+/// process id and a per-process count.
 fn scratch_dir(root: &Path, prefix: &str) -> PathBuf {
     static RUN: AtomicU32 = AtomicU32::new(0);
     root.join(format!(
@@ -286,9 +286,10 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
     std::fs::rename(&partial, &binary).map_err(|e| io(&binary.display().to_string(), e.to_string()))
 }
 
-/// This process's own download file, so two processes fetching at once never share one.
+/// This fetch's own download file, so two fetches at once, in one process or two, never share
+/// one.
 fn partial_in(dir: &Path) -> PathBuf {
-    dir.join(format!(".tailwindcss.{}.download", id()))
+    scratch_dir(dir, ".tailwindcss.download")
 }
 
 fn digest_of(path: &Path) -> Result<String> {
@@ -337,16 +338,21 @@ mod tests {
     }
 
     #[test]
-    fn each_process_downloads_into_its_own_file() {
+    fn each_fetch_downloads_into_its_own_file() {
         let dir = Path::new("/cache/tailwindcss/4.1.11");
-        let partial = partial_in(dir);
-        assert_eq!(partial.parent(), Some(dir));
+        let first = partial_in(dir);
+        let second = partial_in(dir);
+        assert_eq!(first.parent(), Some(dir));
         assert!(
-            partial
+            first
                 .to_string_lossy()
-                .ends_with(&format!(".tailwindcss.{}.download", id())),
+                .contains(&format!(".tailwindcss.download-{}-", id())),
             "two processes fetching at once never write the same file: {}",
-            partial.display()
+            first.display()
+        );
+        assert_ne!(
+            first, second,
+            "two fetches in one process never write the same file"
         );
     }
 

@@ -1232,7 +1232,8 @@ The first public release.
   standalone `tailwindcss` extracts that addon to a fixed name under the temp directory, so two
   processes raced on one file; `fun build` could hit this when it builds the stylesheets of
   several apps at once. Each run now gets a temp directory of its own, removed afterwards, and
-  the directory is a field of its span.
+  the directory is a field of its span. Runs that start together before the pinned binary is
+  cached each download it into a file of their own, rather than one shared by the whole process.
 - `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
   one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
   `fun generate action` writes into a mount list. It used to print
