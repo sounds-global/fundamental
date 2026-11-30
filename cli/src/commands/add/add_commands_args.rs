@@ -1,4 +1,8 @@
 //! [`AddCommandsArgs`]: the arguments of `fun add commands`.
+//!
+//! It holds the arguments of the one `fun add commands` verb; the enum of every `fun add` verb is
+//! [`AddCommand`](super::AddCommand), and `fun add command` takes
+//! [`AddCommandArgs`](super::AddCommandArgs).
 
 use clap::Args;
 

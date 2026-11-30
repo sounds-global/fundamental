@@ -1,11 +1,11 @@
-//! [`LocalVerb`]: the verbs of `fun local`.
+//! [`LocalCommand`]: the subcommands of `fun local`, one variant per verb.
 
 use clap::Subcommand;
 
 use super::{EnvArgs, InstanceArgs, SetupArgs};
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum LocalVerb {
+pub(crate) enum LocalCommand {
     /// Once per machine, with `sudo`: route `.test`, and nothing else, to this machine's resolver
     Setup(SetupArgs),
     /// Once per project, with `sudo`: mint the project's root if needed and trust it in every browser store

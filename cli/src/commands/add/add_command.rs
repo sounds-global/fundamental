@@ -1,4 +1,7 @@
-//! [`AddCommand`]: the subcommands of `fun add`.
+//! [`AddCommand`]: the subcommands of `fun add`, one variant per verb.
+//!
+//! It is the enum of every `fun add` verb, not the `fun add command` verb: the arguments of
+//! `fun add command` and `fun add commands` are [`AddCommandArgs`] and [`AddCommandsArgs`].
 
 use clap::Subcommand;
 
