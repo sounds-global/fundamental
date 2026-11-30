@@ -1,7 +1,7 @@
 //! [`open_pools`]: the app's SQL pools, opened through the credential source their settings name.
 
 use fundamental_config::AppSettings;
-use fundamental_config::settings::{CredentialSource, DatabaseSettings};
+use fundamental_config::settings::DatabaseSettings;
 use fundamental_core::AnyError;
 use fundamental_secrets::VaultClient;
 use fundamental_sql::{SqlConnections, SqlError};
@@ -50,32 +50,41 @@ pub(crate) async fn open_pools(settings: &AppSettings) -> Result<SqlConnections,
     }
 }
 
-/// The pools in `database` that lease their credential, by domain; `default` is `[database.sql]`.
+/// The SQL pools in `database` that lease their credential, by domain; `default` is
+/// `[database.sql]`.
+///
+/// Read from [`DatabaseSettings::connections`], so the rule for which pools lease lives with the
+/// settings that declare them.
 fn leasing_pools(database: &DatabaseSettings) -> Vec<&str> {
-    let default = database.sql.iter().map(|sql| ("default", sql));
-    let named = database
-        .named
-        .iter()
-        .flat_map(|named| named.sql.iter().map(|(domain, sql)| (domain.as_str(), sql)));
-    default
-        .chain(named)
-        .filter(|(_, sql)| matches!(sql.credentials, CredentialSource::VaultDynamic { .. }))
-        .map(|(domain, _)| domain)
+    database
+        .connections()
+        .filter(|pool| pool.engine == SQL && pool.credentials.requires_secret_manager())
+        .map(|pool| pool.name.unwrap_or(DEFAULT_POOL))
         .collect()
 }
 
+/// The engine a SQL pool's `ConnectionRef` names.
+const SQL: &str = "sql";
+
+/// How the logs name the default pool, `[database.sql]`, which has no domain.
+const DEFAULT_POOL: &str = "default";
+
 #[cfg(test)]
 mod tests {
-    use fundamental_config::settings::SqlSettings;
+    use fundamental_config::settings::{CqlSettings, CredentialSource, SqlSettings};
 
     use super::*;
 
+    fn vault() -> CredentialSource {
+        CredentialSource::VaultDynamic {
+            mount: "database".to_owned(),
+            role: "www".to_owned(),
+        }
+    }
+
     fn leased() -> SqlSettings {
         SqlSettings {
-            credentials: CredentialSource::VaultDynamic {
-                mount: "database".to_owned(),
-                role: "www".to_owned(),
-            },
+            credentials: vault(),
             ..SqlSettings::default()
         }
     }
@@ -105,5 +114,21 @@ mod tests {
         named.sql.insert("audit".to_owned(), SqlSettings::default());
 
         assert_eq!(leasing_pools(&database), ["default", "reports"]);
+    }
+
+    #[test]
+    fn a_cql_pool_that_leases_is_not_a_sql_pool_to_open() {
+        let leased_cql = CqlSettings {
+            credentials: vault(),
+            ..CqlSettings::default()
+        };
+        let mut database = DatabaseSettings {
+            cql: Some(leased_cql.clone()),
+            ..DatabaseSettings::default()
+        };
+        let named = database.named.get_or_insert_with(Default::default);
+        named.cql.insert("events".to_owned(), leased_cql);
+
+        assert!(leasing_pools(&database).is_empty());
     }
 }
