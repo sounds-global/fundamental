@@ -961,3 +961,69 @@ fn test_a_declared_field_is_kept_when_its_override_refuses_none() {
     assert_eq!(refused[0].field.as_deref(), Some("email"));
     assert_eq!(taken.field_errors()[0].field.as_deref(), Some("name"));
 }
+
+#[derive(Debug, Error)]
+pub enum OptionalSourceError {
+    #[error(code = "OPT_001", message = "Read failed: {reason}", status = 400)]
+    Named {
+        reason: String,
+        #[source]
+        source: Option<SourceError>,
+    },
+
+    #[error(code = "OPT_002", message = "Write failed", status = 500)]
+    Tuple(#[source] Option<SourceError>),
+}
+
+#[test]
+fn an_optional_source_that_holds_an_error_is_the_cause() {
+    let err = OptionalSourceError::Named {
+        reason: "no terminal".into(),
+        source: Some(SourceError("io".into())),
+    };
+    let source = err.source().expect("a held source is the cause");
+    assert_eq!(source.to_string(), "source: io");
+}
+
+#[test]
+fn an_empty_optional_source_is_no_cause() {
+    let err = OptionalSourceError::Named {
+        reason: "outside the choices".into(),
+        source: None,
+    };
+    assert!(err.source().is_none());
+}
+
+#[test]
+fn an_optional_source_leaves_the_metadata_as_declared() {
+    let err = OptionalSourceError::Named {
+        reason: "no terminal".into(),
+        source: Some(SourceError("io".into())),
+    };
+    assert_eq!(err.error_code(), "OPT_001");
+    assert_eq!(err.http_status_code(), 400);
+    assert_eq!(err.to_string(), "Read failed: no terminal");
+}
+
+#[test]
+fn an_optional_tuple_source_is_the_cause_only_when_it_holds_one() {
+    let held = OptionalSourceError::Tuple(Some(SourceError("disk".into())));
+    let source = held.source().expect("a held source is the cause");
+    assert!(source.downcast_ref::<SourceError>().is_some());
+    assert!(OptionalSourceError::Tuple(None).source().is_none());
+}
+
+#[derive(Debug, Error)]
+pub enum GenericOptionalSourceError<E> {
+    #[error(code = "GOPT_001", message = "Step failed", status = 500)]
+    Step(#[source] Option<E>),
+}
+
+#[test]
+fn a_generic_optional_source_is_the_cause() {
+    let held = GenericOptionalSourceError::Step(Some(InnerError::NoDev));
+    let source = held.source().expect("a held source is the cause");
+    assert!(source.downcast_ref::<InnerError>().is_some());
+    let empty: GenericOptionalSourceError<InnerError> = GenericOptionalSourceError::Step(None);
+    assert!(empty.source().is_none());
+}

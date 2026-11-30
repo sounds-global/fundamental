@@ -17,6 +17,8 @@ pub(super) struct VariantInfo {
     pub source_field: Option<TokenStream2>,
     /// Binds only the `#[source]` field.
     pub source_pattern: Option<TokenStream2>,
+    /// Whether the `#[source]` field is `Option<_>`, so `source()` is `None` when it is empty.
+    pub source_is_option: bool,
     /// Bound identifiers, parallel to `bound_names`.
     pub bound_idents: Vec<TokenStream2>,
     pub bound_names: Vec<String>,

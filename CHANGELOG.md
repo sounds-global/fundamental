@@ -809,6 +809,9 @@ The first public release.
   that field, with its user-safe message, and keeps the field when converted to a
   `ValidationError`. An `#[overrides]` field that refuses fields of its own refines it; one
   that refuses none leaves the declared field in place.
+- `#[derive(Error)]` takes `#[source]` on an `Option<E>` field, as `thiserror` does: `source()`
+  is the `E` when the field holds one and `None` when it is empty, so a variant whose cause is
+  present only on some paths keeps one code instead of splitting in two.
 - `ServerResponse::from_error` adds `"fields": [{field, code, message}]` to the error envelope
   when the error refuses fields, each with its user-safe message; an error that refuses none keeps
   the envelope as it was.

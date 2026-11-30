@@ -148,13 +148,13 @@ pub(super) fn error_impl(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     if interpolated.contains(&idx) {
                         display_params.insert(p_idx);
                     }
-                    if as_param(ty, &type_params) == Some(p_idx) {
-                        if is_source_like {
-                            error_params.insert(p_idx);
-                        }
-                        if is_override {
-                            override_params.insert(p_idx);
-                        }
+                    // A `#[source] Option<E>` holds an `E`, so `E` is the error bound.
+                    let source_ty = crate::derives::template::option_inner(ty).unwrap_or(ty);
+                    if is_source_like && as_param(source_ty, &type_params) == Some(p_idx) {
+                        error_params.insert(p_idx);
+                    }
+                    if is_override && as_param(ty, &type_params) == Some(p_idx) {
+                        override_params.insert(p_idx);
                     }
                 }
             }
@@ -176,6 +176,7 @@ pub(super) fn error_impl(input: &DeriveInput) -> syn::Result<TokenStream2> {
             wildcard_pattern: analysis.wildcard_pattern,
             source_field: analysis.source_field,
             source_pattern: analysis.source_pattern,
+            source_is_option: analysis.source_is_option,
             bound_idents: analysis.bound_idents,
             bound_names: analysis.bound_names,
             bound_is_option: analysis.bound_is_option,
@@ -335,7 +336,12 @@ pub(super) fn error_impl(input: &DeriveInput) -> syn::Result<TokenStream2> {
                 if let Some(ref source_field) = v.source_field {
                     // Binding only the source field avoids `unused variable` warnings.
                     let pattern = v.source_pattern.as_ref().unwrap_or(&v.pattern);
-                    quote! { Self::#ident #pattern => Some(#source_field as &(dyn std::error::Error + 'static)) }
+                    if v.source_is_option {
+                        // An empty `Option` source is no cause.
+                        quote! { Self::#ident #pattern => #source_field.as_ref().map(|source| source as &(dyn std::error::Error + 'static)) }
+                    } else {
+                        quote! { Self::#ident #pattern => Some(#source_field as &(dyn std::error::Error + 'static)) }
+                    }
                 } else {
                     let wildcard = &v.wildcard_pattern;
                     quote! { Self::#ident #wildcard => None }

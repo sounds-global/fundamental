@@ -13,6 +13,8 @@ pub(super) struct FieldAnalysis {
     pub source_field: Option<TokenStream2>,
     /// Binds only the `#[source]` field, so `source()` binds nothing unused.
     pub source_pattern: Option<TokenStream2>,
+    /// Whether the `#[source]` field is `Option<_>`, a cause that may be absent.
+    pub source_is_option: bool,
     pub from_fields: Vec<(Type, bool, Option<Ident>)>, // (type, is_tuple, field_name)
     /// Bound identifiers, parallel to `bound_names`.
     pub bound_idents: Vec<TokenStream2>,
@@ -111,6 +113,7 @@ impl FieldAnalysis {
                 wildcard_pattern: quote! {},
                 source_field: None,
                 source_pattern: None,
+                source_is_option: false,
                 from_fields: Vec::new(),
                 bound_idents: Vec::new(),
                 bound_names: Vec::new(),
@@ -166,6 +169,13 @@ impl FieldAnalysis {
                 }
 
                 let source_idx = source_idx.or(implied_source);
+                let source_is_option = source_pos.or(implied_source_pos).is_some_and(|src| {
+                    unnamed
+                        .unnamed
+                        .iter()
+                        .nth(src)
+                        .is_some_and(|f| crate::derives::template::is_option(&f.ty))
+                });
                 let pattern = quote! { ( #(#patterns),* ) };
                 let wildcard_pattern = pattern.clone();
                 let source_pattern = source_pos.or(implied_source_pos).map(|src| {
@@ -189,6 +199,7 @@ impl FieldAnalysis {
                     wildcard_pattern,
                     source_field: source_idx,
                     source_pattern,
+                    source_is_option,
                     from_fields,
                     bound_idents,
                     bound_names,
@@ -203,6 +214,8 @@ impl FieldAnalysis {
                 let mut source_field = None;
                 // `#[from]` implies `#[source]`; an explicit `#[source]` wins.
                 let mut implied_source = None;
+                let mut source_is_option = None;
+                let mut implied_source_is_option = None;
                 let mut field_names = Vec::new();
                 let mut from_fields = Vec::new();
                 let mut bound_idents = Vec::new();
@@ -224,11 +237,14 @@ impl FieldAnalysis {
 
                     if Self::has_source_attr(&field.attrs) {
                         source_field = Some(quote! { #name });
+                        source_is_option = Some(crate::derives::template::is_option(&field.ty));
                     }
 
                     if Self::has_from_attr(&field.attrs) || implicit_catch_all {
                         from_fields.push((field.ty.clone(), false, Some(name.clone())));
                         implied_source.get_or_insert(quote! { #name });
+                        implied_source_is_option
+                            .get_or_insert(crate::derives::template::is_option(&field.ty));
                     }
 
                     if Self::has_overrides_attr(&field.attrs)? || implicit_catch_all {
@@ -237,6 +253,9 @@ impl FieldAnalysis {
                 }
 
                 let source_field = source_field.or(implied_source);
+                let source_is_option = source_is_option
+                    .or(implied_source_is_option)
+                    .unwrap_or(false);
                 let pattern = quote! { { #(#field_names),*, .. } };
                 let wildcard_pattern = quote! { { .. } };
                 let source_pattern = source_field.as_ref().map(|name| quote! { { #name, .. } });
@@ -250,6 +269,7 @@ impl FieldAnalysis {
                     wildcard_pattern,
                     source_field,
                     source_pattern,
+                    source_is_option,
                     from_fields,
                     bound_idents,
                     bound_names,

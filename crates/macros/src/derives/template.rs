@@ -44,6 +44,24 @@ pub(crate) fn is_option(ty: &Type) -> bool {
     )
 }
 
+/// The `T` of a type that is syntactically `Option<T>`, under any of its paths.
+pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
+    if !is_option(ty) {
+        return None;
+    }
+    let syn::Type::Path(type_path) = ty else {
+        return None;
+    };
+    let syn::PathArguments::AngleBracketed(args) = &type_path.path.segments.last()?.arguments
+    else {
+        return None;
+    };
+    match args.args.first()? {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
 /// Whether a bound field reaches the translator as a typed number, for CLDR plurals.
 enum NumericKind {
     Int,
