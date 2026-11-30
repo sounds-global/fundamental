@@ -1259,6 +1259,13 @@ The first public release.
   `pub use hello::*;` line inside an inline `mod` or a `/* ... */` comment, which used to count,
   now gets a top-level glob appended. A `mod.rs` that does not parse is still matched line by
   line, with a warning carrying the parse error.
+- `fun generate action` no longer adds a second `pub use actions::*;` to a domain crate's
+  `src/lib.rs` that already re-exports `actions` in another form, such as
+  `pub use actions :: *;` or `pub use actions::*; // actions`. The crate root is now read the
+  way the domain's `mod.rs` files are: any top-level public glob `use` of `actions` counts, a
+  named re-export or a glob of another module does not, and a glob that sits only inside an
+  inline `mod` now gets a top-level one appended. A `src/lib.rs` that does not parse is still
+  matched line by line, with a warning carrying the parse error.
 - `fun add domain` writes the root `Cargo.toml` once, listing the domain in `[workspace] members`
   and declaring it in `[workspace.dependencies]` together, so a failure between the two can no
   longer leave a member listed with no workspace dependency. The new domain's `Cargo.toml` holds

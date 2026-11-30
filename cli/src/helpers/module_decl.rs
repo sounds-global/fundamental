@@ -1,19 +1,21 @@
-//! The [`ensure_module_decl`] helper, which appends a `mod` declaration, bare or behind a
-//! `cfg(feature)` gate, to a `.rs` file.
+//! The [`ensure_module_decl`] helper, which appends a `mod` declaration or a line such as a
+//! `pub use`, bare or behind a `cfg(feature)` gate, to a `.rs` file.
 
 use std::path::Path;
 
-use syn::{Ident, ItemMod, parse_str};
+use syn::{Item, parse_str};
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{ModuleCheck, ModuleSource};
+use crate::helpers::{ModuleCheck, ModuleSource, glob_of};
 
 /// Ensure the Rust source at `path` declares `decl`, appending it (or creating the file);
 /// behind `#[cfg(feature = "<gate>")]` when `gate` names one. `true` when the lines were added,
 /// `false` when the file already declares it. A `[vis] mod <name>;` line is already declared by
-/// any top-level `mod <name>`, whatever its visibility, attributes or `cfg` gate; any other line,
-/// such as a `pub use`, only by the whole line, as is every line of a file that does not parse.
+/// any top-level `mod <name>`, whatever its visibility, attributes or `cfg` gate; a
+/// `pub use <name>::*;` line by any top-level public glob `use` of `<name>`, however it is spaced
+/// or commented, as [`glob_of()`](fn@crate::helpers::glob_of) decides; any other line only by the
+/// whole line, as is every line of a file that does not parse.
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the file cannot be read or written.
@@ -58,24 +60,42 @@ fn ensure_lines(path: &Path, decl: &str, lines: &str) -> Result<bool, CliError> 
 
 /// Whether `source` already declares `decl`, and which check decided. When `decl` is a
 /// `[vis] mod <name>;` line, any top-level `mod <name>` counts, whatever its visibility,
-/// attributes or `cfg` gate, inline or not. Any other line, such as a `pub use`, or a source
-/// that does not parse (which is logged as a warning with its error), counts only as the whole
-/// line.
+/// attributes or `cfg` gate, inline or not; when it is a `pub use <name>::*;` line, any top-level
+/// public glob `use` of `<name>` counts. Any other line, or a source that does not parse (which
+/// is logged as a warning with its error), counts only as the whole line.
 fn declares(source: &ModuleSource<'_>, decl: &str) -> (ModuleCheck, bool) {
-    let Some(name) = declared_module(decl) else {
+    let Some(question) = DeclQuestion::of(decl) else {
         return (ModuleCheck::WholeLine, source.has_line(decl));
     };
     let scan = source.scan();
-    (scan.check(), scan.declares_module(&name.to_string(), decl))
+    let declared = match &question {
+        DeclQuestion::Module(name) => scan.declares_module(name, decl),
+        DeclQuestion::Glob(name) => scan.re_exports(name, decl),
+    };
+    (scan.check(), declared)
 }
 
-/// The module name `decl` declares when it is a bare `[vis] mod <name>;` line, with no
-/// attributes and no body.
-fn declared_module(decl: &str) -> Option<Ident> {
-    parse_str::<ItemMod>(decl)
-        .ok()
-        .filter(|module| module.attrs.is_empty() && module.content.is_none())
-        .map(|module| module.ident)
+/// What a declaration line asks of a module file that the item scan can answer: whether it
+/// declares a module, or re-exports one whole. A line that asks neither is checked as a whole
+/// line.
+enum DeclQuestion {
+    /// A bare `[vis] mod <name>;` line, with no attributes and no body.
+    Module(String),
+    /// A `pub use <name>::*;` line, as [`glob_of()`] reads it.
+    Glob(String),
+}
+
+impl DeclQuestion {
+    /// The question `decl` asks, or `None` when it does not parse or asks neither.
+    fn of(decl: &str) -> Option<Self> {
+        let item = parse_str::<Item>(decl).ok()?;
+        match &item {
+            Item::Mod(module) if module.attrs.is_empty() && module.content.is_none() => {
+                Some(Self::Module(module.ident.to_string()))
+            }
+            _ => glob_of(&item).map(Self::Glob),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -284,11 +304,86 @@ mod tests {
     }
 
     #[test]
-    fn a_re_export_is_matched_as_the_whole_line() {
+    fn a_glob_re_export_spaced_otherwise_counts_as_declared() {
+        let before = "mod hello;\npub use hello :: *;\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (false, before.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_glob_re_export_with_a_trailing_comment_counts_as_declared() {
+        let before = "mod hello;\npub use hello::*; // hello\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (false, before.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_named_re_export_is_not_the_glob() {
         let before = "mod hello;\npub use hello::Hello;\n";
         assert_eq!(
             ensured(before, "pub use hello::*;"),
             (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_glob_of_another_module_is_not_the_re_export() {
+        let before = "pub use hellos::*;\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_glob_inside_an_inline_module_is_not_a_top_level_re_export() {
+        let before = "mod inner {\n    pub use hello::*;\n}\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_counts_a_glob_re_export_only_as_the_whole_line() {
+        let before = "pub use hello :: *;\nfn broken() {\n";
+        assert_eq!(
+            ensured(before, "pub use hello::*;"),
+            (true, format!("{before}pub use hello::*;\n"))
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_a_warning_for_a_glob_re_export() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("mod.rs");
+        fs::write(&path, "pub use hello::*;\nfn broken() {\n").unwrap();
+        let (result, logs) = logged(|| ensure_module_decl(&path, None, "pub use hello::*;"));
+        assert!(!result.unwrap());
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("does not parse; falling back to the whole-line check")
+                && logs.contains("error=")
+                && logs.contains("check=\"whole line\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_neither_a_module_nor_a_glob_is_logged_as_decided_by_the_whole_line() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("lib.rs");
+        let line = "fundamental::messages::messages!();";
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let (result, logs) = logged(|| ensure_module_decl(&path, None, line));
+        assert!(!result.unwrap());
+        assert!(
+            logs.contains("check=\"whole line\"") && logs.contains("added=false"),
+            "{logs}"
         );
     }
 
@@ -302,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_re_export_is_logged_as_decided_by_the_whole_line() {
+    fn a_re_export_is_logged_as_decided_by_the_item_scan() {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("mod.rs");
         fs::write(&path, "pub use hello::*;\n").unwrap();
@@ -310,7 +405,7 @@ mod tests {
         assert!(!result.unwrap());
         assert!(
             logs.contains("ensured module declaration")
-                && logs.contains("check=\"whole line\"")
+                && logs.contains("check=\"item scan\"")
                 && logs.contains("added=false"),
             "{logs}"
         );

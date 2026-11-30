@@ -15,7 +15,12 @@ use crate::helpers::{ModuleScan, create_parent_dirs, read_if_present};
 ///
 /// It is shared by [`ensure_module_decl`](fn@crate::helpers::ensure_module_decl) and
 /// [`ensure_re_exported_module`](fn@crate::helpers::ensure_re_exported_module), so both read,
-/// parse, check and write a module file the same way.
+/// parse, check and write a module file the same way. [`DomainProvision`] reads the crate root
+/// with [`ModuleSource::read`] and hands it to [`DomainMessages`], so a crate root has one reader
+/// and [`ModuleSource::has_line`] is the one place that decides whether a file holds a line.
+///
+/// [`DomainProvision`]: crate::helpers::DomainProvision
+/// [`DomainMessages`]: crate::helpers::DomainMessages
 #[derive(Debug)]
 pub(crate) struct ModuleSource<'p> {
     /// Where the source lives, and where [`ModuleSource::append`] writes it.
@@ -54,8 +59,9 @@ impl<'p> ModuleSource<'p> {
         ModuleScan::new(self, file)
     }
 
-    /// Whether some line of the source, trimmed, is exactly `wanted`: the check for a line that
-    /// is not a module declaration, and for every line of a file that does not parse.
+    /// Whether some line of the source, trimmed, is exactly `wanted`: the one whole-line check,
+    /// for a line that is neither a module declaration nor a glob re-export, and for every line
+    /// of a file that does not parse.
     pub(crate) fn has_line(&self, wanted: &str) -> bool {
         self.text.lines().any(|line| line.trim() == wanted)
     }
