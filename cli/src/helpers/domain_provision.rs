@@ -8,8 +8,8 @@ use crate::CliError;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
     DomainCrate, DomainDependency, DomainMessages, DomainModule, FeatureListEdit,
-    FeatureListGrowth, WorkspaceManifest, ensure_module_decl, quoted_list, read_if_present,
-    write_file,
+    FeatureListGrowth, ModuleSource, WorkspaceManifest, ensure_module_decl, quoted_list,
+    read_if_present, write_file,
 };
 use crate::ui::Ui;
 
@@ -168,7 +168,8 @@ impl DomainProvision {
         reason = "the span's expansion and each tracing event's are counted"
     )]
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
-        let root = read_or_empty(&self.src.join("lib.rs"))?;
+        let root_path = self.src.join("lib.rs");
+        let root = ModuleSource::new(&root_path, read_or_empty(&root_path)?);
         for content in contents {
             let module = match content.home() {
                 DomainContentHome::Module(module) => module,
@@ -180,7 +181,7 @@ impl DomainProvision {
                 }
             };
             let declaration = module.declaration();
-            let declared = root.lines().any(|line| line.trim() == declaration);
+            let declared = root.has_line(&declaration);
             let has_mod_rs = self.mod_rs(module).is_file();
             debug!(
                 module = module.name(),

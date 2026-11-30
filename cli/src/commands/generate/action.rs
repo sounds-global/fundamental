@@ -159,8 +159,13 @@ mod tests {
     }
 
     fn generate_greet(shop: &ShopProject, app: Option<&[&str]>) -> CliResult<()> {
+        generate_named(shop, "greet", app)
+    }
+
+    /// Generates the action `action` into the shop, naming `app` with `--app` when given.
+    fn generate_named(shop: &ShopProject, action: &str, app: Option<&[&str]>) -> CliResult<()> {
         let args = GenerateActionArgs {
-            name: "greet".to_owned(),
+            name: action.to_owned(),
             domain: None,
             app: app.map(|apps| apps.iter().map(|&app| app.to_owned()).collect()),
         };
@@ -199,5 +204,26 @@ mod tests {
         // also holds the app select; the existing file is refused first.
         let shop = shop_with_greet();
         assert_refused_as_existing(generate_greet(&shop, Some(&["nosuch"])));
+    }
+
+    #[test]
+    fn a_second_action_adds_no_second_re_export_to_the_crate_root() {
+        let shop = ShopProject::new();
+        generate_named(&shop, "greet", None).unwrap();
+        generate_named(&shop, "farewell", None).unwrap();
+        let root = shop.read("domain/shop/src/lib.rs");
+        assert_eq!(root.matches("pub use actions::*;").count(), 1, "{root}");
+    }
+
+    #[test]
+    fn a_second_action_keeps_a_re_export_spaced_otherwise_as_the_only_one() {
+        let shop = ShopProject::new();
+        generate_named(&shop, "greet", None).unwrap();
+        let root = shop
+            .read("domain/shop/src/lib.rs")
+            .replace("pub use actions::*;", "pub use actions :: *; // actions");
+        shop.put("domain/shop/src/lib.rs", &root);
+        generate_named(&shop, "farewell", None).unwrap();
+        assert_eq!(shop.read("domain/shop/src/lib.rs"), root);
     }
 }

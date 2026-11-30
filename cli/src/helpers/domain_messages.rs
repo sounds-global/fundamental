@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{MessagesPart, ensure_module_decl, write_file};
+use crate::helpers::{MessagesPart, ModuleSource, ensure_module_decl, write_file};
 
 /// The parts of a domain crate that hold and build its MessageFormat 2 messages, and the one
 /// place each is spelled, so `fun new`, `fun add domain` and `fun generate message` write them
@@ -69,8 +69,10 @@ impl DomainMessages {
         Ok(())
     }
 
-    /// What the crate at `dir`, whose root reads `root`, lacks to hold its messages, in the
-    /// order [`Self::add`] adds them. Nothing is written.
+    /// What the crate at `dir`, whose root is `root`, lacks to hold its messages, in the order
+    /// [`Self::add`] adds them. The root declares the messages module when it holds
+    /// [`Self::ROOT_LINE`] as a whole line, as [`ModuleSource::has_line`] decides. Nothing is
+    /// written.
     ///
     /// # Errors
     /// [`CliError::BuildScriptTaken`] when the crate has a `build.rs` that does not build its
@@ -80,7 +82,10 @@ impl DomainMessages {
         clippy::cognitive_complexity,
         reason = "the span's expansion and each tracing event's are counted"
     )]
-    pub(crate) fn lacking(dir: &Path, root: &str) -> Result<Vec<MessagesPart>, CliError> {
+    pub(crate) fn lacking(
+        dir: &Path,
+        root: &ModuleSource<'_>,
+    ) -> Result<Vec<MessagesPart>, CliError> {
         let has_directory = Self::source_dir(dir).is_dir();
         let build_script = dir.join("build.rs");
         let has_build_script = build_script.is_file();
@@ -93,7 +98,7 @@ impl DomainMessages {
                 });
             }
         }
-        let declared = root.lines().any(|line| line.trim() == Self::ROOT_LINE);
+        let declared = root.has_line(Self::ROOT_LINE);
         debug!(
             has_directory,
             has_build_script, declared, "checked the messages parts of the domain crate"
@@ -145,11 +150,39 @@ mod tests {
         TempDir::new().expect("a temporary directory")
     }
 
+    /// What the crate at `dir` lacks, its root holding `root`.
+    fn lacking(dir: &Path, root: &str) -> Result<Vec<MessagesPart>, CliError> {
+        let root_path = dir.join("src").join("lib.rs");
+        DomainMessages::lacking(dir, &ModuleSource::new(&root_path, root.to_owned()))
+    }
+
+    #[test]
+    fn a_root_holding_the_messages_line_indented_lacks_no_module() {
+        let dir = crate_dir();
+        let root = format!("//! A domain.\n    {}  \n", DomainMessages::ROOT_LINE);
+        assert!(
+            !lacking(dir.path(), &root)
+                .unwrap()
+                .contains(&MessagesPart::Module)
+        );
+    }
+
+    #[test]
+    fn a_root_holding_the_messages_line_only_inside_another_line_lacks_the_module() {
+        let dir = crate_dir();
+        let root = format!("// {}\n", DomainMessages::ROOT_LINE);
+        assert!(
+            lacking(dir.path(), &root)
+                .unwrap()
+                .contains(&MessagesPart::Module)
+        );
+    }
+
     #[test]
     fn a_crate_with_nothing_lacks_every_part_in_order() {
         let dir = crate_dir();
         assert_eq!(
-            DomainMessages::lacking(dir.path(), "").unwrap(),
+            lacking(dir.path(), "").unwrap(),
             [
                 MessagesPart::Directory,
                 MessagesPart::BuildScript,
@@ -163,18 +196,14 @@ mod tests {
         let dir = crate_dir();
         DomainMessages::write_new(dir.path()).unwrap();
         let root = DomainMessages::root_lines();
-        assert!(
-            DomainMessages::lacking(dir.path(), &root)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(lacking(dir.path(), &root).unwrap().is_empty());
     }
 
     #[test]
     fn a_build_script_that_builds_something_else_is_refused() {
         let dir = crate_dir();
         fs::write(dir.path().join("build.rs"), "fn main() {}\n").unwrap();
-        let error = DomainMessages::lacking(dir.path(), "").expect_err("a foreign build.rs");
+        let error = lacking(dir.path(), "").expect_err("a foreign build.rs");
         assert!(
             matches!(&error, CliError::BuildScriptTaken { path } if path.ends_with("build.rs")),
             "{error:?}"
@@ -188,7 +217,7 @@ mod tests {
         let dir = crate_dir();
         fs::create_dir_all(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("src/lib.rs"), "//! A domain.\n").unwrap();
-        for part in DomainMessages::lacking(dir.path(), "").unwrap() {
+        for part in lacking(dir.path(), "").unwrap() {
             DomainMessages::add(part, dir.path()).unwrap();
         }
         dir

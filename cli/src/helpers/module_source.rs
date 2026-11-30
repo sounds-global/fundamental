@@ -15,7 +15,12 @@ use crate::helpers::{ModuleScan, create_parent_dirs, read_if_present};
 ///
 /// It is shared by [`ensure_module_decl`](fn@crate::helpers::ensure_module_decl) and
 /// [`ensure_re_exported_module`](fn@crate::helpers::ensure_re_exported_module), so both read,
-/// parse, check and write a module file the same way.
+/// parse, check and write a module file the same way. [`DomainProvision`] and
+/// [`DomainMessages`] build one with [`ModuleSource::new`] from the crate root they have read,
+/// so [`ModuleSource::has_line`] is the one place that decides whether a file holds a line.
+///
+/// [`DomainProvision`]: crate::helpers::DomainProvision
+/// [`DomainMessages`]: crate::helpers::DomainMessages
 #[derive(Debug)]
 pub(crate) struct ModuleSource<'p> {
     /// Where the source lives, and where [`ModuleSource::append`] writes it.
@@ -39,6 +44,12 @@ impl<'p> ModuleSource<'p> {
         Ok(Self { path, text })
     }
 
+    /// The source at `path` whose text, already read, is `text`: empty when there is no file
+    /// yet.
+    pub(crate) const fn new(path: &'p Path, text: String) -> Self {
+        Self { path, text }
+    }
+
     /// The source parsed once, as a [`ModuleScan`] that answers whether it declares or
     /// re-exports a module. A source that does not parse is logged as a warning with its error
     /// inside the caller's span, and the scan then counts only whole lines.
@@ -54,8 +65,9 @@ impl<'p> ModuleSource<'p> {
         ModuleScan::new(self, file)
     }
 
-    /// Whether some line of the source, trimmed, is exactly `wanted`: the check for a line that
-    /// is not a module declaration, and for every line of a file that does not parse.
+    /// Whether some line of the source, trimmed, is exactly `wanted`: the one whole-line check,
+    /// for a line that is neither a module declaration nor a glob re-export, and for every line
+    /// of a file that does not parse.
     pub(crate) fn has_line(&self, wanted: &str) -> bool {
         self.text.lines().any(|line| line.trim() == wanted)
     }
@@ -88,10 +100,7 @@ mod tests {
 
     /// A source holding `text`, as if read from `path`.
     fn source<'p>(path: &'p Path, text: &str) -> ModuleSource<'p> {
-        ModuleSource {
-            path,
-            text: text.to_owned(),
-        }
+        ModuleSource::new(path, text.to_owned())
     }
 
     #[test]
@@ -187,10 +196,7 @@ mod tests {
         let blocker = tmp.path().join("src");
         fs::write(&blocker, "a file where the directory goes\n").unwrap();
         let path = blocker.join("lib.rs");
-        let source = ModuleSource {
-            path: &path,
-            text: String::new(),
-        };
+        let source = ModuleSource::new(&path, String::new());
 
         let err = source
             .append("mod post;")
