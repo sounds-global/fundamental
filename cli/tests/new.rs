@@ -2143,9 +2143,8 @@ fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains(
-            "mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"
-        ),
+        stdout
+            .contains("mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"),
         "{stdout}"
     );
 }
