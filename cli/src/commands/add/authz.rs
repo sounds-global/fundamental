@@ -62,7 +62,7 @@ pub(crate) fn run(args: AddAuthzArgs, ctx: CommandContext) -> CliResult<()> {
     // Planned before anything is written, so an unreadable manifest leaves the app as it was.
     let cargo = AppManifestEdit::plan(&app_dir.join("Cargo.toml"), app, web, &contributing)?;
 
-    write_new_file(&path, &authz_module_source(&namespaces), REFUSAL)?;
+    write_new_file(&path, authz_module_source(&namespaces), REFUSAL)?;
     let ui = ctx.ui();
     declare_module(&app_dir.join("src").join("lib.rs"), app, web, ui)?;
     cargo.apply(app, web, ui)?;

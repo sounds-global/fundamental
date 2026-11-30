@@ -10,7 +10,8 @@ use crate::Surface;
 pub(crate) struct NewArgs {
     /// Name of the project to create (prompted for when omitted)
     pub name: Option<String>,
-    /// Path to the project directory
+    /// Path to the project directory; it may exist already, even as a git repository, when it
+    /// holds none of the files `fun new` writes
     pub path: Option<PathBuf>,
     /// Name of the domain crate, created at `domain/<name>/` (default: the project name)
     #[arg(long)]

@@ -23,14 +23,14 @@ pub(crate) enum CliError {
     )]
     NoSuchCommand { name: String },
 
-    /// The target directory for a new project already exists.
+    /// `fun new` would write files that already exist in its target directory, or the target is
+    /// itself a file. `files` lists each, separated by commas; nothing is overwritten.
     #[error(
-        code = "CLI_001",
-        message = "Directory already exists",
-        developer_message = "Directory already exists: {path}",
-        status = 400
+        code = "CLI_105",
+        message = "{files} already exist; `fun new` never overwrites a file. Move them aside, or scaffold into another directory",
+        status = 409
     )]
-    DirectoryExists { path: String },
+    ScaffoldFilesExist { files: String },
 
     /// The supplied project name failed validation.
     #[error(
@@ -762,6 +762,16 @@ impl CliError {
             reason: format!("the {select} answered {index}, outside its {choices} choices"),
             source: None,
         }
+    }
+
+    /// The [`Self::ScaffoldFilesExist`] naming each of `paths`, the files in a scaffold's way.
+    pub(crate) fn scaffold_files_exist<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
+        let files = paths
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Self::ScaffoldFilesExist { files }
     }
 
     /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps

@@ -5,9 +5,10 @@ use std::path::Path;
 use tracing::{debug, instrument};
 
 use super::ProjectPlan;
+use super::scaffold_files::ScaffoldFiles;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::CliResult;
-use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, write_file};
+use crate::helpers::{DomainContentHome, DomainMessages, DomainModule};
 
 /// Write the plan's scaffolded domain crate under the workspace `root`, holding the plan's
 /// contents, as `fun new` and `fun add domain` both do, so the two write the same crate for the
@@ -26,43 +27,45 @@ use crate::helpers::{DomainContentHome, DomainMessages, DomainModule, write_file
         worker = plan.worker,
     )
 )]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the span's expansion and each tracing event's are counted"
-)]
 pub(crate) fn generate_domain_crate(plan: &ProjectPlan, root: &Path) -> CliResult<()> {
+    let mut files = ScaffoldFiles::default();
+    domain_crate_files(plan, root, &mut files);
+    files.write()
+}
+
+/// Adds the files of the plan's scaffolded domain crate under the workspace `root` to `files`,
+/// as [`generate_domain_crate`] writes them.
+pub(super) fn domain_crate_files(plan: &ProjectPlan, root: &Path, files: &mut ScaffoldFiles) {
     let domain = root.join(plan.scaffolded_domain().dir());
-    write_file(&domain.join("Cargo.toml"), &domain_cargo_toml(plan))?;
-    write_file(&domain.join("src").join("lib.rs"), &domain_lib_rs(plan))?;
+    files.text(domain.join("Cargo.toml"), domain_cargo_toml(plan));
+    files.text(domain.join("src").join("lib.rs"), domain_lib_rs(plan));
     for content in plan.contents.as_slice() {
         match content.home() {
-            DomainContentHome::Module(module) => write_module(plan, &domain, module)?,
+            DomainContentHome::Module(module) => module_files(plan, &domain, module, files),
             DomainContentHome::Messages => {
                 debug!(
                     content = content.name(),
                     "the choice brings no module under src/; writing its messages parts"
                 );
-                DomainMessages::write_new(&domain)?;
+                for (path, contents) in DomainMessages::new_files(&domain) {
+                    files.text(path, contents);
+                }
             }
         }
     }
-    Ok(())
 }
 
-/// Writes the files `module` starts with into the domain crate at `domain`, as the plan's
+/// Adds the files `module` starts with in the domain crate at `domain` to `files`, as the plan's
 /// [`ScaffoldedContents::module_files`](crate::helpers::ScaffoldedContents::module_files) gives
 /// them: the worker's sample for the events of a plan with a worker, the module's stub otherwise.
-///
-/// # Errors
-/// [`CliError::FileIo`](crate::CliError::FileIo) if a directory or file cannot be written.
-#[instrument(
-    skip_all,
-    fields(domain = %domain.display(), module = module.name())
-)]
-fn write_module(plan: &ProjectPlan, domain: &Path, module: DomainModule) -> CliResult<()> {
+fn module_files(
+    plan: &ProjectPlan,
+    domain: &Path,
+    module: DomainModule,
+    files: &mut ScaffoldFiles,
+) {
     let dir = domain.join("src").join(module.name());
     for (name, source) in plan.contents.module_files(module) {
-        write_file(&dir.join(name), &source)?;
+        files.text(dir.join(name), source);
     }
-    Ok(())
 }

@@ -56,17 +56,14 @@ impl DomainMessages {
         format!("{}\n", Self::ROOT_LINE)
     }
 
-    /// Writes the messages directory and the `build.rs` into the new crate at `dir`, whose root
-    /// is written with [`Self::root_lines`].
-    ///
-    /// # Errors
-    /// [`CliError::FileIo`] when a directory or file cannot be written.
-    #[instrument(fields(dir = %dir.display()))]
-    pub(crate) fn write_new(dir: &Path) -> Result<(), CliError> {
-        for part in [MessagesPart::Directory, MessagesPart::BuildScript] {
-            Self::add(part, dir)?;
-        }
-        Ok(())
+    /// The files a new crate at `dir`, whose root is written with [`Self::root_lines`], holds its
+    /// messages in, each with its contents: the source language's file under `locales/` and the
+    /// `build.rs` that builds it, as [`Self::add`] writes them.
+    pub(crate) fn new_files(dir: &Path) -> [(PathBuf, &'static str); 2] {
+        [
+            (Self::source_file(dir), Self::STARTING_SOURCE),
+            (dir.join("build.rs"), Self::BUILD_SCRIPT),
+        ]
     }
 
     /// What the crate at `dir`, whose root is `root`, lacks to hold its messages, in the order
@@ -196,7 +193,10 @@ mod tests {
     #[test]
     fn a_new_crate_written_with_every_part_lacks_none() {
         let dir = crate_dir();
-        DomainMessages::write_new(dir.path()).unwrap();
+        for (path, contents) in DomainMessages::new_files(dir.path()) {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
         let root = DomainMessages::root_lines();
         assert!(lacking(dir.path(), &root).unwrap().is_empty());
     }
