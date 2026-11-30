@@ -1299,6 +1299,13 @@ The first public release.
   failure it returns as `failed_app`, and logs every other app's failure as an error naming
   that app, where those were dropped. `fun seed` and `fun migrate` run outside a project log
   that they fall back, at `debug`, where they logged an error.
+- More of `fun`'s fallible steps open a `debug` span naming their inputs, so a failure in them
+  is logged with what led to it. `fun package` checks the work tree and picks its output
+  directory under a span carrying the project root and profile; reading an `authz` module file
+  under `fun add authz` carries its path; parsing a database engine flag carries its value;
+  picking a domain or engine from a prompt carries how many there were to choose from; and
+  adding a surface's or a domain's feature to an app's manifest carries the app, surface kind,
+  domain package and feature. Nothing else about these steps changed.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,

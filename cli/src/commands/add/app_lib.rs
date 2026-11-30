@@ -1,13 +1,13 @@
 //! Adding a surface to the `App` an app's `lib.rs` declares, with its handlers and feature.
 
+use tracing::instrument;
+
 use super::SurfaceAddition;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::AppSurfaces;
 use crate::helpers::{
     CrateManifest, DomainFeature, FeatureListEdit, FeatureListGrowth, ask_app_feature,
 };
-use tracing::instrument;
-
 use crate::{CliResult, Surface};
 
 /// The line in `app()` the builder lines follow.
