@@ -135,10 +135,13 @@ fn default_out(
 mod tests {
     use std::fs;
 
+    use fundamental::core::Error as _;
+    use fundamental_package::PackageProfile;
     use tempfile::TempDir;
 
-    use super::app_bins;
-    use crate::helpers::{Project, assert_file_io};
+    use super::{app_bins, default_out, refuse_a_changed_tree};
+    use crate::CliError;
+    use crate::helpers::{Project, assert_file_io, git, logged};
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("tempdir");
@@ -168,5 +171,46 @@ mod tests {
         let err = app_bins(&project, "absent").expect_err("no Cargo.toml");
 
         assert_file_io(&err, &project.app_dir("absent").join("Cargo.toml"));
+    }
+
+    #[test]
+    fn a_changed_tree_is_refused_in_a_span_naming_its_root() {
+        let (_t, project) = project();
+        git(project.root(), &["init", "-q", "-b", "main"]).expect("git init");
+
+        let (refused, logs) = logged(|| refuse_a_changed_tree(&project));
+
+        let err = refused.expect_err("an untracked fun.toml is a changed tree");
+        assert!(
+            matches!(err, CliError::PackageFromChangedTree { .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_072");
+        assert!(
+            logs.contains(&format!(
+                "refuse_a_changed_tree{{root={}}}",
+                project.root().display()
+            )),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_package_path_without_a_workspace_manifest_is_a_span_naming_the_app_and_commit() {
+        let (_t, project) = project();
+
+        let (out, logs) =
+            logged(|| default_out(&project, "acme-web", PackageProfile::Production, "0123abcd"));
+
+        let err = out.expect_err("cargo metadata finds no workspace manifest");
+        assert!(matches!(err, CliError::CommandSpawn { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_032");
+        assert!(
+            logs.contains(&format!(
+                "default_out{{app=\"acme-web\" commit=\"0123abcd\" root={} profile=\"production\"}}",
+                project.root().display()
+            )),
+            "{logs}"
+        );
     }
 }

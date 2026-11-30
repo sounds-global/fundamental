@@ -202,6 +202,32 @@ mod tests {
     }
 
     #[test]
+    fn staging_the_ask_is_a_span_naming_the_app_the_domain_and_the_feature() {
+        let shop = ShopProject::new();
+        shop.put(
+            "apps/www/Cargo.toml",
+            "[dependencies]\ndomain_shop = { workspace = true }\n",
+        );
+        let mut manifest = www_manifest(&shop);
+        let (edit, logs) = logged(|| {
+            AppDomainFeatureEdit::plan_in(
+                "www",
+                &mut manifest,
+                false,
+                &domain_shop(),
+                DomainCargoFeature::Events,
+            )
+        });
+        assert_eq!(edit.expect("planned").outcome, FeatureListEdit::NoList);
+        assert!(
+            logs.contains(
+                "plan_in{app=\"www\" web=false package=\"domain_shop\" feature=\"events\"}"
+            ),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn a_manifest_with_no_list_to_ask_in_is_a_warning_naming_the_app_and_the_feature() {
         let shop = ShopProject::new();
         let edit = edit_of(FeatureListEdit::NoList);
