@@ -2561,22 +2561,12 @@ mod tests {
     }
 
     #[test]
-    fn the_slice_engine_logs_that_the_flag_gave_it_without_reading_fun_toml() {
+    fn the_slice_engine_logs_that_the_flag_gave_it() {
         let p = non_interactive();
         let r = PlanResolver::new(&p, true);
-        let mut reads = 0;
-        let (engine, logs) = logged(|| {
-            r.engine_or_ask(
-                Some("cql"),
-                || {
-                    reads += 1;
-                    Ok(vec![Engine::SqlDb, Engine::CqlDb])
-                },
-                never_asked_for_an_engine,
-            )
-        });
+        let (engine, logs) =
+            logged(|| r.engine_or_ask(Some("cql"), never_read, never_asked_for_an_engine));
         assert_eq!(engine.unwrap(), Engine::CqlDb);
-        assert_eq!(reads, 0, "fun.toml was read although --db was given");
         assert!(
             logs_choice(&logs, "the slice model's engine", "CqlDb", "flag"),
             "{logs}"
