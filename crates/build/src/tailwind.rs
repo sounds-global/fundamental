@@ -558,6 +558,22 @@ mod tests {
         assert!(!output.exists(), "tailwindcss is not started");
     }
 
+    #[cfg(unix)]
+    #[traced_test]
+    #[test]
+    fn a_temp_directory_left_behind_is_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = tailwind_in(dir.path(), b"#!/bin/sh\nrm -rf \"$TMPDIR\"\n");
+        make_executable(&binary).unwrap();
+        let input = dir.path().join("input.css");
+        write(&input, "").unwrap();
+
+        run(&binary, &input, &dir.path().join("output"), &temp_dir()).unwrap();
+
+        assert!(logs_contain("WARN"));
+        assert!(logs_contain("the scratch directory was left behind"));
+    }
+
     #[test]
     fn a_refused_utilities_compile_leaves_no_scratch_directory() {
         let root = tempfile::tempdir().unwrap();
