@@ -56,7 +56,18 @@ pub enum AppError {
     },
 
     /// The app's async state (`App::async_state`) could not be built, so the app does not serve.
-    #[error(code = "SERVE_006", message = "the app's state could not be built")]
+    ///
+    /// It is not retryable and answers 500 whatever its cause: a build that cannot reach a vault
+    /// fails the same way as one handed a bad setting, and only the cause knows which it was.
+    /// The cause keeps its own code and `retryable` flag in the chain, where a supervisor
+    /// deciding whether a restart may help reads them; this variant's code stays `SERVE_006`
+    /// for every cause, so a failed start is always found by it.
+    #[error(
+        code = "SERVE_006",
+        message = "the app's state could not be built",
+        status = 500,
+        retryable = false
+    )]
     StateFailed {
         /// Why the state could not be built.
         #[source]
@@ -93,5 +104,6 @@ mod tests {
         };
         assert_eq!(failed.error_code(), "SERVE_006");
         assert_eq!(failed.http_status_code(), 500);
+        assert!(!failed.is_retryable());
     }
 }

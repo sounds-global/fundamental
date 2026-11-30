@@ -12,14 +12,19 @@ The first public release.
 - `App::async_state` builds an app's state with an async function that receives what the app
   is served with (its settings, its SQL connections and its listed pages), so `main` can stay
   `app().run()` for an app that awaits a vault, a database or a message bus before serving.
-  It runs once per serve, after the telemetry, the catalog and the SQL connections, and before
-  any listener opens. A failure stops the start with `SERVE_006` (`AppError::StateFailed`),
-  its cause chain kept and logged once with the line that says the app stopped. A check never
-  runs it, since it does I/O. The synchronous `App::state` works as before.
+  It runs once per serve, after the telemetry, the catalog, the SQL connections and the
+  registration of the app's pages (which it receives as the listed pages), and before the web
+  router is completed (the bundle, the dev tools and each part's `install`), before the admin
+  surface is declared and before any listener opens. The `the app's state is built` event, in
+  the `serve` span, says how long it took. A failure stops the start with `SERVE_006`
+  (`AppError::StateFailed`, not retryable, its cause's own flag kept in the chain), logged once
+  with its cause chain on the line that says the app stopped. A check never runs it, since it
+  does I/O, but still builds every router and listener setting, so a broken page or API
+  registration is still found. The synchronous `App::state` keeps working.
 
 - `App::serve_until` serves an app under the telemetry its caller installed until a given
-  future completes, for a host that owns its runtime, such as a test serving the app on
-  loopback.
+  future completes, for a host that owns its runtime and its telemetry, such as a test driving
+  the app on loopback. The dev tools' log and trace drain is not mounted under it.
 
 - `fun new` scaffolds into a directory that already exists, including a git repository, so an
   existing repository can be brought onto the current scaffold with its remote and history. It
@@ -874,6 +879,12 @@ The first public release.
   stylesheet build that `tailwindcss` refuses.
 
 ### Changed
+
+- `App::state` now runs where `App::async_state` does: once the app's pages are registered, and
+  before the web router is completed and the admin surface is declared, where it ran after the
+  admin surface. A start whose state and admin declaration both fail now reports the state's
+  error. Each serve also logs `the app's state is built` with how long it took, and runs in one
+  `serve` span carrying the app and its environment.
 
 - **Breaking:** `fun generate model --db` refuses a database it does not know with `CLI_016`
   (`InvalidDatabase`, "Unknown database 'duckdb'; expected none, sql, or cql") and writes
