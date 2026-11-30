@@ -82,7 +82,8 @@ pub fn slugs(input: TokenStream) -> TokenStream {
 /// - `#[error(..., retryable)]` - Mark error as retryable
 /// - `#[error(..., field = "email")]` - The input field this variant refuses, answered by
 ///   `field_errors()`
-/// - `#[source]` - Mark the source error field for error chaining
+/// - `#[source]` - Mark the source error field for error chaining. An `Option<E>` field is a
+///   cause that may be absent: `source()` is the `E` when it holds one and `None` when empty.
 /// - `#[from]` - Generate `From<T>` impl for automatic conversion (enables `?` operator)
 /// - `#[overrides]` - A field whose value refines the variant's metadata: any Fundamental
 ///   `Error`, any `ErrorOverride`, or an `Option` of these. The first `Some` wins, in field
@@ -110,6 +111,34 @@ pub fn slugs(input: TokenStream) -> TokenStream {
 ///     #[error(code = "VALIDATION", message = "Validation failed", status = 400)]
 ///     Validation(#[from] #[source] ValidationErrors),
 /// }
+/// ```
+///
+/// A variant whose cause is present only on some paths keeps one code with an optional source:
+///
+/// ```
+/// use std::error::Error as _;
+/// use std::io;
+///
+/// use fundamental::Error;
+///
+/// #[derive(Debug, Error)]
+/// pub enum PromptError {
+///     #[error(code = "PROMPT_001", message = "Prompt failed: {reason}", status = 400)]
+///     Failed {
+///         reason: String,
+///         #[source]
+///         source: Option<io::Error>,
+///     },
+/// }
+///
+/// let held = PromptError::Failed {
+///     reason: "not a terminal".into(),
+///     source: Some(io::Error::other("not a terminal")),
+/// };
+/// assert!(held.source().is_some());
+///
+/// let empty = PromptError::Failed { reason: "answered 3 of 2".into(), source: None };
+/// assert!(empty.source().is_none());
 /// ```
 ///
 /// Two variants with the same code do not build:
