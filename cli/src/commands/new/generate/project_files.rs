@@ -1,7 +1,5 @@
 //! [`ProjectFiles`]: every file of the project `fun new` scaffolds, under the project's root.
 
-use std::path::PathBuf;
-
 use tracing::instrument;
 
 use super::ProjectPlan;
@@ -14,14 +12,14 @@ use super::templates::{
 use crate::CliResult;
 use crate::helpers::{WorkspaceManifest, init_git};
 
-/// The files of the project a [`ProjectPlan`] describes, held with the root they go under, so the
-/// check that none of them exists and the write that follows read one root.
+/// The files of the project a [`ProjectPlan`] describes, under the project's root, which the
+/// [`ScaffoldFiles`] hold, so the check that none of them exists, the write that follows and the
+/// git repository made after it read one root.
 ///
 /// The files are the workspace's own, the scaffolded domain crate's and, with surfaces, the app
 /// crate's.
 #[derive(Debug)]
 pub(crate) struct ProjectFiles {
-    root: PathBuf,
     files: ScaffoldFiles,
 }
 
@@ -30,7 +28,7 @@ impl ProjectFiles {
     #[must_use]
     pub(crate) fn of(plan: &ProjectPlan) -> Self {
         let root = plan.path.as_path();
-        let mut files = ScaffoldFiles::default();
+        let mut files = ScaffoldFiles::under(root);
 
         files.text(root.join("fun.toml"), fun_toml(plan));
         files.text(WorkspaceManifest::path_in(root), workspace_cargo_toml(plan));
@@ -44,10 +42,7 @@ impl ProjectFiles {
         if plan.has_app() {
             app_crate_files(plan, &root.join("apps").join(&plan.app_name), &mut files);
         }
-        Self {
-            root: root.to_path_buf(),
-            files,
-        }
+        Self { files }
     }
 
     /// Refuses, naming every file that already exists, before anything is written. A root that
@@ -58,7 +53,7 @@ impl ProjectFiles {
     /// file, and [`CliError::FileIo`](crate::CliError::FileIo) when whether a file exists cannot be
     /// told.
     pub(crate) fn refuse_existing(&self) -> CliResult<()> {
-        self.files.refuse_existing(&self.root)
+        self.files.refuse_existing()
     }
 
     /// Writes every file, never replacing one that exists, then makes the project a git
@@ -69,10 +64,10 @@ impl ProjectFiles {
     /// [`CliError::ScaffoldFilesExist`](crate::CliError::ScaffoldFilesExist) if a file exists by
     /// the time it is written, and [`CliError::FileIo`](crate::CliError::FileIo) if any directory
     /// or file cannot be written.
-    #[instrument(skip_all, fields(root = %self.root.display()))]
+    #[instrument(skip_all, fields(root = %self.files.root().display()))]
     pub(crate) fn write(&self) -> CliResult<()> {
         self.files.write_new()?;
-        init_git(&self.root);
+        init_git(self.files.root());
         Ok(())
     }
 }

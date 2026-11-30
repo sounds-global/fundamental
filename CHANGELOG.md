@@ -1255,6 +1255,15 @@ The first public release.
 
 ### Fixed
 
+- `fun add app` and `fun add surface native` never replace a file, as `fun new` never does.
+  Before, a file already under `apps/<name>/` or `apps/<app>/native/` that `fun.toml` did not
+  list, such as a leftover, was silently overwritten. Now each command checks every file of its
+  crate first and refuses with `CLI_105` (`ScaffoldFilesExist`), naming each file in the way:
+  `fun add app` before its review, `fun add surface native` before it saves `fun.toml`, so a
+  refusal leaves the project as it was. Move the files aside and run the command again.
+  `fun add domain` writes its crate the same way. `CLI_105` keeps its code and status; its
+  message now reads "a scaffold never overwrites a file" instead of naming `fun new` alone.
+
 - A `fun` prompt that cannot run on the terminal keeps the terminal's error as the cause of its
   `CLI_003` failure, so the failure's log carries the whole chain instead of a flattened string.
   Its code, message and status are unchanged. A domain name the prompt refuses and asks again

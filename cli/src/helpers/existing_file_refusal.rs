@@ -12,7 +12,8 @@ pub(crate) enum ExistingFileRefusal {
     /// The app's `src/authz.rs` that `fun add authz` writes ([`CliError::AuthzModuleExists`],
     /// `CLI_097`).
     AuthzModule,
-    /// A file `fun new` scaffolds ([`CliError::ScaffoldFilesExist`], `CLI_105`).
+    /// A file `fun new` or a `fun add` crate scaffolds ([`CliError::ScaffoldFilesExist`],
+    /// `CLI_105`).
     Scaffolded,
 }
 
