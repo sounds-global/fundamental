@@ -1,7 +1,7 @@
 //! `fun add app <name>`: add a new app crate to an existing project.
 
 use super::AddAppArgs;
-use crate::commands::new::{ScaffoldFiles, app_crate_scaffold};
+use crate::commands::new::{CheckedScaffoldFiles, app_crate_scaffold};
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{Manifest, Project, StagedDomains, WorkerSample, WorkspaceManifest};
@@ -94,10 +94,8 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 /// in their way, or [`CliError::FileIo`](crate::CliError::FileIo) when whether one exists cannot
 /// be told.
 #[instrument(skip_all, fields(app = %plan.app_name, path = %plan.path.display()))]
-fn planned_app_crate(plan: &ProjectPlan) -> CliResult<ScaffoldFiles> {
-    let files = app_crate_scaffold(plan, &plan.path);
-    files.refuse_existing()?;
-    Ok(files)
+fn planned_app_crate(plan: &ProjectPlan) -> CliResult<CheckedScaffoldFiles> {
+    app_crate_scaffold(plan, &plan.path).refuse_existing()
 }
 
 /// What the domains of `plan`'s app, crates of `project`, lack for it, staged: through

@@ -1,21 +1,25 @@
 //! [`ScaffoldFiles`]: every file a scaffold writes, gathered before any of them is written.
 
+mod checked_scaffold_files;
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, instrument};
 
-use crate::helpers::{ExistingFileRefusal, write_new_file};
 use crate::{CliError, CliResult};
+
+pub(crate) use checked_scaffold_files::CheckedScaffoldFiles;
 
 /// The files a scaffold writes under its root, each with its contents, in the order they are
 /// written.
 ///
 /// The root is held with the files, so the check that none of them exists and the write that
-/// follows read the one root the scaffold was built under. Gathering them first lets `fun new`, `fun add app` and `fun add surface native` check every
-/// target before they write any, so a scaffold that would meet one of its files already there is
-/// refused whole rather than half written. Every scaffold writes through [`Self::write_new`], so
-/// none ever replaces a file.
+/// follows read the one root the scaffold was built under. Gathering them first lets every
+/// scaffold check every target before it writes any, so a scaffold that would meet one of its
+/// files already there is refused whole rather than half written. Only the check,
+/// [`Self::refuse_existing`], yields the [`CheckedScaffoldFiles`] that can be written, so a
+/// scaffold cannot be written unchecked, and none ever replaces a file.
 #[derive(Debug)]
 pub(crate) struct ScaffoldFiles {
     root: PathBuf,
@@ -46,12 +50,6 @@ impl ScaffoldFiles {
         }
     }
 
-    /// The root the scaffold's files go under.
-    #[must_use]
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Adds the text file at `path`.
     pub(crate) fn text(&mut self, path: PathBuf, contents: impl Into<String>) {
         self.files.push(ScaffoldFile {
@@ -69,7 +67,8 @@ impl ScaffoldFiles {
     }
 
     /// Refuses, naming every file that already exists under the root, before anything is
-    /// written. A root that exists but is no directory is itself the file in the way.
+    /// written. A root that exists but is no directory is itself the file in the way. With none
+    /// in the way, the files come back checked, the one form in which they can be written.
     ///
     /// # Errors
     /// [`CliError::ScaffoldFilesExist`] naming each existing file, and [`CliError::FileIo`] when
@@ -79,7 +78,7 @@ impl ScaffoldFiles {
         clippy::cognitive_complexity,
         reason = "the span's expansion and each tracing event's are counted"
     )]
-    pub(crate) fn refuse_existing(&self) -> CliResult<()> {
+    pub(crate) fn refuse_existing(self) -> CliResult<CheckedScaffoldFiles> {
         let root = self.root.as_path();
         let root_exists = root.try_exists().map_err(|e| CliError::file_io(root, e))?;
         if root_exists && !root.is_dir() {
@@ -89,28 +88,10 @@ impl ScaffoldFiles {
         let existing = self.existing()?;
         if existing.is_empty() {
             debug!(root_exists, "none of the scaffold's files exists yet");
-            return Ok(());
+            return Ok(CheckedScaffoldFiles::new(self));
         }
         debug!(existing = existing.len(), "scaffold files already exist");
         Err(CliError::scaffold_files_exist(existing))
-    }
-
-    /// Writes every file, and never replaces one: a file that exists by the time it is written
-    /// is refused, in the same step as the file is created.
-    ///
-    /// # Errors
-    /// [`CliError::ScaffoldFilesExist`] naming a file that exists, and [`CliError::FileIo`] if a
-    /// directory or file cannot be written.
-    #[instrument(skip_all, fields(files = self.files.len()))]
-    pub(crate) fn write_new(&self) -> CliResult<()> {
-        for file in &self.files {
-            let bytes = match &file.contents {
-                Contents::Text(text) => text.as_bytes(),
-                Contents::Bytes(bytes) => bytes,
-            };
-            write_new_file(&file.path, bytes, ExistingFileRefusal::Scaffolded)?;
-        }
-        Ok(())
     }
 
     /// The files in the scaffold's way, in the order the files are written: each that exists
@@ -160,9 +141,13 @@ mod tests {
     }
 
     #[test]
-    fn a_scaffold_holds_the_root_it_was_built_under() {
-        let root = Path::new("/work/acme");
-        assert_eq!(two_files(root).root(), root);
+    fn a_checked_scaffold_holds_the_root_it_was_built_under() {
+        let tmp = TempDir::new().expect("temp dir");
+        let root = tmp.path().join("acme");
+        let checked = two_files(&root)
+            .refuse_existing()
+            .expect("nothing in the way");
+        assert_eq!(checked.root(), root);
     }
 
     #[test]
@@ -237,7 +222,11 @@ mod tests {
     fn write_new_writes_text_and_bytes_with_their_parents() {
         let tmp = TempDir::new().expect("temp dir");
 
-        two_files(tmp.path()).write_new().expect("written");
+        two_files(tmp.path())
+            .refuse_existing()
+            .expect("nothing in the way")
+            .write_new()
+            .expect("written");
 
         assert_eq!(
             fs::read_to_string(tmp.path().join("fun.toml")).expect("read fun.toml"),
@@ -250,12 +239,15 @@ mod tests {
     }
 
     #[test]
-    fn write_new_never_replaces_a_file() {
+    fn write_new_never_replaces_a_file_made_after_the_check() {
         let tmp = TempDir::new().expect("temp dir");
+        let checked = two_files(tmp.path())
+            .refuse_existing()
+            .expect("nothing in the way yet");
         let existing = tmp.path().join("fun.toml");
         fs::write(&existing, "# mine\n").expect("write fun.toml");
 
-        let err = two_files(tmp.path())
+        let err = checked
             .write_new()
             .expect_err("an existing file is refused");
 

@@ -9,7 +9,7 @@ use tracing::{Span, debug, instrument, warn};
 use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
 use crate::commands::generate::{MountKind, MountedItem};
-use crate::commands::new::ScaffoldFiles;
+use crate::commands::new::CheckedScaffoldFiles;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
@@ -90,7 +90,7 @@ enum SurfaceRoute {
     /// feature.
     Web(AppDomains),
     /// The native surface: a sibling crate of all-new files, none of which is there yet.
-    Native(ScaffoldFiles),
+    Native(CheckedScaffoldFiles),
     /// A surface that is one builder line on the app's `App`.
     BuilderLine,
 }
@@ -187,7 +187,7 @@ fn domain_flag_ignored_note(kind: Surface) -> String {
 fn add_native(
     project: &Project,
     args: &AddSurfaceArgs,
-    files: &ScaffoldFiles,
+    files: &CheckedScaffoldFiles,
     ui: &Ui,
 ) -> CliResult<()> {
     write_native_tree(project, &args.app, files)?;
@@ -427,7 +427,7 @@ fn planned_native_crate(
     project: &Project,
     manifest: &Manifest,
     app: &str,
-) -> CliResult<ScaffoldFiles> {
+) -> CliResult<CheckedScaffoldFiles> {
     use crate::commands::new::native_crate_scaffold;
     use crate::commands::scaffold::ProjectPlan;
 
@@ -441,9 +441,7 @@ fn planned_native_crate(
     Span::current().record("domains", display(domains.packages()));
     let plan = ProjectPlan::new(&name, root.clone(), &[Surface::Native], domains).with_app(app);
     let native_dir = root.join("apps").join(app).join("native");
-    let files = native_crate_scaffold(&plan, &native_dir);
-    files.refuse_existing()?;
-    Ok(files)
+    native_crate_scaffold(&plan, &native_dir).refuse_existing()
 }
 
 /// Write `apps/<app>/native` from `files`, never replacing a file, and register it and its hooks
@@ -455,7 +453,7 @@ fn planned_native_crate(
 /// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
 /// its `workspace` is not a table or its `members` not an array.
 #[instrument(skip_all, fields(app = %app))]
-fn write_native_tree(project: &Project, app: &str, files: &ScaffoldFiles) -> CliResult<()> {
+fn write_native_tree(project: &Project, app: &str, files: &CheckedScaffoldFiles) -> CliResult<()> {
     files.write_new()?;
     WorkspaceManifest::list_workspace_members(
         project.root(),

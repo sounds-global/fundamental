@@ -21,4 +21,4 @@ pub(crate) use domain_crate_scaffold::domain_crate_scaffold;
 pub(crate) use islands_templates::{islands_cargo_toml, islands_lib_rs};
 pub(crate) use native_crate_scaffold::native_crate_scaffold;
 pub(crate) use project_files::ProjectFiles;
-pub(crate) use scaffold_files::ScaffoldFiles;
+pub(crate) use scaffold_files::CheckedScaffoldFiles;
