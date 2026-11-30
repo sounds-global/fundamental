@@ -37,7 +37,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let resolver = PlanResolver::for_run(&prompts, false);
+    let resolver = PlanResolver::for_run_without_yes(&prompts);
     let domain = resolver.domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
     let src = dir.join("src");

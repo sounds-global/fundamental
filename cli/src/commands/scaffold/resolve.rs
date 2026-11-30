@@ -29,11 +29,17 @@ impl<'a> PlanResolver<'a> {
     ///
     /// Every scaffolding command builds its resolver here, once, so whether a run may ask is
     /// decided in one place and logged once at debug with `attended`, `yes` and `interactive`.
-    /// A command without `--yes` (`fun add surface`, every generator) passes `false`. The spans
-    /// of every resolution carry the decision as `interactive`; [`Self::interactive`] answers it
-    /// for the command's own confirmation.
+    /// A command without `--yes` (`fun add surface`, every generator) builds its resolver with
+    /// [`Self::for_run_without_yes`] instead. The spans of every resolution carry the decision as
+    /// `interactive`; [`Self::interactive`] answers it for the command's own confirmation.
     pub(crate) fn for_run(prompts: &'a ScaffoldPrompts, yes: bool) -> Self {
         Self::deciding(prompts, user_attended(), yes)
+    }
+
+    /// The resolver [`Self::for_run`] builds for a command that has no `--yes` flag: it may
+    /// prompt and confirm whenever a person attends the run.
+    pub(crate) fn for_run_without_yes(prompts: &'a ScaffoldPrompts) -> Self {
+        Self::for_run(prompts, false)
     }
 
     /// A resolver that may ask exactly as given, for a test that drives one branch.
@@ -827,6 +833,15 @@ mod tests {
     fn without_yes_an_unattended_run_is_non_interactive() {
         let p = non_interactive();
         assert!(!PlanResolver::deciding(&p, false, false).interactive());
+    }
+
+    #[test]
+    fn a_run_without_yes_is_interactive_exactly_when_attended() {
+        let p = non_interactive();
+        assert_eq!(
+            PlanResolver::for_run_without_yes(&p).interactive(),
+            user_attended()
+        );
     }
 
     #[test]

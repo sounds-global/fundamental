@@ -88,7 +88,7 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
     let prompts = ScaffoldPrompts::new(ctx);
     let model_crate = resolve_model_crate(
         &project,
-        &PlanResolver::for_run(&prompts, false),
+        &PlanResolver::for_run_without_yes(&prompts),
         &args.app,
         args.domain.as_deref(),
     )?;

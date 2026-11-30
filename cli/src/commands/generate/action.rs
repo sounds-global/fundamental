@@ -45,7 +45,7 @@ pub(crate) fn run(args: GenerateActionArgs, ctx: CommandContext) -> CliResult<()
         &args,
         &project,
         &prompts,
-        &PlanResolver::for_run(&prompts, false),
+        &PlanResolver::for_run_without_yes(&prompts),
     )
 }
 

@@ -38,8 +38,8 @@ pub(crate) fn run(args: GenerateMessageArgs, ctx: CommandContext) -> CliResult<(
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
-    let domain =
-        PlanResolver::for_run(&prompts, false).domain_crate(args.domain.as_deref(), &project)?;
+    let domain = PlanResolver::for_run_without_yes(&prompts)
+        .domain_crate(args.domain.as_deref(), &project)?;
     let dir = domain.dir_under(project.root());
 
     // Planned and checked before anything is written, so a refusal leaves the domain as it was.
