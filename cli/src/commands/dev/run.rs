@@ -1,12 +1,13 @@
 //! `fun dev`: run one app or a set from one cargo invocation, rebuilding and restarting on change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use clap::ValueEnum;
 use fundamental::config::loader::INSTANCE_ENV;
-use fundamental_dev::{BuildPlan, DevApp, DevLoop};
+use fundamental::core::AnyError;
+use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
 use tracing::{info, instrument};
 
 use super::DevArgs;
@@ -17,6 +18,7 @@ use crate::commands::build::native::{
 };
 use crate::commands::build::web::{build_islands, build_styles_and_assets};
 use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin};
+use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
 const INTROSPECT: &str = "introspect";
@@ -143,7 +145,7 @@ fn with_bundle_steps(
     project: &Project,
     css: Vec<(String, Option<String>)>,
     release: bool,
-    ui: crate::ui::Ui,
+    ui: Ui,
 ) -> DevLoop {
     let project = project.clone();
     let root = project.root().to_path_buf();
@@ -170,7 +172,7 @@ fn with_bundle_steps(
 }
 
 /// A `.css` file in a `styles` tree; one elsewhere may be `include_str!`-ed into a binary.
-fn is_stylesheet(path: &std::path::Path) -> bool {
+fn is_stylesheet(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "css")
         && path
             .parent()
@@ -189,8 +191,8 @@ fn bundle_bases(manifest: &Manifest, web_apps: &[String]) -> Vec<(String, Option
     css
 }
 
-fn dev_error(error: CliError) -> fundamental_dev::DevError {
-    fundamental_dev::DevError::Other(fundamental::core::AnyError::new(error))
+fn dev_error(error: CliError) -> DevError {
+    DevError::Other(AnyError::new(error))
 }
 
 fn web_apps(manifest: &Manifest, apps: &[String], surfaces: &[Surface]) -> Vec<String> {
@@ -318,7 +320,7 @@ fn run_native(
     project: &Project,
     manifest: &Manifest,
     app: &str,
-    ui: &crate::ui::Ui,
+    ui: &Ui,
 ) -> CliResult<()> {
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
@@ -411,16 +413,10 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DevArgs, cargo_run};
+    use super::cargo_run;
+    use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, Project};
-    use clap::Parser;
     use tempfile::TempDir;
-
-    #[derive(Parser)]
-    struct Probe {
-        #[command(flatten)]
-        dev: DevArgs,
-    }
 
     fn manifest_with(body: &str) -> (TempDir, Manifest) {
         let tmp = TempDir::new().unwrap();
@@ -490,7 +486,7 @@ mod tests {
             manifest.web_css_command("www_days").as_deref(),
             Some("true")
         );
-        let args = Probe::try_parse_from(["dev"]).unwrap().dev;
+        let args = parse_dev_args(&[]).unwrap();
         let plan = super::build_plan(
             &args,
             &project,

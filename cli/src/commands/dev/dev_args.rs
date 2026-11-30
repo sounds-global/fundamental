@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::Args;
+use clap::{ArgAction, Args};
 
 use crate::commands::build::native::NativePlatform;
 
@@ -19,7 +19,7 @@ pub struct DevArgs {
     pub(super) release: bool,
 
     /// Watch the sources and rebuild and restart on change (default; `--watch false` builds once)
-    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long, default_value_t = true, action = ArgAction::Set)]
     pub(super) watch: bool,
 
     /// Build once, run, and supervise without rebuilding; the later of this and `--watch` wins
@@ -61,10 +61,11 @@ impl DevArgs {
     }
 }
 
+/// Parse a [`DevArgs`] from `fun dev`'s arguments, given without the program name.
 #[cfg(test)]
-mod tests {
-    use super::DevArgs;
+pub(super) fn parse_dev_args(argv: &[&str]) -> Result<DevArgs, clap::Error> {
     use clap::Parser;
+    use std::iter::once;
 
     #[derive(Parser)]
     struct Probe {
@@ -72,10 +73,16 @@ mod tests {
         dev: DevArgs,
     }
 
+    Probe::try_parse_from(once("dev").chain(argv.iter().copied())).map(|probe| probe.dev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dev_args;
+
     fn watching(argv: &[&str]) -> bool {
-        Probe::try_parse_from(std::iter::once("dev").chain(argv.iter().copied()))
+        parse_dev_args(argv)
             .expect("the command line parses")
-            .dev
             .watching()
     }
 
