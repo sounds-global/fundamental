@@ -1,5 +1,7 @@
 //! [`AppError`] — what an app refuses at start-up.
 
+use std::string::FromUtf8Error;
+
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
@@ -73,37 +75,152 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// Two readiness probes on the admin port (`App::probe`, `AppPart::probes` or the default
+    /// pool's `sql`) share a name, so readiness could not say which one failed.
+    #[error(
+        code = "SERVE_007",
+        message = "two readiness probes are named {probe}; give each probe on the admin port its own name",
+        status = 500
+    )]
+    ProbeNamedTwice {
+        /// The name both probes give.
+        probe: &'static str,
+    },
+
+    /// The process's metrics registry refused a metric at start-up, most often one registered
+    /// twice.
+    #[error(
+        code = "SERVE_008",
+        message = "the metrics registry refused a metric",
+        status = 500
+    )]
+    MetricsRefused {
+        /// Why the registry refused it.
+        #[source]
+        source: prometheus::Error,
+    },
+
+    /// The admin port's `/metrics` could not encode the process's metrics registry.
+    #[error(
+        code = "SERVE_009",
+        message = "the metrics could not be rendered",
+        status = 500
+    )]
+    MetricsUnrendered {
+        /// Why the registry could not be encoded.
+        #[source]
+        source: prometheus::Error,
+    },
+
+    /// The admin port's `/metrics` encoded the process's metrics registry as bytes that are not
+    /// UTF-8 text.
+    #[error(
+        code = "SERVE_010",
+        message = "the metrics were not rendered as UTF-8 text",
+        status = 500
+    )]
+    MetricsNotText {
+        /// Where the encoded bytes stop being UTF-8.
+        #[source]
+        source: FromUtf8Error,
+    },
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as StdError;
+
     use super::*;
     use fundamental_core::Error as _;
 
+    /// The code, HTTP status and retryable flag `error` carries.
+    fn metadata(error: &AppError) -> (&'static str, u16, bool) {
+        (
+            error.error_code(),
+            error.http_status_code(),
+            error.is_retryable(),
+        )
+    }
+
     #[test]
-    fn each_refusal_has_its_own_code() {
-        assert_eq!(AppError::ChoiceUnremembered.error_code(), "SERVE_001");
-        assert_eq!(AppError::Stateless.error_code(), "SERVE_002");
-        assert_eq!(AppError::Stateless.http_status_code(), 500);
+    fn a_policy_reading_no_cookie_is_serve_001() {
+        assert_eq!(
+            metadata(&AppError::ChoiceUnremembered),
+            ("SERVE_001", 500, false)
+        );
+    }
+
+    #[test]
+    fn an_app_with_no_state_is_serve_002() {
+        assert_eq!(metadata(&AppError::Stateless), ("SERVE_002", 500, false));
+    }
+
+    #[test]
+    fn an_undeclared_app_is_serve_003() {
         let undeclared = AppError::Undeclared {
             app: "www".to_owned(),
         };
-        assert_eq!(undeclared.error_code(), "SERVE_003");
+        assert_eq!(metadata(&undeclared), ("SERVE_003", 500, false));
+    }
+
+    #[test]
+    fn a_surface_the_app_does_not_run_is_serve_004() {
         let not_run = AppError::SurfaceNotRun {
             app: "www".to_owned(),
             surface: "worker".to_owned(),
         };
-        assert_eq!(not_run.error_code(), "SERVE_004");
+        assert_eq!(metadata(&not_run), ("SERVE_004", 500, false));
+    }
+
+    #[test]
+    fn a_sync_store_with_no_database_is_serve_005() {
         let store = AppError::SyncStoreUndeclared {
             app: "www".to_owned(),
             store: "cql",
         };
-        assert_eq!(store.error_code(), "SERVE_005");
+        assert_eq!(metadata(&store), ("SERVE_005", 500, false));
+    }
+
+    #[test]
+    fn a_state_that_could_not_be_built_is_serve_006() {
         let failed = AppError::StateFailed {
             source: AnyError::new(AppError::Stateless),
         };
-        assert_eq!(failed.error_code(), "SERVE_006");
-        assert_eq!(failed.http_status_code(), 500);
-        assert!(!failed.is_retryable());
+        assert_eq!(metadata(&failed), ("SERVE_006", 500, false));
+    }
+
+    #[test]
+    fn two_probes_sharing_a_name_are_serve_007() {
+        let twice = AppError::ProbeNamedTwice { probe: "nats" };
+        assert_eq!(metadata(&twice), ("SERVE_007", 500, false));
+    }
+
+    #[test]
+    fn a_metric_the_registry_refuses_is_serve_008() {
+        let refused = AppError::MetricsRefused {
+            source: prometheus::Error::AlreadyReg,
+        };
+        assert_eq!(metadata(&refused), ("SERVE_008", 500, false));
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_encoded_is_serve_009() {
+        let unrendered = AppError::MetricsUnrendered {
+            source: prometheus::Error::Msg("broken".to_owned()),
+        };
+        assert_eq!(metadata(&unrendered), ("SERVE_009", 500, false));
+    }
+
+    #[test]
+    fn metrics_that_are_not_utf8_are_serve_010_and_keep_their_cause() {
+        let source = String::from_utf8(vec![0xff]).expect_err("0xff is never UTF-8");
+        let not_text = AppError::MetricsNotText { source };
+        assert_eq!(metadata(&not_text), ("SERVE_010", 500, false));
+        assert!(
+            StdError::source(&not_text)
+                .is_some_and(|cause| cause.downcast_ref::<FromUtf8Error>().is_some()),
+            "the UTF-8 error stays in the chain"
+        );
     }
 }

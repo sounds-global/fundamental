@@ -26,11 +26,14 @@
 mod app;
 mod app_error;
 mod app_part;
+mod boxed_probe;
 mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;
 mod launch;
 mod part_surface;
+mod register_app_info;
+mod scrape;
 mod served;
 #[cfg(feature = "socket")]
 mod socket;
