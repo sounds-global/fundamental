@@ -135,10 +135,12 @@ fn default_out(
 mod tests {
     use std::fs;
 
+    use fundamental_package::PackageProfile;
     use tempfile::TempDir;
 
-    use super::app_bins;
-    use crate::helpers::{Project, assert_file_io};
+    use super::{app_bins, default_out, refuse_a_changed_tree};
+    use crate::CliError;
+    use crate::helpers::{Project, assert_file_io, git, logged};
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("tempdir");
@@ -168,5 +170,42 @@ mod tests {
         let err = app_bins(&project, "absent").expect_err("no Cargo.toml");
 
         assert_file_io(&err, &project.app_dir("absent").join("Cargo.toml"));
+    }
+
+    #[test]
+    fn a_changed_tree_is_refused_in_a_span_naming_its_root() {
+        let (_t, project) = project();
+        git(project.root(), &["init", "-q", "-b", "main"]).expect("git init");
+
+        let (refused, logs) = logged(|| refuse_a_changed_tree(&project));
+
+        assert!(
+            matches!(refused, Err(CliError::PackageFromChangedTree { .. })),
+            "{refused:?}"
+        );
+        assert!(
+            logs.contains(&format!(
+                "refuse_a_changed_tree{{root={}}}",
+                project.root().display()
+            )),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_package_path_with_no_build_directory_is_a_span_naming_the_app_and_commit() {
+        let (_t, project) = project();
+
+        let (out, logs) =
+            logged(|| default_out(&project, "acme-web", PackageProfile::Production, "0123abcd"));
+
+        assert!(matches!(out, Err(CliError::CommandSpawn { .. })), "{out:?}");
+        assert!(
+            logs.contains(&format!(
+                "default_out{{app=\"acme-web\" commit=\"0123abcd\" root={} profile=\"production\"}}",
+                project.root().display()
+            )),
+            "{logs}"
+        );
     }
 }
