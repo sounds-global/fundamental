@@ -64,28 +64,37 @@ fn ensure_lines(path: &Path, decl: &str, lines: &str) -> Result<bool, CliError> 
 /// public glob `use` of `<name>` counts. Any other line, or a source that does not parse (which
 /// is logged as a warning with its error), counts only as the whole line.
 fn declares(source: &ModuleSource<'_>, decl: &str) -> (ModuleCheck, bool) {
-    let Ok(item) = parse_str::<Item>(decl) else {
+    let Some(question) = DeclQuestion::of(decl) else {
         return (ModuleCheck::WholeLine, source.has_line(decl));
     };
-    if let Some(name) = declared_module(&item) {
-        let scan = source.scan();
-        return (scan.check(), scan.declares_module(&name, decl));
-    }
-    if let Some(name) = glob_of(&item) {
-        let scan = source.scan();
-        return (scan.check(), scan.re_exports(&name, decl));
-    }
-    (ModuleCheck::WholeLine, source.has_line(decl))
+    let scan = source.scan();
+    let declared = match &question {
+        DeclQuestion::Module(name) => scan.declares_module(name, decl),
+        DeclQuestion::Glob(name) => scan.re_exports(name, decl),
+    };
+    (scan.check(), declared)
 }
 
-/// The module name `item` declares when it is a bare `[vis] mod <name>;` line, with no
-/// attributes and no body.
-fn declared_module(item: &Item) -> Option<String> {
-    match item {
-        Item::Mod(module) if module.attrs.is_empty() && module.content.is_none() => {
-            Some(module.ident.to_string())
+/// What a declaration line asks of a module file that the item scan can answer: whether it
+/// declares a module, or re-exports one whole. A line that asks neither is checked as a whole
+/// line.
+enum DeclQuestion {
+    /// A bare `[vis] mod <name>;` line, with no attributes and no body.
+    Module(String),
+    /// A `pub use <name>::*;` line, as [`glob_of()`] reads it.
+    Glob(String),
+}
+
+impl DeclQuestion {
+    /// The question `decl` asks, or `None` when it does not parse or asks neither.
+    fn of(decl: &str) -> Option<Self> {
+        let item = parse_str::<Item>(decl).ok()?;
+        match &item {
+            Item::Mod(module) if module.attrs.is_empty() && module.content.is_none() => {
+                Some(Self::Module(module.ident.to_string()))
+            }
+            _ => glob_of(&item).map(Self::Glob),
         }
-        _ => None,
     }
 }
 

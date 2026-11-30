@@ -15,9 +15,9 @@ use crate::helpers::{ModuleScan, create_parent_dirs, read_if_present};
 ///
 /// It is shared by [`ensure_module_decl`](fn@crate::helpers::ensure_module_decl) and
 /// [`ensure_re_exported_module`](fn@crate::helpers::ensure_re_exported_module), so both read,
-/// parse, check and write a module file the same way. [`DomainProvision`] and
-/// [`DomainMessages`] build one with [`ModuleSource::new`] from the crate root they have read,
-/// so [`ModuleSource::has_line`] is the one place that decides whether a file holds a line.
+/// parse, check and write a module file the same way. [`DomainProvision`] reads the crate root
+/// with [`ModuleSource::read`] and hands it to [`DomainMessages`], so a crate root has one reader
+/// and [`ModuleSource::has_line`] is the one place that decides whether a file holds a line.
 ///
 /// [`DomainProvision`]: crate::helpers::DomainProvision
 /// [`DomainMessages`]: crate::helpers::DomainMessages
@@ -42,12 +42,6 @@ impl<'p> ModuleSource<'p> {
             String::new()
         });
         Ok(Self { path, text })
-    }
-
-    /// The source at `path` whose text, already read, is `text`: empty when there is no file
-    /// yet.
-    pub(crate) const fn new(path: &'p Path, text: String) -> Self {
-        Self { path, text }
     }
 
     /// The source parsed once, as a [`ModuleScan`] that answers whether it declares or
@@ -100,7 +94,10 @@ mod tests {
 
     /// A source holding `text`, as if read from `path`.
     fn source<'p>(path: &'p Path, text: &str) -> ModuleSource<'p> {
-        ModuleSource::new(path, text.to_owned())
+        ModuleSource {
+            path,
+            text: text.to_owned(),
+        }
     }
 
     #[test]
@@ -196,7 +193,10 @@ mod tests {
         let blocker = tmp.path().join("src");
         fs::write(&blocker, "a file where the directory goes\n").unwrap();
         let path = blocker.join("lib.rs");
-        let source = ModuleSource::new(&path, String::new());
+        let source = ModuleSource {
+            path: &path,
+            text: String::new(),
+        };
 
         let err = source
             .append("mod post;")

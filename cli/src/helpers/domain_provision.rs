@@ -9,7 +9,7 @@ use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
     DomainCrate, DomainDependency, DomainMessages, DomainModule, FeatureListEdit,
     FeatureListGrowth, ModuleSource, WorkspaceManifest, ensure_module_decl, quoted_list,
-    read_if_present, write_file,
+    write_file,
 };
 use crate::ui::Ui;
 
@@ -169,7 +169,7 @@ impl DomainProvision {
     )]
     fn plan_modules(&mut self, contents: &[DomainContent]) -> Result<(), CliError> {
         let root_path = self.src.join("lib.rs");
-        let root = ModuleSource::new(&root_path, read_or_empty(&root_path)?);
+        let root = ModuleSource::read(&root_path)?;
         for content in contents {
             let module = match content.home() {
                 DomainContentHome::Module(module) => module,
@@ -316,18 +316,6 @@ impl DomainProvision {
         )?;
         Ok(())
     }
-}
-
-/// The text at `path`, or empty when there is no file yet (which is logged).
-///
-/// # Errors
-/// [`CliError::FileIo`] when the file exists but cannot be read.
-#[instrument(skip_all, fields(path = %path.display()))]
-fn read_or_empty(path: &Path) -> Result<String, CliError> {
-    Ok(read_if_present(path)?.unwrap_or_else(|| {
-        debug!("no crate root yet; every module is to declare");
-        String::new()
-    }))
 }
 
 #[cfg(test)]
@@ -709,7 +697,7 @@ mod tests {
                 .contains(&DomainAddition::Module(DomainModule::Models))
         );
         assert!(
-            logs.contains("no crate root yet; every module is to declare"),
+            logs.contains("no file yet; starting from empty") && logs.contains("lib.rs"),
             "{logs}"
         );
     }

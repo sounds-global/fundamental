@@ -150,10 +150,12 @@ mod tests {
         TempDir::new().expect("a temporary directory")
     }
 
-    /// What the crate at `dir` lacks, its root holding `root`.
+    /// What the crate at `dir` lacks, its root holding `root`, read as the crate root is.
     fn lacking(dir: &Path, root: &str) -> Result<Vec<MessagesPart>, CliError> {
         let root_path = dir.join("src").join("lib.rs");
-        DomainMessages::lacking(dir, &ModuleSource::new(&root_path, root.to_owned()))
+        fs::create_dir_all(dir.join("src")).expect("the source directory");
+        fs::write(&root_path, root).expect("the crate root");
+        DomainMessages::lacking(dir, &ModuleSource::read(&root_path)?)
     }
 
     #[test]
@@ -215,9 +217,7 @@ mod tests {
     /// The crate at a new directory, its root a one-line doc, with every lacking part added.
     fn crate_with_every_part_added() -> TempDir {
         let dir = crate_dir();
-        fs::create_dir_all(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/lib.rs"), "//! A domain.\n").unwrap();
-        for part in lacking(dir.path(), "").unwrap() {
+        for part in lacking(dir.path(), "//! A domain.\n").unwrap() {
             DomainMessages::add(part, dir.path()).unwrap();
         }
         dir
