@@ -87,21 +87,7 @@ impl<'a> FieldInfo<'a> {
 
     /// The `T` of a `SecretJson<T>` field, looking through an `Option`.
     pub fn secret_json_inner(ty: &Type) -> Option<&Type> {
-        let carrier = Self::secret_carrier(ty);
-        let Type::Path(tp) = carrier else {
-            return None;
-        };
-        let seg = tp.path.segments.last()?;
-        if seg.ident != "SecretJson" {
-            return None;
-        }
-        match &seg.arguments {
-            PathArguments::AngleBracketed(args) => match args.args.first() {
-                Some(GenericArgument::Type(inner)) => Some(inner),
-                _ => None,
-            },
-            _ => None,
-        }
+        type_argument_of(Self::secret_carrier(ty), "SecretJson")
     }
 
     /// Whether a type is an `InMemorySecret` wrapper, which the derive rejects as a field.
@@ -132,18 +118,7 @@ impl<'a> FieldInfo<'a> {
 
     /// The `T` of a `Localized<T>` field, stored as TEXT through `Display`/`FromStr`.
     pub fn localized_inner(ty: &Type) -> Option<&Type> {
-        let Type::Path(tp) = ty else { return None };
-        let seg = tp.path.segments.last()?;
-        if seg.ident != "Localized" {
-            return None;
-        }
-        match &seg.arguments {
-            PathArguments::AngleBracketed(args) => match args.args.first() {
-                Some(GenericArgument::Type(inner)) => Some(inner),
-                _ => None,
-            },
-            _ => None,
-        }
+        type_argument_of(ty, "Localized")
     }
 
     /// Pluralizes an English word; an irregular noun needs `#[model(table = "…")]`.
@@ -522,18 +497,10 @@ impl<'a> FieldInfo<'a> {
 
     /// Whether the type is `Vec<u8>` (after unwrapping `Option`), which maps to BLOB.
     fn is_byte_vec(ty: &Type) -> bool {
-        let Type::Path(tp) = option_inner(ty).unwrap_or(ty) else {
-            return false;
-        };
-        let Some(seg) = tp.path.segments.last() else {
-            return false;
-        };
-        if seg.ident != "Vec" {
-            return false;
-        }
-        matches!(&seg.arguments, PathArguments::AngleBracketed(a)
-            if matches!(a.args.first(), Some(GenericArgument::Type(Type::Path(p)))
-                if p.path.is_ident("u8")))
+        matches!(
+            type_argument_of(option_inner(ty).unwrap_or(ty), "Vec"),
+            Some(Type::Path(element)) if element.path.is_ident("u8")
+        )
     }
 
     /// Maps a Rust type to its SQLite type by its terminal segment, so `StringId` is not
@@ -862,6 +829,25 @@ impl<'a> FieldInfo<'a> {
     }
 }
 
+/// The first type argument of `ty` when its last path segment is named `wrapper` and carries
+/// angle-bracketed arguments, whatever path leads to that segment.
+fn type_argument_of<'t>(ty: &'t Type, wrapper: &str) -> Option<&'t Type> {
+    let Type::Path(type_path) = ty else {
+        return None;
+    };
+    let last = type_path.path.segments.last()?;
+    if last.ident != wrapper {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1023,5 +1009,66 @@ mod tests {
     #[test]
     fn a_column_under_another_option_is_not_nullable() {
         assert!(!column_is_nullable("my::Option<String>"));
+    }
+
+    fn rendered(ty: Option<&Type>) -> Option<String> {
+        ty.map(|inner| quote!(#inner).to_string())
+    }
+
+    #[test]
+    fn type_argument_of_gives_the_first_argument_of_the_named_wrapper() {
+        assert_eq!(
+            rendered(type_argument_of(&ty("a::b::Wrap<u32, String>"), "Wrap")).as_deref(),
+            Some("u32")
+        );
+    }
+
+    #[test]
+    fn type_argument_of_another_wrapper_is_none() {
+        assert_eq!(rendered(type_argument_of(&ty("Vec<u32>"), "Wrap")), None);
+    }
+
+    #[test]
+    fn type_argument_of_a_wrapper_without_arguments_is_none() {
+        assert_eq!(rendered(type_argument_of(&ty("Wrap"), "Wrap")), None);
+    }
+
+    #[test]
+    fn type_argument_of_a_lifetime_first_argument_is_none() {
+        assert_eq!(
+            rendered(type_argument_of(&ty("Wrap<'a, u32>"), "Wrap")),
+            None
+        );
+    }
+
+    #[test]
+    fn type_argument_of_a_non_path_type_is_none() {
+        assert_eq!(rendered(type_argument_of(&ty("&'static str"), "str")), None);
+    }
+
+    #[test]
+    fn secret_json_inner_reads_through_an_option() {
+        assert_eq!(
+            rendered(FieldInfo::secret_json_inner(&ty(
+                "Option<SecretJson<Profile>>"
+            )))
+            .as_deref(),
+            Some("Profile")
+        );
+    }
+
+    #[test]
+    fn localized_inner_reads_the_localized_argument() {
+        assert_eq!(
+            rendered(FieldInfo::localized_inner(&ty("Localized<Title>"))).as_deref(),
+            Some("Title")
+        );
+        assert_eq!(rendered(FieldInfo::localized_inner(&ty("Title"))), None);
+    }
+
+    #[test]
+    fn a_vec_of_another_element_is_not_a_blob() {
+        assert_ne!(FieldInfo::rust_type_to_sqlite(&ty("Vec<i8>")), "BLOB");
+        assert_eq!(FieldInfo::rust_type_to_sqlite(&ty("Vec<u8>")), "BLOB");
     }
 }
