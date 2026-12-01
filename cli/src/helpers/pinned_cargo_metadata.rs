@@ -36,6 +36,7 @@ fn pinned_command(root: &Path) -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::env::temp_dir;
     use std::ffi::OsString;
     use std::path::PathBuf;
 
@@ -75,7 +76,7 @@ mod tests {
 
     #[test]
     fn a_redirected_target_is_where_the_build_goes() {
-        let redirected = std::env::temp_dir().join("fundamental-cargo-target-dir-probe");
+        let redirected = temp_dir().join("fundamental-cargo-target-dir-probe");
         let mut command = pinned_command(framework_root());
         command.env("CARGO_TARGET_DIR", &redirected);
         assert_eq!(target_of(&mut command), redirected);
