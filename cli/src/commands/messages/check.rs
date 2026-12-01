@@ -39,7 +39,8 @@ fn judge(folder: &Path, environment: Environment) -> Result<Vec<Finding>, Vec<St
 /// Checks the messages of every crate in the workspace, or of the one named.
 ///
 /// # Errors
-/// [`CliError::MessagesUnreadable`] when they cannot be read; [`CliError::MessagesRefused`] for an error.
+/// [`CliError::MessagesUnreadable`] when they cannot be read; [`CliError::CommandSpawn`] when
+/// `cargo metadata` cannot be started; [`CliError::MessagesRefused`] for an error.
 pub(crate) fn run(args: MessagesArgs, ctx: CommandContext) -> CliResult<()> {
     let MessagesCommand::Check { package, ci } = args.command;
     let environment = if ci {
@@ -50,10 +51,7 @@ pub(crate) fn run(args: MessagesArgs, ctx: CommandContext) -> CliResult<()> {
     let output = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .output()
-        .map_err(|error| CliError::MessagesUnreadable {
-            package: "the workspace".to_owned(),
-            problems: error.to_string(),
-        })?;
+        .map_err(|source| CliError::command_spawn("cargo metadata", source))?;
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|error| CliError::MessagesUnreadable {
             package: "the workspace".to_owned(),

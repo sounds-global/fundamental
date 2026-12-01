@@ -11,8 +11,8 @@ use crate::{CliError, CliResult};
 /// Runs `fun-<name>` for `words`, `name` first, and exits as it exits.
 ///
 /// # Errors
-/// [`CliError::NoSuchCommand`] when no `fun-<name>` is on `PATH`, [`CliError::Io`] when it
-/// cannot be started.
+/// [`CliError::NoSuchCommand`] when no `fun-<name>` is on `PATH`, [`CliError::CommandSpawn`]
+/// when it cannot be started.
 pub(crate) fn run(words: Vec<OsString>) -> CliResult<()> {
     let Some((name, rest)) = words.split_first() else {
         return Err(CliError::NoSuchCommand {
@@ -27,10 +27,7 @@ pub(crate) fn run(words: Vec<OsString>) -> CliResult<()> {
     let status = Command::new(&program)
         .args(rest)
         .status()
-        .map_err(|e| CliError::Io {
-            path: program.display().to_string(),
-            reason: e.to_string(),
-        })?;
+        .map_err(|source| CliError::command_spawn(program.display().to_string(), source))?;
     if status.success() {
         Ok(())
     } else {

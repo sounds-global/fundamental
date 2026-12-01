@@ -262,10 +262,7 @@ fn registered_addresses(app: &str, bin: &str, release: bool) -> CliResult<BTreeS
     let output = Command::new("cargo")
         .args(&cargo_args)
         .output()
-        .map_err(|err| CliError::CommandSpawn {
-            bin: "cargo".to_string(),
-            reason: err.to_string(),
-        })?;
+        .map_err(|source| CliError::command_spawn("cargo", source))?;
     if !output.status.success() {
         return Err(CliError::CommandFailed {
             code: output.status.code().unwrap_or(1),
@@ -332,10 +329,7 @@ fn cargo_run(cargo_args: &[String]) -> CliResult<()> {
     let status = Command::new("cargo")
         .args(cargo_args)
         .status()
-        .map_err(|err| CliError::CommandSpawn {
-            bin: "cargo".to_string(),
-            reason: err.to_string(),
-        })?;
+        .map_err(|source| CliError::command_spawn("cargo", source))?;
     if !status.success() {
         return Err(CliError::CommandFailed {
             code: status.code().unwrap_or(1),
@@ -348,10 +342,9 @@ fn cargo_run(cargo_args: &[String]) -> CliResult<()> {
 fn run_shell(line: &str, passthrough: &[String], cwd: &Path) -> CliResult<()> {
     let mut command = shell_command(line, passthrough);
     command.current_dir(cwd);
-    let status = command.status().map_err(|err| CliError::CommandSpawn {
-        bin: SHELL.to_string(),
-        reason: err.to_string(),
-    })?;
+    let status = command
+        .status()
+        .map_err(|source| CliError::command_spawn(SHELL, source))?;
     if !status.success() {
         return Err(CliError::CommandFailed {
             code: status.code().unwrap_or(1),

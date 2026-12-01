@@ -8,6 +8,7 @@ use clap::Args;
 use serde_json::{Value, from_str, to_string_pretty};
 use tracing::instrument;
 
+use super::build_step;
 use crate::helpers::Project;
 use crate::ui::Ui;
 use crate::{CliError, CliResult};
@@ -42,9 +43,9 @@ pub struct WasmArgs {
 /// Execute `fun build wasm`: run `wasm-pack`, then rewrite the package name.
 ///
 /// # Errors
-/// [`CliError::Io`] if `wasm-pack` cannot be launched; [`CliError::FileIo`] if `package.json`
-/// cannot be read or written; [`CliError::Json`] if it is not JSON or cannot be serialised again;
-/// [`CliError::BuildFailed`] if `wasm-pack` exits non-zero.
+/// [`CliError::CommandSpawn`] if `wasm-pack` cannot be started; [`CliError::FileIo`] if
+/// `package.json` cannot be read or written; [`CliError::Json`] if it is not JSON or cannot be
+/// serialised again; [`CliError::BuildFailed`] if `wasm-pack` exits non-zero.
 pub(crate) fn run(args: WasmArgs, project: &Project, ui: &Ui) -> CliResult<()> {
     let crate_path = project.root().join(&args.crate_path);
     ui.section(format!("Building wasm package from {}", args.crate_path));
@@ -67,17 +68,11 @@ pub(crate) fn run(args: WasmArgs, project: &Project, ui: &Ui) -> CliResult<()> {
         wasm_pack.arg("--dev");
     }
 
-    let status = wasm_pack.status().map_err(|e| CliError::Io {
-        path: "wasm-pack".to_string(),
-        reason: format!(
-            "could not run wasm-pack — is it installed? (https://rustwasm.github.io/wasm-pack/): {e}"
-        ),
+    build_step("wasm-pack", &mut wasm_pack).inspect_err(|error| {
+        if matches!(error, CliError::CommandSpawn { .. }) {
+            ui.note("is wasm-pack installed? https://rustwasm.github.io/wasm-pack/");
+        }
     })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
 
     if let Some(npm_name) = &args.npm_name {
         rewrite_package_name(&crate_path.join("pkg").join("package.json"), npm_name, ui)?;

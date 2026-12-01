@@ -52,6 +52,11 @@ impl Container {
         }
     }
 
+    /// The engine's program, `docker` or `podman`.
+    pub(crate) fn engine(&self) -> &str {
+        &self.engine
+    }
+
     pub(crate) fn image(&self) -> &str {
         &self.image
     }
@@ -59,7 +64,8 @@ impl Container {
     /// Builds the image unless the engine already has it.
     ///
     /// # Errors
-    /// [`CliError::BenchDidNotRun`] when the build fails.
+    /// [`CliError::BenchDidNotRun`] when the build fails; [`CliError::CommandSpawn`] when the
+    /// engine cannot be started.
     #[expect(
         clippy::cognitive_complexity,
         reason = "the span and events expand into branches"
@@ -82,9 +88,7 @@ impl Container {
             .arg(context.path().join("Containerfile"))
             .arg(context.path())
             .status()
-            .map_err(|error| {
-                did_not_run(format!("{} build cannot be run: {error}", self.engine))
-            })?;
+            .map_err(|source| CliError::command_spawn(format!("{} build", self.engine), source))?;
         if status.success() {
             Ok(())
         } else {

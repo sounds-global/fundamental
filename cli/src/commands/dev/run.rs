@@ -306,6 +306,7 @@ fn split_targets(
 }
 
 /// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
+#[instrument(skip(args, project, manifest, ui), fields(platform = ?args.platform, release = args.release))]
 fn run_native(
     args: &DevArgs,
     project: &Project,
@@ -320,10 +321,9 @@ fn run_native(
         NativePlatform::Desktop => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
             let mut cargo = cargo_run(project, &native_crate_name(app), args.release);
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo".to_string(),
-                reason: format!("could not run the native app: {e}"),
-            })?;
+            let status = cargo
+                .status()
+                .map_err(|source| CliError::command_spawn("cargo run", source))?;
             if !status.success() {
                 return Err(CliError::DevServerFailed {
                     code: status.code().unwrap_or(-1),
@@ -339,7 +339,7 @@ fn run_native(
             };
             ensure_tauri_cli()?;
             let dir = native_dir(project, app);
-            ensure_mobile_project(&dir, platform, ui)?;
+            ensure_mobile_project(&dir, app, platform, args.release, ui)?;
 
             ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
             let mut cargo = Command::new("cargo");
@@ -350,9 +350,8 @@ fn run_native(
             if let Some(device) = &args.device {
                 cargo.arg(device);
             }
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo tauri".to_string(),
-                reason: format!("could not run cargo tauri {platform} dev: {e}"),
+            let status = cargo.status().map_err(|source| {
+                CliError::command_spawn(format!("cargo tauri {platform} dev"), source)
             })?;
             if !status.success() {
                 return Err(CliError::DevServerFailed {
