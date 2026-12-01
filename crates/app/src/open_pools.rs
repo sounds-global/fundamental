@@ -1,5 +1,7 @@
 //! [`open_pools`]: the app's SQL pools, opened through the credential source their settings name.
 
+use std::time::Instant;
+
 use fundamental_config::AppSettings;
 use fundamental_config::settings::DatabaseSettings;
 use fundamental_core::AnyError;
@@ -22,6 +24,7 @@ pub(crate) async fn open_pools(
     settings: &AppSettings,
     source: &CredentialSource,
 ) -> Result<SqlConnections, AnyError> {
+    let started = Instant::now();
     let config = settings.config();
     let leasing = leasing_pools(&config.database);
     let vault = if leasing.is_empty() {
@@ -35,9 +38,25 @@ pub(crate) async fn open_pools(
         );
         source.client(Surface::Pools).await?
     };
-    SqlConnections::from_settings(&config.database, settings.environment(), vault.as_ref())
-        .await
-        .map_err(CredentialSource::refused_lease)
+    let connections =
+        SqlConnections::from_settings(&config.database, settings.environment(), vault.as_ref())
+            .await
+            .map_err(CredentialSource::refused_lease)?;
+    info!(
+        pools = ?pool_names(&config.database),
+        leasing = ?leasing,
+        elapsed = ?started.elapsed(),
+        "the SQL pools are opened"
+    );
+    Ok(connections)
+}
+
+fn pool_names(database: &DatabaseSettings) -> Vec<&str> {
+    database
+        .connections()
+        .filter(|pool| pool.engine == SQL)
+        .map(|pool| pool.name.unwrap_or(DEFAULT_POOL))
+        .collect()
 }
 
 /// The SQL pools in `database` that lease their credential, by domain; `default` is
@@ -61,9 +80,45 @@ const DEFAULT_POOL: &str = "default";
 
 #[cfg(test)]
 mod tests {
+    use std::fs::write;
+
     use fundamental_config::settings::{CqlSettings, CredentialSource, SqlSettings};
+    use fundamental_core::Environment;
+    use tempfile::tempdir;
+    use tracing_test::traced_test;
 
     use super::*;
+
+    #[tokio::test]
+    #[traced_test]
+    async fn opening_pools_is_logged_with_how_long_it_took_and_the_pools() {
+        let dir = tempdir().expect("a directory");
+        let manifest = dir.path().join(AppSettings::MANIFEST);
+        write(
+            &manifest,
+            "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nweb = { port = 18080 }\n",
+        )
+        .expect("written");
+        let settings = AppSettings::load_in("www", &manifest, Environment::Development)
+            .expect("the manifest loads");
+        let source = crate::credential_source::CredentialSource::new(&Default::default());
+
+        open_pools(&settings, &source).await.expect("opened");
+
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("the SQL pools are opened"))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [line] if line.contains("elapsed=") && line.contains("pools=") => Ok(()),
+                other => Err(format!(
+                    "one event with `elapsed` and `pools`, got {other:?}"
+                )),
+            }
+        });
+    }
 
     fn vault() -> CredentialSource {
         CredentialSource::VaultDynamic {

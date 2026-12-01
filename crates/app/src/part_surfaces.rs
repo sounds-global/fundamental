@@ -1,7 +1,7 @@
 //! [`part_surfaces`]: every surface the app's parts run, their own and their background ones.
 
 use fundamental_core::AnyError;
-use tracing::debug;
+use tracing::{debug, instrument};
 
 use crate::Served;
 use crate::added_part::AddedPart;
@@ -18,6 +18,11 @@ use crate::part_surface::PartSurface;
 /// Whatever a part's `surfaces` refuses, passed through unchanged, or
 /// [`AppError::BackgroundUnbuilt`] naming the first part whose background surfaces cannot be
 /// built.
+#[instrument(skip_all, fields(parts = parts.len(), has_state = state.is_some()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's and the event's own expansion; the body is one loop"
+)]
 pub(crate) fn part_surfaces<S: 'static>(
     parts: &[AddedPart<S>],
     served: &Served,
@@ -160,6 +165,28 @@ mod tests {
 
     fn names(surfaces: &[PartSurface]) -> Vec<&'static str> {
         surfaces.iter().map(Surface::name).collect()
+    }
+
+    #[test]
+    #[traced_test]
+    fn part_surfaces_run_in_a_span_carrying_the_parts_and_whether_state_is_built() {
+        let part = Given::new(Ok(vec!["mailer"]), Ok(vec!["outbox"]));
+
+        part_surfaces(&[added("www::Mail", part)], &served(), Some(&())).expect("built");
+
+        logs_assert(|lines: &[&str]| {
+            let span = "part_surfaces{parts=1 has_state=true}";
+            match lines
+                .iter()
+                .filter(|line| {
+                    line.contains(span) && line.contains("background surfaces are built")
+                })
+                .count()
+            {
+                0 => Err(format!("no event in `{span}`: {lines:?}")),
+                _ => Ok(()),
+            }
+        });
     }
 
     #[test]

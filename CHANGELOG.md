@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- The app's part surfaces, `SharedVerifier::verify` and the part hooks now say what they ran and
+  how long it took. `part_surfaces` runs in a span carrying `parts` and `has_state`;
+  `SharedVerifier::verify` runs in a span naming the verifier's type that never records the token; and a part's `probes`,
+  `metrics` and `verifier`, the builder's probe and verifier, and the opening of the SQL pools
+  each log one event with an `elapsed` field naming the part, probe or pools it ran for.
 - `AppError::PartFailed { part, hook, source }` (`SERVE_017`, status 500, not retryable) names
   the part and the hook whenever a part's `install`, `surfaces`, `probes`, `metrics` or `check`
   fails, with the part's own error as its source. Every hook of a part now runs in a span with
