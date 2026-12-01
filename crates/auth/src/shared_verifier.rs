@@ -97,8 +97,10 @@ where
 #[cfg(test)]
 mod tests {
     use fundamental_observability::testing::CapturedLogs;
+    use tokio::runtime::Builder;
     use tracing::subscriber::with_default;
     use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::registry;
 
     use crate::{InvalidToken, UserId};
 
@@ -154,12 +156,12 @@ mod tests {
     #[test]
     fn verifying_runs_in_a_span_naming_the_verifier_and_never_the_token() {
         let captured = CapturedLogs::default();
-        let subscriber = tracing_subscriber::registry().with(captured.layer());
+        let subscriber = registry().with(captured.layer());
         let verifier = SharedVerifier::new(OneSession);
         let token = SecretString::new("good".to_owned());
 
         let verified = with_default(subscriber, || {
-            tokio::runtime::Builder::new_current_thread()
+            Builder::new_current_thread()
                 .build()
                 .expect("a runtime")
                 .block_on(verifier.verify(&token))
