@@ -8,6 +8,7 @@ mod ask_app_feature;
 mod assert_file_io;
 #[cfg(test)]
 mod assert_not_a_table;
+mod cargo_metadata;
 mod cargo_target_dir;
 mod command_entry;
 mod command_index;
@@ -77,6 +78,9 @@ pub(crate) use ask_app_feature::ask_app_feature;
 pub(crate) use assert_file_io::assert_file_io;
 #[cfg(test)]
 pub(crate) use assert_not_a_table::assert_not_a_table;
+pub(crate) use cargo_metadata::{
+    MetadataFailure, cargo_metadata, pinned_cargo_metadata, target_directory,
+};
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
 pub(crate) use command_index::CommandIndex;

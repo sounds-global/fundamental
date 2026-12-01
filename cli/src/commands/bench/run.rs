@@ -12,8 +12,7 @@ use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
 use super::{BenchArgs, BenchCommand};
 
-use crate::commands::test::metadata;
-use crate::helpers::{Project, WorkspaceManifest};
+use crate::helpers::{Project, WorkspaceManifest, cargo_metadata, target_directory};
 use crate::{CliError, CliResult, CommandContext};
 
 /// The profile the live layers build with: `release` with debug assertions on.
@@ -34,10 +33,8 @@ pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
         .layer
         .unwrap_or(BenchCommand::Instructions { save: args.save });
     let save = args.save || matches!(layer, BenchCommand::Instructions { save: true });
-    let metadata = metadata(root, &["--no-deps"])?;
-    let target_dir = metadata["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
+    let metadata = workspace_metadata(root)?;
+    let target_dir = target_directory(&metadata)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
     let targets = BenchTarget::all_named(&metadata, layer.target());
     if targets.is_empty() {
@@ -274,13 +271,37 @@ fn bench_error(error: BenchError) -> CliError {
     did_not_run(error.to_string())
 }
 
+/// What `cargo metadata` says of the workspace at `root`; a failure after cargo started is
+/// [`CliError::TestsDidNotRun`], as it is for `fun test`.
+fn workspace_metadata(root: &Path) -> CliResult<serde_json::Value> {
+    cargo_metadata(root, false).map_err(|failure| {
+        failure.into_cli_error(|failure| CliError::TestsDidNotRun {
+            reason: failure.to_string(),
+        })
+    })
+}
+
 fn did_not_run(reason: String) -> CliError {
     CliError::BenchDidNotRun { reason }
 }
 
 #[cfg(test)]
 mod tests {
+    use fundamental::Error as _;
+
     use super::*;
+
+    #[test]
+    fn a_workspace_cargo_cannot_read_is_a_test_run_with_no_verdict() {
+        let empty = tempfile::tempdir().expect("a directory");
+        let error = workspace_metadata(empty.path()).expect_err("no manifest, no answer");
+        assert!(
+            matches!(&error, CliError::TestsDidNotRun { reason } if reason.contains("Cargo.toml")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_060");
+        assert_eq!(error.http_status_code(), 500);
+    }
 
     #[test]
     fn the_live_profile_is_found_in_the_workspace_manifest() {

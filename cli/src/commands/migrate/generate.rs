@@ -1,7 +1,11 @@
 //! `fun migrate generate`, `regenerate` and `rebase`, run in each owner's `migrations` test.
 
+use std::path::Path;
 use std::process::Command;
 
+use tracing::warn;
+
+use crate::helpers::cargo_metadata;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Read by `fundamental_db::migration::generate::NAME_VARIABLE`.
@@ -81,14 +85,16 @@ fn owners(metadata: &serde_json::Value, package: Option<&str>) -> Vec<Owner> {
     }
 }
 
-/// Nothing when it cannot be read.
-fn workspace_metadata() -> serde_json::Value {
-    Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .output()
-        .ok()
-        .and_then(|output| serde_json::from_slice(&output.stdout).ok())
-        .unwrap_or_default()
+/// Nothing when it cannot be read: the owners are then every package, and cargo says what is
+/// missing.
+fn workspace_metadata(root: &Path) -> serde_json::Value {
+    cargo_metadata(root, false).unwrap_or_else(|failure| {
+        warn!(
+            %failure,
+            "the workspace cannot be read, so every package runs its migration test"
+        );
+        serde_json::Value::default()
+    })
 }
 
 /// The `cargo` arguments running every owner's migration test, with its features, in one build.
@@ -133,7 +139,10 @@ fn cargo_args(owners: &[Owner]) -> Vec<String> {
 /// # Errors
 /// [`CliError::MigrateSpawn`] when `cargo` cannot start; [`CliError::MigrateFailed`] when an owner refuses.
 pub(crate) fn run(package: Option<String>, writes: &Writes, ctx: CommandContext) -> CliResult<()> {
-    let cargo = cargo_args(&owners(&workspace_metadata(), package.as_deref()));
+    let cargo = cargo_args(&owners(
+        &workspace_metadata(Path::new(".")),
+        package.as_deref(),
+    ));
     let (set, cleared) = writes.variables();
     let ui = ctx.ui();
     ui.section(match writes {
@@ -165,7 +174,20 @@ pub(crate) fn run(package: Option<String>, writes: &Writes, ctx: CommandContext)
 
 #[cfg(test)]
 mod tests {
-    use super::{Writes, cargo_args, owners};
+    use super::{Writes, cargo_args, owners, workspace_metadata};
+    use crate::helpers::logged;
+
+    #[test]
+    fn an_unreadable_workspace_warns_with_its_cause_and_runs_every_owner() {
+        let empty = tempfile::tempdir().expect("a folder");
+        let (metadata, logs) = logged(|| workspace_metadata(empty.path()));
+        assert!(metadata.is_null(), "{metadata}");
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(logs.contains("cannot be read"), "{logs}");
+        assert!(logs.contains("Cargo.toml"), "the cause is logged: {logs}");
+        assert!(owners(&metadata, None).is_empty());
+        assert!(cargo_args(&[]).contains(&"--workspace".to_owned()));
+    }
 
     #[test]
     fn a_rewrite_is_asked_for_in_its_own_variable_and_a_name_in_the_names() {
