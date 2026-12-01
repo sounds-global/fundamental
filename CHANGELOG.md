@@ -985,7 +985,12 @@ The first public release.
   failing to read the current directory reports `CLI_102`. A script that matched one of the old
   codes for a program that would not start matches `CLI_032` instead. `fun build` now opens a
   `cargo_build` span carrying the app and whether it is a release build, as each native build
-  step does.
+  step does, and the native runs of `fun dev` open a `run_native` span carrying the same.
+- `cargo metadata` that starts but cannot say where the workspace builds, in `fun build`,
+  `fun dev` and `fun package`, now reports `CLI_106` (`CargoMetadataFailed`, "cargo metadata
+  could not say where the build goes: <reason>"), where it was `CLI_032`. The reason is cargo's
+  standard error, or a missing `target_directory`; an answer that is not JSON keeps the parser's
+  error as its cause. A script that matched `CLI_032` for these matches `CLI_106` instead.
 - **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
   `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
   its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.

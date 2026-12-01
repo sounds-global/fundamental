@@ -231,7 +231,8 @@ fn css_inputs(project_root: &Path, app_dir: &Path) -> [PathBuf; 5] {
 /// # Errors
 /// [`CliError::Build`] forwarding the `BUILD_0xx` code, with its cause, when the pinned
 /// `tailwindcss` cannot be found or fetched; [`CliError::CommandSpawn`] when `sh` cannot be
-/// started; [`CliError::Io`] when `PATH` cannot be extended; [`CliError::CssCommandFailed`] when the line exits non-zero.
+/// started; [`CliError::Io`] when `PATH` cannot be extended; [`CliError::CssCommandFailed`] when
+/// the line exits non-zero.
 fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui) -> CliResult<()> {
     ui.section("Building styles");
     ui.detail(command.to_string());

@@ -43,9 +43,9 @@ pub struct WasmArgs {
 /// Execute `fun build wasm`: run `wasm-pack`, then rewrite the package name.
 ///
 /// # Errors
-/// [`CliError::CommandSpawn`] if `wasm-pack` cannot be started; [`CliError::FileIo`] if `package.json`
-/// cannot be read or written; [`CliError::Json`] if it is not JSON or cannot be serialised again;
-/// [`CliError::BuildFailed`] if `wasm-pack` exits non-zero.
+/// [`CliError::CommandSpawn`] if `wasm-pack` cannot be started; [`CliError::FileIo`] if
+/// `package.json` cannot be read or written; [`CliError::Json`] if it is not JSON or cannot be
+/// serialised again; [`CliError::BuildFailed`] if `wasm-pack` exits non-zero.
 pub(crate) fn run(args: WasmArgs, project: &Project, ui: &Ui) -> CliResult<()> {
     let crate_path = project.root().join(&args.crate_path);
     ui.section(format!("Building wasm package from {}", args.crate_path));

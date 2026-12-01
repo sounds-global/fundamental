@@ -25,7 +25,7 @@ const BASELINE_DIR: &str = "benches/baseline";
 ///
 /// # Errors
 /// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`];
-/// [`CliError::CommandSpawn`] when `cargo` cannot be started.
+/// [`CliError::CommandSpawn`] when `cargo` or the container engine cannot be started.
 #[instrument(skip_all, fields(layer = ?args.layer, save = args.save))]
 pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -233,7 +233,9 @@ fn count_in_container(
         let status = container
             .command(root, &built, &cargo)
             .status()
-            .map_err(|error| did_not_run(format!("the container cannot be run: {error}")))?;
+            .map_err(|source| {
+                CliError::command_spawn(format!("{} run", container.engine()), source)
+            })?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),

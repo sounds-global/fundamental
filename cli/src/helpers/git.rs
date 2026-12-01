@@ -15,18 +15,17 @@ use crate::{CliError, CliResult};
 /// exits non-zero.
 #[instrument(skip(directory), fields(directory = %directory.display()))]
 pub(crate) fn git(directory: &Path, args: &[&str]) -> CliResult<String> {
-    answer_of("git", git_command(directory).args(args))
+    answer_of_git(git_command(directory).args(args))
 }
 
-/// The trimmed standard output of `command`, the program `bin`.
-fn answer_of(bin: &str, command: &mut Command) -> CliResult<String> {
+/// The trimmed standard output of `command`, a run of git.
+fn answer_of_git(command: &mut Command) -> CliResult<String> {
     let output = command
         .output()
-        .map_err(|source| CliError::command_spawn(bin, source))?;
+        .map_err(|source| CliError::command_spawn("git", source))?;
     if !output.status.success() {
         let code = output.status.code().unwrap_or(1);
         debug!(
-            bin,
             code,
             stderr = %String::from_utf8_lossy(&output.stderr).trim(),
             "the program exited non-zero"
@@ -42,12 +41,13 @@ mod tests {
     use std::io;
 
     use fundamental::Error as _;
+    use tempfile::tempdir;
 
     use super::*;
 
     #[test]
     fn a_git_that_cannot_start_names_git_and_keeps_its_cause() {
-        let err = answer_of("git", &mut Command::new("fun-test-no-such-git"))
+        let err = answer_of_git(&mut Command::new("fun-test-no-such-git"))
             .expect_err("a missing program cannot start");
         assert!(
             matches!(&err, CliError::CommandSpawn { bin, .. } if bin == "git"),
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn git_outside_a_repository_is_a_failed_command() {
-        let tmp = tempfile::tempdir().expect("a directory");
+        let tmp = tempdir().expect("a directory");
         let err = git(tmp.path(), &["rev-parse", "--show-toplevel"])
             .expect_err("a bare temporary directory is in no repository");
         assert!(matches!(err, CliError::CommandFailed { .. }), "{err:?}");

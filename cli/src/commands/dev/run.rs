@@ -306,6 +306,7 @@ fn split_targets(
 }
 
 /// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
+#[instrument(skip(args, project, manifest, ui), fields(platform = ?args.platform, release = args.release))]
 fn run_native(
     args: &DevArgs,
     project: &Project,
@@ -338,7 +339,7 @@ fn run_native(
             };
             ensure_tauri_cli()?;
             let dir = native_dir(project, app);
-            ensure_mobile_project(&dir, platform, ui)?;
+            ensure_mobile_project(&dir, app, platform, args.release, ui)?;
 
             ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
             let mut cargo = Command::new("cargo");

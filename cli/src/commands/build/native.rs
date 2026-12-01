@@ -125,7 +125,7 @@ pub(crate) fn cargo_tauri_build(
     let mut args: Vec<&str> = vec!["tauri"];
     match platform.tauri_name() {
         Some(mobile) => {
-            ensure_mobile_project(&native_dir, mobile, ui)?;
+            ensure_mobile_project(&native_dir, app, mobile, release, ui)?;
             args.push(mobile);
             ui.section(format!("Packaging {app} for {mobile}"));
         }
@@ -171,7 +171,13 @@ pub(crate) fn ensure_tauri_cli() -> CliResult<()> {
 /// [`CliError::BuildFailed`] if the init exits non-zero, [`CliError::CommandSpawn`] if it cannot be
 /// started.
 #[instrument(skip(ui), fields(native_dir = %native_dir.display()))]
-pub(crate) fn ensure_mobile_project(native_dir: &Path, platform: &str, ui: &Ui) -> CliResult<()> {
+pub(crate) fn ensure_mobile_project(
+    native_dir: &Path,
+    app: &str,
+    platform: &str,
+    release: bool,
+    ui: &Ui,
+) -> CliResult<()> {
     let gen_dir = match platform {
         "ios" => native_dir.join("gen").join("apple"),
         _ => native_dir.join("gen").join("android"),

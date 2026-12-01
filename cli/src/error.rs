@@ -642,6 +642,20 @@ pub(crate) enum CliError {
     )]
     CommandFailed { code: i32 },
 
+    /// `cargo metadata` started but could not say where the workspace builds: it exited
+    /// non-zero (`reason` holds its standard error), answered something that is not JSON (the
+    /// `serde_json` error is the cause), or named no `target_directory`.
+    #[error(
+        code = "CLI_106",
+        message = "cargo metadata could not say where the build goes: {reason}",
+        status = 500
+    )]
+    CargoMetadataFailed {
+        reason: String,
+        #[source]
+        source: Option<serde_json::Error>,
+    },
+
     // CLI_034 is retired, never reused.
     /// `fun run <address>` named a command in neither `[commands]` nor any app's `commands` binary.
     #[error(

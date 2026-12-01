@@ -52,6 +52,11 @@ impl Container {
         }
     }
 
+    /// The engine's program, `docker` or `podman`.
+    pub(crate) fn engine(&self) -> &str {
+        &self.engine
+    }
+
     pub(crate) fn image(&self) -> &str {
         &self.image
     }
