@@ -98,7 +98,7 @@ The first public release.
   `App::probe` and the new `AppPart::probes` add named `ReadinessProbe`s beside the default
   pool's `sql` probe: `/ready` answers not-ready (`ADMIN_001`, 503) while any fails, names every
   failing probe in its answer and logs each in a `readiness probe failed` warning. Two probes
-  sharing a name, the default pool's `sql` among them, are refused at start-up with `SERVE_007`,
+  sharing a name, the default pool's `sql` among them, are refused at start-up with `ADMIN_004`,
   since `/ready` reports each probe by its name; a probe or renderer that cannot be built
   refuses the start with its own error. A metric the registry refuses is refused with
   `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`, or

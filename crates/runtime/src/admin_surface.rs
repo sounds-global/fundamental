@@ -1,6 +1,6 @@
 //! The operational surface every service exposes ([`AdminSurface`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 
 use fundamental_core::listen::Listen;
@@ -10,7 +10,7 @@ use fundamental_api::ApiServer;
 use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceState};
 use fundamental_server::{Method, Route, Router};
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::{info, instrument, warn};
 
 use crate::admin_error::AdminError;
 
@@ -132,8 +132,15 @@ impl AdminSurface {
     /// Builds the supervised surface, ready to hand to a [`Runtime`](crate::Runtime).
     ///
     /// # Errors
-    /// [`AnyError`] if a route cannot be registered.
+    /// [`AdminError::ProbeNamedTwice`] (`ADMIN_004`) if two probes share a name, since `/ready`
+    /// reports each probe by its name; [`AnyError`] if a route cannot be registered.
+    #[instrument(skip_all, fields(probes = self.probes.len()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is three steps"
+    )]
     pub fn into_surface(self) -> Result<impl crate::Surface, AnyError> {
+        refuse_probes_named_twice(&self.probes)?;
         info!(
             service = self.declaration.service(),
             declaration = ?self.declaration.rendered(),
@@ -172,6 +179,25 @@ impl AdminSurface {
                 ),
             ),
         ))
+    }
+}
+
+/// Refuses `probes` when two of them share a name, logging the name that repeats.
+fn refuse_probes_named_twice(probes: &[Box<dyn ReadinessProbe>]) -> Result<(), AnyError> {
+    let mut seen = HashSet::new();
+    match probes
+        .iter()
+        .map(|probe| probe.name())
+        .find(|name| !seen.insert(*name))
+    {
+        Some(probe) => {
+            warn!(
+                probe,
+                "two readiness probes share a name; the surface is refused"
+            );
+            Err(AnyError::new(AdminError::ProbeNamedTwice { probe }))
+        }
+        None => Ok(()),
     }
 }
 
@@ -466,6 +492,38 @@ mod tests {
             .expect("the renderer succeeds");
 
         assert_eq!(body, "acme_up 1\n");
+    }
+
+    #[test]
+    fn two_probes_sharing_a_name_are_refused() {
+        let addr = "127.0.0.1:0".parse().expect("valid addr");
+        let (first, _) = Probe::new("sql", true);
+        let (second, _) = Probe::new("sql", false);
+
+        let error = AdminSurface::new(addr, ServiceState::new(), Declaration)
+            .probe(first)
+            .probe(second)
+            .into_surface()
+            .err()
+            .expect("readiness could not tell the two apart");
+
+        assert_eq!(error.get().error_code(), "ADMIN_004");
+        assert_eq!(error.get().http_status_code(), 500);
+        assert!(error.get().display_message().contains("sql"));
+    }
+
+    #[test]
+    fn probes_with_distinct_names_are_accepted() {
+        let addr = "127.0.0.1:0".parse().expect("valid addr");
+        let (sql, _) = Probe::new("sql", true);
+        let (cql, _) = Probe::new("cql", true);
+
+        let built = AdminSurface::new(addr, ServiceState::new(), Declaration)
+            .probe(sql)
+            .probe(cql)
+            .into_surface();
+
+        assert!(built.is_ok());
     }
 
     #[test]
