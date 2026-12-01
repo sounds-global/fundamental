@@ -1,15 +1,22 @@
 //! [`Surface`]: which surface of an app asks for its vault.
 
 /// The surface of an app that asks for its vault, as the logs name it.
+///
+/// `Worker` and `Sync` are named only by the features that build those surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "worker", feature = "sync")),
+    allow(
+        dead_code,
+        reason = "each of `Worker` and `Sync` is built only with its own feature"
+    )
+)]
 pub(crate) enum Surface {
     /// The SQL pools that lease their credential.
     Pools,
     /// The worker's NATS credential.
-    #[cfg(any(feature = "worker", test))]
     Worker,
     /// The sync server's CQL store.
-    #[cfg(any(feature = "sync", test))]
     Sync,
     /// The app's state, through [`Served::vault`](crate::Served::vault).
     State,
@@ -23,9 +30,7 @@ impl Surface {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Pools => "pools",
-            #[cfg(any(feature = "worker", test))]
             Self::Worker => "worker",
-            #[cfg(any(feature = "sync", test))]
             Self::Sync => "sync",
             Self::State => "state",
         }
