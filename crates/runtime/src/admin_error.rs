@@ -46,3 +46,23 @@ pub enum AdminError {
         probe: &'static str,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fundamental_core::Error as _;
+
+    #[test]
+    fn a_probe_named_twice_is_admin_004() {
+        let error = AdminError::ProbeNamedTwice { probe: "sql" };
+        assert_eq!(error.error_code(), "ADMIN_004");
+        assert_eq!(error.http_status_code(), 500);
+        assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn a_probe_named_twice_names_the_probe_in_its_message() {
+        let error = AdminError::ProbeNamedTwice { probe: "sql" };
+        assert!(error.to_string().contains("sql"));
+    }
+}

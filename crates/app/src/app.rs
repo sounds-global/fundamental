@@ -719,7 +719,8 @@ where
     /// beside the default pool's `sql` probe and every probe a part adds. `/ready` checks each
     /// one and answers not-ready while any fails, naming every failing probe in its answer and
     /// in a `readiness probe failed` warning. Two probes may not share a name: the start is
-    /// refused with [`AdminError::ProbeNamedTwice`](fundamental_runtime::AdminError::ProbeNamedTwice) (`ADMIN_004`).
+    /// refused with [`AdminError::ProbeNamedTwice`](fundamental_runtime::AdminError::ProbeNamedTwice)
+    /// (`ADMIN_004`).
     ///
     /// ```
     /// # extern crate fundamental_app;
