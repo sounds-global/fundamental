@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::helpers::read_metadata::read_metadata;
 use crate::helpers::{MetadataFailure, WorkspaceManifest};
 
-/// Like [`cargo_metadata`](crate::helpers::cargo_metadata), but read offline from the manifest at
+/// Like [`cargo_metadata`](crate::helpers::cargo_metadata()), but read offline from the manifest at
 /// `root/Cargo.toml` itself rather than the first one cargo finds.
 ///
 /// # Errors

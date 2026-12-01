@@ -1,5 +1,5 @@
-//! The one seam through which `fun` starts a program: [`run_program`] waits for its exit status,
-//! [`capture_program`] also captures its output. Each opens a span carrying the program, maps a
+//! The one seam through which `fun` starts a program: [`run_program()`] waits for its exit status,
+//! [`capture_program()`] also captures its output. Each opens a span carrying the program, maps a
 //! start failure to [`CliError::CommandSpawn`](crate::CliError::CommandSpawn) and logs a non-zero
 //! exit, leaving the caller to map the exit to its own error.
 
