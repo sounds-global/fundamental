@@ -999,6 +999,12 @@ The first public release.
 
 ### Changed
 
+- `fun messages check` now reports cargo's own standard error when `cargo metadata` exits
+  non-zero, as the `problems` of `MessagesUnreadable` (`CLI_076`), where it reported only that
+  the output could not be parsed. Its code is unchanged.
+- `fun migrate generate` now logs at `warn!`, with the cause, a workspace `cargo metadata` cannot
+  read before it falls back to running every package's migration test, where it fell back
+  without a word. The fallback itself is unchanged.
 - A failing `install`, `surfaces`, `probes`, `metrics` or `check` of an `AppPart` now comes
   back from `App::serve` and `App::check` wrapped in `AppError::PartFailed`, where it came back
   as the part's own error. Match `PartFailed`, then take the part's error from its `source`.

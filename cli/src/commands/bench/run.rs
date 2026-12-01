@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fundamental_bench::{Baseline, BenchError, Measured};
+use serde_json::Value;
 use tracing::{info, instrument};
 
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
 use super::{BenchArgs, BenchCommand};
 
-use crate::commands::test::metadata;
-use crate::helpers::{Project, WorkspaceManifest};
+use crate::helpers::{
+    MetadataFailure, Project, WorkspaceManifest, cargo_metadata, target_directory,
+};
 use crate::{CliError, CliResult, CommandContext};
 
 /// The profile the live layers build with: `release` with debug assertions on.
@@ -34,10 +36,8 @@ pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
         .layer
         .unwrap_or(BenchCommand::Instructions { save: args.save });
     let save = args.save || matches!(layer, BenchCommand::Instructions { save: true });
-    let metadata = metadata(root, &["--no-deps"])?;
-    let target_dir = metadata["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
+    let metadata = metadata(root)?;
+    let target_dir = target_directory(&metadata)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
     let targets = BenchTarget::all_named(&metadata, layer.target());
     if targets.is_empty() {
@@ -272,6 +272,16 @@ fn rustc_version() -> Option<String> {
 
 fn bench_error(error: BenchError) -> CliError {
     did_not_run(error.to_string())
+}
+
+/// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
+/// cargo started is [`CliError::TestsDidNotRun`], as it has always been for `fun bench`.
+fn metadata(root: &Path) -> CliResult<Value> {
+    cargo_metadata(root).map_err(|failure: MetadataFailure| {
+        failure.into_cli_error(|failure| CliError::TestsDidNotRun {
+            reason: failure.to_string(),
+        })
+    })
 }
 
 fn did_not_run(reason: String) -> CliError {
