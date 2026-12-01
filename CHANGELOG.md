@@ -981,6 +981,11 @@ The first public release.
 
 ### Changed
 
+- The app's router build logs which step it was in. Registering the app's look and `pages`
+  runs in a `registered_pages` span naming the app, and installing the shell, the address
+  registry and the language and unlisted middleware over them in a `router_over` span naming
+  the app and whether it is in development, so an event a failed `pages` registration logs
+  shows the step it came from. The router built is unchanged.
 - A program `fun` cannot start now reports `CLI_032` ("Could not start <program>") with the
   `io::Error` that says why kept as its cause and shown in the error's detail. `cargo build`,
   `cargo tauri build` and `cargo tauri <platform> init` in `fun build`, `wasm-pack` in
