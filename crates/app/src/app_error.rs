@@ -186,6 +186,25 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// A part's preparation (`AppPart::prepare`) failed, so the app does not serve and no
+    /// listener opens.
+    ///
+    /// It answers 500 and is not retryable whatever its cause; the cause keeps its own code
+    /// and `retryable` flag in the chain.
+    #[error(
+        code = "SERVE_015",
+        message = "the part {part} could not be prepared, so the app does not serve",
+        status = 500,
+        retryable = false
+    )]
+    PreparationFailed {
+        /// The part's type, as `std::any::type_name` gives it.
+        part: &'static str,
+        /// Why the part could not be prepared.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -316,6 +335,17 @@ mod tests {
         assert_eq!(metadata(&unbuilt), ("SERVE_014", 500, false));
         assert!(unbuilt.to_string().contains("the part www::Sessions"));
         assert!(StdError::source(&unbuilt).is_some(), "the cause is kept");
+    }
+
+    #[test]
+    fn a_part_that_could_not_be_prepared_is_serve_015_and_keeps_its_cause() {
+        let failed = AppError::PreparationFailed {
+            part: "www::Addresses",
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(metadata(&failed), ("SERVE_015", 500, false));
+        assert!(failed.to_string().contains("www::Addresses"));
+        assert!(StdError::source(&failed).is_some(), "the cause is kept");
     }
 
     #[test]

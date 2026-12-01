@@ -50,7 +50,7 @@ mod worker;
 
 pub use app::App;
 pub use app_error::AppError;
-pub use app_part::AppPart;
+pub use app_part::{AppPart, PrepareFuture};
 pub use served::Served;
 #[cfg(feature = "sync")]
 pub use sync::SyncStore;
