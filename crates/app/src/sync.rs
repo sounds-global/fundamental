@@ -10,6 +10,8 @@ use fundamental_sync::{CaptureTable, SliceWriteStore, SyncError};
 use fundamental_sync_server::{LiveSyncServer, ProjectionRegistry, SliceRegistry};
 use fundamental_ws::{WsConfig, WsRouter, WsServer};
 
+#[cfg(feature = "cql")]
+use crate::credential_source::Surface;
 use crate::deferred::{Built, Deferred};
 use crate::{AppError, Served};
 
@@ -197,7 +199,7 @@ impl Store {
                     served,
                     environment,
                 } = *cql;
-                let vault = served.credential_source().client(SYNC).await?;
+                let vault = served.credential_source().client(Surface::Sync).await?;
                 let connections = fundamental_cql::CqlConnections::from_settings(
                     &database,
                     environment,

@@ -30,6 +30,10 @@ when a pool leases, so an app that needs none never logs in.
 
 - A failed login is not remembered: the next surface to ask tries again, and the start still
   fails on the first refusal.
-- A state that fails because the vault refused it is still `SERVE_006` (`StateFailed`), as every
-  state failure is; `SERVE_011` stays in its cause chain.
+- A state that fails because the vault refused it ends the start as `SERVE_011`, like every other
+  surface; any other state failure is `SERVE_006` (`StateFailed`).
+- The runtime reports any surface that fails to start as `RUN_001` with the surface's own error
+  as its cause, so a worker or CQL store the vault refuses ends the start as `RUN_001` with
+  `SERVE_011` directly under it; the pools and the state fail before the runtime starts, so
+  their start's own code is `SERVE_011`.
 - A new surface that needs the vault takes it from `Served`, never from `VaultClient::from_settings`.

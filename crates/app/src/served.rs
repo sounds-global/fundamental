@@ -5,7 +5,7 @@ use fundamental_sql::{SqlConnections, SqlPool, SqlResult};
 use prometheus::Registry;
 
 use crate::AppError;
-use crate::credential_source::CredentialSource;
+use crate::credential_source::{CredentialSource, Surface};
 
 /// What an [`App`](crate::App) is served with: its settings, its database pools and its listed pages.
 #[derive(Debug, Clone)]
@@ -84,7 +84,7 @@ impl Served {
     /// [`AppError::CredentialSourceUnreachable`] (`SERVE_011`) when the vault cannot be reached
     /// or refuses the app's login.
     pub async fn vault(&self) -> Result<Option<VaultClient>, AppError> {
-        self.vault.client("state").await
+        self.vault.client(Surface::State).await
     }
 
     /// The app's vault session, for the surfaces that take their credential from it.

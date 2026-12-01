@@ -63,7 +63,8 @@ pub enum AppError {
     /// fails the same way as one handed a bad setting, and only the cause knows which it was.
     /// The cause keeps its own code and `retryable` flag in the chain, where a supervisor
     /// deciding whether a restart may help reads them; this variant's code stays `SERVE_006`
-    /// for every cause, so a failed start is always found by it.
+    /// for every cause but a refusal of the app's vault, which stays
+    /// [`AppError::CredentialSourceUnreachable`] (`SERVE_011`) as it is for every surface.
     #[error(
         code = "SERVE_006",
         message = "the app's state could not be built",

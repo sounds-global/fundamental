@@ -3,11 +3,10 @@
 use fundamental_config::AppSettings;
 use fundamental_config::settings::DatabaseSettings;
 use fundamental_core::AnyError;
-use fundamental_sql::{SqlConnections, SqlError};
+use fundamental_sql::SqlConnections;
 use tracing::{debug, info, instrument};
 
-use crate::AppError;
-use crate::credential_source::CredentialSource;
+use crate::credential_source::{CredentialSource, Surface};
 
 /// Opens every SQL pool `settings` declare, each through the credential source it names.
 ///
@@ -15,7 +14,7 @@ use crate::credential_source::CredentialSource;
 /// whose pools carry their credential in their URL opens them exactly as it would with no vault.
 ///
 /// # Errors
-/// [`AppError::CredentialSourceUnreachable`] when the vault cannot be logged in to or will not
+/// [`AppError::CredentialSourceUnreachable`](crate::AppError::CredentialSourceUnreachable) when the vault cannot be logged in to or will not
 /// lease a credential; whatever [`SqlConnections::from_settings`] refuses otherwise.
 #[instrument(skip_all, fields(app = settings.name()))]
 pub(crate) async fn open_pools(
@@ -33,20 +32,11 @@ pub(crate) async fn open_pools(
             vault.enabled = config.secrets.enabled,
             "pools lease their credential, so the credential source is opened"
         );
-        source.client("pools").await?
+        source.client(Surface::Pools).await?
     };
-    match SqlConnections::from_settings(&config.database, settings.environment(), vault.as_ref())
+    SqlConnections::from_settings(&config.database, settings.environment(), vault.as_ref())
         .await
-    {
-        Ok(connections) => Ok(connections),
-        Err(unleased @ SqlError::CredentialUnleased { .. }) => {
-            Err(AppError::CredentialSourceUnreachable {
-                source: AnyError::new(unleased),
-            }
-            .into())
-        }
-        Err(refused) => Err(refused.into()),
-    }
+        .map_err(CredentialSource::refused_lease)
 }
 
 /// The SQL pools in `database` that lease their credential, by domain; `default` is

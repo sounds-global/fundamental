@@ -10,6 +10,7 @@ use fundamental_nats::{
 use fundamental_runtime::DrainPhase;
 
 use crate::Served;
+use crate::credential_source::Surface;
 use crate::deferred::{Built, Deferred};
 
 /// The surface name, as `[apps.<name>.worker]` declares it.
@@ -113,7 +114,11 @@ struct Start {
 impl Start {
     /// Connects to NATS, builds what the handlers are given, and subscribes every handler.
     async fn run(self) -> Result<Built, AnyError> {
-        let vault = self.served.credential_source().client(WORKER).await?;
+        let vault = self
+            .served
+            .credential_source()
+            .client(Surface::Worker)
+            .await?;
         let config =
             NatsConfig::from_settings(&self.nats, self.environment, vault.as_ref()).await?;
         let mut context = WorkerContext::new(NatsClient::connect(config).await?);
