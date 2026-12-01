@@ -15,7 +15,7 @@ use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceStat
 use fundamental_db::PoolProbe;
 use fundamental_i18n::Catalog;
 use fundamental_observability::{ObservabilityBuilder, check_release};
-use fundamental_runtime::{AdminSurface, Runtime};
+use fundamental_runtime::{AdminSurface, Runtime, RuntimeError};
 use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
     SecurityHeaders, ServerConfig, StaticSource,
@@ -28,6 +28,7 @@ use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
+use crate::credential_source::CredentialSource;
 use crate::declared::Declared;
 use crate::given_by::GivenBy;
 use crate::launch::Launch;
@@ -963,7 +964,11 @@ where
         self.build_catalog()?;
         let connections =
             SqlConnections::unconnected(&settings.config().database, settings.environment())?;
-        let registered = self.register(settings, connections)?;
+        let registered = self.register(
+            settings,
+            connections,
+            CredentialSource::new(&settings.config().secrets),
+        )?;
         let state = match self.state_source_for(settings)? {
             Some(source) => source.checked(&registered.served)?,
             None => None,
@@ -1114,8 +1119,10 @@ where
         if let Some(catalog) = self.build_catalog()? {
             fundamental_i18n::install_catalog(catalog);
         }
-        let connections = open_pools(settings).await?;
-        let registered = self.register(settings, connections)?;
+        // The one vault session of this serve: logged in to by the first surface that needs it.
+        let vault = CredentialSource::new(&settings.config().secrets);
+        let connections = open_pools(settings, &vault).await?;
+        let registered = self.register(settings, connections, vault)?;
         // Built before the web router is built from the registered pages and the runtime
         // assembled, so no listener opens until the state exists.
         let state = match self.state_source_for(settings)? {
@@ -1136,7 +1143,7 @@ where
             surfaces = ?self.surfaces(settings),
             "serving the app"
         );
-        runtime.run().await?;
+        runtime.run().await.map_err(refused_login)?;
         Ok(())
     }
 
@@ -1196,6 +1203,7 @@ where
     ///
     /// Only what the app's [`pages`](Self::pages) registration adds: the router is built over
     /// them in [`router_over`](Self::router_over).
+    #[instrument(skip_all, fields(app = self.name))]
     fn registered_pages(&self) -> Result<Router<S>, AnyError> {
         if let Some(look) = &self.look {
             look()?;
@@ -1210,6 +1218,7 @@ where
     /// The router built over the app's registered `pages`: its shell, its address registry and
     /// its language and unlisted middleware, the language cookie sent over plain `http` when
     /// `development`.
+    #[instrument(skip_all, fields(app = self.name, development = development))]
     fn router_over(&self, pages: Router<S>, development: bool) -> Result<Router<S>, AnyError> {
         let mut router = self.shell().install(pages)?;
         if let Some(addresses) = &self.addresses {
@@ -1308,6 +1317,7 @@ where
         &self,
         settings: &AppSettings,
         connections: SqlConnections,
+        vault: CredentialSource,
     ) -> Result<Registered<S>, AnyError> {
         let pages = if self.runs(settings, WEB) {
             Some(self.registered_pages()?)
@@ -1320,7 +1330,7 @@ where
             .unwrap_or_default();
         let metrics = Registry::new();
         let connections = register_pool_metrics(&metrics, connections)?;
-        let served = Served::with_metrics(settings.clone(), connections, listed, metrics);
+        let served = Served::with_metrics(settings.clone(), connections, listed, metrics, vault);
         register_app_info(served.metrics(), self.name, self.version)?;
         Ok(Registered { pages, served })
     }
@@ -1801,6 +1811,26 @@ fn failure_status(code: i32) -> u8 {
 }
 
 /// Logs that the app `name` stopped on `failure`, with its code and whole chain.
+/// The error a runtime failure ends the start with: the vault's refusal when that is why a
+/// surface failed to start, so every surface ends it as `SERVE_011`; any other failure unchanged.
+fn refused_login(failure: RuntimeError) -> AnyError {
+    match failure {
+        RuntimeError::Start { surface, source }
+            if matches!(
+                source.downcast_ref::<AppError>(),
+                Some(AppError::CredentialSourceUnreachable { .. })
+            ) =>
+        {
+            warn!(
+                surface,
+                "a surface could not start: the vault refused its login"
+            );
+            source
+        }
+        other => other.into(),
+    }
+}
+
 fn stopped(name: &str, failure: &AnyError) {
     error!(
         app = name,
@@ -1848,7 +1878,13 @@ mod tests {
         let connections =
             SqlConnections::unconnected(&settings.config().database, settings.environment())
                 .expect("no pool is declared");
-        let registered = app.register(settings, connections).expect("registered");
+        let registered = app
+            .register(
+                settings,
+                connections,
+                CredentialSource::new(&settings.config().secrets),
+            )
+            .expect("registered");
         app.routed(settings, registered, drain()).expect("routed")
     }
 

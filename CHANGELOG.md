@@ -9,6 +9,13 @@ The first public release.
 
 ### Added
 
+- `Served::vault` hands an app's async state, and a probe, the vault client every surface
+  shares: the app logs in to the vault at most once per serve, on the first surface that needs
+  it (a pool that leases its credential, the worker, the sync server's CQL store or the state),
+  and the pools, the worker and the CQL store now take that client instead of logging in on
+  their own. It returns `None` when `[vault]` is disabled. An app with no leasing pool, no
+  worker and no CQL store still never logs in. The decision is recorded in
+  `docs/adr/surfaces/0001-an-app-process-holds-one-vault-session.md`.
 - The `App` docs show a production-shaped app, compiled and run as a doctest: its state
   awaited with `async_state` (the default pool, opened through the vault the settings name, and
   the session keys read from the vault), a readiness probe added through the builder, an app
@@ -991,6 +998,18 @@ The first public release.
   `io::Error` as the cause, where it was `BuildError::Tailwind` (`BUILD_038`) with the error
   flattened into its text. Code that matched `BUILD_038` for these two failures matches
   `BUILD_042` instead; `BUILD_038` remains for failures told in words.
+- `SERVE_011` (`AppError::CredentialSourceUnreachable`) now answers for the app's whole vault
+  session, not only the database pools: a login the vault refuses stops the start with it
+  whichever surface asked first (a leasing pool, the worker, the sync server's CQL store or the
+  state, which no longer wraps it in `SERVE_006`), logged once with its cause chain. Its
+  message no longer names only the database pools. A worker or CQL store whose login the vault
+  refuses used to report the secrets error's own code, or `RUN_001` once the runtime wrapped
+  it; it now ends the start as `SERVE_011`, and a warning names the surface that was starting.
+- The app's router build logs which step it was in. Registering the app's look and `pages`
+  runs in a `registered_pages` span naming the app, and installing the shell, the address
+  registry and the language and unlisted middleware over them in a `router_over` span naming
+  the app and whether it is in development, so an event a failed `pages` registration logs
+  shows the step it came from. The router built is unchanged.
 - A program `fun` cannot start now reports `CLI_032` ("Could not start <program>") with the
   `io::Error` that says why kept as its cause and shown in the error's detail. `cargo build`,
   `cargo tauri build` and `cargo tauri <platform> init` in `fun build`, `wasm-pack` in

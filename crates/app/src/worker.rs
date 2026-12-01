@@ -8,13 +8,13 @@ use fundamental_nats::{
     MessageDescriptor, NatsClient, NatsConfig, Worker, WorkerContext, WorkersFuture,
 };
 use fundamental_runtime::DrainPhase;
-use fundamental_secrets::VaultClient;
 
 use crate::Served;
 use crate::deferred::{Built, Deferred};
+use crate::surface::Surface;
 
 /// The surface name, as `[apps.<name>.worker]` declares it.
-pub(crate) const WORKER: &str = "worker";
+pub(crate) const WORKER: &str = Surface::Worker.as_str();
 
 /// The step that starts every handler's listener: `mount_workers!`'s `register_workers`.
 pub(crate) type Register =
@@ -91,7 +91,6 @@ impl Workers {
             provided: self.provided.clone(),
             served: served.clone(),
             nats: settings.nats_settings()?.clone(),
-            secrets: settings.config().secrets.clone(),
             environment: settings.environment(),
         };
         Ok(Some(Deferred::new(
@@ -109,14 +108,17 @@ struct Start {
     provided: Vec<Provide>,
     served: Served,
     nats: fundamental_config::settings::NatsSettings,
-    secrets: fundamental_config::settings::VaultSettings,
     environment: fundamental_core::Environment,
 }
 
 impl Start {
     /// Connects to NATS, builds what the handlers are given, and subscribes every handler.
     async fn run(self) -> Result<Built, AnyError> {
-        let vault = VaultClient::from_settings(&self.secrets).await?;
+        let vault = self
+            .served
+            .credential_source()
+            .client(Surface::Worker)
+            .await?;
         let config =
             NatsConfig::from_settings(&self.nats, self.environment, vault.as_ref()).await?;
         let mut context = WorkerContext::new(NatsClient::connect(config).await?);
