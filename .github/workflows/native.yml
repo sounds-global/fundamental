@@ -23,6 +23,8 @@ jobs:
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The keychain test asks `cargo tree --offline` about the whole workspace.
       - run: cargo fetch --locked
 
