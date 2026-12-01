@@ -1,5 +1,6 @@
 use std::any::type_name;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -51,7 +52,7 @@ type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
 type Probe = Box<dyn Fn(&Served) -> Result<Box<dyn ReadinessProbe>, AnyError> + Send + Sync>;
-type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+type Shutdown = Pin<Box<dyn Future<Output = io::Result<()>> + Send>>;
 /// The dev tools' drain of the app's logs and traces, when the app serves them.
 #[cfg(feature = "introspect")]
 type Drain = Option<fundamental_introspect::Drain>;
