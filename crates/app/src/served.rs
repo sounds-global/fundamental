@@ -89,6 +89,7 @@ impl Served {
     }
 
     /// The app's vault session, for the surfaces that take their credential from it.
+    #[cfg(any(feature = "worker", feature = "cql"))]
     pub(crate) fn credential_source(&self) -> &CredentialSource {
         &self.vault
     }

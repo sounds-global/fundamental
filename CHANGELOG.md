@@ -1441,6 +1441,9 @@ The first public release.
 
 ### Fixed
 
+- `fundamental_app` builds with feature `sync` and without `cql`: the `Surface` import `SYNC`
+  needs is no longer gated on `cql`, and the vault session accessor and the `Worker` and `Sync`
+  surface names exist only in the feature sets that use them, so no feature set warns.
 - A failed Tailwind download no longer leaves its partial file in the cache directory: one guard
   removes it on every path out of the fetch that does not install it (a failed `curl`, a digest
   mismatch or unreadable file, a failed `chmod`, a failed rename), and a removal that fails is
