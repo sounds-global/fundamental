@@ -35,6 +35,7 @@ mod given_by;
 mod launch;
 mod open_pools;
 mod part_surface;
+mod part_surfaces;
 mod register_app_info;
 mod register_pool_metrics;
 mod scrape;

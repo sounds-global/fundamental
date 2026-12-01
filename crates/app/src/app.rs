@@ -23,7 +23,7 @@ use fundamental_server::{
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
-use tracing::{Instrument, debug, error, info, info_span, instrument, trace};
+use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn};
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
@@ -31,7 +31,7 @@ use crate::declared::Declared;
 use crate::given_by::GivenBy;
 use crate::launch::Launch;
 use crate::open_pools::open_pools;
-use crate::part_surface::PartSurface;
+use crate::part_surfaces::part_surfaces;
 use crate::register_app_info::register_app_info;
 use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
@@ -646,7 +646,9 @@ where
     ///
     /// Once the state is built and the web listener's router with every part's
     /// [`install`](AppPart::install), each part's [`prepare`](AppPart::prepare) is awaited in
-    /// the order the parts were added, and only then are the listeners opened.
+    /// the order the parts were added, and only then are the listeners opened. Each part's
+    /// [`background`](AppPart::background) surfaces are built over the state then, and start
+    /// and stop with the app's other surfaces.
     ///
     /// # Errors
     /// The configuration, the telemetry, the catalog, a database or anything
@@ -655,7 +657,9 @@ where
     /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built
     /// ([`AppError::VerifierUnbuilt`]), given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
     /// its session from a cookie ([`AppError::SessionUnverified`]); a part that cannot be
-    /// prepared ([`AppError::PreparationFailed`]); a surface that fails while running.
+    /// prepared ([`AppError::PreparationFailed`]); a part's background surfaces that cannot be
+    /// built ([`AppError::BackgroundUnbuilt`]); a surface that fails to start or fails while
+    /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -935,6 +939,10 @@ where
     /// How the app builds its state, when a surface it runs as `settings` configure it serves
     /// over that state; `None` when none does.
     ///
+    /// When the app declares a state and has parts but runs neither the web nor the API
+    /// listener, the state is not built, so no part's
+    /// [`background`](AppPart::background) surfaces run; that is warned of, naming the parts.
+    ///
     /// # Errors
     /// [`AppError::Stateless`] when a surface serves over a state the app declares none of.
     fn state_source_for(
@@ -942,10 +950,16 @@ where
         settings: &AppSettings,
     ) -> Result<Option<&StateSource<S>>, AppError> {
         if self.runs(settings, WEB) || self.runs(settings, API) {
-            self.state.as_ref().map(Some).ok_or(AppError::Stateless)
-        } else {
-            Ok(None)
+            return self.state.as_ref().map(Some).ok_or(AppError::Stateless);
         }
+        if self.state.is_some() && !self.parts.is_empty() {
+            let parts: Vec<&'static str> = self.parts.iter().map(|added| added.name).collect();
+            warn!(
+                ?parts,
+                "no web or API listener runs, so the state is not built and no part's background surfaces run"
+            );
+        }
+        Ok(None)
     }
 
     /// What the app `registered`, its pages built into the router the web listener serves,
@@ -1035,17 +1049,14 @@ where
             let router = self.dev_tools_left_over(self.api_router()?, drain)?;
             let config = ServerConfig::listening(settings.surface_listen(API)?)
                 .with_allow_dev_tools_cors(cfg!(feature = "introspect"));
-            if let Some(state) = state {
+            if let Some(state) = state.clone() {
                 runtime = runtime.with(ApiServer::new(config, state, router));
             }
         }
         runtime = self.with_background(runtime, settings, served)?;
-        for added in &self.parts {
-            for surface in added.part.surfaces(served)? {
-                runtime = runtime.with(PartSurface::new(surface));
-            }
-        }
-        Ok(runtime)
+        Ok(part_surfaces(&self.parts, served, state.as_ref())?
+            .into_iter()
+            .fold(runtime, Runtime::with))
     }
 
     /// The session verifier the web listener `server` configures verifies with, built over

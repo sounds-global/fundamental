@@ -205,6 +205,25 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// A part's background surfaces (`AppPart::background`) could not be built from the
+    /// app's state, so the app does not serve and no listener opens.
+    ///
+    /// It answers 500 and is not retryable whatever its cause; the cause keeps its own code
+    /// and `retryable` flag in the chain.
+    #[error(
+        code = "SERVE_016",
+        message = "the background surfaces of the part {part} could not be built, so the app does not serve",
+        status = 500,
+        retryable = false
+    )]
+    BackgroundUnbuilt {
+        /// The part's type, as `std::any::type_name` gives it.
+        part: &'static str,
+        /// Why the part's background surfaces could not be built.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -346,6 +365,17 @@ mod tests {
         assert_eq!(metadata(&failed), ("SERVE_015", 500, false));
         assert!(failed.to_string().contains("www::Addresses"));
         assert!(StdError::source(&failed).is_some(), "the cause is kept");
+    }
+
+    #[test]
+    fn background_surfaces_that_cannot_be_built_are_serve_016_and_keep_their_cause() {
+        let unbuilt = AppError::BackgroundUnbuilt {
+            part: "www::Sweeper",
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(metadata(&unbuilt), ("SERVE_016", 500, false));
+        assert!(unbuilt.to_string().contains("www::Sweeper"));
+        assert!(StdError::source(&unbuilt).is_some(), "the cause is kept");
     }
 
     #[test]
