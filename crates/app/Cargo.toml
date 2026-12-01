@@ -50,7 +50,7 @@ fundamental_sync_server = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 prometheus.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]

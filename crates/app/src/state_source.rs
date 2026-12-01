@@ -43,15 +43,15 @@ impl<S> StateSource<S> {
     ///
     /// # Errors
     /// A ready state's own error, unchanged; an awaited state's wrapped in
-    /// [`AppError::StateFailed`].
+    /// [`AppError::StateFailed`], except a refusal of the app's vault
+    /// ([`AppError::CredentialSourceUnreachable`], `SERVE_011`), which stays the start's error
+    /// as it is for every other surface.
     #[instrument(skip_all, fields(source = self.kind()))]
     pub(crate) async fn build(&self, served: &Served) -> Result<S, AnyError> {
         let started = Instant::now();
         let state = match self {
             Self::Ready(build) => build(served)?,
-            Self::Awaited(build) => build(served.clone())
-                .await
-                .map_err(|source| AppError::StateFailed { source })?,
+            Self::Awaited(build) => build(served.clone()).await.map_err(refused_or_failed)?,
         };
         info!(
             elapsed = ?started.elapsed(),
@@ -65,5 +65,14 @@ impl<S> StateSource<S> {
             Self::Ready(_) => "ready",
             Self::Awaited(_) => "awaited",
         }
+    }
+}
+
+/// An awaited state's `source` as the start's error: a refusal of the app's vault as it is,
+/// anything else wrapped in [`AppError::StateFailed`].
+fn refused_or_failed(source: AnyError) -> AnyError {
+    match source.downcast_ref::<AppError>() {
+        Some(AppError::CredentialSourceUnreachable { .. }) => source,
+        _ => AppError::StateFailed { source }.into(),
     }
 }
