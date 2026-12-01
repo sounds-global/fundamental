@@ -140,6 +140,7 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// use fundamental_core::AnyError;
     /// use fundamental_runtime::{SpawnedSurface, Surface};
     /// use fundamental_server::{Router, ServerConfig};
+    /// use tokio::time::interval;
     ///
     /// /// What the app awaits before serving: here, how often to sweep expired sessions.
     /// #[derive(Clone)]
@@ -167,7 +168,7 @@ pub trait AppPart<S>: Send + Sync + 'static {
     ///     ) -> Result<Vec<Box<dyn Surface>>, AnyError> {
     ///         let every = state.sweep_every;
     ///         let sweeper = SpawnedSurface::new("session-sweeper", async move {
-    ///             let mut ticker = tokio::time::interval(every);
+    ///             let mut ticker = interval(every);
     ///             loop {
     ///                 ticker.tick().await;
     ///                 // Sweep here.

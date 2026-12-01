@@ -21,7 +21,8 @@ The first public release.
   background surfaces cannot be built stops the start with `SERVE_016`
   (`AppError::BackgroundUnbuilt`, naming the part, its cause kept) before any listener opens.
   Only a process that builds the state, one running the web or the API listener, builds them;
-  a check builds them over a `state` and starts none, and never over an `async_state`, which it
+  one that declares a state and parts but runs neither listener warns that the state is not
+  built and no part's background surfaces run, naming the parts. A check builds them over a `state` and starts none, and never over an `async_state`, which it
   never builds. `AppPart::surfaces` is unchanged and still built in every process.
   `background` returns none by default, so existing parts compile and behave unchanged.
 - An app part prepares asynchronously before the app serves. The new `AppPart::prepare` is

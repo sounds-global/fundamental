@@ -14,7 +14,7 @@ use fundamental_runtime::{DrainFuture, StartFuture, Surface, SurfaceGuard, WaitF
 use fundamental_server::{HttpContext, Route, Router, ServerConfig, ServerError};
 use tempfile::tempdir;
 use tokio::sync::{oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 use tracing_test::traced_test;
@@ -33,7 +33,7 @@ struct Beats {
     log: Log,
 }
 
-/// Why the test part's surface could not start, or could not be built.
+/// Why the test part's outbox could not start, or could not be built.
 #[derive(Debug, Error)]
 enum OutboxError {
     #[error(code = "TEST_002", message = "the outbox could not be opened")]
@@ -41,6 +41,33 @@ enum OutboxError {
         #[source]
         source: io::Error,
     },
+}
+
+/// Why the heartbeat could not be stopped cleanly.
+#[derive(Debug, Error)]
+enum HeartbeatError {
+    #[error(
+        code = "TEST_003",
+        message = "the heartbeat's task could not be joined"
+    )]
+    Unjoined {
+        #[source]
+        source: JoinError,
+    },
+}
+
+/// The `install` of a test part that adds nothing to the router or the server.
+macro_rules! installs_nothing {
+    () => {
+        fn install(
+            &self,
+            _served: &Served,
+            router: Router<Beats>,
+            server: ServerConfig,
+        ) -> Result<(Router<Beats>, ServerConfig), AnyError> {
+            Ok((router, server))
+        }
+    };
 }
 
 /// A surface that writes the state's greeting once it starts and `stopped` once it is stopped.
@@ -82,11 +109,9 @@ impl SurfaceGuard for HeartbeatGuard {
             if self.stop.send(()).is_err() {
                 debug!("the heartbeat had already stopped");
             }
-            self.task.await.map_err(|error| {
-                AnyError::new(OutboxError::Unopened {
-                    source: io::Error::other(error.to_string()),
-                })
-            })
+            self.task
+                .await
+                .map_err(|source| AnyError::new(HeartbeatError::Unjoined { source }))
         })
     }
 }
@@ -113,14 +138,7 @@ impl Surface for Unopenable {
 struct Pulse;
 
 impl AppPart<Beats> for Pulse {
-    fn install(
-        &self,
-        _served: &Served,
-        router: Router<Beats>,
-        server: ServerConfig,
-    ) -> Result<(Router<Beats>, ServerConfig), AnyError> {
-        Ok((router, server))
-    }
+    installs_nothing!();
 
     fn background(
         &self,
@@ -137,14 +155,7 @@ impl AppPart<Beats> for Pulse {
 struct Outbox;
 
 impl AppPart<Beats> for Outbox {
-    fn install(
-        &self,
-        _served: &Served,
-        router: Router<Beats>,
-        server: ServerConfig,
-    ) -> Result<(Router<Beats>, ServerConfig), AnyError> {
-        Ok((router, server))
-    }
+    installs_nothing!();
 
     fn background(
         &self,
@@ -159,14 +170,7 @@ impl AppPart<Beats> for Outbox {
 struct Unbuildable;
 
 impl AppPart<Beats> for Unbuildable {
-    fn install(
-        &self,
-        _served: &Served,
-        router: Router<Beats>,
-        server: ServerConfig,
-    ) -> Result<(Router<Beats>, ServerConfig), AnyError> {
-        Ok((router, server))
-    }
+    installs_nothing!();
 
     fn background(
         &self,
@@ -184,14 +188,7 @@ impl AppPart<Beats> for Unbuildable {
 struct Quiet;
 
 impl AppPart<Beats> for Quiet {
-    fn install(
-        &self,
-        _served: &Served,
-        router: Router<Beats>,
-        server: ServerConfig,
-    ) -> Result<(Router<Beats>, ServerConfig), AnyError> {
-        Ok((router, server))
-    }
+    installs_nothing!();
 }
 
 /// Writes `state`'s greeting, then `stopped` once told to stop through `stopped`.
@@ -417,4 +414,54 @@ fn a_check_builds_every_background_surface_over_a_ready_state() {
 
     assert_eq!(cause_codes(&error), ["SERVE_016", "TEST_002"], "{error:?}");
     assert!(lines(&log).is_empty(), "a check starts no surface");
+}
+
+#[test]
+#[traced_test]
+fn a_process_with_no_listener_over_the_state_warns_that_no_background_surface_runs() {
+    let log = Log::default();
+    let admin_only = settings_with(&format!(
+        "admin = {{ host = \"127.0.0.1\", port = {} }}\n",
+        free_port()
+    ));
+
+    App::new("www")
+        .async_state(move |_served| {
+            let log = Arc::clone(&log);
+            async move {
+                Ok::<_, AnyError>(Beats {
+                    greeting: "awaited hello".to_owned(),
+                    log,
+                })
+            }
+        })
+        .part(Pulse)
+        .check(&admin_only)
+        .expect("a process that builds no state builds no surface over it");
+
+    logs_assert(|lines: &[&str]| {
+        let warned = lines.iter().any(|line| {
+            line.contains("WARN")
+                && line.contains("no web or API listener runs, so the state is not built")
+                && line.contains("background::Pulse")
+        });
+        if warned {
+            Ok(())
+        } else {
+            Err("a warning naming the part that its background surfaces do not run".to_owned())
+        }
+    });
+}
+
+#[test]
+#[traced_test]
+fn a_process_with_a_listener_over_the_state_does_not_warn_of_skipped_background_surfaces() {
+    let log = Log::default();
+
+    app(&log)
+        .part(Pulse)
+        .check(&settings())
+        .expect("the app checks");
+
+    assert!(!logs_contain("no web or API listener runs"));
 }

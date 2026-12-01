@@ -23,7 +23,7 @@ use fundamental_server::{
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
-use tracing::{Instrument, debug, error, info, info_span, instrument, trace};
+use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn};
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
@@ -939,6 +939,10 @@ where
     /// How the app builds its state, when a surface it runs as `settings` configure it serves
     /// over that state; `None` when none does.
     ///
+    /// When the app declares a state and has parts but runs neither the web nor the API
+    /// listener, the state is not built, so no part's
+    /// [`background`](AppPart::background) surfaces run; that is warned of, naming the parts.
+    ///
     /// # Errors
     /// [`AppError::Stateless`] when a surface serves over a state the app declares none of.
     fn state_source_for(
@@ -946,10 +950,16 @@ where
         settings: &AppSettings,
     ) -> Result<Option<&StateSource<S>>, AppError> {
         if self.runs(settings, WEB) || self.runs(settings, API) {
-            self.state.as_ref().map(Some).ok_or(AppError::Stateless)
-        } else {
-            Ok(None)
+            return self.state.as_ref().map(Some).ok_or(AppError::Stateless);
         }
+        if self.state.is_some() && !self.parts.is_empty() {
+            let parts: Vec<&'static str> = self.parts.iter().map(|added| added.name).collect();
+            warn!(
+                ?parts,
+                "no web or API listener runs, so the state is not built and no part's background surfaces run"
+            );
+        }
+        Ok(None)
     }
 
     /// What the app `registered`, its pages built into the router the web listener serves,
