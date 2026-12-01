@@ -24,13 +24,12 @@ use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
 use tokio::runtime::Builder;
-use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn};
+use tracing::{Instrument, debug, error, info, info_span, instrument, warn};
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
 use crate::credential_source::CredentialSource;
 use crate::declared::Declared;
-use crate::given_by::GivenBy;
 use crate::launch::Launch;
 use crate::open_pools::open_pools;
 use crate::part_surfaces::part_surfaces;
@@ -38,8 +37,10 @@ use crate::register_app_info::register_app_info;
 use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::served_on::ServedOn;
+use crate::session_verifier::session_verifier;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
+use crate::verify::Verify;
 use crate::{AppError, AppPart, Served};
 
 const ADMIN: &str = "admin";
@@ -52,7 +53,6 @@ type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
 type Probe = Box<dyn Fn(&Served) -> Result<Box<dyn ReadinessProbe>, AnyError> + Send + Sync>;
-type Verify<S> = Box<dyn Fn(&Served, &S) -> Result<SharedVerifier, AnyError> + Send + Sync>;
 type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 /// The dev tools' drain of the app's logs and traces, when the app serves them.
 #[cfg(feature = "introspect")]
@@ -1433,7 +1433,13 @@ where
             runtime = runtime.with_admin(self.admin_surface(settings, served)?)?;
         }
         if let Some(WebListener { router, server }) = web {
-            let verifier = self.session_verifier(served, &server, state.as_ref())?;
+            let verifier = session_verifier(
+                self.verifier.as_ref(),
+                &self.parts,
+                served,
+                state.as_ref(),
+                &server,
+            )?;
             if let Some(state) = state.clone() {
                 let web = WebServer::new(server, state, router);
                 runtime = runtime.with(match verifier {
@@ -1456,83 +1462,6 @@ where
         Ok(part_surfaces(&self.parts, served, state.as_ref())?
             .into_iter()
             .fold(runtime, Runtime::with))
-    }
-
-    /// The session verifier the web listener `server` configures verifies with, built over
-    /// `state`: the app's own or a part's; `None` when neither attaches one, or when no state
-    /// is built (a check of an app whose state is awaited), since a verifier is built over it.
-    ///
-    /// # Errors
-    /// A verifier that cannot be built ([`AppError::VerifierUnbuilt`]), more than one attached
-    /// ([`AppError::VerifierGivenTwice`]), or none for a listener that reads its session from
-    /// a cookie ([`AppError::SessionUnverified`]).
-    #[instrument(
-        skip_all,
-        fields(app = self.name, cookie = server.credential_source().cookie_name())
-    )]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "the span's and the events' own expansion; the body is three steps"
-    )]
-    fn session_verifier(
-        &self,
-        served: &Served,
-        server: &ServerConfig,
-        state: Option<&S>,
-    ) -> Result<Option<SharedVerifier>, AnyError> {
-        let Some(state) = state else {
-            debug!("no state is built, so no session verifier is built over it");
-            return Ok(None);
-        };
-        let mut given = self.attached_verifiers(served, state)?;
-        if given.len() > 1 {
-            let given_by = given
-                .iter()
-                .map(|(given_by, _)| given_by.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(AppError::VerifierGivenTwice { given_by }.into());
-        }
-        match (given.pop(), server.credential_source().cookie_name()) {
-            (Some((given_by, verifier)), _) => {
-                info!(%given_by, "the web listener verifies sessions");
-                Ok(Some(verifier))
-            }
-            (None, Some(cookie)) => Err(AppError::SessionUnverified {
-                cookie: cookie.to_owned(),
-            }
-            .into()),
-            (None, None) => {
-                debug!("the web listener reads no session cookie and no verifier is attached");
-                Ok(None)
-            }
-        }
-    }
-
-    /// Every session verifier attached, built over `state`, each with who gave it: the app's
-    /// own first, then each part's, in the order they were added.
-    ///
-    /// # Errors
-    /// A verifier that cannot be built from `served` and `state`
-    /// ([`AppError::VerifierUnbuilt`]), naming who attaches it.
-    #[instrument(skip_all, fields(app = self.name, parts = self.parts.len()))]
-    fn attached_verifiers(
-        &self,
-        served: &Served,
-        state: &S,
-    ) -> Result<Vec<(GivenBy, SharedVerifier)>, AnyError> {
-        let own = self
-            .verifier
-            .as_ref()
-            .map(|verifier| verifier(served, state))
-            .transpose();
-        let mut given = Vec::new();
-        given.extend(built(GivenBy::App, own)?);
-        for added in &self.parts {
-            let attached = added.part.verifier(served, state);
-            given.extend(built(GivenBy::Part(added.name), attached)?);
-        }
-        Ok(given)
     }
 
     /// `runtime` with the socket, the worker and the sync server, each that `settings` enable.
@@ -1742,35 +1671,6 @@ fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
             debug!("the default pool is probed as sql");
             Box::new(PoolProbe::new("sql", pool)) as Box<dyn ReadinessProbe>
         })
-}
-
-/// The session verifier `given_by` attaches, with who gave it, logged; `None` when it attaches
-/// none.
-///
-/// # Errors
-/// [`AppError::VerifierUnbuilt`], naming `given_by`, when the verifier could not be built.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the events' own expansion; the body is one match of three arms"
-)]
-fn built(
-    given_by: GivenBy,
-    verifier: Result<Option<SharedVerifier>, AnyError>,
-) -> Result<Option<(GivenBy, SharedVerifier)>, AppError> {
-    match verifier {
-        Ok(Some(verifier)) => {
-            debug!(%given_by, "a session verifier is built");
-            Ok(Some((given_by, verifier)))
-        }
-        Ok(None) => {
-            trace!(%given_by, "no session verifier is attached");
-            Ok(None)
-        }
-        Err(source) => Err(AppError::VerifierUnbuilt {
-            given_by: given_by.to_string(),
-            source,
-        }),
-    }
 }
 
 /// `added`, prepared over what the app is `served` with and `router`, logged with how long it
