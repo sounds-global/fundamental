@@ -320,16 +320,8 @@ fn run_native(
     match args.platform {
         NativePlatform::Desktop => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
-            let mut cargo = cargo_run(project, &native_crate_name(app), args.release);
-            let status = cargo
-                .status()
-                .map_err(|source| CliError::command_spawn("cargo run", source))?;
-            if !status.success() {
-                return Err(CliError::DevServerFailed {
-                    code: status.code().unwrap_or(-1),
-                });
-            }
-            Ok(())
+            let cargo = cargo_run(project, &native_crate_name(app), args.release);
+            run_and_check(cargo, "cargo run", "desktop")
         }
         NativePlatform::Ios | NativePlatform::Android => {
             let platform = if args.platform == NativePlatform::Ios {
@@ -342,25 +334,39 @@ fn run_native(
             ensure_mobile_project(&dir, app, platform, args.release, ui)?;
 
             ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
-            let mut cargo = Command::new("cargo");
-            cargo.args(["tauri", platform, "dev"]).current_dir(&dir);
-            if args.release {
-                cargo.arg("--release");
-            }
-            if let Some(device) = &args.device {
-                cargo.arg(device);
-            }
-            let status = cargo.status().map_err(|source| {
-                CliError::command_spawn(format!("cargo tauri {platform} dev"), source)
-            })?;
-            if !status.success() {
-                return Err(CliError::DevServerFailed {
-                    code: status.code().unwrap_or(-1),
-                });
-            }
-            Ok(())
+            let cargo = cargo_tauri_dev(&dir, platform, args.release, args.device.as_deref());
+            run_and_check(cargo, &format!("cargo tauri {platform} dev"), platform)
         }
     }
+}
+
+/// Run `command` to its end; a program that cannot start or exits non-zero is an error.
+///
+/// `program` names the command in the error and `platform` the native target in the span.
+#[instrument(skip(command))]
+fn run_and_check(mut command: Command, program: &str, platform: &str) -> CliResult<()> {
+    let status = command
+        .status()
+        .map_err(|source| CliError::command_spawn(program, source))?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(CliError::DevServerFailed {
+        code: status.code().unwrap_or(-1),
+    })
+}
+
+/// `cargo tauri <platform> dev` in `dir`, with `--release` when asked and the `device` when named.
+fn cargo_tauri_dev(dir: &Path, platform: &str, release: bool, device: Option<&str>) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo.args(["tauri", platform, "dev"]).current_dir(dir);
+    if release {
+        cargo.arg("--release");
+    }
+    if let Some(device) = device {
+        cargo.arg(device);
+    }
+    cargo
 }
 
 /// `cargo run -p <name> --bin <name>`, so an auxiliary binary does not make it ambiguous (CLI_022).
@@ -403,7 +409,7 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::cargo_run;
+    use super::{cargo_run, cargo_tauri_dev, run_and_check};
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, Project};
     use tempfile::TempDir;
@@ -451,6 +457,58 @@ mod tests {
         let (_t, project) = project();
         assert!(!args(&cargo_run(&project, "layer0", false)).contains(&"--release".to_string()));
         assert!(args(&cargo_run(&project, "layer0", true)).contains(&"--release".to_string()));
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_the_platform_in_the_native_dir() {
+        let dir = std::path::Path::new("/tmp/native");
+        let cargo = cargo_tauri_dev(dir, "android", false, None);
+        assert_eq!(args(&cargo), ["tauri", "android", "dev"]);
+        assert_eq!(cargo.get_current_dir(), Some(dir));
+        assert_eq!(args(&cargo_tauri_dev(dir, "ios", false, None))[1], "ios");
+    }
+
+    #[test]
+    fn cargo_tauri_dev_appends_release_only_when_asked() {
+        let dir = std::path::Path::new("/tmp/native");
+        assert!(!args(&cargo_tauri_dev(dir, "ios", false, None)).contains(&"--release".to_owned()));
+        assert!(args(&cargo_tauri_dev(dir, "ios", true, None)).contains(&"--release".to_owned()));
+    }
+
+    #[test]
+    fn cargo_tauri_dev_names_the_device_only_when_given() {
+        let dir = std::path::Path::new("/tmp/native");
+        assert_eq!(args(&cargo_tauri_dev(dir, "ios", false, None)).len(), 3);
+        let with = args(&cargo_tauri_dev(dir, "ios", true, Some("iPhone 15")));
+        assert_eq!(with.last().map(String::as_str), Some("iPhone 15"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code() {
+        use fundamental::core::Error as _;
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let err = run_and_check(command, "sh", "desktop").expect_err("non-zero exit");
+        assert!(matches!(err, crate::CliError::DevServerFailed { code: 3 }));
+        assert_eq!(err.error_code(), "CLI_022");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zero_exit_is_ok() {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        run_and_check(command, "sh", "desktop").expect("zero exit");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_a_spawn_error() {
+        use fundamental::core::Error as _;
+        let command = std::process::Command::new("/nonexistent/fun-test-program");
+        let err = run_and_check(command, "nope", "desktop").expect_err("cannot start");
+        assert!(matches!(err, crate::CliError::CommandSpawn { .. }));
+        assert_eq!(err.error_code(), "CLI_032");
     }
 
     #[test]
