@@ -150,10 +150,7 @@ impl<S: 'static> AddedPart<S> {
     ) -> Result<Option<SharedVerifier>, AppError> {
         self.part
             .verifier(served, state)
-            .map_err(|source| AppError::VerifierUnbuilt {
-                given_by: GivenBy::Part(self.name).to_string(),
-                source,
-            })
+            .map_err(|source| GivenBy::Part(self.name).verifier_unbuilt(source))
     }
 
     /// Checks the part against `settings`.
@@ -168,6 +165,10 @@ impl<S: 'static> AddedPart<S> {
     }
 
     /// `source`, wrapped as the failure of the part's `hook`.
+    ///
+    /// Every hook goes through here except `prepare`, `background` and `verifier`, which keep
+    /// their own [`AppError`] variants (`PreparationFailed`, `BackgroundUnbuilt`,
+    /// `VerifierUnbuilt`); a new hook uses this unless it needs a variant of its own.
     fn failed(&self, hook: &'static str, source: AnyError) -> AppError {
         AppError::PartFailed {
             part: self.name,
@@ -183,6 +184,7 @@ mod tests {
     use std::fs::write;
 
     use fundamental_core::Environment;
+    use fundamental_core::Error as _;
     use fundamental_macros::Error;
     use fundamental_sql::SqlConnections;
     use tempfile::tempdir;
@@ -315,8 +317,8 @@ mod tests {
             panic!("expected PartFailed, got {error:?}");
         };
         assert_eq!((*part, *named), ("www::Mail", hook));
-        assert_eq!(fundamental_core::Error::error_code(error), "SERVE_017");
-        assert_eq!(fundamental_core::Error::http_status_code(error), 500);
+        assert_eq!(error.error_code(), "SERVE_017");
+        assert_eq!(error.http_status_code(), 500);
         let cause = StdError::source(error).expect("the cause is kept");
         assert!(cause.to_string().contains("the part refused"), "{cause}");
     }
@@ -371,7 +373,7 @@ mod tests {
             panic!("expected PreparationFailed, got {error:?}");
         };
         assert_eq!(*part, "www::Mail");
-        assert_eq!(fundamental_core::Error::error_code(&error), "SERVE_015");
+        assert_eq!(error.error_code(), "SERVE_015");
     }
 
     #[test]
@@ -411,7 +413,7 @@ mod tests {
             panic!("expected BackgroundUnbuilt, got {error:?}");
         };
         assert_eq!(*part, "www::Mail");
-        assert_eq!(fundamental_core::Error::error_code(&error), "SERVE_016");
+        assert_eq!(error.error_code(), "SERVE_016");
     }
 
     #[test]
@@ -468,7 +470,7 @@ mod tests {
             panic!("expected VerifierUnbuilt, got {error:?}");
         };
         assert_eq!(given_by, "the part www::Mail");
-        assert_eq!(fundamental_core::Error::error_code(&error), "SERVE_014");
+        assert_eq!(error.error_code(), "SERVE_014");
     }
 
     #[test]

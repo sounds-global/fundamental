@@ -52,7 +52,7 @@ mod tests {
     use fundamental_config::AppSettings;
     use fundamental_core::Environment;
     use fundamental_macros::Error;
-    use fundamental_runtime::StartFuture;
+    use fundamental_runtime::{StartFuture, Surface};
     use fundamental_server::{Router, ServerConfig};
     use fundamental_sql::SqlConnections;
     use tempfile::tempdir;
@@ -61,7 +61,6 @@ mod tests {
     use super::*;
     use crate::AppError;
     use crate::AppPart;
-    use fundamental_runtime::Surface;
 
     /// Why a test part could not build a surface.
     #[derive(Debug, Error)]

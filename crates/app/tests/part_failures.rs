@@ -1,6 +1,7 @@
 //! A failing part hook comes back from the app naming the part and the hook.
 
 use std::fs::write;
+use std::future::pending;
 use std::io;
 
 use fundamental_app::{App, AppError, AppPart, Served};
@@ -86,7 +87,7 @@ async fn a_part_whose_install_fails_stops_the_start_as_part_failed_and_is_logged
         .part(Failing { installs: false });
 
     let error = app
-        .serve_until(&settings(free_port()), std::future::pending::<()>())
+        .serve_until(&settings(free_port()), pending::<()>())
         .await
         .expect_err("a part that cannot be installed stops the start");
 

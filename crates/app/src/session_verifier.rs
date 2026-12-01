@@ -77,10 +77,7 @@ fn attached_verifiers<S: 'static>(
 ) -> Result<Vec<(GivenBy, SharedVerifier)>, AnyError> {
     let own = own
         .map(|verifier| {
-            verifier(served, state).map_err(|source| AppError::VerifierUnbuilt {
-                given_by: GivenBy::App.to_string(),
-                source,
-            })
+            verifier(served, state).map_err(|source| GivenBy::App.verifier_unbuilt(source))
         })
         .transpose();
     let mut given = Vec::new();
@@ -106,17 +103,13 @@ fn built(
     given_by: GivenBy,
     verifier: Result<Option<SharedVerifier>, AppError>,
 ) -> Result<Option<(GivenBy, SharedVerifier)>, AppError> {
-    match verifier {
-        Ok(Some(verifier)) => {
-            debug!(%given_by, "a session verifier is built");
-            Ok(Some((given_by, verifier)))
-        }
-        Ok(None) => {
-            trace!(%given_by, "no session verifier is attached");
-            Ok(None)
-        }
-        Err(error) => Err(error),
+    let verifier = verifier?;
+    if verifier.is_some() {
+        debug!(%given_by, "a session verifier is built");
+    } else {
+        trace!(%given_by, "no session verifier is attached");
     }
+    Ok(verifier.map(|verifier| (given_by, verifier)))
 }
 
 #[cfg(test)]
