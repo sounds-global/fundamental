@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use fundamental_api::ApiServer;
 use fundamental_auth::{PrincipalVerifier, SharedVerifier};
@@ -22,7 +23,7 @@ use fundamental_server::{
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
-use tracing::{debug, error, info, instrument, trace};
+use tracing::{Instrument, debug, error, info, info_span, instrument, trace};
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
@@ -615,7 +616,8 @@ where
             Some(source) => source.checked(&registered.served)?,
             None => None,
         };
-        drop(self.assemble(settings, registered, state, None)?);
+        let routed = self.routed(settings, registered, None)?;
+        drop(self.assemble(settings, routed, state)?);
         self.parts
             .iter()
             .try_for_each(|added| added.part.check(settings))?;
@@ -642,14 +644,18 @@ where
     /// `fundamental_sql_pool_waiters` by `instance`, and the `fundamental_sql_*` counters and
     /// histograms the pools' queries, transactions and acquires record.
     ///
+    /// Once the state is built and the web listener's router with every part's
+    /// [`install`](AppPart::install), each part's [`prepare`](AppPart::prepare) is awaited in
+    /// the order the parts were added, and only then are the listeners opened.
+    ///
     /// # Errors
     /// The configuration, the telemetry, the catalog, a database or anything
     /// [`check`](Self::check) refuses; a credential source the pools lease from that cannot be
     /// reached or refuses the app ([`AppError::CredentialSourceUnreachable`]); a state that
     /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built
     /// ([`AppError::VerifierUnbuilt`]), given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
-    /// its session from a cookie ([`AppError::SessionUnverified`]); a surface that fails while
-    /// running.
+    /// its session from a cookie ([`AppError::SessionUnverified`]); a part that cannot be
+    /// prepared ([`AppError::PreparationFailed`]); a surface that fails while running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -729,7 +735,11 @@ where
             Some(source) => Some(source.build(&registered.served).await?),
             None => None,
         };
-        let mut runtime = self.assemble(settings, registered, state, drain)?;
+        let routed = self.routed(settings, registered, drain)?;
+        // Every part is prepared over the built router before the runtime is assembled, so no
+        // listener opens until each is.
+        self.prepare_parts(&routed).await?;
+        let mut runtime = self.assemble(settings, routed, state)?;
         if let Some(shutdown) = shutdown {
             runtime = runtime.with_shutdown_signal(shutdown);
         }
@@ -900,7 +910,7 @@ where
     /// app's own registered in the process's metrics registry.
     ///
     /// No router is built here: the router the web listener serves is built over these pages
-    /// in [`assemble`](Self::assemble), after the state is built.
+    /// in [`routed`](Self::routed), after the state is built.
     fn register(
         &self,
         settings: &AppSettings,
@@ -938,8 +948,61 @@ where
         }
     }
 
-    /// Every surface the app runs as `settings` configure it, over what it `registered`, the
-    /// web router built over its pages.
+    /// What the app `registered`, its pages built into the router the web listener serves,
+    /// when it runs one: with the bundle, the dev tools over `drain` and every part's
+    /// [`install`](AppPart::install), beside the listener's settings. The dev tools ride the
+    /// web listener when there is one; otherwise `drain` is kept for the API listener.
+    ///
+    /// # Errors
+    /// A router or listener setting that cannot be built, or whatever a part's install refuses.
+    fn routed(
+        &self,
+        settings: &AppSettings,
+        registered: Registered<S>,
+        drain: Drain,
+    ) -> Result<Routed<S>, AnyError> {
+        let Registered { pages, served } = registered;
+        let Some(pages) = pages else {
+            return Ok(Routed {
+                web: None,
+                served,
+                drain,
+            });
+        };
+        let router = self.bundled(settings, pages)?;
+        #[cfg(feature = "introspect")]
+        let router = self.introspection(drain).mount(router)?;
+        let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
+        for added in &self.parts {
+            (router, server) = added.part.install(&served, router, server)?;
+        }
+        Ok(Routed {
+            web: Some(WebListener { router, server }),
+            served,
+            drain: None,
+        })
+    }
+
+    /// Prepares every part over what the app is `routed` with, one after another in the order
+    /// they were added.
+    ///
+    /// # Errors
+    /// [`AppError::PreparationFailed`], naming the first part that could not be prepared.
+    #[instrument(
+        skip_all,
+        fields(app = self.name, parts = self.parts.len(), web = routed.web.is_some())
+    )]
+    async fn prepare_parts(&self, routed: &Routed<S>) -> Result<(), AppError> {
+        let router = routed.web.as_ref().map(|web| &web.router);
+        for added in &self.parts {
+            prepared(added, &routed.served, router)
+                .instrument(info_span!("prepare", part = added.name))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Every surface the app runs as `settings` configure it, over what it is `routed` with.
     ///
     /// Every router and listener setting is built whether or not `state` is given; only a
     /// listener serving over the state is left out when it is `None`, as in a check of an app
@@ -947,27 +1010,16 @@ where
     fn assemble(
         &self,
         settings: &AppSettings,
-        registered: Registered<S>,
+        routed: Routed<S>,
         state: Option<S>,
-        #[cfg(feature = "introspect")] mut drain: Drain,
-        #[cfg(not(feature = "introspect"))] _drain: Drain,
     ) -> Result<Runtime, AnyError> {
-        let Registered { pages, served } = registered;
+        let Routed { web, served, drain } = routed;
         let served = &served;
-        #[cfg(feature = "introspect")]
-        let web = pages.is_some();
         let mut runtime = Runtime::new();
         if self.runs(settings, ADMIN) {
             runtime = runtime.with_admin(self.admin_surface(settings, served)?)?;
         }
-        if let Some(pages) = pages {
-            let router = self.bundled(settings, pages)?;
-            #[cfg(feature = "introspect")]
-            let router = self.introspection(drain.take()).mount(router)?;
-            let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
-            for added in &self.parts {
-                (router, server) = added.part.install(served, router, server)?;
-            }
+        if let Some(WebListener { router, server }) = web {
             let verifier = self.session_verifier(served, &server, state.as_ref())?;
             if let Some(state) = state.clone() {
                 let web = WebServer::new(server, state, router);
@@ -978,13 +1030,9 @@ where
             }
         }
         if self.runs(settings, API) {
-            // The dev tools ride the web listener when there is one, else this one.
-            let router = self.api_router()?;
-            #[cfg(feature = "introspect")]
-            let router = match drain.take() {
-                Some(drain) if !web => self.introspection(Some(drain)).mount(router)?,
-                _ => router,
-            };
+            // The dev tools ride the web listener when there is one, which took the drain; else
+            // this one.
+            let router = self.dev_tools_left_over(self.api_router()?, drain)?;
             let config = ServerConfig::listening(settings.surface_listen(API)?)
                 .with_allow_dev_tools_cors(cfg!(feature = "introspect"));
             if let Some(state) = state {
@@ -1192,6 +1240,31 @@ where
         }
     }
 
+    /// `router`, with the dev tools mounted over `drain` when the web listener left it.
+    ///
+    /// # Errors
+    /// A dev tools route `router` already serves.
+    #[cfg(feature = "introspect")]
+    fn dev_tools_left_over(&self, router: Router<S>, drain: Drain) -> Result<Router<S>, AnyError> {
+        Ok(match drain {
+            Some(drain) => self.introspection(Some(drain)).mount(router)?,
+            None => router,
+        })
+    }
+
+    /// `router` unchanged, since the dev tools are not built without the `introspect` feature.
+    ///
+    /// # Errors
+    /// Never.
+    #[cfg(not(feature = "introspect"))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as the introspect build's, which mounts and can fail"
+    )]
+    fn dev_tools_left_over(&self, router: Router<S>, _drain: Drain) -> Result<Router<S>, AnyError> {
+        Ok(router)
+    }
+
     /// The dev tools' view of the app: its actions and the drain of its logs and traces.
     #[cfg(feature = "introspect")]
     fn introspection(
@@ -1214,6 +1287,22 @@ where
 struct Registered<S> {
     pages: Option<Router<S>>,
     served: Served,
+}
+
+/// What an app has registered, its pages built into the router the web listener serves and
+/// that listener's settings, when it runs one.
+struct Routed<S> {
+    web: Option<WebListener<S>>,
+    served: Served,
+    /// The dev tools' drain the web listener did not take: `None` once it has, or when the
+    /// dev tools are not built.
+    drain: Drain,
+}
+
+/// The router the web listener serves, built with every part's install, and its settings.
+struct WebListener<S> {
+    router: Router<S>,
+    server: ServerConfig,
 }
 
 /// Refuses `settings` when their manifest declares no section for the app they were loaded for.
@@ -1274,6 +1363,29 @@ fn built(
     }
 }
 
+/// `added`, prepared over what the app is `served` with and `router`, logged with how long it
+/// took.
+///
+/// # Errors
+/// [`AppError::PreparationFailed`], naming the part, when it could not be prepared.
+async fn prepared<S: Send + Sync + 'static>(
+    added: &AddedPart<S>,
+    served: &Served,
+    router: Option<&Router<S>>,
+) -> Result<(), AppError> {
+    let started = Instant::now();
+    added
+        .part
+        .prepare(served, router)
+        .await
+        .map_err(|source| AppError::PreparationFailed {
+            part: added.name,
+            source,
+        })?;
+    info!(elapsed = ?started.elapsed(), "the part is prepared");
+    Ok(())
+}
+
 /// The first of `names` that an earlier one repeats.
 fn named_twice(names: &[&'static str]) -> Option<&'static str> {
     let mut seen = HashSet::new();
@@ -1300,7 +1412,69 @@ fn stopped(name: &str, failure: &AnyError) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::write;
+
+    use fundamental_core::Environment;
+    use tempfile::tempdir;
+
     use super::*;
+
+    /// The app `www`, its `[apps.www]` section holding `surfaces`.
+    fn settings(surfaces: &str) -> AppSettings {
+        let dir = tempdir().expect("a directory");
+        let manifest = dir.path().join(AppSettings::MANIFEST);
+        write(
+            &manifest,
+            format!("[server]\ntls = \"terminated_upstream\"\n[apps.www]\n{surfaces}"),
+        )
+        .expect("written");
+        AppSettings::load_in("www", &manifest, Environment::Development)
+            .expect("the manifest loads")
+    }
+
+    /// A dev tools' drain, as a serve under its own telemetry hands one.
+    fn drain() -> Drain {
+        #[cfg(feature = "introspect")]
+        return Some(fundamental_introspect::Drain::new());
+        #[cfg(not(feature = "introspect"))]
+        Some(())
+    }
+
+    /// What `app` is routed with as `settings` configure it, over a drain.
+    fn routed(app: &App<()>, settings: &AppSettings) -> Routed<()> {
+        let connections =
+            SqlConnections::unconnected(&settings.config().database, settings.environment())
+                .expect("no pool is declared");
+        let registered = app.register(settings, connections).expect("registered");
+        app.routed(settings, registered, drain()).expect("routed")
+    }
+
+    #[test]
+    fn the_web_listener_takes_the_dev_tools_drain() {
+        let app = App::new("www")
+            .pages(Ok::<_, AnyError>)
+            .api(Ok::<_, AnyError>)
+            .state(|_| Ok(()));
+        let routed = routed(
+            &app,
+            &settings("web = { port = 18080 }\napi = { port = 18082 }\n"),
+        );
+
+        assert!(routed.web.is_some());
+        assert!(routed.drain.is_none(), "the web router took the drain");
+    }
+
+    #[test]
+    fn the_drain_is_left_for_the_api_listener_without_a_web_listener() {
+        let app = App::new("www").api(Ok::<_, AnyError>).state(|_| Ok(()));
+        let routed = routed(&app, &settings("api = { port = 18082 }\n"));
+
+        assert!(routed.web.is_none());
+        assert!(
+            routed.drain.is_some(),
+            "the drain is kept for the API router"
+        );
+    }
 
     #[test]
     fn a_failure_never_exits_as_a_success() {

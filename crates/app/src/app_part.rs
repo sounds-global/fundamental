@@ -1,3 +1,6 @@
+use std::future::Future;
+use std::pin::Pin;
+
 use fundamental_auth::SharedVerifier;
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, ReadinessProbe};
@@ -5,6 +8,9 @@ use fundamental_runtime::{MetricsRenderer, Surface};
 use fundamental_server::{Router, ServerConfig};
 
 use crate::Served;
+
+/// The future an [`AppPart::prepare`] returns: the part prepared, or why it could not be.
+pub type PrepareFuture<'a> = Pin<Box<dyn Future<Output = Result<(), AnyError>> + Send + 'a>>;
 
 /// What a library adds to an [`App`](crate::App) beside its pages, added with [`App::part`](crate::App::part).
 pub trait AppPart<S>: Send + Sync + 'static {
@@ -18,6 +24,78 @@ pub trait AppPart<S>: Send + Sync + 'static {
         router: Router<S>,
         server: ServerConfig,
     ) -> Result<(Router<S>, ServerConfig), AnyError>;
+
+    /// Prepares this part, awaited once per serve before any listener opens; does nothing by
+    /// default.
+    ///
+    /// It runs once the state is built and `router`, the router the web listener serves, is
+    /// built with every part's [`install`](Self::install), and before the admin port, the
+    /// session verifier and every surface are built, so it may await what the first request
+    /// needs: an address registry loaded over the network, a cache warmed from the database.
+    /// `router` is `None` when the process runs no web listener. Parts are prepared one after
+    /// another, in the order they were added, each in a `prepare` span naming it and its
+    /// `the part is prepared` event saying how long it took. A failure stops the start with
+    /// [`AppError::PreparationFailed`](crate::AppError::PreparationFailed), naming the part,
+    /// its cause kept, and nothing is served. A [`check`](crate::App::check) never prepares a
+    /// part, since preparing does I/O.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// # extern crate fundamental_server;
+    /// # extern crate tracing;
+    /// use std::sync::{Arc, OnceLock};
+    ///
+    /// use fundamental_app::{App, AppPart, PrepareFuture, Served};
+    /// use fundamental_core::AnyError;
+    /// use fundamental_server::{Router, ServerConfig};
+    /// use tracing::debug;
+    ///
+    /// /// Learns every page the app serves before the first request.
+    /// struct Sitemap {
+    ///     pages: Arc<OnceLock<Vec<String>>>,
+    /// }
+    ///
+    /// impl AppPart<()> for Sitemap {
+    ///     fn install(
+    ///         &self,
+    ///         _served: &Served,
+    ///         router: Router<()>,
+    ///         server: ServerConfig,
+    ///     ) -> Result<(Router<()>, ServerConfig), AnyError> {
+    ///         Ok((router, server))
+    ///     }
+    ///
+    ///     fn prepare<'a>(
+    ///         &'a self,
+    ///         _served: &'a Served,
+    ///         router: Option<&'a Router<()>>,
+    ///     ) -> PrepareFuture<'a> {
+    ///         Box::pin(async move {
+    ///             // Await what the first request needs here.
+    ///             let pages = router.map(Router::page_paths).unwrap_or_default();
+    ///             let pages = pages.into_iter().map(str::to_owned).collect();
+    ///             if self.pages.set(pages).is_err() {
+    ///                 debug!("the sitemap was prepared by an earlier serve, so its pages are kept");
+    ///             }
+    ///             Ok(())
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// let app: App<()> = App::new("www").part(Sitemap { pages: Arc::default() });
+    /// # let _ = app;
+    /// ```
+    ///
+    /// # Errors
+    /// Whatever keeps this part from serving its first request.
+    fn prepare<'a>(
+        &'a self,
+        served: &'a Served,
+        router: Option<&'a Router<S>>,
+    ) -> PrepareFuture<'a> {
+        let _ = (served, router);
+        Box::pin(async { Ok(()) })
+    }
 
     /// The surfaces this part runs beside the web listener; none by default.
     ///

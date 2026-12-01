@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- An app part prepares asynchronously before the app serves. The new `AppPart::prepare` is
+  awaited once per serve, after the state is built and the web listener's router is built with
+  every part's `install`, and before the admin port, the session verifier and any surface are
+  built or any listener opens, so the first request sees what it prepared (an address registry
+  loaded over the network, a cache warmed from the database). It is handed what the app is
+  served with and that router (`None` when the process runs no web listener), and returns the
+  new `PrepareFuture`. Parts are prepared in the order they were added, each in a `prepare`
+  span naming the part, with a `the part is prepared` event saying how long it took. A failure
+  stops the start with `SERVE_015` (`AppError::PreparationFailed`, naming the part, its cause
+  kept), logged once on the line that says the app stopped, and nothing is served. A check
+  never prepares a part. `prepare` does nothing by default, so existing parts compile and
+  behave unchanged. The web listener's router, with the bundle, the dev tools and every part's
+  `install`, is now built before the admin port in both a serve and a check, so an app whose
+  part's `install` and admin settings both fail now reports the `install` error first.
 - An app attaches a session verifier to its web listener, so a cookie credential source signs
   readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
   the app is served with and its state; a part returns one from the new `AppPart::verifier`,
