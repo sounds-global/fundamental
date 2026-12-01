@@ -174,7 +174,7 @@ impl Store {
             #[cfg(feature = "cql")]
             SyncStore::Cql => Ok(Self::Cql(Box::new(CqlStore {
                 database: database.clone(),
-                secrets: settings.config().secrets.clone(),
+                served: served.clone(),
                 environment: settings.environment(),
             }))),
         }
@@ -194,10 +194,10 @@ impl Store {
             Self::Cql(cql) => {
                 let CqlStore {
                     database,
-                    secrets,
+                    served,
                     environment,
                 } = *cql;
-                let vault = fundamental_secrets::VaultClient::from_settings(&secrets).await?;
+                let vault = served.credential_source().client(SYNC).await?;
                 let connections = fundamental_cql::CqlConnections::from_settings(
                     &database,
                     environment,
@@ -221,7 +221,7 @@ impl Store {
 #[cfg(feature = "cql")]
 struct CqlStore {
     database: fundamental_config::settings::DatabaseSettings,
-    secrets: fundamental_config::settings::VaultSettings,
+    served: Served,
     environment: fundamental_core::Environment,
 }
 

@@ -6,6 +6,7 @@ use std::fs::write;
 use fundamental_app::App;
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, Environment};
+use fundamental_server::{Route, Router, ServerError};
 use tempfile::tempdir;
 use tracing::debug;
 use tracing_test::traced_test;
@@ -16,13 +17,28 @@ mod support;
 
 /// The app `www`, running only its admin listener, with `sections` added to its manifest.
 fn settings(sections: &str) -> AppSettings {
+    settings_over("", sections)
+}
+
+/// The app `www`, serving its admin port and its web listener (so its state is built), with `sections`
+/// added to its manifest.
+fn settings_with_state(sections: &str) -> AppSettings {
+    let web = free_port();
+    settings_over(
+        &format!("web = {{ host = \"127.0.0.1\", port = {web} }}\n"),
+        sections,
+    )
+}
+
+/// The app `www` as `listeners` and `sections` of its manifest say.
+fn settings_over(listeners: &str, sections: &str) -> AppSettings {
     let dir = tempdir().expect("a directory");
     let manifest = dir.path().join(AppSettings::MANIFEST);
     let admin = free_port();
     write(
         &manifest,
         format!(
-            "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nadmin = {{ host = \"127.0.0.1\", port = {admin} }}\n{sections}"
+            "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nadmin = {{ host = \"127.0.0.1\", port = {admin} }}\n{listeners}{sections}"
         ),
     )
     .expect("written");
@@ -136,4 +152,101 @@ async fn an_app_whose_pools_name_no_credential_source_never_opens_the_vault() {
         "the vault was never logged in to"
     );
     assert!(logs_contain("no pool leases its credential"));
+}
+
+fundamental_macros::mount_workers! {}
+
+/// One page, so the app runs a web listener and its state is built.
+fn register_pages(router: Router<()>) -> Result<Router<()>, ServerError> {
+    router.route(Route::html("/", |_| async { Ok("<p>www</p>".to_owned()) }))
+}
+
+/// The number of `the app logs in to the vault` events in `lines`.
+fn logins(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.contains("the app logs in to the vault"))
+        .count()
+}
+
+#[tokio::test]
+#[traced_test]
+async fn the_state_and_the_worker_share_one_vault_login() {
+    let vault = free_port();
+    // A credentials file that is not there refuses the worker's NATS config at once.
+    let nats = "[messaging.nats]\nurl = \"nats://127.0.0.1:1\"\ncredentials_path = \"/nonexistent/www.creds\"\n";
+    let worker = "[apps.www.worker]\n";
+    let settings = settings_with_state(&format!("{}{nats}{worker}", token_vault(vault)));
+    let app = App::new("www")
+        .pages(register_pages)
+        .worker(register_workers)
+        .async_state(|served| async move {
+            let first = served.vault().await?;
+            let again = served.vault().await?;
+            assert!(first.is_some() && again.is_some(), "the vault is enabled");
+            Ok::<_, AnyError>(())
+        });
+
+    let error = start(app, &settings)
+        .await
+        .expect_err("the worker's NATS credentials are not there");
+
+    assert_ne!(error.get().error_code(), "SERVE_011", "{error:?}");
+    logs_assert(|lines| match logins(lines) {
+        1 => Ok(()),
+        count => Err(format!("one login, got {count}")),
+    });
+    logs_assert(|lines| {
+        let shared = lines.iter().any(|line| {
+            line.contains("the app's vault session is shared")
+                && line.contains("surface=\"worker\"")
+        });
+        if shared {
+            Ok(())
+        } else {
+            Err("the worker took the state's vault session".to_owned())
+        }
+    });
+}
+
+#[tokio::test]
+#[traced_test]
+async fn an_app_that_needs_no_vault_never_logs_in_to_it() {
+    let vault = free_port();
+    let settings = settings_with_state(&format!("{}{STATIC_POOL}", approle_vault(vault)));
+    let app = App::new("www")
+        .pages(register_pages)
+        .async_state(|_| async { Ok::<_, AnyError>(()) });
+
+    let _ = start(app, &settings).await;
+
+    logs_assert(|lines| match logins(lines) {
+        0 => Ok(()),
+        count => Err(format!("no login, got {count}")),
+    });
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_state_that_asks_for_a_vault_that_refuses_it_stops_the_start_with_the_cause() {
+    let vault = free_port();
+    let settings = settings_with_state(&approle_vault(vault));
+    let app = App::new("www")
+        .pages(register_pages)
+        .async_state(|served| async move {
+            served.vault().await?;
+            Ok::<_, AnyError>(())
+        });
+
+    let error = start(app, &settings)
+        .await
+        .expect_err("the vault could not be logged in to");
+
+    assert_eq!(error.get().error_code(), "SERVE_006", "{error:?}");
+    assert!(
+        cause_codes(&error).contains(&"SERVE_011"),
+        "{:?}",
+        cause_codes(&error)
+    );
+    logs_assert(|lines| stopped_once_with(lines, "SERVE_006", "auth/approle/login"));
 }

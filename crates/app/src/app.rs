@@ -28,6 +28,7 @@ use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
+use crate::credential_source::CredentialSource;
 use crate::declared::Declared;
 use crate::given_by::GivenBy;
 use crate::launch::Launch;
@@ -963,7 +964,11 @@ where
         self.build_catalog()?;
         let connections =
             SqlConnections::unconnected(&settings.config().database, settings.environment())?;
-        let registered = self.register(settings, connections)?;
+        let registered = self.register(
+            settings,
+            connections,
+            CredentialSource::new(&settings.config().secrets),
+        )?;
         let state = match self.state_source_for(settings)? {
             Some(source) => source.checked(&registered.served)?,
             None => None,
@@ -1114,8 +1119,10 @@ where
         if let Some(catalog) = self.build_catalog()? {
             fundamental_i18n::install_catalog(catalog);
         }
-        let connections = open_pools(settings).await?;
-        let registered = self.register(settings, connections)?;
+        // The one vault session of this serve: logged in to by the first surface that needs it.
+        let vault = CredentialSource::new(&settings.config().secrets);
+        let connections = open_pools(settings, &vault).await?;
+        let registered = self.register(settings, connections, vault)?;
         // Built before the web router is built from the registered pages and the runtime
         // assembled, so no listener opens until the state exists.
         let state = match self.state_source_for(settings)? {
@@ -1310,6 +1317,7 @@ where
         &self,
         settings: &AppSettings,
         connections: SqlConnections,
+        vault: CredentialSource,
     ) -> Result<Registered<S>, AnyError> {
         let pages = if self.runs(settings, WEB) {
             Some(self.registered_pages()?)
@@ -1322,7 +1330,7 @@ where
             .unwrap_or_default();
         let metrics = Registry::new();
         let connections = register_pool_metrics(&metrics, connections)?;
-        let served = Served::with_metrics(settings.clone(), connections, listed, metrics);
+        let served = Served::with_metrics(settings.clone(), connections, listed, metrics, vault);
         register_app_info(served.metrics(), self.name, self.version)?;
         Ok(Registered { pages, served })
     }
@@ -1850,7 +1858,13 @@ mod tests {
         let connections =
             SqlConnections::unconnected(&settings.config().database, settings.environment())
                 .expect("no pool is declared");
-        let registered = app.register(settings, connections).expect("registered");
+        let registered = app
+            .register(
+                settings,
+                connections,
+                CredentialSource::new(&settings.config().secrets),
+            )
+            .expect("registered");
         app.routed(settings, registered, drain()).expect("routed")
     }
 

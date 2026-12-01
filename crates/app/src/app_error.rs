@@ -126,15 +126,16 @@ pub enum AppError {
         source: FromUtf8Error,
     },
 
-    /// The credential source an SQL pool's settings name (Vault dynamic credentials) could not
-    /// be reached, refused the app's login or refused to lease a credential, so no pool opened
-    /// and the app does not serve.
+    /// The vault the app shares between its surfaces (an SQL pool's Vault dynamic credentials,
+    /// the worker's NATS credential, the sync server's CQL store, the app's state) could not be
+    /// reached, refused the app's login or refused to lease a credential, so the surface that
+    /// asked did not start and the app does not serve.
     ///
     /// It answers 503 and is not retryable whatever its cause; the cause keeps its own code
     /// (`SECRETS_…` for the login, `SQL_020` for the lease) and `retryable` flag in the chain.
     #[error(
         code = "SERVE_011",
-        message = "the credential source the database pools lease from could not be used",
+        message = "the vault the app takes its credentials from could not be used",
         status = 503
     )]
     CredentialSourceUnreachable {

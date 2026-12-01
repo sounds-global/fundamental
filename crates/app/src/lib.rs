@@ -32,6 +32,7 @@ mod app;
 mod app_error;
 mod app_part;
 mod boxed_probe;
+mod credential_source;
 mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;

@@ -8,7 +8,6 @@ use fundamental_nats::{
     MessageDescriptor, NatsClient, NatsConfig, Worker, WorkerContext, WorkersFuture,
 };
 use fundamental_runtime::DrainPhase;
-use fundamental_secrets::VaultClient;
 
 use crate::Served;
 use crate::deferred::{Built, Deferred};
@@ -91,7 +90,6 @@ impl Workers {
             provided: self.provided.clone(),
             served: served.clone(),
             nats: settings.nats_settings()?.clone(),
-            secrets: settings.config().secrets.clone(),
             environment: settings.environment(),
         };
         Ok(Some(Deferred::new(
@@ -109,14 +107,13 @@ struct Start {
     provided: Vec<Provide>,
     served: Served,
     nats: fundamental_config::settings::NatsSettings,
-    secrets: fundamental_config::settings::VaultSettings,
     environment: fundamental_core::Environment,
 }
 
 impl Start {
     /// Connects to NATS, builds what the handlers are given, and subscribes every handler.
     async fn run(self) -> Result<Built, AnyError> {
-        let vault = VaultClient::from_settings(&self.secrets).await?;
+        let vault = self.served.credential_source().client(WORKER).await?;
         let config =
             NatsConfig::from_settings(&self.nats, self.environment, vault.as_ref()).await?;
         let mut context = WorkerContext::new(NatsClient::connect(config).await?);
