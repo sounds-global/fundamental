@@ -46,6 +46,7 @@ mod register_pool_metrics;
 mod scrape;
 mod served;
 mod served_on;
+mod session_verifier;
 #[cfg(feature = "socket")]
 mod socket;
 mod state_source;
