@@ -99,10 +99,96 @@ pub trait AppPart<S>: Send + Sync + 'static {
 
     /// The surfaces this part runs beside the web listener; none by default.
     ///
+    /// Built from `served` alone, in every process the app runs, whether or not it builds the
+    /// state; a surface that needs the state comes from [`background`](Self::background).
+    ///
     /// # Errors
     /// A surface this part cannot build from `served`.
     fn surfaces(&self, served: &Served) -> Result<Vec<Box<dyn Surface>>, AnyError> {
         let _ = served;
+        Ok(Vec::new())
+    }
+
+    /// The background surfaces this part runs over the app's state; none by default.
+    ///
+    /// A worker, an outbox pump or any other long-running task that needs what the
+    /// [`async_state`](crate::App::async_state) (or [`state`](crate::App::state)) built. They
+    /// are built once per serve, once the state is built and every part is
+    /// [prepared](Self::prepare), after this part's [`surfaces`](Self::surfaces), and the
+    /// `the part's background surfaces are built` event, in a `background` span naming the
+    /// part, names them and says how long building them took. They start with the app's other
+    /// surfaces, each logged as it starts, and stop on the same shutdown signal, each logged as
+    /// it drains. One that fails to start stops the app with
+    /// [`RuntimeError::Start`](fundamental_runtime::RuntimeError::Start), its cause kept and
+    /// logged once, on the line that says the app stopped; a surface this part cannot build
+    /// stops the start with [`AppError::BackgroundUnbuilt`](crate::AppError::BackgroundUnbuilt),
+    /// naming the part, before any listener opens.
+    ///
+    /// The state is built only by a process that serves over it, one that runs the web or the
+    /// API listener, so a process that runs neither builds no background surface; nor does a
+    /// [`check`](crate::App::check) of an `async_state`, which it never builds. A check of a
+    /// [`state`](crate::App::state) builds them and starts none.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// # extern crate fundamental_runtime;
+    /// # extern crate fundamental_server;
+    /// # extern crate tokio;
+    /// use std::time::Duration;
+    ///
+    /// use fundamental_app::{App, AppPart, Served};
+    /// use fundamental_core::AnyError;
+    /// use fundamental_runtime::{SpawnedSurface, Surface};
+    /// use fundamental_server::{Router, ServerConfig};
+    ///
+    /// /// What the app awaits before serving: here, how often to sweep expired sessions.
+    /// #[derive(Clone)]
+    /// struct State {
+    ///     sweep_every: Duration,
+    /// }
+    ///
+    /// /// Sweeps expired sessions while the app runs.
+    /// struct Sweeper;
+    ///
+    /// impl AppPart<State> for Sweeper {
+    ///     fn install(
+    ///         &self,
+    ///         _served: &Served,
+    ///         router: Router<State>,
+    ///         server: ServerConfig,
+    ///     ) -> Result<(Router<State>, ServerConfig), AnyError> {
+    ///         Ok((router, server))
+    ///     }
+    ///
+    ///     fn background(
+    ///         &self,
+    ///         _served: &Served,
+    ///         state: &State,
+    ///     ) -> Result<Vec<Box<dyn Surface>>, AnyError> {
+    ///         let every = state.sweep_every;
+    ///         let sweeper = SpawnedSurface::new("session-sweeper", async move {
+    ///             let mut ticker = tokio::time::interval(every);
+    ///             loop {
+    ///                 ticker.tick().await;
+    ///                 // Sweep here.
+    ///             }
+    ///         });
+    ///         Ok(vec![Box::new(sweeper)])
+    ///     }
+    /// }
+    ///
+    /// let app: App<State> = App::new("www")
+    ///     .async_state(|_served| async {
+    ///         Ok::<_, AnyError>(State { sweep_every: Duration::from_secs(60) })
+    ///     })
+    ///     .part(Sweeper);
+    /// # let _ = app;
+    /// ```
+    ///
+    /// # Errors
+    /// A surface this part cannot build from `served` and `state`.
+    fn background(&self, served: &Served, state: &S) -> Result<Vec<Box<dyn Surface>>, AnyError> {
+        let _ = (served, state);
         Ok(Vec::new())
     }
 

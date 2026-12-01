@@ -9,6 +9,21 @@ The first public release.
 
 ### Added
 
+- An app part runs background surfaces built from the app's state. The new
+  `AppPart::background` is handed what the app is served with and its state (the
+  `async_state` or `state`), and returns the surfaces it runs over that state: a worker, an
+  outbox pump, a sweeper. They are built once per serve, once the state is built and every part
+  is prepared, after the part's own `surfaces`, each part's in a `background` span naming it
+  with a `the part's background surfaces are built` event naming them and saying how long
+  building them took. They start with the app's other surfaces and stop on the same shutdown
+  signal, each logged as it starts and drains. One that fails to start stops the app with
+  `RUN_001`, its cause kept and logged once, on the line that says the app stopped; a part whose
+  background surfaces cannot be built stops the start with `SERVE_016`
+  (`AppError::BackgroundUnbuilt`, naming the part, its cause kept) before any listener opens.
+  Only a process that builds the state, one running the web or the API listener, builds them;
+  a check builds them over a `state` and starts none, and never over an `async_state`, which it
+  never builds. `AppPart::surfaces` is unchanged and still built in every process.
+  `background` returns none by default, so existing parts compile and behave unchanged.
 - An app part prepares asynchronously before the app serves. The new `AppPart::prepare` is
   awaited once per serve, after the state is built and the web listener's router is built with
   every part's `install`, and before the admin port, the session verifier and any surface are

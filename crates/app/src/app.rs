@@ -15,7 +15,7 @@ use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceStat
 use fundamental_db::PoolProbe;
 use fundamental_i18n::Catalog;
 use fundamental_observability::{ObservabilityBuilder, check_release};
-use fundamental_runtime::{AdminSurface, Runtime};
+use fundamental_runtime::{AdminSurface, Runtime, Surface};
 use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
     SecurityHeaders, ServerConfig, StaticSource,
@@ -646,7 +646,9 @@ where
     ///
     /// Once the state is built and the web listener's router with every part's
     /// [`install`](AppPart::install), each part's [`prepare`](AppPart::prepare) is awaited in
-    /// the order the parts were added, and only then are the listeners opened.
+    /// the order the parts were added, and only then are the listeners opened. Each part's
+    /// [`background`](AppPart::background) surfaces are built over the state then, and start
+    /// and stop with the app's other surfaces.
     ///
     /// # Errors
     /// The configuration, the telemetry, the catalog, a database or anything
@@ -655,7 +657,9 @@ where
     /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built
     /// ([`AppError::VerifierUnbuilt`]), given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
     /// its session from a cookie ([`AppError::SessionUnverified`]); a part that cannot be
-    /// prepared ([`AppError::PreparationFailed`]); a surface that fails while running.
+    /// prepared ([`AppError::PreparationFailed`]); a part's background surfaces that cannot be
+    /// built ([`AppError::BackgroundUnbuilt`]); a surface that fails to start or fails while
+    /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -1035,13 +1039,40 @@ where
             let router = self.dev_tools_left_over(self.api_router()?, drain)?;
             let config = ServerConfig::listening(settings.surface_listen(API)?)
                 .with_allow_dev_tools_cors(cfg!(feature = "introspect"));
-            if let Some(state) = state {
+            if let Some(state) = state.clone() {
                 runtime = runtime.with(ApiServer::new(config, state, router));
             }
         }
         runtime = self.with_background(runtime, settings, served)?;
+        self.with_parts(runtime, served, state.as_ref())
+    }
+
+    /// `runtime` with every part's surfaces, each part's own [`surfaces`](AppPart::surfaces)
+    /// and then its [`background`](AppPart::background) surfaces over `state`, in the order the
+    /// parts were added; no background surface when no `state` is built.
+    ///
+    /// # Errors
+    /// A part's surface that cannot be built, or [`AppError::BackgroundUnbuilt`] naming the
+    /// first part whose background surfaces cannot be.
+    fn with_parts(
+        &self,
+        mut runtime: Runtime,
+        served: &Served,
+        state: Option<&S>,
+    ) -> Result<Runtime, AnyError> {
+        if state.is_none() && !self.parts.is_empty() {
+            debug!(
+                parts = self.parts.len(),
+                "no state is built, so no part's background surfaces are built over it"
+            );
+        }
         for added in &self.parts {
-            for surface in added.part.surfaces(served)? {
+            let own = added.part.surfaces(served)?;
+            let over_state = state
+                .map(|state| background(added, served, state))
+                .transpose()?
+                .unwrap_or_default();
+            for surface in own.into_iter().chain(over_state) {
                 runtime = runtime.with(PartSurface::new(surface));
             }
         }
@@ -1384,6 +1415,42 @@ async fn prepared<S: Send + Sync + 'static>(
         })?;
     info!(elapsed = ?started.elapsed(), "the part is prepared");
     Ok(())
+}
+
+/// The background surfaces `added` runs over the app's `state`, built in a `background` span
+/// naming the part and logged, when there are any, with their names and how long building them
+/// took.
+///
+/// # Errors
+/// [`AppError::BackgroundUnbuilt`], naming the part, when they could not be built.
+#[instrument(name = "background", skip_all, fields(part = added.name))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's and the event's own expansion; the body is two steps"
+)]
+fn background<S: 'static>(
+    added: &AddedPart<S>,
+    served: &Served,
+    state: &S,
+) -> Result<Vec<Box<dyn Surface>>, AppError> {
+    let started = Instant::now();
+    let surfaces =
+        added
+            .part
+            .background(served, state)
+            .map_err(|source| AppError::BackgroundUnbuilt {
+                part: added.name,
+                source,
+            })?;
+    if !surfaces.is_empty() {
+        let names: Vec<&'static str> = surfaces.iter().map(|surface| surface.name()).collect();
+        info!(
+            surfaces = ?names,
+            elapsed = ?started.elapsed(),
+            "the part's background surfaces are built"
+        );
+    }
+    Ok(surfaces)
 }
 
 /// The first of `names` that an earlier one repeats.
