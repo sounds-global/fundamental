@@ -7,7 +7,7 @@ use std::process::Command;
 
 use fundamental_bench::{Baseline, BenchError, Measured};
 use serde_json::Value;
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
@@ -262,6 +262,9 @@ fn declares_live_profile(root: &Path) -> bool {
 
 fn rustc_version() -> Option<String> {
     capture_program("rustc", Command::new("rustc").arg("--version"))
+        .inspect_err(|error| {
+            debug!(%error, "rustc could not be started; its version is unknown");
+        })
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())

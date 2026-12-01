@@ -19,13 +19,14 @@ pub(crate) fn spawn_failure_as(
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
+    use std::process::Command;
 
     use super::*;
     use crate::helpers::program::{MISSING_PROGRAM, run_program};
 
     #[test]
     fn a_start_failure_becomes_the_commands_own_variant_keeping_its_cause() {
-        let spawn = run_program("cargo", &mut std::process::Command::new(MISSING_PROGRAM))
+        let spawn = run_program("cargo", &mut Command::new(MISSING_PROGRAM))
             .expect_err("a missing program cannot start");
         let error = spawn_failure_as(spawn, |source| CliError::SeedSpawn {
             bin: "seed".to_owned(),

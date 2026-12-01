@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use crate::helpers::{capture_program, run_program};
 use crate::{CliError, CliResult};
@@ -195,6 +195,9 @@ pub(crate) fn answers(program: &str, args: &[&str]) -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null()),
     )
+    .inspect_err(|error| {
+        debug!(program, %error, "the program could not be started; it does not answer");
+    })
     .is_ok_and(|status| status.success())
 }
 
@@ -209,6 +212,9 @@ fn registry() -> PathBuf {
 fn user() -> String {
     let id = |flag: &str| {
         capture_program("id", Command::new("id").arg(flag))
+            .inspect_err(|error| {
+                debug!(flag, %error, "id could not be started; using 0");
+            })
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             .filter(|id| !id.is_empty())
