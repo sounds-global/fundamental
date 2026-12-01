@@ -1,7 +1,7 @@
 //! The [`CliError`] type returned by `fun` command handlers.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fundamental::Error;
 use fundamental::authz::AuthzError;
@@ -23,14 +23,18 @@ pub(crate) enum CliError {
     )]
     NoSuchCommand { name: String },
 
-    /// The target directory for a new project already exists.
+    // CLI_001 is retired, never reused.
+    /// A scaffold (`fun new`, `fun add app`, `fun add surface native`, `fun add domain`) would
+    /// write files that already exist, or its target directory is itself a file. `files` holds
+    /// each, in the order the scaffold writes them, and the message lists them separated by
+    /// commas, its verb and pronoun agreeing with their number; nothing is overwritten.
     #[error(
-        code = "CLI_001",
-        message = "Directory already exists",
-        developer_message = "Directory already exists: {path}",
-        status = 400
+        code = "CLI_105",
+        message = "{}",
+        scaffold_files_in_the_way(files.as_slice()),
+        status = 409
     )]
-    DirectoryExists { path: String },
+    ScaffoldFilesExist { files: Vec<PathBuf> },
 
     /// The supplied project name failed validation.
     #[error(
@@ -764,6 +768,12 @@ impl CliError {
         }
     }
 
+    /// The [`Self::ScaffoldFilesExist`] naming each of `paths`, the files in a scaffold's way.
+    pub(crate) fn scaffold_files_exist<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Self {
+        let files = paths.into_iter().map(Path::to_path_buf).collect();
+        Self::ScaffoldFilesExist { files }
+    }
+
     /// The [`Self::FileIo`] for `source`, a failure reading or writing `path`, which it keeps
     /// as its cause.
     pub(crate) fn file_io(path: &Path, source: io::Error) -> Self {
@@ -790,6 +800,28 @@ impl CliError {
             source,
         }
     }
+}
+
+/// The [`CliError::ScaffoldFilesExist`] message for `files`, its verb and pronoun singular for
+/// one file and plural for several.
+fn scaffold_files_in_the_way(files: &[PathBuf]) -> String {
+    let (exist, them) = match files {
+        [_] => ("exists", "it"),
+        _ => ("exist", "them"),
+    };
+    format!(
+        "{} already {exist}; a scaffold never overwrites a file. Move {them} aside and run it again",
+        joined(files)
+    )
+}
+
+/// `paths` as one line, separated by commas, as an error message lists them.
+fn joined(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -902,6 +934,27 @@ mod tests {
         assert!(matches!(err, CliError::Build(_)), "{err:?}");
         assert_eq!(err.error_code(), "BUILD_001");
         assert!(err.source().is_some(), "{err:?}");
+    }
+
+    #[test]
+    fn a_tailwind_file_error_forwards_its_code_and_cause() {
+        use std::error::Error as _;
+        let build = BuildError::TailwindIo {
+            path: "/tmp/fundamental-tailwind-1-0/output.css".into(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        let err = CliError::from(build);
+        assert!(matches!(err, CliError::Build(_)), "{err:?}");
+        assert_eq!(err.error_code(), "BUILD_041");
+        assert_eq!(err.http_status_code(), 500);
+        let cause = err
+            .source()
+            .and_then(|build| build.source())
+            .and_then(|source| source.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
+            "the chain carries the io::Error: {err:?}"
+        );
     }
 
     #[test]
@@ -1035,6 +1088,30 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_092");
         assert_eq!(err.http_status_code(), 409);
         assert!(err.to_string().contains("domain/shared/ is there"));
+    }
+
+    #[test]
+    fn one_scaffold_file_in_the_way_is_a_conflict_named_in_the_singular() {
+        let err = CliError::scaffold_files_exist([Path::new("apps/billing/Cargo.toml")]);
+        assert_eq!(err.error_code(), "CLI_105");
+        assert_eq!(err.http_status_code(), 409);
+        assert_eq!(
+            err.to_string(),
+            "apps/billing/Cargo.toml already exists; a scaffold never overwrites a file. \
+             Move it aside and run it again"
+        );
+    }
+
+    #[test]
+    fn several_scaffold_files_in_the_way_are_a_conflict_named_in_the_plural() {
+        let err = CliError::scaffold_files_exist([Path::new("fun.toml"), Path::new("README.md")]);
+        assert_eq!(err.error_code(), "CLI_105");
+        assert_eq!(err.http_status_code(), 409);
+        assert_eq!(
+            err.to_string(),
+            "fun.toml, README.md already exist; a scaffold never overwrites a file. \
+             Move them aside and run it again"
+        );
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Adding a surface to the `App` an app's `lib.rs` declares, with its handlers and feature.
 
+use tracing::instrument;
+
 use super::SurfaceAddition;
 use crate::commands::new::{ssr_gate, surface_items, surface_line};
 use crate::commands::scaffold::AppSurfaces;
@@ -65,6 +67,7 @@ pub(crate) fn add_surface(lib: &str, addition: &SurfaceAddition<'_>) -> Option<S
 /// # Errors
 /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
+#[instrument(level = "debug", skip(manifest), fields(kind = kind.as_str()))]
 pub(crate) fn add_feature(
     manifest: &mut CrateManifest,
     kind: Surface,
@@ -94,6 +97,16 @@ pub(crate) fn add_feature(
 /// # Errors
 /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
 /// manifest already writes raises none.
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(
+        app = addition.app,
+        kind = addition.kind.as_str(),
+        web = addition.web,
+        domains = %addition.domains.packages()
+    )
+)]
 pub(crate) fn add_domain_feature(
     manifest: &mut CrateManifest,
     addition: &SurfaceAddition<'_>,
@@ -130,7 +143,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::helpers::AppDomains;
+    use crate::helpers::{AppDomains, logged};
 
     /// `text` as the manifest of the app `main`.
     fn parsed(text: &str) -> CrateManifest {
@@ -295,6 +308,17 @@ mod tests {
     }
 
     #[test]
+    fn asking_for_a_surfaces_feature_is_a_span_naming_the_surface() {
+        let mut manifest = parsed("[dependencies]\nfundamental = { workspace = true }\n");
+        let (edit, logs) = logged(|| add_feature(&mut manifest, Surface::Socket, false));
+        assert_eq!(edit.expect("asked"), Some(FeatureListEdit::NoList));
+        assert!(
+            logs.contains("add_feature{web=false kind=\"socket\"}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn a_fundamental_written_as_its_own_table_gains_the_feature() {
         let app = "[dependencies.fundamental]\nworkspace = true\nfeatures = [\"app\"]\n";
         let mut manifest = parsed(app);
@@ -373,6 +397,21 @@ mod tests {
         assert_eq!(
             domain_feature_of(SINGLE_APP, &adding(Surface::Sync, false, &shop())),
             DomainFeature::NoListToEdit
+        );
+    }
+
+    #[test]
+    fn asking_the_domains_for_a_feature_is_a_span_naming_the_app_and_its_domains() {
+        let shop = shop();
+        let mut manifest = parsed(SINGLE_APP);
+        let (asked, logs) =
+            logged(|| add_domain_feature(&mut manifest, &adding(Surface::Sync, false, &shop)));
+        assert_eq!(asked.expect("asked"), DomainFeature::NoListToEdit);
+        assert!(
+            logs.contains(
+                "add_domain_feature{app=\"main\" kind=\"sync\" web=false domains=domain_shop}"
+            ),
+            "{logs}"
         );
     }
 

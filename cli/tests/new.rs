@@ -1017,23 +1017,6 @@ fn quiet_silences_stdout() {
     assert!(root.join("fun.toml").exists());
 }
 
-#[test]
-fn refuses_an_existing_directory() {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path().join("taken");
-    fs::create_dir(&root).unwrap();
-
-    let status = Command::new(env!("CARGO_BIN_EXE_fun"))
-        .env("CARGO_NET_OFFLINE", "true")
-        .arg("new")
-        .arg("taken")
-        .arg(&root)
-        .arg("--yes")
-        .status()
-        .expect("spawn fun");
-    assert!(!status.success(), "existing dir must fail");
-}
-
 const ONE_LINE_MAIN: &str = "fn main() -> std::process::ExitCode {\n    main::app().run()\n}\n";
 
 fn assert_runs_in_one_line(root: &Path) {
@@ -2565,5 +2548,315 @@ fn a_domain_made_with_events_builds_and_compiles_for_the_browser() {
         browser.status.success(),
         "the domain with events must compile for the browser:\n{}",
         String::from_utf8_lossy(&browser.stderr)
+    );
+}
+
+/// Git's trimmed output for `args` in `dir`, which must succeed, read from that directory's
+/// repository alone: a hook's `GIT_DIR` and kin are cleared, and the identity is given.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let mut command = Command::new("git");
+    command
+        .current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args);
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(variable);
+    }
+    let out = command.output().expect("spawn git");
+    assert!(out.status.success(), "git {args:?} failed: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// `fun new acme <root> --yes --verbose` run unattended, whatever its outcome.
+fn new_into(root: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUST_LOG")
+        .args(["--verbose", "new", "acme"])
+        .arg(root)
+        .arg("--yes")
+        .output()
+        .expect("spawn fun")
+}
+
+#[test]
+fn an_empty_existing_folder_is_scaffolded_and_made_a_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    fs::create_dir(&root).expect("create the empty folder");
+
+    let out = new_into(&root);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    assert!(root.join("domain/acme/src/lib.rs").is_file());
+    assert!(root.join(".git").is_dir(), "git init must run");
+}
+
+#[test]
+fn an_empty_existing_folder_logs_that_git_init_ran() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    fs::create_dir(&root).expect("create the empty folder");
+
+    let out = new_into(&root);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("the project is in no git repository; running git init")
+            && stderr.contains("git init ran"),
+        "{stderr}"
+    );
+}
+
+/// A git repository at `<tmp>/acme` holding one commit of an unrelated `notes.txt`.
+fn existing_repository() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    fs::create_dir(&root).expect("create the repository folder");
+    git_in(&root, &["init", "--quiet"]);
+    fs::write(root.join("notes.txt"), "mine\n").expect("write notes.txt");
+    git_in(&root, &["add", "notes.txt"]);
+    git_in(&root, &["commit", "--quiet", "-m", "notes"]);
+    (tmp, root)
+}
+
+#[test]
+fn an_existing_repository_is_scaffolded_beside_its_files() {
+    let (_tmp, root) = existing_repository();
+
+    let out = new_into(&root);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    assert!(root.join("domain/acme/src/lib.rs").is_file());
+    assert_eq!(read(&root.join("notes.txt")), "mine\n");
+}
+
+#[test]
+fn an_existing_repository_keeps_its_history() {
+    let (_tmp, root) = existing_repository();
+    let head = git_in(&root, &["rev-parse", "HEAD"]);
+
+    let out = new_into(&root);
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(git_in(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_in(&root, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[test]
+fn an_existing_repository_logs_that_git_init_was_skipped() {
+    let (_tmp, root) = existing_repository();
+
+    let out = new_into(&root);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("git init skipped: the project is inside a git work tree already"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_folder_inside_a_work_tree_gets_no_nested_repository() {
+    let (_tmp, repository) = existing_repository();
+    let root = repository.join("project");
+
+    let out = new_into(&root);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    assert!(!root.join(".git").exists(), "no nested repository");
+}
+
+/// `fun new` run into an empty folder that holds an existing `fun.toml` and `README.md`.
+fn refused_over_existing_files() -> (TempDir, PathBuf, Output) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    fs::create_dir(&root).expect("create the folder");
+    fs::write(root.join("fun.toml"), "# mine\n").expect("write fun.toml");
+    fs::write(root.join("README.md"), "# mine\n").expect("write README.md");
+    let out = new_into(&root);
+    (tmp, root, out)
+}
+
+#[test]
+fn an_existing_scaffold_file_fails_the_run_as_cli_105() {
+    let (_tmp, _root, out) = refused_over_existing_files();
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("error[CLI_105]:"), "{stderr}");
+}
+
+#[test]
+fn an_existing_scaffold_file_is_refused_naming_every_conflict() {
+    let (_tmp, root, out) = refused_over_existing_files();
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let conflicts = format!(
+        "{}, {} already exist; a scaffold never overwrites a file. Move them aside and run it again",
+        root.join("fun.toml").display(),
+        root.join("README.md").display()
+    );
+    assert!(stderr.contains(&conflicts), "{stderr}");
+}
+
+#[test]
+fn an_existing_scaffold_file_scaffolds_nothing() {
+    let (_tmp, root, _out) = refused_over_existing_files();
+
+    let mut entries = fs::read_dir(&root)
+        .expect("read the folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect::<Vec<_>>();
+    entries.sort();
+    assert_eq!(entries, ["README.md", "fun.toml"]);
+    assert_eq!(read(&root.join("fun.toml")), "# mine\n");
+}
+
+#[test]
+fn a_missing_path_is_created_and_made_a_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("nested").join("acme");
+
+    let out = new_into(&root);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    assert!(root.join(".git").is_dir(), "git init must run");
+}
+
+/// `fun new acme <root> --yes --verbose` run unattended with `path` as its whole `PATH`, so the
+/// only `git` it finds is one placed there.
+fn new_into_with_path(root: &Path, path: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fun"))
+        .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUST_LOG")
+        .env("PATH", path)
+        .args(["--verbose", "new", "acme"])
+        .arg(root)
+        .arg("--yes")
+        .output()
+        .expect("spawn fun")
+}
+
+/// A directory holding a `git` that answers `rev-parse` and `init` with the given shell lines,
+/// and fails anything else.
+#[cfg(unix)]
+fn fake_git(tmp: &TempDir, rev_parse: &str, init: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).expect("create the bin directory");
+    let git = bin.join("git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in\n  rev-parse) {rev_parse} ;;\n  init) {init} ;;\n  *) exit 2 ;;\nesac\n"
+        ),
+    )
+    .expect("write the fake git");
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).expect("make the fake git run");
+    bin
+}
+
+/// Git's answer outside any repository, as `rev-parse` gives it.
+#[cfg(unix)]
+const NOT_A_REPOSITORY: &str =
+    "echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128";
+
+#[test]
+fn a_missing_git_is_logged_and_the_project_is_still_scaffolded() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty).expect("create the empty PATH directory");
+
+    let out = new_into_with_path(&root, &empty);
+
+    assert!(out.status.success(), "{out:?}");
+    assert!(root.join("fun.toml").is_file());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("WARN") && stderr.contains("git not available; skipping repository init"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_git_init_is_logged_with_gits_stderr() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        NOT_A_REPOSITORY,
+        "echo 'fatal: cannot mkdir .git: Permission denied' >&2; exit 1",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("git init failed; skipping")
+            && stderr.contains("fatal: cannot mkdir .git: Permission denied"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_git_declines_to_read_gets_no_nested_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        "echo \"fatal: detected dubious ownership in repository at '/srv/acme'\" >&2; exit 128",
+        "echo 'Initialized empty Git repository'",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "git could not tell whether the project is inside a git work tree; skipping git init"
+        ) && stderr.contains("detected dubious ownership"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("git init ran"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_directory_that_is_no_work_tree_gets_a_repository() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let bin = fake_git(
+        &tmp,
+        "echo false",
+        "echo 'Initialized empty Git repository'",
+    );
+
+    let out = new_into_with_path(&root, &bin);
+
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("the project is in a git directory, not a work tree; running git init")
+            && stderr.contains("git init ran"),
+        "{stderr}"
     );
 }

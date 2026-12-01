@@ -1,7 +1,7 @@
 //! `fun add app <name>`: add a new app crate to an existing project.
 
 use super::AddAppArgs;
-use crate::commands::new::generate_app_crate;
+use crate::commands::new::{CheckedScaffoldFiles, app_crate_scaffold};
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
 use crate::helpers::{Manifest, Project, StagedDomains, WorkerSample, WorkspaceManifest};
@@ -15,10 +15,12 @@ use tracing::{debug, instrument};
 /// # Errors
 /// A [`CliError`](crate::CliError) for an invalid name, no project, an existing app, an unknown
 /// `--db`, a `--domain` naming no domain, several domains and no `--domain` in an unattended
-/// run, a domain that defines a feature the app needs differently, a failed prompt, or an
-/// unwritable file. A feature a domain lacks is added to it, and reported. A worker's sample
-/// message is written into the `events` module of the app's first domain, with the module and
-/// its feature when the domain lacks them; one the domain already has is kept.
+/// run, a domain that defines a feature the app needs differently, a file already where the app
+/// crate writes one ([`CliError::ScaffoldFilesExist`](crate::CliError::ScaffoldFilesExist)), a
+/// failed prompt, or an unwritable file. No file of the app crate is ever replaced. A feature a
+/// domain lacks is added to it, and reported. A worker's sample message is written into the
+/// `events` module of the app's first domain, with the module and its feature when the domain
+/// lacks them; one the domain already has is kept.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes)
@@ -58,6 +60,9 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
         .with_databases(databases)
         .with_sync_store(sync_store)
         .with_tailwind(tailwind);
+    // Checked before the review, so a file in the crate's way is refused before anything is
+    // written, as `fun new` refuses one.
+    let files = planned_app_crate(&plan)?;
     // Staged before the review, so a conflicting definition is refused before anything is written.
     let staged = stage_domains(&project, &plan)?;
 
@@ -67,7 +72,7 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
 
     staged.apply(prompts.ui())?;
-    generate_app_crate(&plan, &app_dir)?;
+    files.write_new()?;
 
     manifest.add_app(&args.name, &surfaces, port)?;
     for engine in &plan.databases {
@@ -79,6 +84,18 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 
     print_success(prompts.ui(), &plan);
     Ok(())
+}
+
+/// The files of the app crate `plan` describes, under its path, once none of them is found there
+/// yet.
+///
+/// # Errors
+/// [`CliError::ScaffoldFilesExist`](crate::CliError::ScaffoldFilesExist) naming each file already
+/// in their way, or [`CliError::FileIo`](crate::CliError::FileIo) when whether one exists cannot
+/// be told.
+#[instrument(skip_all, fields(app = %plan.app_name, path = %plan.path.display()))]
+fn planned_app_crate(plan: &ProjectPlan) -> CliResult<CheckedScaffoldFiles> {
+    app_crate_scaffold(plan, &plan.path).refuse_existing()
 }
 
 /// What the domains of `plan`'s app, crates of `project`, lack for it, staged: through
@@ -207,13 +224,45 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::Surface;
     use crate::helpers::{DomainAddition, DomainModule, ShopProject};
+    use crate::{CliError, Surface};
 
     /// The plan of the app `admin` with `surfaces`, beside the shop's domains.
     fn plan_of(shop: &ShopProject, surfaces: &[Surface]) -> ProjectPlan {
         let domains = shop.project().app_domains("www");
         ProjectPlan::new("admin", PathBuf::from("apps/admin"), surfaces, domains).with_app("admin")
+    }
+
+    #[test]
+    fn an_app_crate_over_a_file_of_its_crate_is_refused_naming_it() {
+        use fundamental::core::Error as _;
+
+        let shop = ShopProject::new();
+        shop.put("apps/admin/Cargo.toml", "# mine\n");
+        let app_dir = shop.project().app_dir("admin");
+        let domains = shop.project().app_domains("www");
+        let plan =
+            ProjectPlan::new("admin", app_dir.clone(), &[Surface::Api], domains).with_app("admin");
+
+        let error = planned_app_crate(&plan).expect_err("a file is in the way");
+
+        let in_the_way = app_dir.join("Cargo.toml");
+        assert!(
+            matches!(&error, CliError::ScaffoldFilesExist { files } if *files == [in_the_way.clone()]),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_105");
+        assert_eq!(error.http_status_code(), 409);
+    }
+
+    #[test]
+    fn an_app_crate_with_nothing_in_its_way_is_planned() {
+        let shop = ShopProject::new();
+        let app_dir = shop.project().app_dir("admin");
+        let domains = shop.project().app_domains("www");
+        let plan = ProjectPlan::new("admin", app_dir, &[Surface::Api], domains).with_app("admin");
+
+        assert!(planned_app_crate(&plan).is_ok());
     }
 
     #[test]

@@ -63,6 +63,11 @@ pub(crate) fn domain_namespaces(
 ///
 /// # Errors
 /// [`CliError::FileIo`] when it exists and cannot be read.
+#[instrument(level = "debug", fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn read_parsed(path: &Path) -> Result<Option<File>, CliError> {
     let Some(source) = read_if_present(path)? else {
         return Ok(None);
@@ -243,6 +248,19 @@ mod tests {
         assert!(found.unwrap().is_empty());
         assert!(
             logs.contains("WARN") && logs.contains("module=\"document\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn reading_a_module_file_opens_a_span_naming_its_path() {
+        let project = ShopProject::new();
+        project.put("domain/shop/src/authz/mod.rs", DOCUMENT);
+        let (_, logs) = logged(|| domain_namespaces(project.project().root(), &shop()));
+        assert!(
+            logs.lines().any(|line| line.contains("read_parsed{path=")
+                && line.contains("authz/mod.rs")
+                && line.contains("DEBUG")),
             "{logs}"
         );
     }

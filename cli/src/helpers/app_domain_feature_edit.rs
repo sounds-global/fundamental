@@ -60,6 +60,15 @@ impl AppDomainFeatureEdit {
     /// # Errors
     /// The [`CliError`](crate::CliError) of [`ask_app_feature()`], passed on; asking a list the
     /// manifest already writes ([`FeatureListGrowth::FirstInExisting`]) raises none.
+    #[instrument(
+        level = "debug",
+        skip(manifest, domain, feature),
+        fields(package = domain.package(), feature = feature.name())
+    )]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's expansion and each tracing event's are counted"
+    )]
     pub(crate) fn plan_in(
         app: &str,
         manifest: &mut CrateManifest,
@@ -190,6 +199,32 @@ mod tests {
         edit.apply(&manifest, &domain_shop(), &Ui::new(true))
             .expect("nothing to write");
         assert_eq!(shop.read("apps/www/Cargo.toml"), before);
+    }
+
+    #[test]
+    fn staging_the_ask_is_a_span_naming_the_app_the_domain_and_the_feature() {
+        let shop = ShopProject::new();
+        shop.put(
+            "apps/www/Cargo.toml",
+            "[dependencies]\ndomain_shop = { workspace = true }\n",
+        );
+        let mut manifest = www_manifest(&shop);
+        let (edit, logs) = logged(|| {
+            AppDomainFeatureEdit::plan_in(
+                "www",
+                &mut manifest,
+                false,
+                &domain_shop(),
+                DomainCargoFeature::Events,
+            )
+        });
+        assert_eq!(edit.expect("planned").outcome, FeatureListEdit::NoList);
+        assert!(
+            logs.contains(
+                "plan_in{app=\"www\" web=false package=\"domain_shop\" feature=\"events\"}"
+            ),
+            "{logs}"
+        );
     }
 
     #[test]

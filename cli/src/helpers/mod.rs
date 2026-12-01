@@ -39,7 +39,9 @@ mod existing_file_refusal;
 mod feature_list_edit;
 mod feature_list_growth;
 mod git;
+mod git_command;
 mod glob_of;
+mod init_git;
 #[cfg(test)]
 mod logged;
 mod main_bin;
@@ -64,7 +66,6 @@ mod shop_project;
 mod staged_domains;
 mod worker_sample;
 mod workspace_manifest;
-mod write_binary_file;
 mod write_file;
 mod write_new_file;
 
@@ -107,7 +108,9 @@ pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use feature_list_edit::FeatureListEdit;
 pub(crate) use feature_list_growth::FeatureListGrowth;
 pub(crate) use git::git;
+pub(crate) use git_command::git_command;
 pub(crate) use glob_of::glob_of;
+pub(crate) use init_git::init_git;
 #[cfg(test)]
 pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;
@@ -132,6 +135,5 @@ pub(crate) use shop_project::ShopProject;
 pub(crate) use staged_domains::StagedDomains;
 pub(crate) use worker_sample::WorkerSample;
 pub(crate) use workspace_manifest::WorkspaceManifest;
-pub(crate) use write_binary_file::write_binary_file;
 pub(crate) use write_file::write_file;
 pub(crate) use write_new_file::write_new_file;

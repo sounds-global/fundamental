@@ -9,6 +9,102 @@ The first public release.
 
 ### Added
 
+- An app part prepares asynchronously before the app serves. The new `AppPart::prepare` is
+  awaited once per serve, after the state is built and the web listener's router is built with
+  every part's `install`, and before the admin port, the session verifier and any surface are
+  built or any listener opens, so the first request sees what it prepared (an address registry
+  loaded over the network, a cache warmed from the database). It is handed what the app is
+  served with and that router (`None` when the process runs no web listener), and returns the
+  new `PrepareFuture`. Parts are prepared in the order they were added, each in a `prepare`
+  span naming the part, with a `the part is prepared` event saying how long it took. A failure
+  stops the start with `SERVE_015` (`AppError::PreparationFailed`, naming the part, its cause
+  kept), logged once on the line that says the app stopped, and nothing is served. A check
+  never prepares a part. `prepare` does nothing by default, so existing parts compile and
+  behave unchanged. The web listener's router, with the bundle, the dev tools and every part's
+  `install`, is now built before the admin port in both a serve and a check, so an app whose
+  part's `install` and admin settings both fail now reports the `install` error first.
+- An app attaches a session verifier to its web listener, so a cookie credential source signs
+  readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
+  the app is served with and its state; a part returns one from the new `AppPart::verifier`,
+  wrapped in the new `fundamental_auth::SharedVerifier`, any `PrincipalVerifier` with its type
+  erased (also what `ApiServer::with_verifier` keeps, so a `SharedVerifier` passed to it is
+  not wrapped twice). The verifier is built once per serve, once the state is built and before
+  any listener opens, and the `the web listener verifies sessions` event says whether the app
+  or which part gave it. A web listener that reads its session from a cookie with no verifier
+  attached was already refused by `WebServer::serve` (`API_014`, `CredentialSourceWithoutVerifier`)
+  as its listener was bound; the app now refuses it earlier, before any listener opens, with its
+  own `SERVE_012` (`AppError::SessionUnverified`, naming the cookie), logged once on the line
+  that says the app stopped. More than one verifier across the app and its parts is refused
+  with `SERVE_013` (`AppError::VerifierGivenTwice`, naming the app and each part by its type),
+  since which one verifies a session would otherwise depend on the order the parts were added
+  in. A verifier that cannot be built refuses the start with `SERVE_014`
+  (`AppError::VerifierUnbuilt`, naming the app or the part, its cause kept). A check builds
+  the verifier only when it builds the state, so never for an `async_state`, whose missing
+  verifier `serve` refuses. `AppPart::verifier` defaults to none, so existing parts compile
+  unchanged, and an app that reads no session cookie serves as before. `fundamental_auth` is
+  now a dependency of `fundamental_app` without the `sync` feature.
+- An app's admin port serves `/metrics` and readiness probes it and its parts register.
+  `/metrics` renders the process's metrics registry, which carries the framework's
+  `fundamental_app_info{app, version} 1`, followed by every renderer a part returns from the new
+  `AppPart::metrics`; a renderer that fails fails the scrape with its error logged once.
+  `App::probe` and the new `AppPart::probes` add named `ReadinessProbe`s beside the default
+  pool's `sql` probe: `/ready` answers not-ready (`ADMIN_001`, 503) while any fails, names every
+  failing probe in its answer and logs each in a `readiness probe failed` warning. Two probes
+  sharing a name, the default pool's `sql` among them, are refused at start-up with `SERVE_007`,
+  since `/ready` reports each probe by its name; a probe or renderer that cannot be built
+  refuses the start with its own error. A metric the registry refuses is refused with
+  `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`, or
+  `SERVE_010` when it encodes as bytes that are not UTF-8. Both `AppPart` methods default to
+  none, so existing parts compile unchanged, and `/health` and `/ready` answer as before for an
+  app that registers nothing. `/metrics` is always on: every app, one that registers nothing
+  included, now answers it with 200 and at least `fundamental_app_info`, where it answered 404
+  (`ADMIN_003`) before.
+- `App::async_state` builds an app's state with an async function that receives what the app
+  is served with (its settings, its SQL connections and its listed pages), so `main` can stay
+  `app().run()` for an app that awaits a vault, a database or a message bus before serving.
+  It runs once per serve, after the telemetry, the catalog, the SQL connections and the
+  registration of the app's pages (which it receives as the listed pages), and before the web
+  router is built over those pages (the shell, the address registry, the language and unlisted
+  middleware, the bundle, the dev tools and each part's `install`), before the admin surface is
+  declared and before any listener opens. The `the app's state is built` event, in
+  the `serve` span, says how long it took. A failure stops the start with `SERVE_006`
+  (`AppError::StateFailed`, not retryable, its cause's own flag kept in the chain), logged once
+  with its cause chain on the line that says the app stopped. A check never runs it, since it
+  does I/O, but still builds every router and listener setting, so a broken page or API
+  registration is still found. The synchronous `App::state` keeps working.
+
+- `App` opens an app's SQL pools through the credential source their settings name. A pool
+  whose `[database.sql.credentials]` (or a named pool's) says `source = "vault_dynamic"` now
+  connects on a credential leased from the `[vault]` the settings configure, renewed and rotated
+  while the app serves, where `App` used to open every pool without a vault and refuse such a
+  pool. The vault is logged in to only when a pool leases from it, so an app whose pools carry
+  their credential in their URL starts exactly as before. A vault that cannot be reached or
+  refuses the login or the lease stops the start with `SERVE_011`
+  (`AppError::CredentialSourceUnreachable`, 503, not retryable), logged once with its cause
+  chain on the line that says the app stopped.
+- Every SQL pool `App` opens reports its metrics on the admin port's `/metrics`:
+  `fundamental_sql_pool_connections{instance, state}`, `fundamental_sql_pool_connections_max`
+  and `fundamental_sql_pool_waiters` by `instance`, read at the scrape, and the
+  `fundamental_sql_*` counters and histograms the pools' queries, transactions and connection
+  acquires record. An app that declares no pool registers none of them.
+
+- `App::serve_until` serves an app under the telemetry its caller installed until a given
+  future completes, for a host that owns its runtime and its telemetry, such as a test driving
+  the app on loopback. The dev tools' log and trace drain is not mounted under it.
+
+- `fun new` scaffolds into a directory that already exists, including a git repository, so an
+  existing repository can be brought onto the current scaffold with its remote and history. It
+  writes every scaffold file and never overwrites one: when any of them exists already, it
+  refuses before the review and before writing anything, with `CLI_105`
+  (`ScaffoldFilesExist`), which names every file in the way. It runs `git init` only when the
+  target is not inside a git work tree, so an existing repository, its `.git` and its history
+  are left as they are and no repository is nested in another; whether `git init` ran or was
+  skipped, and why, is logged, with git's stderr when git fails or cannot tell. A path that
+  does not exist yet is scaffolded as before, with one change: a new path inside a git work
+  tree no longer gets a repository of its own. This replaces `CLI_001` (`DirectoryExists`),
+  which `fun new` no longer returns: a run that relied on it to stop at an existing directory
+  now stops only on a file in the way.
+
 - `fun new --with models,actions,slices` chooses what the domain crate is set up for. Each
   choice brings its module, its dependencies and its Cargo features together, and the domain
   holds only what was chosen: `models` writes `src/models/` with `fundamental` and `serde`;
@@ -839,8 +935,28 @@ The first public release.
   gate (the step-up gate for `PageError::StepUpRequired`), any other client status the not-found page (`404`), a server status the error page,
   logged once. A page refuses one way whether its loader or its primary query refused, as
   Next.js's `notFound()` and SvelteKit's `error(404)` do.
+- `BuildError::TailwindIo` (`BUILD_041`): a file or directory the pinned Tailwind works with
+  could not be read or written: a scratch directory, the stylesheet's `input.css` or
+  `output.css`, the binary's cache directory, its download or the cached binary itself. It
+  names the path and keeps the `io::Error` as its cause, where these failures were
+  `BuildError::Tailwind` (`BUILD_038`) with the error flattened into its text. `fun build`
+  forwards it as `BUILD_041` with that cause. `BUILD_038` remains for failures told in words:
+  no pinned binary for the platform, no cache directory, a failed or refused download, and a
+  stylesheet build that `tailwindcss` refuses.
 
 ### Changed
+
+- **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
+  `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
+  its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.
+  Code that matched a lease failure as `SqlError::Config` matches `SqlError::CredentialUnleased`
+  instead, and reads the vault's own error from its `source`.
+
+- `App::state` now runs where `App::async_state` does: once the app's pages are registered, and
+  before the web router is built over them and the admin surface is declared, where it ran after
+  the web router and the admin surface. A start whose state fails beside its web router or its admin
+  declaration now reports the state's error. Each serve also logs `the app's state is built` with how long it took, and runs in one
+  `serve` span carrying the app and its environment.
 
 - **Breaking:** `fun generate model --db` refuses a database it does not know with `CLI_016`
   (`InvalidDatabase`, "Unknown database 'duckdb'; expected none, sql, or cql") and writes
@@ -1191,6 +1307,9 @@ The first public release.
 
 ### Removed
 
+- `CLI_001` (`DirectoryExists`): `fun new` no longer refuses a directory for existing. Match
+  `CLI_105` (`ScaffoldFilesExist`) instead, which it returns when a file it writes is in the way.
+
 - `fundamental_db::migration::DestructivePolicy`, replaced by the `destructive` lint's level.
 
 - `fundamental_core::model::ColumnDef`: nothing built or read it. A table's columns are
@@ -1236,6 +1355,21 @@ The first public release.
   `std::option::Option<T>` or `core::option::Option<T>`. A type named `Option` under another path,
   such as `my::Option<T>`, is no longer taken for one. `#[derive(Model)]` used to recognise only a
   bare `Option<T>` as a nullable column, so a `std::option::Option<T>` field is now nullable too.
+
+- The `CLI_105` (`ScaffoldFilesExist`) message agrees with the number of files in the way. With
+  one, the usual case for `fun add app` and `fun add surface native`, it reads "<file> already
+  exists; a scaffold never overwrites a file. Move it aside and run it again"; with several it
+  lists every file as before. Its code, status (409) and `files` field are unchanged.
+
+- `fun add app` and `fun add surface native` never replace a file, as `fun new` never does.
+  Before, a file already under `apps/<name>/` or `apps/<app>/native/` that `fun.toml` did not
+  list, such as a leftover, was silently overwritten. Now each command checks every file of its
+  crate first and refuses with `CLI_105` (`ScaffoldFilesExist`), naming each file in the way:
+  `fun add app` before its review, `fun add surface native` before it saves `fun.toml`, so a
+  refusal leaves the project as it was. Move the files aside and run the command again.
+  `fun add domain` writes its crate the same way. `CLI_105` keeps its code and status; its
+  message now reads "a scaffold never overwrites a file" instead of naming `fun new` alone.
+
 - A `fun` prompt that cannot run on the terminal keeps the terminal's error as the cause of its
   `CLI_003` failure, so the failure's log carries the whole chain instead of a flattened string.
   Its code, message and status are unchanged. A domain name the prompt refuses and asks again
@@ -1257,6 +1391,12 @@ The first public release.
   several apps at once. Each run now gets a temp directory of its own, removed afterwards, and
   the directory is a field of its span. Runs that start together before the pinned binary is
   cached each download it into a file of their own, rather than one shared by the whole process.
+
+- A download of the pinned `tailwindcss` that fails, or whose digest is not the published one,
+  and whose partial file cannot then be removed from the cache directory, is now logged as a
+  warning with the file's path and the error, instead of leaving the file there without a word.
+  The fetch still fails with its own `BUILD_038` error.
+
 - `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
   one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
   `fun generate action` writes into a mount list. It used to print
@@ -1280,6 +1420,13 @@ The first public release.
   failure it returns as `failed_app`, and logs every other app's failure as an error naming
   that app, where those were dropped. `fun seed` and `fun migrate` run outside a project log
   that they fall back, at `debug`, where they logged an error.
+- More of `fun`'s fallible steps open a `debug` span naming their inputs, so a failure in them
+  is logged with what led to it. `fun package` checks the work tree and picks its output
+  directory under a span carrying the project root and profile; reading an `authz` module file
+  under `fun add authz` carries its path; parsing a database engine flag carries its value;
+  picking a domain or engine from a prompt carries how many there were to choose from; and
+  adding a surface's or a domain's feature to an app's manifest carries the app, surface kind,
+  domain package and feature. Nothing else about these steps changed.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,

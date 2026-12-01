@@ -355,6 +355,7 @@ fn ticked_choices<'c, T>(
 ///
 /// # Errors
 /// [`CliError::PromptFailed`] for a position outside the listing.
+#[instrument(level = "debug", skip(crates), fields(domains = crates.len()))]
 fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEntry> {
     crates
         .get(index)
@@ -365,6 +366,7 @@ fn selected_domain(crates: &DomainListing, index: usize) -> CliResult<&DomainEnt
 ///
 /// # Errors
 /// [`CliError::PromptFailed`] for a position outside `engines`.
+#[instrument(level = "debug", skip(engines), fields(engines = engines.len()))]
 fn selected_engine(engines: &[Engine], index: usize) -> CliResult<Engine> {
     engines
         .get(index)
@@ -503,6 +505,19 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_select_outside_the_listing_is_a_span_counting_the_domains() {
+        let crates = listing(&["billing", "shared"]);
+        let (selected, logs) = logged(|| selected_domain(&crates, 2).err());
+        let err = selected.expect("a position outside the listing fails");
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+        assert!(
+            logs.contains("selected_domain{index=2 domains=2}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
     fn the_engine_select_answers_the_engine_at_its_position() {
         let engines = [Engine::SqlDb, Engine::CqlDb];
         assert_eq!(selected_engine(&engines, 1).unwrap(), Engine::CqlDb);
@@ -516,6 +531,18 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_003");
+    }
+
+    #[test]
+    fn an_engine_select_outside_the_choices_is_a_span_counting_the_engines() {
+        let (selected, logs) = logged(|| selected_engine(&[Engine::SqlDb, Engine::CqlDb], 2));
+        let err = selected.expect_err("a position outside the choices fails");
+        assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_003");
+        assert!(
+            logs.contains("selected_engine{index=2 engines=2}"),
+            "{logs}"
+        );
     }
 
     #[test]

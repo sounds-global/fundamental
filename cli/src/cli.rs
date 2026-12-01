@@ -199,8 +199,8 @@ mod tests {
 
     /// The error is logged as it leaves the dispatch, by which time the failing helper's span has
     /// closed. So the event carries the dispatch span's context, and the helper's span is shown
-    /// to be the write that failed by the path it names: the one write attempted, of a file inside
-    /// the directory the error's cause could not create.
+    /// to be the check that failed by the path it names: the check of the project directory,
+    /// which cannot be told to exist under a regular file, before any write is attempted.
     #[test]
     fn a_failed_command_is_logged_once_under_the_dispatch_span_with_its_cause() {
         let tmp = TempDir::new().expect("tempdir");
@@ -232,16 +232,20 @@ mod tests {
             assert!(lines[error].contains(logged), "{logged}: {logs}");
         }
         assert!(!lines[error].contains(":run{"), "{logs}");
-        assert!(!lines[error].contains(":write_file{"), "{logs}");
+        assert!(!lines[error].contains(":refuse_existing{"), "{logs}");
 
-        let writes: Vec<usize> = (0..lines.len())
+        let checks: Vec<usize> = (0..lines.len())
             .filter(|at| lines[*at].contains(" command{"))
-            .filter(|at| lines[*at].ends_with("fun::helpers::write_file: new"))
+            .filter(|at| lines[*at].ends_with("fun::commands::new::generate::scaffold_files: new"))
             .collect();
-        assert_eq!(writes.len(), 1, "one write is attempted: {logs}");
-        let failing = format!("write_file{{path={}}}", root.join("fun.toml").display());
-        assert!(lines[writes[0]].contains(&failing), "{logs}");
-        assert!(writes[0] < error, "{logs}");
+        assert_eq!(checks.len(), 1, "one check is made: {logs}");
+        let failing = format!("refuse_existing{{root={path} ");
+        assert!(lines[checks[0]].contains(&failing), "{logs}");
+        assert!(checks[0] < error, "{logs}");
+        assert!(
+            !logs.contains("fun::helpers::write_new_file: new"),
+            "no write is attempted: {logs}"
+        );
     }
 
     #[test]
