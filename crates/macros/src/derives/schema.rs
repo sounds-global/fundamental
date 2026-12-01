@@ -3,9 +3,10 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, LitStr, Type, parse_macro_input, parse_quote};
+use syn::{Data, DeriveInput, Fields, LitStr, parse_macro_input, parse_quote};
 
 use crate::derives::case::to_snake_case;
+use crate::derives::option_inner::option_inner;
 use crate::derives::schema_path;
 
 pub fn derive(input: TokenStream) -> TokenStream {
@@ -81,7 +82,7 @@ fn object_body(
         };
         let ty = &field.ty;
         properties.push(quote!((#wire_name.to_string(), <#ty as #schema::Schema>::schema())));
-        if !is_option(ty) {
+        if option_inner(ty).is_none() {
             required.push(quote!(#wire_name.to_string()));
         }
     }
@@ -122,14 +123,6 @@ fn enum_body(
     Ok(quote! {
         #schema::SchemaNode::Enum { values: ::std::vec![#(#values),*] }
     })
-}
-
-fn is_option(ty: &Type) -> bool {
-    let Type::Path(path) = ty else { return false };
-    path.path
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "Option")
 }
 
 fn rename_all_of(attrs: &[syn::Attribute]) -> syn::Result<Option<String>> {
@@ -248,13 +241,5 @@ mod tests {
     #[test]
     fn rename_all_kebab() {
         assert_eq!(apply_rename_all("UserId", Some("kebab-case")), "user-id");
-    }
-
-    #[test]
-    fn option_is_detected() {
-        let ty: Type = parse_quote!(Option<String>);
-        assert!(is_option(&ty));
-        let ty: Type = parse_quote!(String);
-        assert!(!is_option(&ty));
     }
 }

@@ -18,50 +18,6 @@ pub(crate) struct VariantBindings<'a> {
     pub wildcard_pattern: &'a TokenStream2,
 }
 
-/// Whether a type is syntactically `Option<...>`, under any of its paths.
-pub(crate) fn is_option(ty: &Type) -> bool {
-    let syn::Type::Path(type_path) = ty else {
-        return false;
-    };
-    if type_path.qself.is_some() {
-        return false;
-    }
-    let segments = &type_path.path.segments;
-    let Some(last) = segments.last() else {
-        return false;
-    };
-    if last.ident != "Option" || !matches!(last.arguments, syn::PathArguments::AngleBracketed(_)) {
-        return false;
-    }
-    let prefix: Vec<String> = segments
-        .iter()
-        .take(segments.len() - 1)
-        .map(|s| s.ident.to_string())
-        .collect();
-    matches!(
-        prefix.iter().map(String::as_str).collect::<Vec<_>>()[..],
-        [] | ["option"] | ["std", "option"] | ["core", "option"]
-    )
-}
-
-/// The `T` of a type that is syntactically `Option<T>`, under any of its paths.
-pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
-    if !is_option(ty) {
-        return None;
-    }
-    let syn::Type::Path(type_path) = ty else {
-        return None;
-    };
-    let syn::PathArguments::AngleBracketed(args) = &type_path.path.segments.last()?.arguments
-    else {
-        return None;
-    };
-    match args.args.first()? {
-        syn::GenericArgument::Type(inner) => Some(inner),
-        _ => None,
-    }
-}
-
 /// Whether a bound field reaches the translator as a typed number, for CLDR plurals.
 enum NumericKind {
     Int,

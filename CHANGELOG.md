@@ -1377,6 +1377,12 @@ The first public release.
 
 ### Fixed
 
+- `#[derive(Messages)]`, `#[derive(Model)]`, `#[derive(Schema)]` and `#[derive(Validate)]` read
+  a field as an `Option` the way `#[derive(Error)]` already did: `Option<T>`, `option::Option<T>`,
+  `std::option::Option<T>` or `core::option::Option<T>`. A type named `Option` under another path,
+  such as `my::Option<T>`, is no longer taken for one. `#[derive(Model)]` used to recognise only a
+  bare `Option<T>` as a nullable column, so a `std::option::Option<T>` field is now nullable too.
+
 - The `CLI_105` (`ScaffoldFilesExist`) message agrees with the number of files in the way. With
   one, the usual case for `fun add app` and `fun add surface native`, it reads "<file> already
   exists; a scaffold never overwrites a file. Move it aside and run it again"; with several it

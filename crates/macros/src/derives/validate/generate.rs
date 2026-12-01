@@ -5,6 +5,7 @@ use quote::quote;
 use syn::Field;
 
 use super::Validation;
+use crate::derives::option_inner::option_inner;
 
 pub(super) struct ValidationGenerate;
 
@@ -26,7 +27,7 @@ impl ValidationGenerate {
             return Ok(None);
         }
 
-        let is_option = Validation::is_option_type(&field.ty);
+        let is_option = option_inner(&field.ty).is_some();
 
         let validation_calls: Vec<TokenStream2> = validations
             .iter()

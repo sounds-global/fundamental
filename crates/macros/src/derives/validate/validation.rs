@@ -1,6 +1,6 @@
 //! Parsing of `#[validate(...)]` attributes into validation rules.
 
-use syn::{Expr, Field, Ident, Lit, Meta, Token, Type, punctuated::Punctuated};
+use syn::{Expr, Field, Ident, Lit, Meta, Token, punctuated::Punctuated};
 
 use super::{LengthArgs, OneOfArgs, RangeArgs};
 
@@ -46,15 +46,6 @@ impl Validation {
         }
 
         Ok(validations)
-    }
-
-    pub fn is_option_type(ty: &Type) -> bool {
-        if let Type::Path(type_path) = ty
-            && let Some(segment) = type_path.path.segments.last()
-        {
-            return segment.ident == "Option";
-        }
-        false
     }
 }
 

@@ -13,6 +13,7 @@ pub mod message_set;
 pub(crate) mod messages;
 pub mod model;
 pub mod namespace;
+pub(crate) mod option_inner;
 pub(crate) mod public_segment;
 pub mod queue;
 pub mod rpc_set;

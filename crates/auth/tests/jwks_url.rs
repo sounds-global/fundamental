@@ -10,7 +10,8 @@ use fundamental_config::settings::AuthSettings;
 use fundamental_core::secrets::SecretString;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 mod support;
 
@@ -56,6 +57,41 @@ async fn serve_raw(responses: Vec<String>, delay: Duration) -> (SocketAddr, Arc<
         }
     });
     (addr, fetches)
+}
+
+/// Serves `body`, answering the startup fetch at once and holding every later fetch until
+/// `true` is sent on the returned sender, counting requests.
+async fn serve_held(body: &str) -> (SocketAddr, Arc<AtomicUsize>, watch::Sender<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&fetches);
+    let (release, released) = watch::channel(false);
+    let response = ok(body);
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.expect("accept");
+            let n = counted.fetch_add(1, Ordering::SeqCst);
+            let hold = (n > 0).then(|| released.clone());
+            tokio::spawn(answer_when_released(socket, response.clone(), hold));
+        }
+    });
+    (addr, fetches, release)
+}
+
+/// Reads the request, waits for `hold` to turn `true` when there is one, then answers.
+async fn answer_when_released(
+    mut socket: TcpStream,
+    response: String,
+    hold: Option<watch::Receiver<bool>>,
+) {
+    let mut scratch = [0u8; 1024];
+    let _ = socket.read(&mut scratch).await;
+    if let Some(mut released) = hold {
+        let _ = released.wait_for(|go| *go).await;
+    }
+    let _ = socket.write_all(response.as_bytes()).await;
+    let _ = socket.shutdown().await;
 }
 
 async fn serve(bodies: Vec<String>) -> (SocketAddr, Arc<AtomicUsize>) {
@@ -169,23 +205,23 @@ async fn unknown_kids_cause_one_fetch_per_interval() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_requests_do_not_re_arm_the_fetch() {
     let seed = 1;
-    let (addr, fetches) = serve_raw(vec![ok(&jwks("k1", seed))], Duration::from_millis(200)).await;
+    let (addr, fetches, release) = serve_held(&jwks("k1", seed)).await;
     let verifier = Arc::new(
         JwtVerifier::from_settings(&settings(format!("http://{addr}/jwks")))
             .await
             .expect("build verifier"),
     );
 
-    // Signed first: signing takes long enough that the loop would outlive the fetch.
     let tokens: Vec<_> = (0..64)
         .map(|i| mint(&format!("cancelled-{i}"), seed, "mallory"))
         .collect();
-    // Each request is abandoned long before the fetch it caused could answer.
+    // The server holds the refetch until every request is abandoned, however slowly the loop runs.
     for token in tokens {
         let abandoned =
             tokio::time::timeout(Duration::from_millis(1), verifier.verify(&token)).await;
         assert!(abandoned.is_err(), "the request was cancelled mid-fetch");
     }
+    release.send_replace(true);
     unknown_kids(&verifier, seed, 1, "patient").await;
 
     assert_eq!(
