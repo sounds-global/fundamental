@@ -315,7 +315,7 @@ fn two_probes_sharing_a_name_are_refused_at_start_up() {
         .check(&settings(free_port()))
         .expect_err("readiness could not tell the two apart");
 
-    assert_eq!(error.get().error_code(), "SERVE_007", "{error:?}");
+    assert_eq!(error.get().error_code(), "ADMIN_004", "{error:?}");
     assert_eq!(error.get().http_status_code(), 500);
     assert!(
         error.get().display_message().contains("carrier"),

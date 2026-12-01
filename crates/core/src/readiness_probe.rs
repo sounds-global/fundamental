@@ -26,6 +26,16 @@ pub trait ReadinessProbe: Send + Sync + 'static {
     fn check(&self) -> ProbeFuture<'_>;
 }
 
+impl ReadinessProbe for Box<dyn ReadinessProbe> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn check(&self) -> ProbeFuture<'_> {
+        (**self).check()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +62,17 @@ mod tests {
         fn check(&self) -> ProbeFuture<'_> {
             Box::pin(async { Err(AnyError::new(crate::validate::ValidationErrors::default())) })
         }
+    }
+
+    #[tokio::test]
+    async fn a_boxed_probe_is_a_probe_named_and_checked_as_the_one_it_holds() {
+        let up: Box<dyn ReadinessProbe> = Box::new(AlwaysUp);
+        let down: Box<dyn ReadinessProbe> = Box::new(AlwaysDown);
+
+        assert_eq!(ReadinessProbe::name(&up), "always-up");
+        assert!(ReadinessProbe::check(&up).await.is_ok());
+        assert_eq!(ReadinessProbe::name(&down), "always-down");
+        assert!(ReadinessProbe::check(&down).await.is_err());
     }
 
     #[tokio::test]

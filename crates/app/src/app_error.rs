@@ -81,18 +81,6 @@ pub enum AppError {
         source: AnyError,
     },
 
-    /// Two readiness probes on the admin port (`App::probe`, `AppPart::probes` or the default
-    /// pool's `sql`) share a name, so readiness could not say which one failed.
-    #[error(
-        code = "SERVE_007",
-        message = "two readiness probes are named {probe}; give each probe on the admin port its own name",
-        status = 500
-    )]
-    ProbeNamedTwice {
-        /// The name both probes give.
-        probe: &'static str,
-    },
-
     /// The process's metrics registry refused a metric at start-up, most often one registered
     /// twice.
     #[error(
@@ -318,12 +306,6 @@ mod tests {
             source: AnyError::new(AppError::Stateless),
         };
         assert_eq!(metadata(&failed), ("SERVE_006", 500, false));
-    }
-
-    #[test]
-    fn two_probes_sharing_a_name_are_serve_007() {
-        let twice = AppError::ProbeNamedTwice { probe: "nats" };
-        assert_eq!(metadata(&twice), ("SERVE_007", 500, false));
     }
 
     #[test]

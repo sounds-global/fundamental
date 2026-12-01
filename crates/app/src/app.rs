@@ -1,5 +1,4 @@
 use std::any::type_name;
-use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
@@ -26,7 +25,6 @@ use tokio::runtime::Builder;
 use tracing::{debug, error, info, instrument, warn};
 
 use crate::added_part::AddedPart;
-use crate::boxed_probe::BoxedProbe;
 use crate::credential_source::CredentialSource;
 use crate::declared::Declared;
 use crate::launch::Launch;
@@ -721,7 +719,8 @@ where
     /// beside the default pool's `sql` probe and every probe a part adds. `/ready` checks each
     /// one and answers not-ready while any fails, naming every failing probe in its answer and
     /// in a `readiness probe failed` warning. Two probes may not share a name: the start is
-    /// refused with [`AppError::ProbeNamedTwice`].
+    /// refused with [`AdminError::ProbeNamedTwice`](fundamental_runtime::AdminError::ProbeNamedTwice)
+    /// (`ADMIN_004`).
     ///
     /// ```
     /// # extern crate fundamental_app;
@@ -1515,7 +1514,7 @@ where
     ///
     /// # Errors
     /// The declaration or a probe or renderer that cannot be built, or two probes sharing a
-    /// name ([`AppError::ProbeNamedTwice`]).
+    /// name ([`AdminError::ProbeNamedTwice`](fundamental_runtime::AdminError::ProbeNamedTwice)).
     #[instrument(skip_all, fields(app = self.name))]
     #[expect(
         clippy::cognitive_complexity,
@@ -1547,7 +1546,7 @@ where
         Ok(probes.into_iter().fold(
             AdminSurface::from_settings(settings, ServiceState::new(), declared)?
                 .metrics(move || scrape.render()),
-            |surface, probe| surface.probe(BoxedProbe(probe)),
+            |surface, probe| surface.probe(probe),
         ))
     }
 
@@ -1555,8 +1554,7 @@ where
     /// the app's own, then each part's, in the order they were added.
     ///
     /// # Errors
-    /// A probe that cannot be built from `served`, or two probes sharing a name
-    /// ([`AppError::ProbeNamedTwice`]).
+    /// A probe that cannot be built from `served`.
     #[instrument(skip_all, fields(app = self.name, probes = self.probes.len(), parts = self.parts.len()))]
     fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
@@ -1567,11 +1565,7 @@ where
         for added in &self.parts {
             probes.extend(added.probes(served)?);
         }
-        let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
-        match named_twice(&names) {
-            Some(probe) => Err(AppError::ProbeNamedTwice { probe }.into()),
-            None => Ok(probes),
-        }
+        Ok(probes)
     }
 
     /// `router`, with the dev tools mounted over `drain` when the web listener left it.
@@ -1666,12 +1660,6 @@ fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
             debug!("the default pool is probed as sql");
             Box::new(PoolProbe::new("sql", pool)) as Box<dyn ReadinessProbe>
         })
-}
-
-/// The first of `names` that an earlier one repeats.
-fn named_twice(names: &[&'static str]) -> Option<&'static str> {
-    let mut seen = HashSet::new();
-    names.iter().copied().find(|name| !seen.insert(*name))
 }
 
 /// The exit status for exit code `code`, never `0` for a failure.

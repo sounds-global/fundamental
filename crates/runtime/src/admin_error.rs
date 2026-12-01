@@ -34,4 +34,35 @@ pub enum AdminError {
         status = 404
     )]
     MetricsUnavailable,
+
+    /// Two readiness probes share a name, so `/ready` could not say which one failed.
+    #[error(
+        code = "ADMIN_004",
+        message = "two readiness probes are named {probe}; give each probe its own name",
+        status = 500
+    )]
+    ProbeNamedTwice {
+        /// The name both probes give.
+        probe: &'static str,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fundamental_core::Error as _;
+
+    #[test]
+    fn a_probe_named_twice_is_admin_004() {
+        let error = AdminError::ProbeNamedTwice { probe: "sql" };
+        assert_eq!(error.error_code(), "ADMIN_004");
+        assert_eq!(error.http_status_code(), 500);
+        assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn a_probe_named_twice_names_the_probe_in_its_message() {
+        let error = AdminError::ProbeNamedTwice { probe: "sql" };
+        assert!(error.to_string().contains("sql"));
+    }
 }
