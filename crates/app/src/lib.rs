@@ -19,6 +19,10 @@
 //! # assert_eq!(app().router()?.page_paths(), ["/"]);
 //! # Ok::<(), fundamental_core::AnyError>(())
 //! ```
+//!
+//! [`App`](App#a-production-shaped-app) shows a production-shaped app: its state awaited from
+//! the vault and the database, a session verifier, `/metrics` with readiness probes, an async
+//! preparation step, a background surface and runtime settings.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
