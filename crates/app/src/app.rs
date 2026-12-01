@@ -15,7 +15,7 @@ use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceStat
 use fundamental_db::PoolProbe;
 use fundamental_i18n::Catalog;
 use fundamental_observability::{ObservabilityBuilder, check_release};
-use fundamental_runtime::{AdminSurface, Runtime};
+use fundamental_runtime::{AdminSurface, Runtime, RuntimeError};
 use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
     SecurityHeaders, ServerConfig, StaticSource,
@@ -1143,7 +1143,7 @@ where
             surfaces = ?self.surfaces(settings),
             "serving the app"
         );
-        runtime.run().await?;
+        runtime.run().await.map_err(refused_login)?;
         Ok(())
     }
 
@@ -1811,6 +1811,26 @@ fn failure_status(code: i32) -> u8 {
 }
 
 /// Logs that the app `name` stopped on `failure`, with its code and whole chain.
+/// The error a runtime failure ends the start with: the vault's refusal when that is why a
+/// surface failed to start, so every surface ends it as `SERVE_011`; any other failure unchanged.
+fn refused_login(failure: RuntimeError) -> AnyError {
+    match failure {
+        RuntimeError::Start { surface, source }
+            if matches!(
+                source.downcast_ref::<AppError>(),
+                Some(AppError::CredentialSourceUnreachable { .. })
+            ) =>
+        {
+            warn!(
+                surface,
+                "a surface could not start: the vault refused its login"
+            );
+            source
+        }
+        other => other.into(),
+    }
+}
+
 fn stopped(name: &str, failure: &AnyError) {
     error!(
         app = name,

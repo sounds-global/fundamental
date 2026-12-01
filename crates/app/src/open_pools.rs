@@ -6,7 +6,8 @@ use fundamental_core::AnyError;
 use fundamental_sql::SqlConnections;
 use tracing::{debug, info, instrument};
 
-use crate::credential_source::{CredentialSource, Surface};
+use crate::credential_source::CredentialSource;
+use crate::surface::Surface;
 
 /// Opens every SQL pool `settings` declare, each through the credential source it names.
 ///

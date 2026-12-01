@@ -11,31 +11,7 @@ use tokio::sync::OnceCell;
 use tracing::{debug, info, instrument};
 
 use crate::AppError;
-
-/// The surface of an app that asks for its vault, as the logs name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Surface {
-    /// The SQL pools that lease their credential.
-    Pools,
-    /// The worker's NATS credential.
-    Worker,
-    /// The sync server's CQL store.
-    Sync,
-    /// The app's state, through [`Served::vault`](crate::Served::vault).
-    State,
-}
-
-impl Surface {
-    /// The name the logs carry in the `surface` field.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pools => "pools",
-            Self::Worker => "worker",
-            Self::Sync => "sync",
-            Self::State => "state",
-        }
-    }
-}
+use crate::surface::Surface;
 
 /// The vault an app's surfaces share: logged in to lazily, at most once per serve.
 ///

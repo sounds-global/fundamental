@@ -5,7 +5,8 @@ use fundamental_sql::{SqlConnections, SqlPool, SqlResult};
 use prometheus::Registry;
 
 use crate::AppError;
-use crate::credential_source::{CredentialSource, Surface};
+use crate::credential_source::CredentialSource;
+use crate::surface::Surface;
 
 /// What an [`App`](crate::App) is served with: its settings, its database pools and its listed pages.
 #[derive(Debug, Clone)]

@@ -280,14 +280,9 @@ async fn a_worker_whose_vault_login_is_refused_stops_the_start_with_serve_011() 
         .await
         .expect_err("the vault could not be logged in to");
 
-    // The runtime reports a surface that fails to start as `RUN_001`, the surface's own error
-    // under it.
-    assert_eq!(
-        cause_codes(&error).get(..2),
-        Some(["RUN_001", "SERVE_011"].as_slice()),
-        "{error:?}"
-    );
-    logs_assert(|lines| stopped_once_with(lines, "RUN_001", "auth/approle/login"));
+    assert_eq!(error.get().error_code(), "SERVE_011", "{error:?}");
+    assert_eq!(error.get().http_status_code(), 503);
+    logs_assert(|lines| stopped_once_with(lines, "SERVE_011", "auth/approle/login"));
 }
 
 #[tokio::test]
@@ -308,14 +303,9 @@ async fn a_sync_server_whose_cql_store_vault_login_is_refused_stops_the_start_wi
         .await
         .expect_err("the vault could not be logged in to");
 
-    // The runtime reports a surface that fails to start as `RUN_001`, the surface's own error
-    // under it.
-    assert_eq!(
-        cause_codes(&error).get(..2),
-        Some(["RUN_001", "SERVE_011"].as_slice()),
-        "{error:?}"
-    );
-    logs_assert(|lines| stopped_once_with(lines, "RUN_001", "auth/approle/login"));
+    assert_eq!(error.get().error_code(), "SERVE_011", "{error:?}");
+    assert_eq!(error.get().http_status_code(), 503);
+    logs_assert(|lines| stopped_once_with(lines, "SERVE_011", "auth/approle/login"));
 }
 
 /// A vault that leases every credential it is asked for, on a port of its own.

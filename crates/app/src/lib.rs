@@ -49,6 +49,7 @@ mod served_on;
 #[cfg(feature = "socket")]
 mod socket;
 mod state_source;
+mod surface;
 #[cfg(feature = "sync")]
 mod sync;
 mod unlisted;

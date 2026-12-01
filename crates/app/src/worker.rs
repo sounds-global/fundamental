@@ -10,11 +10,11 @@ use fundamental_nats::{
 use fundamental_runtime::DrainPhase;
 
 use crate::Served;
-use crate::credential_source::Surface;
 use crate::deferred::{Built, Deferred};
+use crate::surface::Surface;
 
 /// The surface name, as `[apps.<name>.worker]` declares it.
-pub(crate) const WORKER: &str = "worker";
+pub(crate) const WORKER: &str = Surface::Worker.as_str();
 
 /// The step that starts every handler's listener: `mount_workers!`'s `register_workers`.
 pub(crate) type Register =

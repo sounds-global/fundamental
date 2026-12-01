@@ -10,13 +10,13 @@ use fundamental_sync::{CaptureTable, SliceWriteStore, SyncError};
 use fundamental_sync_server::{LiveSyncServer, ProjectionRegistry, SliceRegistry};
 use fundamental_ws::{WsConfig, WsRouter, WsServer};
 
-#[cfg(feature = "cql")]
-use crate::credential_source::Surface;
 use crate::deferred::{Built, Deferred};
+#[cfg(feature = "cql")]
+use crate::surface::Surface;
 use crate::{AppError, Served};
 
 /// The surface name, as `[apps.<name>.sync]` declares it.
-pub(crate) const SYNC: &str = "sync";
+pub(crate) const SYNC: &str = Surface::Sync.as_str();
 
 /// The database an app's sync server reads and writes its slices in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

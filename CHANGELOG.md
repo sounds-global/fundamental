@@ -992,9 +992,9 @@ The first public release.
   session, not only the database pools: a login the vault refuses stops the start with it
   whichever surface asked first (a leasing pool, the worker, the sync server's CQL store or the
   state, which no longer wraps it in `SERVE_006`), logged once with its cause chain. Its
-  message no longer names only the database pools. A worker or CQL store whose login the vault refuses used to report the secrets
-  error's own code; it now reports `SERVE_011` as the cause of the runtime's `RUN_001`, which
-  names the surface that failed to start.
+  message no longer names only the database pools. A worker or CQL store whose login the vault
+  refuses used to report the secrets error's own code, or `RUN_001` once the runtime wrapped
+  it; it now ends the start as `SERVE_011`, and a warning names the surface that was starting.
 - The app's router build logs which step it was in. Registering the app's look and `pages`
   runs in a `registered_pages` span naming the app, and installing the shell, the address
   registry and the language and unlisted middleware over them in a `router_over` span naming
