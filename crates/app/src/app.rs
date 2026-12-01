@@ -101,15 +101,17 @@ type Drain = Option<()>;
 /// role = "www"
 /// ```
 ///
-/// Over that state the app attaches a [session verifier](Self::verifier) for the cookie its
-/// `Accounts` part reads the session from, adds a [readiness probe](Self::probe) for its mail
-/// relay, and sets its [runtime](Self::thread_stack_size) and its
-/// [log directives](Self::log_directives). The part [prepares](AppPart::prepare) the session
+/// Over that state the app adds a [readiness probe](Self::probe) for its mail relay and sets
+/// its [runtime](Self::thread_stack_size) and its [log directives](Self::log_directives). Its
+/// `Accounts` part keeps everything about sessions in one place: it reads the session from its
+/// cookie, attaches the [session verifier](AppPart::verifier) for that cookie, adds a
+/// [readiness probe](AppPart::probes) for the session table, [prepares](AppPart::prepare) that
 /// table before the first request, runs a session sweeper as a
 /// [background surface](AppPart::background) over the state, and adds what the sweeper swept to
-/// [`/metrics`](AppPart::metrics). Nothing here touches a live resource until the app serves,
-/// so the example builds the app and answers its router; `main.rs` is the one line in the
-/// last comment.
+/// [`/metrics`](AppPart::metrics). An app with no such part attaches its verifier with
+/// [`App::verifier`](Self::verifier) instead; one verifier at most is attached either way.
+/// Nothing here touches a live resource until the app serves, so the example builds the app
+/// and answers its router; `main.rs` is the one line in the last comment.
 ///
 /// ```
 /// # extern crate fundamental_app;
@@ -128,7 +130,7 @@ type Drain = Option<()>;
 ///
 /// use fundamental_app::{App, AppPart, PrepareFuture, Served};
 /// use fundamental_auth::{
-///     AuthError, SessionDigest, SessionHandleKey, SessionRecord, SessionStore,
+///     AuthError, SessionDigest, SessionHandleKey, SessionRecord, SessionStore, SharedVerifier,
 ///     StoredSessionVerifier, UserId,
 /// };
 /// use fundamental_core::{AnyError, ProbeFuture, ReadinessProbe};
@@ -140,10 +142,10 @@ type Drain = Option<()>;
 ///     CredentialSource, HttpContext, Route, Router, ServerConfig, ServerError,
 /// };
 /// use fundamental_sql::SqlPool;
-/// use fundamental_sql::sqlx::{Row, query};
+/// use fundamental_sql::sqlx::{self, Row, query};
 /// use tokio::net::TcpStream;
 /// use tokio::time::interval;
-/// use tracing::{info, warn};
+/// use tracing::{Instrument, debug, debug_span, error, info, instrument, warn};
 ///
 /// /// Why the site cannot start or be ready.
 /// #[derive(Debug, Error)]
@@ -169,6 +171,7 @@ type Drain = Option<()>;
 /// }
 ///
 /// /// The site's state: the pool the app opened, and the session keys read from the vault.
+/// #[instrument(skip_all, fields(pool = "default", session_keys = "secret/www/session-keys"))]
 /// async fn build_site(served: Served) -> Result<Site, AnyError> {
 ///     // Opened by the app through the credential source the settings name.
 ///     let pool = served.pool("default")?;
@@ -183,20 +186,30 @@ type Drain = Option<()>;
 /// struct Sessions(SqlPool);
 ///
 /// impl SessionStore for Sessions {
+///     #[instrument(skip_all, fields(table = "sessions"))]
 ///     async fn find(&self, digest: &SessionDigest) -> Result<Option<SessionRecord>, AuthError> {
 ///         let pool = self.0.inner();
 ///         let row = query("SELECT subject, not_after FROM sessions WHERE digest = $1")
 ///             .bind(digest.as_bytes().as_slice())
 ///             .fetch_optional(&pool)
 ///             .await
-///             .map_err(|error| AuthError::SessionStoreUnavailable(error.to_string()))?;
-///         Ok(row.map(|row| SessionRecord {
-///             subject: UserId::new(row.get::<String, _>("subject")),
+///             .map_err(store_unavailable)?;
+///         let Some(row) = row else { return Ok(None) };
+///         let subject: String = row.try_get("subject").map_err(store_unavailable)?;
+///         let not_after = row.try_get("not_after").map_err(store_unavailable)?;
+///         Ok(Some(SessionRecord {
+///             subject: UserId::new(subject),
 ///             device: None,
 ///             scopes: Vec::new(),
-///             not_after: row.get("not_after"),
+///             not_after,
 ///         }))
 ///     }
+/// }
+///
+/// /// The session store's failure, logged with its whole chain where `AuthError` flattens it.
+/// fn store_unavailable(source: sqlx::Error) -> AuthError {
+///     error!(error = &source as &dyn std::error::Error, "the session table could not be read");
+///     AuthError::SessionStoreUnavailable(source.to_string())
 /// }
 ///
 /// /// Ready while the mail relay accepts a connection.
@@ -210,14 +223,38 @@ type Drain = Option<()>;
 ///     }
 ///
 ///     fn check(&self) -> ProbeFuture<'_> {
-///         Box::pin(async move {
-///             TcpStream::connect(&self.address).await.map_err(SiteError::MailRelayDown)?;
-///             Ok(())
-///         })
+///         let span = debug_span!("mail_relay.check", address = %self.address);
+///         Box::pin(
+///             async move {
+///                 TcpStream::connect(&self.address).await.map_err(SiteError::MailRelayDown)?;
+///                 Ok(())
+///             }
+///             .instrument(span),
+///         )
 ///     }
 /// }
 ///
-/// /// Reads the session from its cookie, keeps the session table ready and swept.
+/// /// Ready while the session table can be read.
+/// struct SessionTable(SqlPool);
+///
+/// impl ReadinessProbe for SessionTable {
+///     fn name(&self) -> &'static str {
+///         "session-table"
+///     }
+///
+///     fn check(&self) -> ProbeFuture<'_> {
+///         let span = debug_span!("session_table.check", table = "sessions");
+///         Box::pin(
+///             async move {
+///                 self.0.fetch_optional("SELECT 1 FROM sessions LIMIT 1").await?;
+///                 Ok(())
+///             }
+///             .instrument(span),
+///         )
+///     }
+/// }
+///
+/// /// Reads the session from its cookie, verifies it, keeps the session table ready and swept.
 /// #[derive(Default)]
 /// struct Accounts {
 ///     swept: Arc<AtomicU64>,
@@ -230,9 +267,23 @@ type Drain = Option<()>;
 ///         router: Router<Site>,
 ///         server: ServerConfig,
 ///     ) -> Result<(Router<Site>, ServerConfig), AnyError> {
-///         // A cookie session needs the verifier the app attaches below.
+///         // A cookie session needs the verifier this part attaches below.
 ///         let cookie = CredentialSource::cookie("__Host-session");
 ///         Ok((router, server.with_credential_source(cookie)))
+///     }
+///
+///     fn verifier(
+///         &self,
+///         _served: &Served,
+///         site: &Site,
+///     ) -> Result<Option<SharedVerifier>, AnyError> {
+///         let sessions = Sessions(site.pool.clone());
+///         let keys = Arc::clone(&site.session_keys);
+///         Ok(Some(SharedVerifier::new(StoredSessionVerifier::new(sessions, keys))))
+///     }
+///
+///     fn probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
+///         Ok(vec![Box::new(SessionTable(served.pool("default")?))])
 ///     }
 ///
 ///     fn prepare<'a>(
@@ -240,11 +291,15 @@ type Drain = Option<()>;
 ///         served: &'a Served,
 ///         _router: Option<&'a Router<Site>>,
 ///     ) -> PrepareFuture<'a> {
-///         Box::pin(async move {
-///             // The first sign-in must not be the one that finds the table missing.
-///             served.pool("default")?.fetch_optional("SELECT 1 FROM sessions LIMIT 1").await?;
-///             Ok(())
-///         })
+///         let span = debug_span!("accounts.prepare", pool = "default", table = "sessions");
+///         Box::pin(
+///             async move {
+///                 // The first sign-in must not be the one that finds the table missing.
+///                 served.pool("default")?.fetch_optional("SELECT 1 FROM sessions LIMIT 1").await?;
+///                 Ok(())
+///             }
+///             .instrument(span),
+///         )
 ///     }
 ///
 ///     fn background(
@@ -258,15 +313,18 @@ type Drain = Option<()>;
 ///             let mut ticker = interval(Duration::from_secs(60));
 ///             loop {
 ///                 ticker.tick().await;
+///                 let span = debug_span!("sessions.sweep", table = "sessions");
 ///                 let sweep = "DELETE FROM sessions WHERE not_after < extract(epoch FROM now())";
-///                 match pool.execute(sweep).await {
+///                 match pool.execute(sweep).instrument(span.clone()).await {
+///                     Ok(0) => span.in_scope(|| debug!("no expired sessions to sweep")),
 ///                     Ok(count) => {
 ///                         swept.fetch_add(count, Ordering::Relaxed);
-///                         info!(count, "expired sessions swept");
+///                         span.in_scope(|| info!(count, "expired sessions swept"));
 ///                     }
-///                     Err(error) => {
-///                         warn!(%error, "expired sessions not swept; the next tick retries");
-///                     }
+///                     Err(error) => span.in_scope(|| {
+///                         let error = &error as &dyn std::error::Error;
+///                         warn!(error, "expired sessions not swept; the next tick retries");
+///                     }),
 ///                 }
 ///             }
 ///         });
@@ -295,11 +353,6 @@ type Drain = Option<()>;
 ///     App::new("www")
 ///         .pages(register_pages)
 ///         .async_state(build_site)
-///         .verifier(|_: &Served, site: &Site| {
-///             let sessions = Sessions(site.pool.clone());
-///             let keys = Arc::clone(&site.session_keys);
-///             Ok::<_, AnyError>(StoredSessionVerifier::new(sessions, keys))
-///         })
 ///         .probe(|_: &Served| {
 ///             Ok::<_, AnyError>(MailRelay { address: "mail.internal:25".to_owned() })
 ///         })

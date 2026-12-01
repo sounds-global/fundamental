@@ -11,10 +11,12 @@ The first public release.
 
 - The `App` docs show a production-shaped app, compiled and run as a doctest: its state
   awaited with `async_state` (the default pool, opened through the vault the settings name, and
-  the session keys read from the vault), a session verifier over a cookie session, a readiness
-  probe, an app part that prepares before the first request, runs a background surface over the
-  state and adds a metric to `/metrics`, and the runtime's thread stack and log directives. The
-  README's `fundamental_app` row and the crate's docs point to it. New apps start from it.
+  the session keys read from the vault), a readiness probe added through the builder, an app
+  part that attaches the session verifier for its cookie session, adds a readiness probe of its
+  own, prepares before the first request, runs a background surface over the state and adds a
+  metric to `/metrics`, and the runtime's thread stack and log directives. Every fallible step
+  has a span, and a session store error is logged with its whole chain. The README's
+  `fundamental_app` row and the crate's docs point to it. New apps start from it.
 - `App` takes runtime settings. `App::thread_stack_size` sets the stack, in bytes, each worker
   thread of the runtime `run()` builds gets, so a deep render tree does not overflow the
   default 2 MiB. `App::log_directives` adds log filter directives (such as `sqlx=warn`) the
