@@ -978,9 +978,19 @@ The first public release.
   forwards it as `BUILD_041` with that cause. `BUILD_038` remains for failures told in words:
   no pinned binary for the platform, no cache directory, a failed or refused download, and a
   stylesheet build that `tailwindcss` refuses.
+- `BuildError::TailwindSpawn` (`BUILD_042`): a program the pinned Tailwind needs could not be
+  started, either the `tailwindcss` binary that builds the stylesheet or the `curl` that
+  fetches it. It names the program and keeps the `io::Error` as its cause, so a missing binary
+  is told apart from a stylesheet `tailwindcss` refused without reading the text. `fun build`
+  forwards it as `BUILD_042` with that cause.
 
 ### Changed
 
+- A `tailwindcss` or `curl` the pinned Tailwind cannot start now reports
+  `BuildError::TailwindSpawn` (`BUILD_042`, "Tailwind could not start '<program>'") with its
+  `io::Error` as the cause, where it was `BuildError::Tailwind` (`BUILD_038`) with the error
+  flattened into its text. Code that matched `BUILD_038` for these two failures matches
+  `BUILD_042` instead; `BUILD_038` remains for failures told in words.
 - A program `fun` cannot start now reports `CLI_032` ("Could not start <program>") with the
   `io::Error` that says why kept as its cause and shown in the error's detail. `cargo build`,
   `cargo tauri build` and `cargo tauri <platform> init` in `fun build`, `wasm-pack` in
