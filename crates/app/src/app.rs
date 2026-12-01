@@ -15,7 +15,7 @@ use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceStat
 use fundamental_db::PoolProbe;
 use fundamental_i18n::Catalog;
 use fundamental_observability::{ObservabilityBuilder, check_release};
-use fundamental_runtime::{AdminSurface, Runtime, Surface};
+use fundamental_runtime::{AdminSurface, Runtime};
 use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
     SecurityHeaders, ServerConfig, StaticSource,
@@ -31,7 +31,7 @@ use crate::declared::Declared;
 use crate::given_by::GivenBy;
 use crate::launch::Launch;
 use crate::open_pools::open_pools;
-use crate::part_surface::PartSurface;
+use crate::part_surfaces::part_surfaces;
 use crate::register_app_info::register_app_info;
 use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
@@ -1054,39 +1054,9 @@ where
             }
         }
         runtime = self.with_background(runtime, settings, served)?;
-        self.with_parts(runtime, served, state.as_ref())
-    }
-
-    /// `runtime` with every part's surfaces, each part's own [`surfaces`](AppPart::surfaces)
-    /// and then its [`background`](AppPart::background) surfaces over `state`, in the order the
-    /// parts were added; no background surface when no `state` is built.
-    ///
-    /// # Errors
-    /// A part's surface that cannot be built, or [`AppError::BackgroundUnbuilt`] naming the
-    /// first part whose background surfaces cannot be.
-    fn with_parts(
-        &self,
-        mut runtime: Runtime,
-        served: &Served,
-        state: Option<&S>,
-    ) -> Result<Runtime, AnyError> {
-        if state.is_none() && !self.parts.is_empty() {
-            debug!(
-                parts = self.parts.len(),
-                "no state is built, so no part's background surfaces are built over it"
-            );
-        }
-        for added in &self.parts {
-            let own = added.part.surfaces(served)?;
-            let over_state = state
-                .map(|state| background(added, served, state))
-                .transpose()?
-                .unwrap_or_default();
-            for surface in own.into_iter().chain(over_state) {
-                runtime = runtime.with(PartSurface::new(surface));
-            }
-        }
-        Ok(runtime)
+        Ok(part_surfaces(&self.parts, served, state.as_ref())?
+            .into_iter()
+            .fold(runtime, Runtime::with))
     }
 
     /// The session verifier the web listener `server` configures verifies with, built over
@@ -1425,42 +1395,6 @@ async fn prepared<S: Send + Sync + 'static>(
         })?;
     info!(elapsed = ?started.elapsed(), "the part is prepared");
     Ok(())
-}
-
-/// The background surfaces `added` runs over the app's `state`, built in a `background` span
-/// naming the part and logged, when there are any, with their names and how long building them
-/// took.
-///
-/// # Errors
-/// [`AppError::BackgroundUnbuilt`], naming the part, when they could not be built.
-#[instrument(name = "background", skip_all, fields(part = added.name))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the span's and the event's own expansion; the body is two steps"
-)]
-fn background<S: 'static>(
-    added: &AddedPart<S>,
-    served: &Served,
-    state: &S,
-) -> Result<Vec<Box<dyn Surface>>, AppError> {
-    let started = Instant::now();
-    let surfaces =
-        added
-            .part
-            .background(served, state)
-            .map_err(|source| AppError::BackgroundUnbuilt {
-                part: added.name,
-                source,
-            })?;
-    if !surfaces.is_empty() {
-        let names: Vec<&'static str> = surfaces.iter().map(|surface| surface.name()).collect();
-        info!(
-            surfaces = ?names,
-            elapsed = ?started.elapsed(),
-            "the part's background surfaces are built"
-        );
-    }
-    Ok(surfaces)
 }
 
 /// The first of `names` that an earlier one repeats.
