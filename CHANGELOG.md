@@ -14,11 +14,12 @@ The first public release.
   default 2 MiB. `App::log_directives` adds log filter directives (such as `sqlx=warn`) the
   telemetry `serve()` boots with, applied after `[observability] log_level` and `RUST_LOG`, so
   production logs at the level the app chose; a directive that does not parse refuses the
-  start with `OBS_001`, naming it. Both are logged once telemetry is installed, on a
-  `the app's runtime settings` event. `serve()` still runs on a runtime the caller owns, with
-  the directives applied and the stack left to that runtime; `serve_until` keeps the caller's
-  telemetry, so the directives do not reach it. Without either setting, `run()` behaves as
-  before.
+  start with `OBS_001`, naming it. When either is given, both are logged once telemetry is
+  installed, on a `the app's runtime settings` event whose `thread_stack_applied` says whether
+  the stack reached the runtime the app is served on. `serve()` still runs on a runtime the
+  caller owns, with the directives applied and the stack left to that runtime; `serve_until`
+  keeps the caller's telemetry, so the directives do not reach it. Without either setting,
+  `run()` behaves and logs exactly as before.
 - An app part runs background surfaces built from the app's state. The new
   `AppPart::background` is handed what the app is served with and its state (the
   `async_state` or `state`), and returns the surfaces it runs over that state: a worker, an

@@ -55,6 +55,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 fundamental_app = { path = ".", features = ["socket", "worker", "sync", "cql"] }
+fundamental_observability = { workspace = true, features = ["testing"] }
 fundamental_sync_server.workspace = true
 fundamental_ws.workspace = true
 fundamental_nats.workspace = true

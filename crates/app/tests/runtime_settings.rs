@@ -1,20 +1,28 @@
-//! An app's binary run from outside, its runtime settings applied by `run()`.
+//! An app's binary run from outside, its runtime settings applied by `run()` end to end.
 //!
-//! The thread stack and the log directives configure the process itself: the runtime `run()`
-//! builds and the telemetry `serve()` installs. So each case runs this test binary again as a
-//! child process whose one test runs the app, and asserts on what the child's own telemetry
-//! wrote and how it ended. A test subscriber in this process would stand in for exactly the
-//! telemetry under test.
+//! The thread stack configures the runtime `run()` builds, and a stack overflow aborts the
+//! process, so each case runs this test binary again as a child process whose one test runs
+//! the app, and asserts on the JSON events the child's telemetry wrote and how it ended. How
+//! the log directives filter the telemetry `serve()` installs is asserted with a test
+//! subscriber in the crate's own tests; the cases here show the same directives reach a
+//! binary's real output.
 
+use std::env::{current_exe, var};
+use std::fs::write;
 use std::hint::black_box;
 use std::path::Path;
-use std::process::{Command, ExitCode, Output};
+use std::process::{Command, ExitCode, Output, exit};
 
 use fundamental_app::{App, Served};
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, Environment};
 use fundamental_macros::Error;
 use fundamental_server::{HttpContext, Route, Router, ServerError};
+use serde_json::{Value, from_str};
+use tempfile::tempdir;
+use tokio::runtime::Builder;
+use tokio::spawn;
+use tokio::task::JoinError;
 use tracing::{info, warn};
 
 /// The environment variable naming the case the child runs; unset outside a child.
@@ -39,7 +47,7 @@ enum Shown {
     )]
     Unjoined {
         #[source]
-        source: tokio::task::JoinError,
+        source: JoinError,
     },
 }
 
@@ -61,7 +69,7 @@ fn recurse(depth: usize) -> usize {
 /// The child's state: a deep recursion on a worker thread, then an event at each of two levels;
 /// the start then stops with [`Shown::Done`].
 async fn state(_: Served) -> Result<(), AnyError> {
-    let returned = tokio::spawn(async { recurse(DEPTH) })
+    let returned = spawn(async { recurse(DEPTH) })
         .await
         .map_err(|source| Shown::Unjoined { source })?;
     warn!(target: "runtime_settings_child", returned, "the recursion returned");
@@ -92,11 +100,11 @@ fn app(case: &str) -> App<()> {
 #[test]
 #[ignore = "run only as the child process of this suite's cases"]
 fn the_app_run_by_a_child() {
-    let Ok(case) = std::env::var(CASE) else {
+    let Ok(case) = var(CASE) else {
         return;
     };
     if case == "serve" {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = Builder::new_multi_thread()
             .enable_all()
             .thread_stack_size(STACK)
             .build()
@@ -108,16 +116,16 @@ fn the_app_run_by_a_child() {
         eprintln!("ran: {code:?}");
         // The child fails as the app's binary would.
         if code != ExitCode::SUCCESS {
-            std::process::exit(1);
+            exit(1);
         }
     }
 }
 
 /// The child running `case`, in a directory whose `fun.toml` declares the app `www`.
 fn child(case: &str) -> Output {
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempdir().expect("a directory");
     write_manifest(dir.path());
-    Command::new(std::env::current_exe().expect("this test binary"))
+    Command::new(current_exe().expect("this test binary"))
         .args([
             CHILD,
             "--exact",
@@ -134,7 +142,7 @@ fn child(case: &str) -> Output {
 }
 
 fn write_manifest(dir: &Path) {
-    std::fs::write(
+    write(
         dir.join(AppSettings::MANIFEST),
         "[server]\ntls = \"terminated_upstream\"\n\
          [observability]\nlog_level = \"info\"\nlog_format = \"json\"\n\
@@ -151,30 +159,64 @@ fn written(output: &Output) -> (String, String) {
     )
 }
 
+/// The JSON events among what the child wrote on its standard output, past the test
+/// harness's own lines.
+fn events(stdout: &str) -> Vec<Value> {
+    stdout
+        .lines()
+        .filter_map(|line| from_str::<Value>(line).ok())
+        .filter(Value::is_object)
+        .collect()
+}
+
+/// The first event whose `message` is `message`, when the child logged one.
+fn event<'a>(events: &'a [Value], message: &str) -> Option<&'a Value> {
+    events.iter().find(|event| event["message"] == message)
+}
+
+/// Whether the child logged `message` on the case's own target at `level`.
+fn logged(events: &[Value], level: &str, message: &str) -> bool {
+    event(events, message)
+        .is_some_and(|event| event["target"] == "runtime_settings_child" && event["level"] == level)
+}
+
 #[test]
 fn without_a_stack_setting_a_deep_recursion_overflows_a_worker_thread() {
     let output = child("default");
     let (stdout, stderr) = written(&output);
+    let events = events(&stdout);
 
     assert!(!output.status.success(), "{stdout}\n{stderr}");
     assert!(stderr.contains("has overflowed its stack"), "{stderr}");
-    assert!(!stdout.contains("the recursion returned"), "{stdout}");
+    assert!(
+        event(&events, "the recursion returned").is_none(),
+        "{stdout}"
+    );
+    assert!(
+        event(&events, "the app's runtime settings").is_none(),
+        "nothing new is logged without the settings: {stdout}"
+    );
 }
 
 #[test]
 fn the_configured_stack_reaches_the_runtimes_worker_threads() {
     let output = child("stack");
     let (stdout, stderr) = written(&output);
+    let events = events(&stdout);
 
     assert!(
-        stdout.contains("the recursion returned"),
+        logged(&events, "WARN", "the recursion returned"),
         "{stdout}\n{stderr}"
     );
-    assert!(
-        stdout.contains(r#""thread_stack_size":67108864"#),
-        "the runtime settings are logged: {stdout}"
+    let settings = event(&events, "the app's runtime settings").expect("the settings are logged");
+    assert_eq!(settings["level"], "INFO", "{settings}");
+    assert_eq!(settings["thread_stack_size"], STACK, "{settings}");
+    assert_eq!(settings["thread_stack_applied"], true, "{settings}");
+    assert_eq!(
+        event(&events, "the app stopped").map(|event| &event["level"]),
+        Some(&Value::from("ERROR")),
+        "{stdout}"
     );
-    assert!(stdout.contains("the app stopped"), "{stdout}");
     assert!(stderr.contains("www: SERVE_006"), "{stderr}");
 }
 
@@ -182,19 +224,24 @@ fn the_configured_stack_reaches_the_runtimes_worker_threads() {
 fn without_directives_the_configured_level_logs_every_event() {
     let output = child("stack");
     let (stdout, _) = written(&output);
+    let events = events(&stdout);
 
-    assert!(stdout.contains("an info event"), "{stdout}");
-    assert!(stdout.contains("a warn event"), "{stdout}");
+    assert!(logged(&events, "INFO", "an info event"), "{stdout}");
+    assert!(logged(&events, "WARN", "a warn event"), "{stdout}");
 }
 
 #[test]
-fn the_log_directives_filter_events_as_given() {
+fn the_log_directives_reach_the_binarys_output() {
     let output = child("directives");
     let (stdout, stderr) = written(&output);
+    let events = events(&stdout);
 
-    assert!(stdout.contains("a warn event"), "{stdout}\n{stderr}");
-    assert!(!stdout.contains("an info event"), "{stdout}");
-    assert!(stdout.contains("the app stopped"), "{stdout}");
+    assert!(
+        logged(&events, "WARN", "a warn event"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(event(&events, "an info event").is_none(), "{stdout}");
+    assert!(event(&events, "the app stopped").is_some(), "{stdout}");
 }
 
 #[test]
@@ -205,16 +252,26 @@ fn a_malformed_directive_refuses_the_start_naming_it() {
     assert!(!output.status.success());
     assert!(stderr.contains("www: OBS_001"), "{stderr}");
     assert!(stderr.contains("not a directive=!!"), "{stderr}");
-    assert!(!stdout.contains("an info event"), "{stdout}");
+    assert!(
+        event(&events(&stdout), "an info event").is_none(),
+        "{stdout}"
+    );
 }
 
 #[test]
 fn serve_runs_from_a_runtime_the_caller_owns_with_the_directives_applied() {
     let output = child("serve");
     let (stdout, stderr) = written(&output);
+    let events = events(&stdout);
 
-    assert!(stdout.contains("a warn event"), "{stdout}\n{stderr}");
-    assert!(!stdout.contains("an info event"), "{stdout}");
+    assert!(
+        logged(&events, "WARN", "a warn event"),
+        "{stdout}\n{stderr}"
+    );
+    assert!(event(&events, "an info event").is_none(), "{stdout}");
+    let settings = event(&events, "the app's runtime settings").expect("the settings are logged");
+    assert_eq!(settings["thread_stack_applied"], false, "{settings}");
+    assert_eq!(settings["runtime"], "the caller's runtime", "{settings}");
     assert!(stderr.contains("served: Err"), "{stderr}");
     assert!(stderr.contains("StateFailed"), "{stderr}");
 }

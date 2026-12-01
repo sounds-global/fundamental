@@ -40,6 +40,7 @@ mod register_app_info;
 mod register_pool_metrics;
 mod scrape;
 mod served;
+mod served_on;
 #[cfg(feature = "socket")]
 mod socket;
 mod state_source;

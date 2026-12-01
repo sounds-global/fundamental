@@ -23,6 +23,7 @@ use fundamental_server::{
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
+use tokio::runtime::Builder;
 use tracing::{Instrument, debug, error, info, info_span, instrument, trace, warn};
 
 use crate::added_part::AddedPart;
@@ -35,6 +36,7 @@ use crate::part_surfaces::part_surfaces;
 use crate::register_app_info::register_app_info;
 use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
+use crate::served_on::ServedOn;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
 use crate::{AppError, AppPart, Served};
@@ -537,6 +539,8 @@ where
     /// A larger one keeps a deep render tree from overflowing a worker. The setting reaches
     /// only the runtime [`run`](Self::run) builds: a caller that runs [`serve`](Self::serve)
     /// or [`serve_until`](Self::serve_until) on its own runtime sets the stack on that runtime.
+    /// Once the telemetry is installed, the `the app's runtime settings` event logs the size
+    /// and, as `thread_stack_applied`, whether it reached the runtime the app is served on.
     /// Like every other builder step, calling this twice keeps the second.
     ///
     /// ```
@@ -721,37 +725,47 @@ where
     /// built ([`AppError::BackgroundUnbuilt`]); a surface that fails to start or fails while
     /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
-        if let Some(bytes) = self.thread_stack_size {
-            debug!(
-                thread_stack_size = bytes,
-                "served on the caller's runtime, so the app's thread stack size is not applied"
-            );
-        }
-        self.boot_and_serve(None).await
+        self.boot_and_serve(ServedOn::CallersRuntime).await
     }
 
-    /// [`serve`](Self::serve), on a runtime whose worker threads got `thread_stack_size` bytes
-    /// of stack when it is [`run`](Self::run)'s own.
-    async fn boot_and_serve(self, thread_stack_size: Option<usize>) -> Result<(), AnyError> {
-        let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
-        let telemetry = telemetry.with_directives(&self.log_directives);
-        #[cfg(feature = "introspect")]
-        let drain = fundamental_introspect::Drain::new();
-        #[cfg(feature = "introspect")]
-        let telemetry = telemetry.with_layer(drain.clone());
+    /// [`serve`](Self::serve) on the runtime `served_on` names.
+    async fn boot_and_serve(self, served_on: ServedOn) -> Result<(), AnyError> {
+        let (settings, booted) = ObservabilityBuilder::boot(self.name)?;
+        let (telemetry, drain) = self.telemetry(booted);
         let _telemetry = telemetry.init()?;
+        self.log_runtime_settings(served_on);
+        // Served while the telemetry a failure reaches the collector through is still installed.
+        self.serve_logged(&settings, drain, None).await
+    }
+
+    /// The telemetry [`serve`](Self::serve) installs: `booted` from the app's settings, with
+    /// the app's log directives and, when the app serves them, the dev tools' drain.
+    fn telemetry(&self, booted: ObservabilityBuilder) -> (ObservabilityBuilder, Drain) {
+        let telemetry = booted.with_directives(&self.log_directives);
         #[cfg(feature = "introspect")]
-        let drain = Some(drain);
+        {
+            let drain = fundamental_introspect::Drain::new();
+            (telemetry.with_layer(drain.clone()), Some(drain))
+        }
         #[cfg(not(feature = "introspect"))]
-        let drain = None;
+        (telemetry, None)
+    }
+
+    /// Logs the runtime settings the app was given, once its telemetry is installed, and
+    /// whether the thread stack size reached the runtime it is served on; nothing when it was
+    /// given neither.
+    fn log_runtime_settings(&self, served_on: ServedOn) {
+        if self.thread_stack_size.is_none() && self.log_directives.is_empty() {
+            return;
+        }
         info!(
             app = self.name,
-            thread_stack_size,
+            thread_stack_size = self.thread_stack_size,
+            thread_stack_applied = served_on.applies(self.thread_stack_size),
+            runtime = %served_on,
             log_directives = ?self.log_directives,
             "the app's runtime settings"
         );
-        // Served while the telemetry a failure reaches the collector through is still installed.
-        self.serve_logged(&settings, drain, None).await
     }
 
     /// Serves the app as `settings` configure it until `shutdown` completes, under the
@@ -844,7 +858,7 @@ where
     pub fn run(self) -> ExitCode {
         let launch = Launch::from_args(std::env::args_os().skip(1));
         let name = self.name;
-        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        let mut builder = Builder::new_multi_thread();
         builder.enable_all();
         if let Some(bytes) = self.thread_stack_size {
             builder.thread_stack_size(bytes);
@@ -869,10 +883,7 @@ where
 
     async fn launch(self, launch: Launch) -> Result<(), AnyError> {
         match launch {
-            Launch::Serve => {
-                let thread_stack_size = self.thread_stack_size;
-                self.boot_and_serve(thread_stack_size).await
-            }
+            Launch::Serve => self.boot_and_serve(ServedOn::RunsOwnRuntime).await,
             Launch::CheckConfig(manifest) => {
                 // The release check keeps its bootstrap subscriber for the whole process.
                 let outcome = check_release(self.name, manifest)
@@ -1513,7 +1524,10 @@ fn stopped(name: &str, failure: &AnyError) {
 mod tests {
     use std::fs::write;
 
+    use fundamental_config::settings::ObservabilitySettings;
     use fundamental_core::Environment;
+    use fundamental_observability::ObservabilityGuard;
+    use fundamental_observability::testing::CapturedLogs;
     use tempfile::tempdir;
 
     use super::*;
@@ -1573,6 +1587,88 @@ mod tests {
             routed.drain.is_some(),
             "the drain is kept for the API router"
         );
+    }
+
+    /// The target the telemetry tests log on.
+    const TARGET: &str = "runtime_settings_test";
+
+    /// Installs the telemetry `serve` boots for `app` from settings logging at `info`, with a
+    /// capture of what it lets through as the test subscriber.
+    fn served_telemetry(app: &App<()>) -> (CapturedLogs, ObservabilityGuard) {
+        let mut settings = ObservabilitySettings::for_environment(Environment::Development);
+        settings.log_level = "info".to_owned();
+        let captured = CapturedLogs::default();
+        let (telemetry, _) = app.telemetry(ObservabilityBuilder::from_settings(&settings, "www"));
+        let guard = telemetry
+            .with_layer(captured.layer())
+            .init()
+            .expect("the telemetry installs");
+        (captured, guard)
+    }
+
+    /// One event at `info` and one at `warn` on [`TARGET`], for the directives to filter.
+    fn log_at_two_levels() {
+        info!(target: TARGET, "an info event");
+        warn!(target: TARGET, "a warn event");
+    }
+
+    #[test]
+    fn the_log_directives_filter_events_as_given() {
+        let app = App::new("www").log_directives([format!("{TARGET}=warn")]);
+        let (captured, _guard) = served_telemetry(&app);
+
+        log_at_two_levels();
+
+        let text = captured.text();
+        assert!(text.contains("a warn event"), "{text}");
+        assert!(!text.contains("an info event"), "{text}");
+    }
+
+    #[test]
+    fn without_directives_the_configured_level_lets_every_event_through() {
+        let (captured, _guard) = served_telemetry(&App::new("www"));
+
+        log_at_two_levels();
+
+        let text = captured.text();
+        assert!(text.contains("an info event"), "{text}");
+        assert!(text.contains("a warn event"), "{text}");
+    }
+
+    #[test]
+    fn the_runtime_settings_say_the_stack_reached_the_runtime_run_built() {
+        let app = App::new("www").thread_stack_size(8 * 1024 * 1024);
+        let (captured, _guard) = served_telemetry(&app);
+
+        app.log_runtime_settings(ServedOn::RunsOwnRuntime);
+
+        let text = captured.text();
+        assert!(text.contains("the app's runtime settings"), "{text}");
+        assert!(text.contains("thread_stack_size=8388608"), "{text}");
+        assert!(text.contains("thread_stack_applied=true"), "{text}");
+    }
+
+    #[test]
+    fn the_runtime_settings_say_the_stack_was_left_to_the_callers_runtime() {
+        let app = App::new("www").thread_stack_size(8 * 1024 * 1024);
+        let (captured, _guard) = served_telemetry(&app);
+
+        app.log_runtime_settings(ServedOn::CallersRuntime);
+
+        let text = captured.text();
+        assert!(text.contains("thread_stack_applied=false"), "{text}");
+        assert!(text.contains("runtime=the caller's runtime"), "{text}");
+    }
+
+    #[test]
+    fn without_runtime_settings_nothing_new_is_logged() {
+        let app = App::new("www");
+        let (captured, _guard) = served_telemetry(&app);
+
+        app.log_runtime_settings(ServedOn::RunsOwnRuntime);
+
+        let text = captured.text();
+        assert!(!text.contains("the app's runtime settings"), "{text}");
     }
 
     #[test]
