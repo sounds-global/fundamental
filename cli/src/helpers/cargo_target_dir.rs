@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{Value, from_slice};
+use serde_json::{Error as JsonError, Value, from_slice};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
@@ -37,7 +37,13 @@ fn metadata_command(root: &Path) -> Command {
     clippy::cognitive_complexity,
     reason = "the span and events expand into branches"
 )]
-#[instrument(skip_all)]
+#[instrument(
+    skip_all,
+    fields(
+        program = ?command.get_program(),
+        args = ?command.get_args().collect::<Vec<_>>(),
+    )
+)]
 fn target_directory_from(command: &mut Command) -> Result<PathBuf, CliError> {
     let output = command.output().map_err(|source| {
         warn!(error = %source, "cargo metadata could not be started");
@@ -66,7 +72,7 @@ fn target_directory_in(stdout: &[u8]) -> Result<PathBuf, CliError> {
         .ok_or_else(|| metadata_failed("no target_directory in its answer".to_owned(), None))
 }
 
-fn metadata_failed(reason: String, source: Option<serde_json::Error>) -> CliError {
+fn metadata_failed(reason: String, source: Option<JsonError>) -> CliError {
     warn!(%reason, "cargo metadata could not say where the build goes");
     CliError::CargoMetadataFailed { reason, source }
 }
@@ -79,6 +85,7 @@ mod tests {
     use std::process::Command;
 
     use fundamental::Error as _;
+    use serde_json::Error as JsonError;
     use tempfile::tempdir;
 
     use super::{metadata_command, target_directory_from};
@@ -131,9 +138,7 @@ mod tests {
             "{error:?}"
         );
         assert!(
-            error
-                .source()
-                .is_some_and(|cause| cause.is::<serde_json::Error>()),
+            error.source().is_some_and(|cause| cause.is::<JsonError>()),
             "{error:?}"
         );
     }
