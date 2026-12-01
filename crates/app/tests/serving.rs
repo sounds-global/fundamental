@@ -12,6 +12,7 @@ use fundamental_macros::Error;
 use fundamental_server::{HttpContext, Route, Router, ServerError};
 use fundamental_web::SiteIcon;
 use reqwest::StatusCode;
+use tokio::select;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -123,7 +124,7 @@ async fn serve_front_page(make: impl Fn(u16) -> App<Greeting>) -> String {
 /// holding it may have given it.
 async fn serve_once(app: App<Greeting>, port: u16) -> Option<String> {
     let (stop, mut served) = serve(app, port);
-    let (status, page) = tokio::select! {
+    let (status, page) = select! {
         answer = front_page(port) => answer,
         outcome = &mut served => {
             bound(outcome.expect("the app's task ends"))?;

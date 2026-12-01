@@ -18,6 +18,8 @@ use fundamental_web::{Document, ShareCard, SiteIcon, default_document, render_pa
 use fundamental_ws::{WsConfig, WsRouter};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
+use tracing_test::traced_test;
 
 const ICONS: [SiteIcon; 1] = [SiteIcon::new("/icon.svg", "image/svg+xml", b"<svg/>").typed()];
 const APPEARANCE: &[&str] = &["light", "dark"];
@@ -162,6 +164,36 @@ fn a_language_policy_that_remembers_nothing_is_refused() {
         panic!("a choice that cannot be remembered is refused");
     };
     assert_eq!(error.get().error_code(), "SERVE_001");
+}
+
+/// A `pages` registration that logs why it fails and refuses, its path already taken.
+fn refuse_pages(_router: Router<()>) -> Result<Router<()>, ServerError> {
+    warn!(path = "/", "the front page is registered twice");
+    Err(ServerError::PathTaken {
+        path: "/".to_owned(),
+        held_by: "a route",
+    })
+}
+
+#[test]
+#[traced_test]
+fn a_failing_pages_registration_is_logged_inside_the_registered_pages_span() {
+    let Err(error) = App::<()>::new("www").pages(refuse_pages).router() else {
+        panic!("a refused registration fails the router build");
+    };
+    assert_eq!(error.get().error_code(), "API_019", "{error:?}");
+    logs_assert(|lines: &[&str]| {
+        let refused: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("the front page is registered twice"))
+            .collect();
+        match refused.as_slice() {
+            [line] if line.contains("registered_pages{app=\"www\"}") => Ok(()),
+            _ => Err(format!(
+                "one refusal line in the registered_pages span, got {refused:?}"
+            )),
+        }
+    });
 }
 
 #[test]

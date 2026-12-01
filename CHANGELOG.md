@@ -981,6 +981,11 @@ The first public release.
 
 ### Changed
 
+- The app's router build logs which step it was in. Registering the app's look and `pages`
+  runs in a `registered_pages` span naming the app, and installing the shell, the address
+  registry and the language and unlisted middleware over them in a `router_over` span naming
+  the app and whether it is in development, so an event a failed `pages` registration logs
+  shows the step it came from. The router built is unchanged.
 - **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
   `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
   its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.
