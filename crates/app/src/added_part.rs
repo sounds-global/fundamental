@@ -7,7 +7,7 @@ use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, ReadinessProbe};
 use fundamental_runtime::{MetricsRenderer, Surface};
 use fundamental_server::{Router, ServerConfig};
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use crate::given_by::GivenBy;
 use crate::{AppError, AppPart, Served};
@@ -122,9 +122,17 @@ impl<S: 'static> AddedPart<S> {
     /// [`AppError::PartFailed`], naming the part and `probes`, when a probe cannot be built.
     #[instrument(skip_all, fields(part = self.name))]
     pub(crate) fn probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AppError> {
-        self.part
+        let started = Instant::now();
+        let probes = self
+            .part
             .probes(served)
-            .map_err(|source| self.failed("probes", source))
+            .map_err(|source| self.failed("probes", source))?;
+        debug!(
+            probes = probes.len(),
+            elapsed = ?started.elapsed(),
+            "the part's readiness probes are built"
+        );
+        Ok(probes)
     }
 
     /// The part's metrics renderers.
@@ -133,9 +141,17 @@ impl<S: 'static> AddedPart<S> {
     /// [`AppError::PartFailed`], naming the part and `metrics`, when a renderer cannot be built.
     #[instrument(skip_all, fields(part = self.name))]
     pub(crate) fn metrics(&self, served: &Served) -> Result<Vec<MetricsRenderer>, AppError> {
-        self.part
+        let started = Instant::now();
+        let renderers = self
+            .part
             .metrics(served)
-            .map_err(|source| self.failed("metrics", source))
+            .map_err(|source| self.failed("metrics", source))?;
+        debug!(
+            renderers = renderers.len(),
+            elapsed = ?started.elapsed(),
+            "the part's metrics renderers are built"
+        );
+        Ok(renderers)
     }
 
     /// The session verifier the part attaches, over the app's `state`, if any.
@@ -148,9 +164,17 @@ impl<S: 'static> AddedPart<S> {
         served: &Served,
         state: &S,
     ) -> Result<Option<SharedVerifier>, AppError> {
-        self.part
+        let started = Instant::now();
+        let verifier = self
+            .part
             .verifier(served, state)
-            .map_err(|source| GivenBy::Part(self.name).verifier_unbuilt(source))
+            .map_err(|source| GivenBy::Part(self.name).verifier_unbuilt(source))?;
+        debug!(
+            attached = verifier.is_some(),
+            elapsed = ?started.elapsed(),
+            "the part's session verifier is built"
+        );
+        Ok(verifier)
     }
 
     /// Checks the part against `settings`.
@@ -422,6 +446,28 @@ mod tests {
         added(false).probes(&served()).expect("built");
 
         logs_assert(|lines: &[&str]| ran_in_span(lines, "probes"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn probes_are_logged_with_how_long_building_them_took_and_the_part() {
+        added(false).probes(&served()).expect("built");
+
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("the part's readiness probes are built"))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [line] if line.contains("elapsed=") && line.contains("part=\"www::Mail\"") => {
+                    Ok(())
+                }
+                other => Err(format!(
+                    "one event with `elapsed` and the part, got {other:?}"
+                )),
+            }
+        });
     }
 
     #[test]

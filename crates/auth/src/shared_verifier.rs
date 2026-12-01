@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fundamental_core::secrets::SecretString;
+use tracing::instrument;
 
 use crate::{AuthError, AuthenticatedPrincipal, PrincipalVerifier};
 
@@ -63,6 +64,7 @@ impl Debug for SharedVerifier {
 impl PrincipalVerifier for SharedVerifier {
     // An `async fn`, since the boxed future borrows `self` and `token` for one lifetime, which
     // the trait's future, generic over both, cannot name when returned as it is.
+    #[instrument(skip_all)]
     async fn verify(&self, token: &SecretString) -> Result<AuthenticatedPrincipal, AuthError> {
         self.0.verify_boxed(token).await
     }

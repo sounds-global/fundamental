@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use fundamental_api::ApiServer;
 use fundamental_auth::{PrincipalVerifier, SharedVerifier};
@@ -1559,8 +1560,15 @@ where
     fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
         probes.extend(default_pool_probe(served));
-        for probe in &self.probes {
-            probes.push(probe(served)?);
+        for build in &self.probes {
+            let started = Instant::now();
+            let probe = build(served)?;
+            debug!(
+                probe = probe.name(),
+                elapsed = ?started.elapsed(),
+                "the app's readiness probe is built"
+            );
+            probes.push(probe);
         }
         for added in &self.parts {
             probes.extend(added.probes(served)?);

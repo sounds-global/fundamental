@@ -1,5 +1,7 @@
 //! [`session_verifier`]: the session verifier the web listener verifies sessions with.
 
+use std::time::Instant;
+
 use fundamental_auth::SharedVerifier;
 use fundamental_core::AnyError;
 use fundamental_server::ServerConfig;
@@ -77,7 +79,11 @@ fn attached_verifiers<S: 'static>(
 ) -> Result<Vec<(GivenBy, SharedVerifier)>, AnyError> {
     let own = own
         .map(|verifier| {
-            verifier(served, state).map_err(|source| GivenBy::App.verifier_unbuilt(source))
+            let started = Instant::now();
+            let built =
+                verifier(served, state).map_err(|source| GivenBy::App.verifier_unbuilt(source))?;
+            debug!(elapsed = ?started.elapsed(), "the app's session verifier is built");
+            Ok(built)
         })
         .transpose();
     let mut given = Vec::new();
