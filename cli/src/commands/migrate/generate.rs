@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use serde_json::Value;
 use tracing::warn;
 
 use crate::helpers::cargo_metadata;
@@ -53,7 +54,7 @@ struct Owner {
 }
 
 /// The owners in `metadata`, or only `package`; unread, every owner, so `cargo` says what is missing.
-fn owners(metadata: &serde_json::Value, package: Option<&str>) -> Vec<Owner> {
+fn owners(metadata: &Value, package: Option<&str>) -> Vec<Owner> {
     let read: Vec<Owner> = metadata["packages"]
         .as_array()
         .into_iter()
@@ -87,13 +88,14 @@ fn owners(metadata: &serde_json::Value, package: Option<&str>) -> Vec<Owner> {
 
 /// Nothing when it cannot be read: the owners are then every package, and cargo says what is
 /// missing.
-fn workspace_metadata(root: &Path) -> serde_json::Value {
-    cargo_metadata(root, false).unwrap_or_else(|failure| {
+fn workspace_metadata(root: &Path) -> Value {
+    cargo_metadata(root).unwrap_or_else(|failure| {
         warn!(
             %failure,
+            error = ?failure,
             "the workspace cannot be read, so every package runs its migration test"
         );
-        serde_json::Value::default()
+        Value::default()
     })
 }
 
@@ -174,6 +176,8 @@ pub(crate) fn run(package: Option<String>, writes: &Writes, ctx: CommandContext)
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::{Writes, cargo_args, owners, workspace_metadata};
     use crate::helpers::logged;
 
@@ -221,7 +225,7 @@ mod tests {
         );
     }
 
-    fn workspace() -> serde_json::Value {
+    fn workspace() -> Value {
         serde_json::json!({"packages": [
             {"name": "newsroom", "targets": [
                 {"name": "migrations", "kind": ["test"], "required-features": []}
@@ -265,7 +269,7 @@ mod tests {
             format!("test -p absent {TEST}")
         );
         assert_eq!(
-            cargo_args(&owners(&serde_json::Value::Null, None)).join(" "),
+            cargo_args(&owners(&Value::Null, None)).join(" "),
             format!("test --workspace {TEST}")
         );
     }

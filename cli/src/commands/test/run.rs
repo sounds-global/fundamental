@@ -12,7 +12,11 @@ use super::selection::Selection;
 use super::test_failure::TestFailure;
 use super::workspace::Workspace;
 
-use crate::helpers::{Project, cargo_metadata, target_directory};
+use serde_json::Value;
+
+use crate::helpers::{
+    MetadataFailure, Project, cargo_metadata, resolved_cargo_metadata, target_directory,
+};
 use crate::{CliError, CliResult, CommandContext};
 
 /// Declared in `.config/nextest.toml` with `fail-fast = false` and a JUnit report.
@@ -113,7 +117,7 @@ fn what_runs(
 
 /// Filters for the packages the change reaches (none for everything); `None` when it reaches none.
 fn reached(root: &Path, ctx: &CommandContext) -> CliResult<Option<Vec<String>>> {
-    let workspace = Workspace::from_metadata(&metadata(root, true)?)
+    let workspace = Workspace::from_metadata(&resolved_workspace_metadata(root)?)
         .ok_or_else(|| did_not_run("cargo metadata names no workspace and packages".to_owned()))?;
     match workspace.affected()? {
         Selection::Everything => {
@@ -146,14 +150,24 @@ fn reached(root: &Path, ctx: &CommandContext) -> CliResult<Option<Vec<String>>> 
 
 /// The JUnit report under the target directory cargo resolves.
 fn report_path(root: &Path) -> CliResult<PathBuf> {
-    let target = target_directory(&metadata(root, false)?)
+    let target = target_directory(&metadata(root)?)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
     Ok(target.join("nextest").join(PROFILE).join("junit.xml"))
 }
 
-fn metadata(root: &Path, dependencies: bool) -> CliResult<serde_json::Value> {
-    cargo_metadata(root, dependencies)
-        .map_err(|failure| failure.into_cli_error(|failure| did_not_run(failure.to_string())))
+/// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
+/// cargo started is [`CliError::TestsDidNotRun`], for `fun bench` as for `fun test`.
+pub(crate) fn metadata(root: &Path) -> CliResult<Value> {
+    cargo_metadata(root).map_err(did_not_run_from)
+}
+
+/// As [`metadata`], with the resolved dependency graph.
+fn resolved_workspace_metadata(root: &Path) -> CliResult<Value> {
+    resolved_cargo_metadata(root).map_err(did_not_run_from)
+}
+
+fn did_not_run_from(failure: MetadataFailure) -> CliError {
+    failure.into_cli_error(|failure| did_not_run(failure.to_string()))
 }
 
 fn did_not_run(reason: String) -> CliError {
@@ -171,7 +185,7 @@ mod tests {
     #[test]
     fn a_workspace_cargo_cannot_read_is_a_test_run_with_no_verdict() {
         let empty = tempfile::tempdir().expect("a directory");
-        let error = metadata(empty.path(), false).expect_err("no manifest, no answer");
+        let error = metadata(empty.path()).expect_err("no manifest, no answer");
         assert!(
             matches!(&error, CliError::TestsDidNotRun { reason } if reason.contains("Cargo.toml")),
             "{error:?}"

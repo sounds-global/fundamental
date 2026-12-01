@@ -1,0 +1,128 @@
+//! [`MetadataFailure`]: why `cargo metadata` gave no answer.
+
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+use std::io;
+
+use serde_json::Error as JsonError;
+
+use crate::CliError;
+
+/// Why `cargo metadata` gave no answer.
+///
+/// The helpers only report it: each failure was logged at `debug!` where it happened, and the
+/// caller that handles it logs it once, with its `source` chain, or returns the [`CliError`] it
+/// makes of it.
+#[derive(Debug)]
+pub(crate) enum MetadataFailure {
+    /// `cargo` could not be started.
+    CouldNotStart(io::Error),
+    /// `cargo metadata` ran and exited non-zero; its exit code is in the log of the read.
+    Exited {
+        /// What it wrote to standard error, trimmed.
+        stderr: String,
+    },
+    /// `cargo metadata` exited zero and answered something that is not JSON.
+    NotJson(JsonError),
+}
+
+impl MetadataFailure {
+    /// The [`CliError`] for this failure: [`CliError::CommandSpawn`] when cargo could not start,
+    /// otherwise what `after_start` makes of it, so each command keeps its own code.
+    pub(crate) fn into_cli_error(self, after_start: impl FnOnce(Self) -> CliError) -> CliError {
+        match self {
+            Self::CouldNotStart(source) => CliError::command_spawn("cargo metadata", source),
+            other => after_start(other),
+        }
+    }
+}
+
+impl Display for MetadataFailure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CouldNotStart(error) => write!(f, "cargo metadata could not be started: {error}"),
+            Self::Exited { stderr } => write!(f, "cargo metadata failed: {stderr}"),
+            Self::NotJson(error) => write!(f, "cargo metadata is unreadable: {error}"),
+        }
+    }
+}
+
+impl Error for MetadataFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::CouldNotStart(error) => Some(error),
+            Self::NotJson(error) => Some(error),
+            Self::Exited { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_failure_is_a_command_spawn_whatever_the_command_does_after_it() {
+        let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
+        let error = MetadataFailure::CouldNotStart(missing)
+            .into_cli_error(|_| panic!("a start failure is not an after-start one"));
+        assert!(
+            matches!(&error, CliError::CommandSpawn { bin, .. } if bin == "cargo metadata"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_after_the_start_is_left_to_the_commands_own_mapping() {
+        let failure = MetadataFailure::Exited {
+            stderr: "boom".to_owned(),
+        };
+        let error = failure.into_cli_error(|failure| CliError::TestsDidNotRun {
+            reason: failure.to_string(),
+        });
+        assert!(
+            matches!(&error, CliError::TestsDidNotRun { reason } if reason.contains("boom")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn an_exit_is_worded_with_standard_error() {
+        let failure = MetadataFailure::Exited {
+            stderr: "no manifest".to_owned(),
+        };
+        assert_eq!(failure.to_string(), "cargo metadata failed: no manifest");
+    }
+
+    #[test]
+    fn an_answer_that_is_not_json_is_worded_as_unreadable() {
+        let parse = serde_json::from_str::<serde_json::Value>("not json").expect_err("not JSON");
+        let failure = MetadataFailure::NotJson(parse);
+        assert!(
+            failure
+                .to_string()
+                .starts_with("cargo metadata is unreadable: "),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn a_start_failure_and_a_parse_failure_keep_their_causes_and_an_exit_has_none() {
+        let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
+        let parse = serde_json::from_str::<serde_json::Value>("not json").expect_err("not JSON");
+        let exited = MetadataFailure::Exited {
+            stderr: String::new(),
+        };
+        assert!(
+            MetadataFailure::CouldNotStart(missing)
+                .source()
+                .is_some_and(|cause| cause.is::<io::Error>())
+        );
+        assert!(
+            MetadataFailure::NotJson(parse)
+                .source()
+                .is_some_and(|cause| cause.is::<JsonError>())
+        );
+        assert!(exited.source().is_none());
+    }
+}

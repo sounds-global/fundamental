@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use fundamental_messages_build::{Environment, Finding, Level, Policy, check};
+use serde_json::Value;
 
 use super::{MessagesArgs, MessagesCommand};
 use crate::helpers::{MetadataFailure, cargo_metadata};
@@ -37,16 +38,20 @@ fn judge(folder: &Path, environment: Environment) -> Result<Vec<Finding>, Vec<St
 }
 
 /// What `cargo metadata` says of the workspace at `root`; cargo's own error when it exits non-zero.
-fn workspace_metadata(root: &Path) -> CliResult<serde_json::Value> {
-    cargo_metadata(root, false).map_err(|failure| {
-        failure.into_cli_error(|failure| CliError::MessagesUnreadable {
-            package: "the workspace".to_owned(),
-            problems: match failure {
-                MetadataFailure::Exited { stderr, .. } => stderr,
-                other => other.to_string(),
-            },
-        })
-    })
+fn workspace_metadata(root: &Path) -> CliResult<Value> {
+    cargo_metadata(root).map_err(|failure| failure.into_cli_error(unreadable))
+}
+
+/// The unreadable messages a failure after cargo started comes to: cargo's own words when it
+/// exited non-zero.
+fn unreadable(failure: MetadataFailure) -> CliError {
+    CliError::MessagesUnreadable {
+        package: "the workspace".to_owned(),
+        problems: match failure {
+            MetadataFailure::Exited { stderr } => stderr,
+            other => other.to_string(),
+        },
+    }
 }
 
 /// Checks the messages of every crate in the workspace, or of the one named.
@@ -107,6 +112,18 @@ mod tests {
         assert!(problems.contains("Cargo.toml"), "{problems}");
         assert_eq!(error.error_code(), "CLI_076");
         assert_eq!(error.http_status_code(), 500);
+    }
+
+    #[test]
+    fn an_answer_that_is_not_json_is_unreadable_messages_naming_the_parse_error() {
+        let parse = serde_json::from_str::<Value>("not json").expect_err("not JSON");
+        let error = unreadable(MetadataFailure::NotJson(parse));
+        let CliError::MessagesUnreadable { package, problems } = &error else {
+            panic!("not unreadable messages: {error:?}");
+        };
+        assert_eq!(package, "the workspace");
+        assert!(problems.contains("unreadable"), "{problems}");
+        assert_eq!(error.error_code(), "CLI_076");
     }
 
     #[test]
