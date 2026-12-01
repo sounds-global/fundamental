@@ -204,6 +204,71 @@ impl Drop for ScratchDir {
     }
 }
 
+/// A download file this fetch owns: it is removed when the guard drops, so every path out of
+/// the fetch that does not install it, early returns included, leaves nothing behind.
+///
+/// [`install`](Self::install) hands the file over by renaming it, after which the guard removes
+/// nothing.
+struct PartialDownload {
+    path: PathBuf,
+    installed: bool,
+}
+
+impl PartialDownload {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            installed: false,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Renames the download to `binary`. When the rename fails the file is still the guard's,
+    /// and is removed on drop.
+    #[instrument(skip_all, fields(path = %self.path.display(), binary = %binary.display()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "straight-line; the span's and the event's expansions are counted"
+    )]
+    fn install(mut self, binary: &Path) -> Result<()> {
+        rename(&self.path, binary).map_err(|e| BuildError::tailwind_io(binary, e))?;
+        self.installed = true;
+        debug!("download installed");
+        Ok(())
+    }
+}
+
+impl Drop for PartialDownload {
+    /// Removes the download unless it was installed, warning when it is left behind. A download
+    /// curl never wrote is nothing to remove.
+    fn drop(&mut self) {
+        if !self.installed {
+            remove_partial(&self.path);
+        }
+    }
+}
+
+/// Removes the partial download at `path`. A removal that fails is warned about and left there,
+/// so the fetch's own error stays the one its caller sees; a download curl never wrote is
+/// nothing to remove.
+#[instrument(skip_all, fields(path = %path.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one match; the span's expansion and each tracing event's are counted"
+)]
+fn remove_partial(path: &Path) {
+    match remove_file(path) {
+        Ok(()) => debug!("partial download removed"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            debug!("no partial download to remove");
+        }
+        Err(error) => warn!(path = %path.display(), %error, "the partial download was left behind"),
+    }
+}
+
 /// A path under `root` that no other call in this process or any other names: `prefix`, the
 /// process id and a per-process count.
 fn unique_path(root: &Path, prefix: &str) -> PathBuf {
@@ -313,79 +378,22 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
             format!("could not fetch {url}; check the network and run it again"),
         ));
     }
+    verify_and_install(partial, &url, digest, dir)
+}
+
+/// Checks the download's digest, marks it executable and moves it in as `dir/tailwindcss`. The
+/// guard removes the download on every path that does not install it.
+#[instrument(skip_all, fields(url = %url, dir = %dir.display()))]
+fn verify_and_install(partial: PartialDownload, url: &str, digest: &str, dir: &Path) -> Result<()> {
     let fetched = digest_of(partial.path())?;
     if fetched != digest {
         return Err(BuildError::tailwind(
-            url.as_str(),
+            url,
             format!("the download's SHA-256 is {fetched}, not the published {digest}; refused"),
         ));
     }
     make_executable(partial.path())?;
     partial.install(&dir.join("tailwindcss"))
-}
-
-/// A download file this fetch owns: it is removed when the guard drops, so every path out of
-/// the fetch that does not install it, early returns included, leaves nothing behind.
-///
-/// [`install`](Self::install) hands the file over by renaming it, after which the guard removes
-/// nothing.
-struct PartialDownload {
-    path: PathBuf,
-    installed: bool,
-}
-
-impl PartialDownload {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            installed: false,
-        }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Renames the download to `binary`. When the rename fails the file is still the guard's,
-    /// and is removed on drop.
-    #[instrument(skip_all, fields(path = %self.path.display(), binary = %binary.display()))]
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "straight-line; the span's and the event's expansions are counted"
-    )]
-    fn install(mut self, binary: &Path) -> Result<()> {
-        rename(&self.path, binary).map_err(|e| BuildError::tailwind_io(binary, e))?;
-        self.installed = true;
-        debug!("download installed");
-        Ok(())
-    }
-}
-
-impl Drop for PartialDownload {
-    /// Removes the download unless it was installed, warning when it is left behind. A download
-    /// curl never wrote is nothing to remove.
-    fn drop(&mut self) {
-        if !self.installed {
-            remove_partial(&self.path);
-        }
-    }
-}
-
-/// Removes the partial download at `path`. A removal that fails is warned about and left there,
-/// so the fetch's own error stays the one its caller sees; a download curl never wrote is
-/// nothing to remove.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "one match; each tracing event's expansion is counted"
-)]
-fn remove_partial(path: &Path) {
-    match remove_file(path) {
-        Ok(()) => debug!(path = %path.display(), "partial download removed"),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            debug!(path = %path.display(), "no partial download to remove");
-        }
-        Err(error) => warn!(path = %path.display(), %error, "the partial download was left behind"),
-    }
 }
 
 /// This fetch's own download file, so two fetches at once, in one process or two, never share
@@ -873,6 +881,7 @@ mod tests {
         assert!(logs_contain("no partial download to remove"));
     }
 
+    #[traced_test]
     #[test]
     fn a_handed_over_download_is_not_removed() {
         let dir = tempfile::tempdir().unwrap();
@@ -886,6 +895,54 @@ mod tests {
 
         assert!(!partial.exists());
         assert_eq!(read(&binary).unwrap(), b"whole");
+        assert!(!logs_contain("partial download removed"));
+        assert!(!logs_contain("no partial download to remove"));
+    }
+
+    fn left_in(dir: &Path) -> Vec<String> {
+        read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".tailwindcss.download"))
+            .collect()
+    }
+
+    #[test]
+    fn a_download_with_the_wrong_digest_is_refused_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = partial_in(dir.path());
+        write(&partial, b"tampered").unwrap();
+
+        let error = verify_and_install(
+            PartialDownload::new(partial),
+            "https://example.invalid/tailwindcss",
+            "0000",
+            dir.path(),
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, BuildError::Tailwind { .. }), "{error:?}");
+        assert!(left_in(dir.path()).is_empty());
+        assert!(!dir.path().join("tailwindcss").exists());
+    }
+
+    #[test]
+    fn a_verified_download_is_installed_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = partial_in(dir.path());
+        write(&partial, b"whole").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"whole"));
+
+        verify_and_install(
+            PartialDownload::new(partial),
+            "https://example.invalid/tailwindcss",
+            &digest,
+            dir.path(),
+        )
+        .unwrap();
+
+        assert_eq!(read(dir.path().join("tailwindcss")).unwrap(), b"whole");
+        assert!(left_in(dir.path()).is_empty());
     }
 
     #[test]
