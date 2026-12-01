@@ -54,6 +54,7 @@ mod surface;
 #[cfg(feature = "sync")]
 mod sync;
 mod unlisted;
+mod verify;
 #[cfg(feature = "worker")]
 mod worker;
 

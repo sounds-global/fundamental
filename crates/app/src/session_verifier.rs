@@ -7,11 +7,8 @@ use tracing::{debug, info, instrument, trace};
 
 use crate::added_part::AddedPart;
 use crate::given_by::GivenBy;
+use crate::verify::Verify;
 use crate::{AppError, Served};
-
-/// Builds a session verifier over the app's `served` context and its state.
-pub(crate) type Verify<S> =
-    Box<dyn Fn(&Served, &S) -> Result<SharedVerifier, AnyError> + Send + Sync>;
 
 /// The session verifier the web listener `server` configures verifies with, built over `state`:
 /// the app's own (`own`) or a part's; `None` when neither attaches one, or when no state is
@@ -23,7 +20,7 @@ pub(crate) type Verify<S> =
 /// cookie ([`AppError::SessionUnverified`]).
 #[instrument(
     skip_all,
-    fields(app = served.settings().name(), cookie = server.credential_source().cookie_name())
+    fields(app = served.settings().base_name(), cookie = server.credential_source().cookie_name())
 )]
 #[expect(
     clippy::cognitive_complexity,
@@ -71,7 +68,7 @@ pub(crate) fn session_verifier<S: 'static>(
 /// # Errors
 /// A verifier that cannot be built from `served` and `state` ([`AppError::VerifierUnbuilt`]),
 /// naming who attaches it.
-#[instrument(skip_all, fields(app = served.settings().name(), parts = parts.len()))]
+#[instrument(skip_all, fields(app = served.settings().base_name(), parts = parts.len()))]
 fn attached_verifiers<S: 'static>(
     own: Option<&Verify<S>>,
     parts: &[AddedPart<S>],
@@ -229,6 +226,23 @@ mod tests {
         Served::new(settings, connections, Vec::new())
     }
 
+    /// What the instance `www_days` of the app `www` is served with.
+    fn served_as_instance() -> Served {
+        let dir = tempdir().expect("a directory");
+        let manifest = dir.path().join(AppSettings::MANIFEST);
+        write(
+            &manifest,
+            "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nweb = { port = 18080 }\n[apps.www_days]\ninstance_of = \"www\"\nweb = { port = 18081 }\n",
+        )
+        .expect("written");
+        let settings = AppSettings::load_instance_from("www", "www_days", &manifest)
+            .expect("the manifest loads");
+        let connections =
+            SqlConnections::unconnected(&settings.config().database, settings.environment())
+                .expect("no pool is declared");
+        Served::new(settings, connections, Vec::new())
+    }
+
     fn resolve(
         own: Option<&Verify<()>>,
         parts: &[AddedPart<()>],
@@ -289,6 +303,23 @@ mod tests {
                 )),
             }
         });
+    }
+
+    #[test]
+    #[traced_test]
+    fn an_instance_is_logged_under_the_app_the_code_named() {
+        let own = app_verifier();
+
+        session_verifier(
+            Some(&own),
+            &[],
+            &served_as_instance(),
+            Some(&()),
+            &cookie_server(),
+        )
+        .expect("resolved");
+
+        assert!(logs_contain("session_verifier{app=\"www\""));
     }
 
     #[test]

@@ -37,9 +37,10 @@ use crate::register_app_info::register_app_info;
 use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::served_on::ServedOn;
-use crate::session_verifier::{Verify, session_verifier};
+use crate::session_verifier::session_verifier;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
+use crate::verify::Verify;
 use crate::{AppError, AppPart, Served};
 
 const ADMIN: &str = "admin";
