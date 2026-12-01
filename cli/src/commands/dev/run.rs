@@ -1,14 +1,14 @@
 //! `fun dev`: run one app or a set from one cargo invocation, rebuilding and restarting on change.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use clap::ValueEnum;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
 use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
-use tracing::{info, instrument};
+use tracing::{error, info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
@@ -321,39 +321,54 @@ fn run_native(
         NativePlatform::Desktop => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
             let cargo = cargo_run(project, &native_crate_name(app), args.release);
-            run_and_check(cargo, "cargo run", "desktop")
+            run_and_check(cargo, args.platform)
         }
         NativePlatform::Ios | NativePlatform::Android => {
-            let platform = if args.platform == NativePlatform::Ios {
-                "ios"
-            } else {
-                "android"
-            };
+            let platform = args
+                .platform
+                .tauri_name()
+                .expect("a mobile platform has a Tauri name");
             ensure_tauri_cli()?;
             let dir = native_dir(project, app);
             ensure_mobile_project(&dir, app, platform, args.release, ui)?;
 
             ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
             let cargo = cargo_tauri_dev(&dir, platform, args.release, args.device.as_deref());
-            run_and_check(cargo, &format!("cargo tauri {platform} dev"), platform)
+            run_and_check(cargo, args.platform)
         }
     }
 }
 
 /// Run `command` to its end; a program that cannot start or exits non-zero is an error.
 ///
-/// `program` names the command in the error and `platform` the native target in the span.
-#[instrument(skip(command))]
-fn run_and_check(mut command: Command, program: &str, platform: &str) -> CliResult<()> {
-    let status = command
-        .status()
-        .map_err(|source| CliError::command_spawn(program, source))?;
+/// `platform` names the native target in the span, the error and the events.
+#[instrument(skip(command), fields(platform = ?platform))]
+fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
+    let program = program_label(platform);
+    let status = command.status().map_err(|source| {
+        error!(program = %program, error = %source, "fun dev: the native program could not start");
+        CliError::command_spawn(&program, source)
+    })?;
+    check_exit(status, &program)
+}
+
+/// The command a platform runs, as the error and the events name it.
+fn program_label(platform: NativePlatform) -> String {
+    match platform.tauri_name() {
+        Some(name) => format!("cargo tauri {name} dev"),
+        None => "cargo run".to_owned(),
+    }
+}
+
+/// Ok on a zero exit; the exit code is logged and carried by the error otherwise.
+fn check_exit(status: ExitStatus, program: &str) -> CliResult<()> {
     if status.success() {
+        info!(program, "fun dev: the native program exited cleanly");
         return Ok(());
     }
-    Err(CliError::DevServerFailed {
-        code: status.code().unwrap_or(-1),
-    })
+    let code = status.code().unwrap_or(-1);
+    error!(program, code, "fun dev: the native program exited non-zero");
+    Err(CliError::DevServerFailed { code })
 }
 
 /// `cargo tauri <platform> dev` in `dir`, with `--release` when asked and the `device` when named.
@@ -410,8 +425,12 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{cargo_run, cargo_tauri_dev, run_and_check};
+    use crate::CliError;
+    use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, Project};
+    use std::path::Path;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn manifest_with(body: &str) -> (TempDir, Manifest) {
@@ -429,7 +448,7 @@ mod tests {
         (tmp, project)
     }
 
-    fn args(cargo: &std::process::Command) -> Vec<String> {
+    fn args(cargo: &Command) -> Vec<String> {
         cargo
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -460,54 +479,68 @@ mod tests {
     }
 
     #[test]
-    fn cargo_tauri_dev_runs_the_platform_in_the_native_dir() {
-        let dir = std::path::Path::new("/tmp/native");
-        let cargo = cargo_tauri_dev(dir, "android", false, None);
+    fn cargo_tauri_dev_runs_the_platform_subcommand() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "android", false, None);
         assert_eq!(args(&cargo), ["tauri", "android", "dev"]);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_ios_when_asked() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", false, None);
+        assert_eq!(args(&cargo), ["tauri", "ios", "dev"]);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_in_the_native_dir() {
+        let dir = Path::new("/tmp/native");
+        let cargo = cargo_tauri_dev(dir, "android", false, None);
         assert_eq!(cargo.get_current_dir(), Some(dir));
-        assert_eq!(args(&cargo_tauri_dev(dir, "ios", false, None))[1], "ios");
     }
 
     #[test]
     fn cargo_tauri_dev_appends_release_only_when_asked() {
-        let dir = std::path::Path::new("/tmp/native");
+        let dir = Path::new("/tmp/native");
         assert!(!args(&cargo_tauri_dev(dir, "ios", false, None)).contains(&"--release".to_owned()));
         assert!(args(&cargo_tauri_dev(dir, "ios", true, None)).contains(&"--release".to_owned()));
     }
 
     #[test]
-    fn cargo_tauri_dev_names_the_device_only_when_given() {
-        let dir = std::path::Path::new("/tmp/native");
-        assert_eq!(args(&cargo_tauri_dev(dir, "ios", false, None)).len(), 3);
-        let with = args(&cargo_tauri_dev(dir, "ios", true, Some("iPhone 15")));
-        assert_eq!(with.last().map(String::as_str), Some("iPhone 15"));
+    fn cargo_tauri_dev_names_no_device_when_none_is_given() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", false, None);
+        assert_eq!(args(&cargo).len(), 3);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_appends_the_device_last() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", true, Some("iPhone 15"));
+        assert_eq!(args(&cargo).last().map(String::as_str), Some("iPhone 15"));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_non_zero_exit_is_a_dev_server_failure_with_its_code() {
         use fundamental::core::Error as _;
-        let mut command = std::process::Command::new("sh");
+        let mut command = Command::new("sh");
         command.args(["-c", "exit 3"]);
-        let err = run_and_check(command, "sh", "desktop").expect_err("non-zero exit");
-        assert!(matches!(err, crate::CliError::DevServerFailed { code: 3 }));
+        let err = run_and_check(command, NativePlatform::Desktop).expect_err("non-zero exit");
+        assert!(matches!(err, CliError::DevServerFailed { code: 3 }));
         assert_eq!(err.error_code(), "CLI_022");
     }
 
     #[cfg(unix)]
     #[test]
     fn a_zero_exit_is_ok() {
-        let mut command = std::process::Command::new("sh");
+        let mut command = Command::new("sh");
         command.args(["-c", "exit 0"]);
-        run_and_check(command, "sh", "desktop").expect("zero exit");
+        run_and_check(command, NativePlatform::Desktop).expect("zero exit");
     }
 
     #[test]
     fn a_program_that_cannot_start_is_a_spawn_error() {
         use fundamental::core::Error as _;
-        let command = std::process::Command::new("/nonexistent/fun-test-program");
-        let err = run_and_check(command, "nope", "desktop").expect_err("cannot start");
-        assert!(matches!(err, crate::CliError::CommandSpawn { .. }));
+        let command = Command::new("/nonexistent/fun-test-program");
+        let err = run_and_check(command, NativePlatform::Ios).expect_err("cannot start");
+        assert!(matches!(err, CliError::CommandSpawn { .. }));
         assert_eq!(err.error_code(), "CLI_032");
     }
 
@@ -621,7 +654,6 @@ mod tests {
 
     #[test]
     fn a_stylesheet_under_a_styles_tree_is_answered_by_the_styles_step_alone() {
-        use std::path::Path;
         assert!(super::is_stylesheet(Path::new(
             "domain/brand/styles/brand.css"
         )));
