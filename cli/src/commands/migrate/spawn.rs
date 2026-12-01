@@ -48,9 +48,9 @@ pub(crate) fn run(
     let status = Command::new("cargo")
         .args(&cargo_args)
         .status()
-        .map_err(|err| CliError::MigrateSpawn {
+        .map_err(|source| CliError::MigrateSpawn {
             bin: bin.clone(),
-            reason: err.to_string(),
+            source,
         })?;
 
     if !status.success() {

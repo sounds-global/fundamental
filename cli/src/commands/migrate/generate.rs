@@ -151,9 +151,9 @@ pub(crate) fn run(package: Option<String>, writes: &Writes, ctx: CommandContext)
     for variable in cleared {
         command.env_remove(variable);
     }
-    let status = command.status().map_err(|err| CliError::MigrateSpawn {
+    let status = command.status().map_err(|source| CliError::MigrateSpawn {
         bin: "cargo test".to_owned(),
-        reason: err.to_string(),
+        source,
     })?;
     if !status.success() {
         return Err(CliError::MigrateFailed {

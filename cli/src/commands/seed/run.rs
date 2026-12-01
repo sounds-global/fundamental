@@ -47,9 +47,9 @@ pub(crate) fn run(
         .args(&cargo_args)
         .env(RELEASE_OVERRIDE_VAR, override_value(args.release))
         .status()
-        .map_err(|err| CliError::SeedSpawn {
+        .map_err(|source| CliError::SeedSpawn {
             bin: args.bin.clone(),
-            reason: err.to_string(),
+            source,
         })?;
 
     if !status.success() {

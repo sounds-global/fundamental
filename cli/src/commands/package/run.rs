@@ -203,8 +203,11 @@ mod tests {
             logged(|| default_out(&project, "acme-web", PackageProfile::Production, "0123abcd"));
 
         let err = out.expect_err("cargo metadata finds no workspace manifest");
-        assert!(matches!(err, CliError::CommandSpawn { .. }), "{err:?}");
-        assert_eq!(err.error_code(), "CLI_032");
+        assert!(
+            matches!(err, CliError::CargoMetadataFailed { .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_106");
         assert!(
             logs.contains(&format!(
                 "default_out{{app=\"acme-web\" commit=\"0123abcd\" root={} profile=\"production\"}}",
