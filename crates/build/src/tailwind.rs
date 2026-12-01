@@ -49,7 +49,7 @@ const DIGESTS: [(&str, &str); 4] = [
 /// [`BuildError::Tailwind`] when this platform has no pinned binary, no cache directory is known, the
 /// download fails, or the binary's digest is not the published one; [`BuildError::TailwindIo`]
 /// when the cached binary cannot be read, or the cache directory or the download cannot be
-/// written.
+/// written; [`BuildError::TailwindSpawn`] when the `curl` that fetches it cannot be started.
 pub fn pinned_dir() -> Result<PathBuf> {
     let platform = platform(std::env::consts::OS, std::env::consts::ARCH)?;
     let digest = digest_for(&platform)?;
@@ -72,8 +72,9 @@ pub fn pinned_dir() -> Result<PathBuf> {
 ///
 /// # Errors
 /// [`BuildError::Tailwind`] or [`BuildError::TailwindIo`] when the pinned binary cannot be had
-/// (see [`pinned_dir`]); [`BuildError::Tailwind`] when it cannot run or refuses the input;
-/// [`BuildError::TailwindIo`] when its scratch `TMPDIR` cannot be made.
+/// (see [`pinned_dir`]); [`BuildError::TailwindSpawn`] when it cannot be started;
+/// [`BuildError::Tailwind`] when it refuses the input; [`BuildError::TailwindIo`] when its
+/// scratch `TMPDIR` cannot be made.
 #[instrument(skip_all, fields(input = %input.display()))]
 pub fn compile(input: &Path, output: &Path) -> Result<()> {
     run(
@@ -87,8 +88,9 @@ pub fn compile(input: &Path, output: &Path) -> Result<()> {
 /// The stylesheet of the utilities `sources` name, over Tailwind's own theme, without preflight.
 ///
 /// # Errors
-/// As [`compile`], and [`BuildError::TailwindIo`] when the scratch directory cannot be made or
-/// written, or the stylesheet cannot be read back.
+/// As [`compile`], [`BuildError::TailwindSpawn`] among them when a program it needs cannot be
+/// started, and [`BuildError::TailwindIo`] when the scratch directory cannot be made or written,
+/// or the stylesheet cannot be read back.
 #[instrument(skip_all, fields(sources = sources.len()))]
 pub fn utilities(sources: &[&Path]) -> Result<String> {
     utilities_in(&temp_dir(), sources, compile)
@@ -154,12 +156,7 @@ fn run(binary: &Path, input: &Path, output: &Path, scratch_root: &Path) -> Resul
         .arg(output)
         .current_dir(input.parent().unwrap_or_else(|| Path::new(".")))
         .output()
-        .map_err(|e| {
-            BuildError::tailwind(
-                binary.display().to_string(),
-                format!("could not run it: {e}"),
-            )
-        })?;
+        .map_err(|e| BuildError::tailwind_spawn(binary, e))?;
     if !ran.status.success() {
         let said = String::from_utf8_lossy(&ran.stderr);
         return Err(BuildError::tailwind(
@@ -309,9 +306,7 @@ fn fetch(platform: &str, digest: &str, dir: &Path) -> Result<()> {
         .arg(&partial)
         .arg(&url)
         .status()
-        .map_err(|e| {
-            BuildError::tailwind("curl", format!("could not run curl to fetch {url}: {e}"))
-        })?;
+        .map_err(|e| BuildError::tailwind_spawn("curl", e))?;
     if !status.success() {
         remove_partial(&partial);
         return Err(BuildError::tailwind(
@@ -579,6 +574,39 @@ mod tests {
         };
         assert!(path.starts_with(&not_a_directory), "{}", path.display());
         assert!(!output.exists(), "tailwindcss is not started");
+    }
+
+    /// Runs `run` on a binary that does not exist, returning that binary's path and the error.
+    fn run_missing_binary() -> (PathBuf, BuildError) {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("no-such-tailwindcss");
+        let input = dir.path().join("input.css");
+        write(&input, "").unwrap();
+        let failed = run(&binary, &input, &dir.path().join("output"), &temp_dir());
+        (binary, failed.unwrap_err())
+    }
+
+    #[test]
+    fn a_binary_that_cannot_be_started_is_a_tailwind_spawn_error_with_its_code() {
+        let (_, error) = run_missing_binary();
+
+        assert!(
+            matches!(error, BuildError::TailwindSpawn { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "BUILD_042");
+        assert_eq!(error.http_status_code(), 500);
+    }
+
+    #[test]
+    fn a_binary_that_cannot_be_started_names_its_program_and_keeps_its_io_error() {
+        let (binary, error) = run_missing_binary();
+
+        let BuildError::TailwindSpawn { program, source } = error else {
+            panic!("expected BuildError::TailwindSpawn, got {error:?}");
+        };
+        assert_eq!(program, binary);
+        assert_eq!(source.kind(), ErrorKind::NotFound);
     }
 
     #[cfg(unix)]
