@@ -20,7 +20,9 @@ The first public release.
   stops the start with `SERVE_015` (`AppError::PreparationFailed`, naming the part, its cause
   kept), logged once on the line that says the app stopped, and nothing is served. A check
   never prepares a part. `prepare` does nothing by default, so existing parts compile and
-  behave unchanged.
+  behave unchanged. The web listener's router, with the bundle, the dev tools and every part's
+  `install`, is now built before the admin port in both a serve and a check, so an app whose
+  part's `install` and admin settings both fail now reports the `install` error first.
 - An app attaches a session verifier to its web listener, so a cookie credential source signs
   readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
   the app is served with and its state; a part returns one from the new `AppPart::verifier`,

@@ -912,7 +912,7 @@ where
     /// app's own registered in the process's metrics registry.
     ///
     /// No router is built here: the router the web listener serves is built over these pages
-    /// in [`assemble`](Self::assemble), after the state is built.
+    /// in [`routed`](Self::routed), after the state is built.
     fn register(
         &self,
         settings: &AppSettings,
@@ -975,7 +975,7 @@ where
             (router, server) = added.part.install(&served, router, server)?;
         }
         Ok(Routed {
-            web: Some((router, server)),
+            web: Some(WebListener { router, server }),
             served,
         })
     }
@@ -990,7 +990,7 @@ where
         fields(app = self.name, parts = self.parts.len(), web = routed.web.is_some())
     )]
     async fn prepare_parts(&self, routed: &Routed<S>) -> Result<(), AppError> {
-        let router = routed.web.as_ref().map(|(router, _)| router);
+        let router = routed.web.as_ref().map(|web| &web.router);
         for added in &self.parts {
             prepared(added, &routed.served, router)
                 .instrument(info_span!("prepare", part = added.name))
@@ -1020,7 +1020,7 @@ where
         if self.runs(settings, ADMIN) {
             runtime = runtime.with_admin(self.admin_surface(settings, served)?)?;
         }
-        if let Some((router, server)) = web {
+        if let Some(WebListener { router, server }) = web {
             let verifier = self.session_verifier(served, &server, state.as_ref())?;
             if let Some(state) = state.clone() {
                 let web = WebServer::new(server, state, router);
@@ -1272,8 +1272,14 @@ struct Registered<S> {
 /// What an app has registered, its pages built into the router the web listener serves and
 /// that listener's settings, when it runs one.
 struct Routed<S> {
-    web: Option<(Router<S>, ServerConfig)>,
+    web: Option<WebListener<S>>,
     served: Served,
+}
+
+/// The router the web listener serves, built with every part's install, and its settings.
+struct WebListener<S> {
+    router: Router<S>,
+    server: ServerConfig,
 }
 
 /// Refuses `settings` when their manifest declares no section for the app they were loaded for.

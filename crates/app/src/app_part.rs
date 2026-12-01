@@ -42,11 +42,13 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// ```
     /// # extern crate fundamental_app;
     /// # extern crate fundamental_server;
+    /// # extern crate tracing;
     /// use std::sync::{Arc, OnceLock};
     ///
     /// use fundamental_app::{App, AppPart, PrepareFuture, Served};
     /// use fundamental_core::AnyError;
     /// use fundamental_server::{Router, ServerConfig};
+    /// use tracing::debug;
     ///
     /// /// Learns every page the app serves before the first request.
     /// struct Sitemap {
@@ -71,7 +73,10 @@ pub trait AppPart<S>: Send + Sync + 'static {
     ///         Box::pin(async move {
     ///             // Await what the first request needs here.
     ///             let pages = router.map(Router::page_paths).unwrap_or_default();
-    ///             let _ = self.pages.set(pages.into_iter().map(str::to_owned).collect());
+    ///             let pages = pages.into_iter().map(str::to_owned).collect();
+    ///             if self.pages.set(pages).is_err() {
+    ///                 debug!("the sitemap was prepared by an earlier serve, so its pages are kept");
+    ///             }
     ///             Ok(())
     ///         })
     ///     }
