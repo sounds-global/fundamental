@@ -142,6 +142,31 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// The web listener reads its session from a cookie (a cookie `CredentialSource`), but no
+    /// session verifier is attached (`App::verifier` or `AppPart::verifier`), so every reader
+    /// would be anonymous.
+    #[error(
+        code = "SERVE_012",
+        message = "the web listener reads its session from the {cookie} cookie, but no session verifier is attached; attach one with App::verifier or a part's AppPart::verifier",
+        status = 500
+    )]
+    SessionUnverified {
+        /// The cookie the web listener reads its session from. Never a value.
+        cookie: String,
+    },
+
+    /// More than one session verifier is attached to the web listener (`App::verifier` and
+    /// each part's `AppPart::verifier`), so which one verifies a session would be unclear.
+    #[error(
+        code = "SERVE_013",
+        message = "{count} session verifiers are attached to the web listener; attach one, with App::verifier or a single part's AppPart::verifier",
+        status = 500
+    )]
+    VerifierGivenTwice {
+        /// How many verifiers were attached.
+        count: usize,
+    },
 }
 
 #[cfg(test)]
@@ -239,6 +264,21 @@ mod tests {
             StdError::source(&unreachable).is_some(),
             "the cause stays in the chain"
         );
+    }
+
+    #[test]
+    fn a_cookie_session_with_no_verifier_is_serve_012_and_names_the_cookie() {
+        let unverified = AppError::SessionUnverified {
+            cookie: "__Host-session".to_owned(),
+        };
+        assert_eq!(metadata(&unverified), ("SERVE_012", 500, false));
+        assert!(unverified.to_string().contains("__Host-session"));
+    }
+
+    #[test]
+    fn two_session_verifiers_are_serve_013() {
+        let twice = AppError::VerifierGivenTwice { count: 2 };
+        assert_eq!(metadata(&twice), ("SERVE_013", 500, false));
     }
 
     #[test]

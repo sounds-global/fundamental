@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use fundamental_api::ApiServer;
+use fundamental_auth::PrincipalVerifier;
 use fundamental_config::AppSettings;
 use fundamental_core::address::AddressSpace;
 use fundamental_core::listen::Listen;
@@ -32,7 +33,7 @@ use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
-use crate::{AppError, AppPart, Served};
+use crate::{AppError, AppPart, Served, SessionVerifier};
 
 const ADMIN: &str = "admin";
 const WEB: &str = "web";
@@ -44,6 +45,7 @@ type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
 type Probe = Box<dyn Fn(&Served) -> Result<Box<dyn ReadinessProbe>, AnyError> + Send + Sync>;
+type Verify<S> = Box<dyn Fn(&Served, &S) -> Result<SessionVerifier, AnyError> + Send + Sync>;
 type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 /// The dev tools' drain of the app's logs and traces, when the app serves them.
 #[cfg(feature = "introspect")]
@@ -88,6 +90,7 @@ pub struct App<S> {
     state: Option<StateSource<S>>,
     admin: Option<Admin>,
     probes: Vec<Probe>,
+    verifier: Option<Verify<S>>,
     parts: Vec<Box<dyn AppPart<S>>>,
     actions: Option<fn() -> Vec<ActionDescriptor>>,
     #[cfg(feature = "socket")]
@@ -124,6 +127,7 @@ where
             state: None,
             admin: None,
             probes: Vec::new(),
+            verifier: None,
             parts: Vec::new(),
             actions: None,
             #[cfg(feature = "socket")]
@@ -454,6 +458,54 @@ where
         self
     }
 
+    /// Attaches the session verifier the web listener verifies a reader's session with.
+    ///
+    /// The verifier is built once per serve, from what the app is [served with](Served) and
+    /// its state, once the state is built and before any listener opens; a
+    /// [`check`](Self::check) builds it only when it builds the state, which it never does for
+    /// an [`async_state`](Self::async_state). A verifier that cannot be built refuses the start
+    /// with its own error. A web listener that reads its session from a cookie (a cookie
+    /// [`CredentialSource`](fundamental_server::CredentialSource) a part sets) needs one: with
+    /// none, the start is refused with [`AppError::SessionUnverified`]. One verifier at most
+    /// may be attached across this and every part's [`AppPart::verifier`]; more is refused with
+    /// [`AppError::VerifierGivenTwice`]. Given twice here, the second replaces the first.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// # extern crate fundamental_auth;
+    /// use fundamental_app::{App, Served};
+    /// use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier};
+    /// use fundamental_core::AnyError;
+    /// use fundamental_core::secrets::SecretString;
+    ///
+    /// /// Knows no session yet.
+    /// struct Nobody;
+    ///
+    /// impl PrincipalVerifier for Nobody {
+    ///     async fn verify(&self, _: &SecretString) -> Result<AuthenticatedPrincipal, AuthError> {
+    ///         Err(AuthError::Invalid(InvalidToken::Unrecognised))
+    ///     }
+    /// }
+    ///
+    /// let app: App<()> = App::new("www")
+    ///     .state(|_| Ok(()))
+    ///     .verifier(|_: &Served, _: &()| Ok::<_, AnyError>(Nobody));
+    /// # let _ = app;
+    /// ```
+    pub fn verifier<F, V, E>(mut self, verifier: F) -> Self
+    where
+        F: Fn(&Served, &S) -> Result<V, E> + Send + Sync + 'static,
+        V: PrincipalVerifier + Send + Sync + 'static,
+        E: Into<AnyError> + 'static,
+    {
+        self.verifier = Some(Box::new(move |served, state| {
+            verifier(served, state)
+                .map(SessionVerifier::new)
+                .map_err(Into::into)
+        }));
+        self
+    }
+
     /// Adds `part`, installed after the app's own pages in the order parts are added.
     pub fn part(mut self, part: impl AppPart<S>) -> Self {
         self.parts.push(Box::new(part));
@@ -579,7 +631,10 @@ where
     /// The configuration, the telemetry, the catalog, a database or anything
     /// [`check`](Self::check) refuses; a credential source the pools lease from that cannot be
     /// reached or refuses the app ([`AppError::CredentialSourceUnreachable`]); a state that
-    /// cannot be built ([`AppError::StateFailed`]); a surface that fails while running.
+    /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built,
+    /// given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
+    /// its session from a cookie ([`AppError::SessionUnverified`]); a surface that fails while
+    /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
         #[cfg(feature = "introspect")]
@@ -898,8 +953,13 @@ where
             for part in &self.parts {
                 (router, server) = part.install(served, router, server)?;
             }
+            let verifier = self.session_verifier(served, &server, state.as_ref())?;
             if let Some(state) = state.clone() {
-                runtime = runtime.with(WebServer::new(server, state, router));
+                let web = WebServer::new(server, state, router);
+                runtime = runtime.with(match verifier {
+                    Some(verifier) => web.with_verifier(verifier),
+                    None => web,
+                });
             }
         }
         if self.runs(settings, API) {
@@ -923,6 +983,74 @@ where
             }
         }
         Ok(runtime)
+    }
+
+    /// The session verifier the web listener `server` configures verifies with, built over
+    /// `state`: the app's own or a part's; `None` when neither attaches one, or when no state
+    /// is built (a check of an app whose state is awaited), since a verifier is built over it.
+    ///
+    /// # Errors
+    /// A verifier that cannot be built, more than one attached
+    /// ([`AppError::VerifierGivenTwice`]), or none for a listener that reads its session from
+    /// a cookie ([`AppError::SessionUnverified`]).
+    #[instrument(
+        skip_all,
+        fields(app = self.name, cookie = server.credential_source().cookie_name())
+    )]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the events' own expansion; the body is three steps"
+    )]
+    fn session_verifier(
+        &self,
+        served: &Served,
+        server: &ServerConfig,
+        state: Option<&S>,
+    ) -> Result<Option<SessionVerifier>, AnyError> {
+        let Some(state) = state else {
+            debug!("no state is built, so no session verifier is built over it");
+            return Ok(None);
+        };
+        let mut given = self.attached_verifiers(served, state)?;
+        if given.len() > 1 {
+            return Err(AppError::VerifierGivenTwice { count: given.len() }.into());
+        }
+        match (given.pop(), server.credential_source().cookie_name()) {
+            (Some((given_by, verifier)), _) => {
+                info!(given_by, "the web listener verifies sessions");
+                Ok(Some(verifier))
+            }
+            (None, Some(cookie)) => Err(AppError::SessionUnverified {
+                cookie: cookie.to_owned(),
+            }
+            .into()),
+            (None, None) => {
+                debug!("the web listener reads no session cookie and no verifier is attached");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Every session verifier attached, built over `state`, each with who gave it: the app's
+    /// own first, then each part's, in the order they were added.
+    ///
+    /// # Errors
+    /// A verifier that cannot be built from `served` and `state`.
+    fn attached_verifiers(
+        &self,
+        served: &Served,
+        state: &S,
+    ) -> Result<Vec<(&'static str, SessionVerifier)>, AnyError> {
+        let mut given = Vec::new();
+        if let Some(verifier) = &self.verifier {
+            given.push(("app", verifier(served, state)?));
+        }
+        for part in &self.parts {
+            if let Some(verifier) = part.verifier(served, state)? {
+                given.push(("part", verifier));
+            }
+        }
+        Ok(given)
     }
 
     /// `runtime` with the socket, the worker and the sync server, each that `settings` enable.

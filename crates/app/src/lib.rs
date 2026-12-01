@@ -37,6 +37,7 @@ mod register_app_info;
 mod register_pool_metrics;
 mod scrape;
 mod served;
+mod session_verifier;
 #[cfg(feature = "socket")]
 mod socket;
 mod state_source;
@@ -50,6 +51,7 @@ pub use app::App;
 pub use app_error::AppError;
 pub use app_part::AppPart;
 pub use served::Served;
+pub use session_verifier::SessionVerifier;
 #[cfg(feature = "sync")]
 pub use sync::SyncStore;
 

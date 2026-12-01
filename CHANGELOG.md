@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- An app attaches a session verifier to its web listener, so a cookie credential source signs
+  readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
+  the app is served with and its state; a part returns one from the new `AppPart::verifier`,
+  wrapped in the new `SessionVerifier`. The verifier is built once per serve, once the state is
+  built and before any listener opens, and the `the web listener verifies sessions` event says
+  whether the app or a part gave it. A web listener that reads its session from a cookie with
+  no verifier attached is refused at start-up with `SERVE_012` (`AppError::SessionUnverified`,
+  naming the cookie), logged once on the line that says the app stopped, instead of serving
+  every reader as anonymous. More than one verifier across the app and its parts is refused
+  with `SERVE_013` (`AppError::VerifierGivenTwice`), and a verifier that cannot be built
+  refuses the start with its own error. A check builds the verifier only when it builds the
+  state, so never for an `async_state`. `AppPart::verifier` defaults to none, so existing
+  parts compile unchanged, and an app that reads no session cookie serves as before.
+  `fundamental_auth` is now a dependency of `fundamental_app` without the `sync` feature.
 - An app's admin port serves `/metrics` and readiness probes it and its parts register.
   `/metrics` renders the process's metrics registry, which carries the framework's
   `fundamental_app_info{app, version} 1`, followed by every renderer a part returns from the new
