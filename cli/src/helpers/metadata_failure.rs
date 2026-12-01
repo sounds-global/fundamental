@@ -17,8 +17,10 @@ use crate::CliError;
 pub(crate) enum MetadataFailure {
     /// `cargo` could not be started.
     CouldNotStart(io::Error),
-    /// `cargo metadata` ran and exited non-zero; its exit code is in the log of the read.
+    /// `cargo metadata` ran and exited non-zero.
     Exited {
+        /// Its exit code; `None` when a signal ended it.
+        code: Option<i32>,
         /// What it wrote to standard error, trimmed.
         stderr: String,
     },
@@ -41,7 +43,13 @@ impl Display for MetadataFailure {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::CouldNotStart(error) => write!(f, "cargo metadata could not be started: {error}"),
-            Self::Exited { stderr } => write!(f, "cargo metadata failed: {stderr}"),
+            Self::Exited {
+                code: Some(code),
+                stderr,
+            } => write!(f, "cargo metadata failed (exit code {code}): {stderr}"),
+            Self::Exited { code: None, stderr } => {
+                write!(f, "cargo metadata failed (ended by a signal): {stderr}")
+            }
             Self::NotJson(error) => write!(f, "cargo metadata is unreadable: {error}"),
         }
     }
@@ -75,6 +83,7 @@ mod tests {
     #[test]
     fn a_failure_after_the_start_is_left_to_the_commands_own_mapping() {
         let failure = MetadataFailure::Exited {
+            code: Some(1),
             stderr: "boom".to_owned(),
         };
         let error = failure.into_cli_error(|failure| CliError::TestsDidNotRun {
@@ -87,11 +96,27 @@ mod tests {
     }
 
     #[test]
-    fn an_exit_is_worded_with_standard_error() {
+    fn an_exit_is_worded_with_its_code_and_standard_error() {
         let failure = MetadataFailure::Exited {
+            code: Some(101),
             stderr: "no manifest".to_owned(),
         };
-        assert_eq!(failure.to_string(), "cargo metadata failed: no manifest");
+        assert_eq!(
+            failure.to_string(),
+            "cargo metadata failed (exit code 101): no manifest"
+        );
+    }
+
+    #[test]
+    fn an_exit_with_no_code_is_worded_as_ended_by_a_signal() {
+        let failure = MetadataFailure::Exited {
+            code: None,
+            stderr: "killed".to_owned(),
+        };
+        assert_eq!(
+            failure.to_string(),
+            "cargo metadata failed (ended by a signal): killed"
+        );
     }
 
     #[test]
@@ -111,6 +136,7 @@ mod tests {
         let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
         let parse = serde_json::from_str::<serde_json::Value>("not json").expect_err("not JSON");
         let exited = MetadataFailure::Exited {
+            code: None,
             stderr: String::new(),
         };
         assert!(

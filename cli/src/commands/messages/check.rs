@@ -48,7 +48,7 @@ fn unreadable(failure: MetadataFailure) -> CliError {
     CliError::MessagesUnreadable {
         package: "the workspace".to_owned(),
         problems: match failure {
-            MetadataFailure::Exited { stderr } => stderr,
+            MetadataFailure::Exited { stderr, .. } => stderr,
             other => other.to_string(),
         },
     }
@@ -98,6 +98,7 @@ pub(crate) fn run(args: MessagesArgs, ctx: CommandContext) -> CliResult<()> {
 #[cfg(test)]
 mod tests {
     use fundamental::Error as _;
+    use serde_json::from_str;
 
     use super::*;
 
@@ -116,7 +117,7 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_json_is_unreadable_messages_naming_the_parse_error() {
-        let parse = serde_json::from_str::<Value>("not json").expect_err("not JSON");
+        let parse = from_str::<Value>("not json").expect_err("not JSON");
         let error = unreadable(MetadataFailure::NotJson(parse));
         let CliError::MessagesUnreadable { package, problems } = &error else {
             panic!("not unreadable messages: {error:?}");

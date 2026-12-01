@@ -35,7 +35,7 @@ fn failure_error(failure: MetadataFailure) -> CliError {
             reason: format!("its answer is not JSON: {error}"),
             source: Some(error),
         },
-        MetadataFailure::Exited { stderr } => CliError::CargoMetadataFailed {
+        MetadataFailure::Exited { stderr, .. } => CliError::CargoMetadataFailed {
             reason: stderr,
             source: None,
         },

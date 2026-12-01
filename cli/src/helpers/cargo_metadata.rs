@@ -31,7 +31,7 @@ mod tests {
         let empty = tempfile::tempdir().expect("a directory");
         let failure = cargo_metadata(empty.path()).expect_err("no manifest, no answer");
         assert!(
-            matches!(&failure, MetadataFailure::Exited { stderr } if !stderr.is_empty()),
+            matches!(&failure, MetadataFailure::Exited { stderr, .. } if !stderr.is_empty()),
             "{failure:?}"
         );
     }

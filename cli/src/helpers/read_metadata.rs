@@ -37,7 +37,7 @@ pub(super) fn read_metadata(command: &mut Command, root: &Path) -> Result<Value,
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let code = output.status.code();
         debug!(?code, %stderr, "cargo metadata exited non-zero");
-        return Err(MetadataFailure::Exited { stderr });
+        return Err(MetadataFailure::Exited { code, stderr });
     }
     let metadata = from_slice(&output.stdout).map_err(|error| {
         debug!(%error, "cargo metadata answered something that is not JSON");
@@ -74,9 +74,10 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "echo no manifest >&2; exit 3"]);
         let (failure, logs) = logged(|| read_metadata(&mut command, probe()));
-        let Err(MetadataFailure::Exited { stderr }) = failure else {
+        let Err(MetadataFailure::Exited { code, stderr }) = failure else {
             panic!("not an exit: {failure:?}");
         };
+        assert_eq!(code, Some(3));
         assert_eq!(stderr, "no manifest");
         assert!(logs.contains("exited non-zero"), "{logs}");
     }

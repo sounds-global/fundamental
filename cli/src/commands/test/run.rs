@@ -156,8 +156,8 @@ fn report_path(root: &Path) -> CliResult<PathBuf> {
 }
 
 /// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
-/// cargo started is [`CliError::TestsDidNotRun`], for `fun bench` as for `fun test`.
-pub(crate) fn metadata(root: &Path) -> CliResult<Value> {
+/// cargo started is [`CliError::TestsDidNotRun`].
+fn metadata(root: &Path) -> CliResult<Value> {
     cargo_metadata(root).map_err(did_not_run_from)
 }
 
