@@ -1432,6 +1432,10 @@ The first public release.
 
 ### Fixed
 
+- A failed Tailwind download no longer leaves its partial file in the cache directory: one guard
+  removes it on every path out of the fetch that does not install it (a failed `curl`, a digest
+  mismatch or unreadable file, a failed `chmod`, a failed rename), and a removal that fails is
+  logged with the path and the error.
 - `#[derive(Messages)]`, `#[derive(Model)]`, `#[derive(Schema)]` and `#[derive(Validate)]` read
   a field as an `Option` the way `#[derive(Error)]` already did: `Option<T>`, `option::Option<T>`,
   `std::option::Option<T>` or `core::option::Option<T>`. A type named `Option` under another path,
