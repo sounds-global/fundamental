@@ -6,6 +6,10 @@ use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
 /// What an [`App`](crate::App) refuses to build or serve.
+///
+/// A failure of a part's hook always comes back as a variant naming the part, with the part's
+/// own error as its source: [`PartFailed`](Self::PartFailed) for `install`, `surfaces`,
+/// `probes`, `metrics` and `check`, and the variants of `prepare`, `background` and `verifier`.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AppError {
@@ -226,6 +230,31 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// A hook of a part (`install`, `surfaces`, `probes`, `metrics` or `check`) failed, so the
+    /// app does not serve, or its check fails.
+    ///
+    /// Every hook fails the same way for the caller, so one variant with the `hook` it names
+    /// covers them all. It answers 500 and is not retryable whatever its cause; the part's own
+    /// error keeps its own code and `retryable` flag in the chain. A failure of `prepare`,
+    /// `background` or `verifier` comes back as [`PreparationFailed`](Self::PreparationFailed),
+    /// [`BackgroundUnbuilt`](Self::BackgroundUnbuilt) or
+    /// [`VerifierUnbuilt`](Self::VerifierUnbuilt) instead.
+    #[error(
+        code = "SERVE_017",
+        message = "the part {part} failed in its {hook} hook",
+        status = 500,
+        retryable = false
+    )]
+    PartFailed {
+        /// The part's type, as `std::any::type_name` gives it.
+        part: &'static str,
+        /// The hook that failed: `install`, `surfaces`, `probes`, `metrics` or `check`.
+        hook: &'static str,
+        /// Why the hook failed.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -378,6 +407,19 @@ mod tests {
         assert_eq!(metadata(&unbuilt), ("SERVE_016", 500, false));
         assert!(unbuilt.to_string().contains("www::Sweeper"));
         assert!(StdError::source(&unbuilt).is_some(), "the cause is kept");
+    }
+
+    #[test]
+    fn a_hook_that_failed_is_serve_017_naming_the_part_and_the_hook() {
+        let failed = AppError::PartFailed {
+            part: "www::Mail",
+            hook: "install",
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(metadata(&failed), ("SERVE_017", 500, false));
+        assert!(failed.to_string().contains("www::Mail"));
+        assert!(failed.to_string().contains("install"));
+        assert!(StdError::source(&failed).is_some(), "the cause is kept");
     }
 
     #[test]
