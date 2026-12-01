@@ -11,7 +11,6 @@ use fundamental_sync_server::{LiveSyncServer, ProjectionRegistry, SliceRegistry}
 use fundamental_ws::{WsConfig, WsRouter, WsServer};
 
 use crate::deferred::{Built, Deferred};
-#[cfg(feature = "cql")]
 use crate::surface::Surface;
 use crate::{AppError, Served};
 

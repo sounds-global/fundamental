@@ -1,7 +1,16 @@
 //! [`Surface`]: which surface of an app asks for its vault.
 
 /// The surface of an app that asks for its vault, as the logs name it.
+///
+/// `Worker` and `Sync` are named only by the features that build those surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "worker", feature = "sync")),
+    allow(
+        dead_code,
+        reason = "each of `Worker` and `Sync` is built only with its own feature"
+    )
+)]
 pub(crate) enum Surface {
     /// The SQL pools that lease their credential.
     Pools,
