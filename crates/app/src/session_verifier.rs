@@ -309,6 +309,33 @@ mod tests {
 
     #[test]
     #[traced_test]
+    fn the_apps_verifier_is_logged_with_how_long_building_it_took() {
+        let own = app_verifier();
+
+        resolve(Some(&own), &[], Some(&()), &cookie_server()).expect("resolved");
+
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("the app's session verifier is built"))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [line]
+                    if line.contains("elapsed=")
+                        && line.contains("attached_verifiers{app=\"www\"") =>
+                {
+                    Ok(())
+                }
+                other => Err(format!(
+                    "one event with `elapsed` in `attached_verifiers`, got {other:?}"
+                )),
+            }
+        });
+    }
+
+    #[test]
+    #[traced_test]
     fn an_instance_is_logged_under_the_app_the_code_named() {
         let own = app_verifier();
 

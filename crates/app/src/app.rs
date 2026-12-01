@@ -1715,12 +1715,14 @@ fn stopped(name: &str, failure: &AnyError) {
 #[cfg(test)]
 mod tests {
     use std::fs::write;
+    use std::future::ready;
 
     use fundamental_config::settings::ObservabilitySettings;
-    use fundamental_core::Environment;
+    use fundamental_core::{Environment, ProbeFuture};
     use fundamental_observability::ObservabilityGuard;
     use fundamental_observability::testing::CapturedLogs;
     use tempfile::tempdir;
+    use tracing_test::traced_test;
 
     use super::*;
 
@@ -1785,6 +1787,52 @@ mod tests {
             routed.drain.is_some(),
             "the drain is kept for the API router"
         );
+    }
+
+    /// Ready always; named `carrier`.
+    struct Carrier;
+
+    impl ReadinessProbe for Carrier {
+        fn name(&self) -> &'static str {
+            "carrier"
+        }
+
+        fn check(&self) -> ProbeFuture<'_> {
+            Box::pin(ready(Ok(())))
+        }
+    }
+
+    #[test]
+    #[traced_test]
+    fn the_apps_probe_is_logged_with_its_name_and_how_long_building_it_took() {
+        let settings = settings("web = { port = 18080 }\n");
+        let connections =
+            SqlConnections::unconnected(&settings.config().database, settings.environment())
+                .expect("no pool is declared");
+        let served = Served::new(settings, connections, Vec::new());
+        let app: App<()> = App::new("www").probe(|_: &Served| Ok::<_, AnyError>(Carrier));
+
+        app.admin_probes(&served).expect("built");
+
+        logs_assert(|lines: &[&str]| {
+            match lines
+                .iter()
+                .filter(|line| line.contains("the app's readiness probe is built"))
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [line]
+                    if line.contains("elapsed=")
+                        && line.contains("probe=\"carrier\"")
+                        && line.contains("admin_probes{app=\"www\"") =>
+                {
+                    Ok(())
+                }
+                other => Err(format!(
+                    "one event with `elapsed` and the probe in `admin_probes`, got {other:?}"
+                )),
+            }
+        });
     }
 
     /// The target the telemetry tests log on.

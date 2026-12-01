@@ -1,6 +1,6 @@
 //! [`SharedVerifier`] — any [`PrincipalVerifier`], its type erased, shared by every clone.
 
-use std::any::Any;
+use std::any::{Any, type_name};
 use std::fmt::{self, Debug, Formatter};
 use std::future::Future;
 use std::pin::Pin;
@@ -64,7 +64,7 @@ impl Debug for SharedVerifier {
 impl PrincipalVerifier for SharedVerifier {
     // An `async fn`, since the boxed future borrows `self` and `token` for one lifetime, which
     // the trait's future, generic over both, cannot name when returned as it is.
-    #[instrument(skip_all)]
+    #[instrument(skip_all, fields(verifier = self.0.kind()))]
     async fn verify(&self, token: &SecretString) -> Result<AuthenticatedPrincipal, AuthError> {
         self.0.verify_boxed(token).await
     }
@@ -76,6 +76,9 @@ type VerifyFuture<'a> =
 /// A [`PrincipalVerifier`] whose `verify` returns a boxed future, so it can be a trait object.
 trait ErasedVerifier: Send + Sync + 'static {
     fn verify_boxed<'a>(&'a self, token: &'a SecretString) -> VerifyFuture<'a>;
+
+    /// The wrapped verifier's type name, which tells one verifier from another in a span.
+    fn kind(&self) -> &'static str;
 }
 
 impl<V> ErasedVerifier for V
@@ -85,10 +88,18 @@ where
     fn verify_boxed<'a>(&'a self, token: &'a SecretString) -> VerifyFuture<'a> {
         Box::pin(PrincipalVerifier::verify(self, token))
     }
+
+    fn kind(&self) -> &'static str {
+        type_name::<V>()
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use fundamental_observability::testing::CapturedLogs;
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::layer::SubscriberExt;
+
     use crate::{InvalidToken, UserId};
 
     use super::*;
@@ -138,5 +149,26 @@ mod tests {
         let shared = SharedVerifier::new(OneSession);
         let again = SharedVerifier::new(shared.clone());
         assert!(Arc::ptr_eq(&shared.0, &again.0));
+    }
+
+    #[test]
+    fn verifying_runs_in_a_span_naming_the_verifier_and_never_the_token() {
+        let captured = CapturedLogs::default();
+        let subscriber = tracing_subscriber::registry().with(captured.layer());
+        let verifier = SharedVerifier::new(OneSession);
+        let token = SecretString::new("good".to_owned());
+
+        let verified = with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime")
+                .block_on(verifier.verify(&token))
+        });
+
+        verified.expect("a known session");
+        let text = captured.text();
+        assert!(text.contains("verify{verifier="), "{text}");
+        assert!(text.contains("OneSession"), "{text}");
+        assert!(!text.contains("good"), "the token is in the log: {text}");
     }
 }

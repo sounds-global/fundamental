@@ -80,8 +80,11 @@ const DEFAULT_POOL: &str = "default";
 
 #[cfg(test)]
 mod tests {
-    use fundamental_config::settings::{CqlSettings, CredentialSource, SqlSettings};
+    use std::fs::write;
 
+    use fundamental_config::settings::{CqlSettings, CredentialSource, SqlSettings};
+    use fundamental_core::Environment;
+    use tempfile::tempdir;
     use tracing_test::traced_test;
 
     use super::*;
@@ -89,16 +92,15 @@ mod tests {
     #[tokio::test]
     #[traced_test]
     async fn opening_pools_is_logged_with_how_long_it_took_and_the_pools() {
-        let dir = tempfile::tempdir().expect("a directory");
+        let dir = tempdir().expect("a directory");
         let manifest = dir.path().join(AppSettings::MANIFEST);
-        std::fs::write(
+        write(
             &manifest,
             "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nweb = { port = 18080 }\n",
         )
         .expect("written");
-        let settings =
-            AppSettings::load_in("www", &manifest, fundamental_core::Environment::Development)
-                .expect("the manifest loads");
+        let settings = AppSettings::load_in("www", &manifest, Environment::Development)
+            .expect("the manifest loads");
         let source = crate::credential_source::CredentialSource::new(&Default::default());
 
         open_pools(&settings, &source).await.expect("opened");

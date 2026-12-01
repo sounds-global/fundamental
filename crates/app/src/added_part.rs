@@ -460,26 +460,43 @@ mod tests {
         logs_assert(|lines: &[&str]| ran_in_span(lines, "probes"));
     }
 
+    /// Asserts exactly one event says `message`, with `elapsed` and the part `www::Mail`.
+    fn timed_event(lines: &[&str], message: &str) -> Result<(), String> {
+        match lines
+            .iter()
+            .filter(|line| line.contains(message))
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [line] if line.contains("elapsed=") && line.contains("part=\"www::Mail\"") => Ok(()),
+            other => Err(format!(
+                "one `{message}` event with `elapsed` and the part, got {other:?}"
+            )),
+        }
+    }
+
     #[test]
     #[traced_test]
     fn probes_are_logged_with_how_long_building_them_took_and_the_part() {
         added(false).probes(&served()).expect("built");
 
-        logs_assert(|lines: &[&str]| {
-            match lines
-                .iter()
-                .filter(|line| line.contains("the part's readiness probes are built"))
-                .collect::<Vec<_>>()
-                .as_slice()
-            {
-                [line] if line.contains("elapsed=") && line.contains("part=\"www::Mail\"") => {
-                    Ok(())
-                }
-                other => Err(format!(
-                    "one event with `elapsed` and the part, got {other:?}"
-                )),
-            }
-        });
+        logs_assert(|lines: &[&str]| timed_event(lines, "the part's readiness probes are built"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn metrics_are_logged_with_how_long_building_them_took_and_the_part() {
+        added(false).metrics(&served()).expect("built");
+
+        logs_assert(|lines: &[&str]| timed_event(lines, "the part's metrics renderers are built"));
+    }
+
+    #[test]
+    #[traced_test]
+    fn the_verifier_is_logged_with_how_long_building_it_took_and_the_part() {
+        added(false).verifier(&served(), &()).expect("built");
+
+        logs_assert(|lines: &[&str]| timed_event(lines, "the part's session verifier is built"));
     }
 
     #[test]
