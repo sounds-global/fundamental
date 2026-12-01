@@ -97,6 +97,8 @@ pub struct App<S> {
     verifier: Option<Verify<S>>,
     parts: Vec<AddedPart<S>>,
     actions: Option<fn() -> Vec<ActionDescriptor>>,
+    thread_stack_size: Option<usize>,
+    log_directives: Vec<String>,
     #[cfg(feature = "socket")]
     socket: crate::socket::Socket,
     #[cfg(feature = "worker")]
@@ -134,6 +136,8 @@ where
             verifier: None,
             parts: Vec::new(),
             actions: None,
+            thread_stack_size: None,
+            log_directives: Vec::new(),
             #[cfg(feature = "socket")]
             socket: crate::socket::Socket::default(),
             #[cfg(feature = "worker")]
@@ -527,6 +531,60 @@ where
         self
     }
 
+    /// The stack, in bytes, each worker thread of the runtime [`run`](Self::run) builds gets.
+    ///
+    /// Without it the worker threads get the async runtime's default stack (2 MiB), as before.
+    /// A larger one keeps a deep render tree from overflowing a worker. The setting reaches
+    /// only the runtime [`run`](Self::run) builds: a caller that runs [`serve`](Self::serve)
+    /// or [`serve_until`](Self::serve_until) on its own runtime sets the stack on that runtime.
+    /// Like every other builder step, calling this twice keeps the second.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// use fundamental_app::App;
+    ///
+    /// let app: App<()> = App::new("www").thread_stack_size(8 * 1024 * 1024);
+    /// # let _ = app;
+    /// ```
+    pub fn thread_stack_size(mut self, bytes: usize) -> Self {
+        self.thread_stack_size = Some(bytes);
+        self
+    }
+
+    /// Adds log filter directives the telemetry [`serve`](Self::serve) boots with.
+    ///
+    /// Each is a [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives),
+    /// such as `sqlx=warn`. They apply after the settings' `[observability] log_level` and
+    /// after `RUST_LOG`, so production logs at the level the app chose whatever the
+    /// environment says; the framework's lifecycle events still log at `info`. Each call adds
+    /// to the directives given before it, and a later directive for the same target wins.
+    /// Without any, the telemetry boots as before. A directive that does not parse refuses
+    /// the start with the telemetry's `OBS_001`, naming it.
+    ///
+    /// [`serve_until`](Self::serve_until) serves under telemetry the caller installed, so the
+    /// directives do not reach it; a [`check`](Self::check) keeps the release check's own
+    /// logging.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// use fundamental_app::App;
+    ///
+    /// let app: App<()> = App::new("www").log_directives(["sqlx=warn", "hyper=warn"]);
+    /// # let _ = app;
+    /// ```
+    pub fn log_directives<I, D>(mut self, directives: I) -> Self
+    where
+        I: IntoIterator<Item = D>,
+        D: AsRef<str>,
+    {
+        self.log_directives.extend(
+            directives
+                .into_iter()
+                .map(|directive| directive.as_ref().to_owned()),
+        );
+        self
+    }
+
     /// The app's name: its key in `[apps.<name>]`.
     #[must_use]
     pub fn name(&self) -> &'static str {
@@ -632,8 +690,10 @@ where
 
     /// Serves the app until the process is told to stop.
     ///
-    /// It boots the telemetry the app's settings configure; to serve under telemetry the
-    /// caller installed, use [`serve_until`](Self::serve_until).
+    /// It boots the telemetry the app's settings configure, with the app's
+    /// [`log_directives`](Self::log_directives); to serve under telemetry the caller installed,
+    /// use [`serve_until`](Self::serve_until). It runs on whichever runtime awaits it:
+    /// [`run`](Self::run) builds one, and a host that owns its runtime may await it there.
     ///
     /// Each SQL pool the settings declare opens through the credential source it names: a pool
     /// whose `[database.sql.credentials]` names `vault_dynamic` connects on a credential leased
@@ -661,7 +721,20 @@ where
     /// built ([`AppError::BackgroundUnbuilt`]); a surface that fails to start or fails while
     /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
+        if let Some(bytes) = self.thread_stack_size {
+            debug!(
+                thread_stack_size = bytes,
+                "served on the caller's runtime, so the app's thread stack size is not applied"
+            );
+        }
+        self.boot_and_serve(None).await
+    }
+
+    /// [`serve`](Self::serve), on a runtime whose worker threads got `thread_stack_size` bytes
+    /// of stack when it is [`run`](Self::run)'s own.
+    async fn boot_and_serve(self, thread_stack_size: Option<usize>) -> Result<(), AnyError> {
         let (settings, telemetry) = ObservabilityBuilder::boot(self.name)?;
+        let telemetry = telemetry.with_directives(&self.log_directives);
         #[cfg(feature = "introspect")]
         let drain = fundamental_introspect::Drain::new();
         #[cfg(feature = "introspect")]
@@ -671,6 +744,12 @@ where
         let drain = Some(drain);
         #[cfg(not(feature = "introspect"))]
         let drain = None;
+        info!(
+            app = self.name,
+            thread_stack_size,
+            log_directives = ?self.log_directives,
+            "the app's runtime settings"
+        );
         // Served while the telemetry a failure reaches the collector through is still installed.
         self.serve_logged(&settings, drain, None).await
     }
@@ -758,13 +837,19 @@ where
     }
 
     /// Runs the binary: `check-config [manifest]` checks a release, anything else serves the app.
+    ///
+    /// It builds the async runtime the app runs on, its worker threads given the
+    /// [`thread_stack_size`](Self::thread_stack_size) when one is set, and serves the app on it
+    /// with [`serve`](Self::serve).
     pub fn run(self) -> ExitCode {
         let launch = Launch::from_args(std::env::args_os().skip(1));
         let name = self.name;
-        let outcome = match tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-        {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.enable_all();
+        if let Some(bytes) = self.thread_stack_size {
+            builder.thread_stack_size(bytes);
+        }
+        let outcome = match builder.build() {
             Ok(runtime) => runtime.block_on(self.launch(launch)),
             Err(problem) => {
                 eprintln!("{name}: the async runtime could not start: {problem}");
@@ -784,7 +869,10 @@ where
 
     async fn launch(self, launch: Launch) -> Result<(), AnyError> {
         match launch {
-            Launch::Serve => self.serve().await,
+            Launch::Serve => {
+                let thread_stack_size = self.thread_stack_size;
+                self.boot_and_serve(thread_stack_size).await
+            }
             Launch::CheckConfig(manifest) => {
                 // The release check keeps its bootstrap subscriber for the whole process.
                 let outcome = check_release(self.name, manifest)
