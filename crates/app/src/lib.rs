@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod added_part;
 mod app;
 mod app_error;
 mod app_part;
@@ -30,6 +31,7 @@ mod boxed_probe;
 mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;
+mod given_by;
 mod launch;
 mod open_pools;
 mod part_surface;

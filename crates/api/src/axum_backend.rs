@@ -16,6 +16,7 @@ use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, StatusCode, Uri};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
+use fundamental_auth::{PrincipalVerifier, SharedVerifier};
 use fundamental_core::i18n::Locale;
 #[cfg(unix)]
 use fundamental_core::listen::ActivatedSockets;
@@ -42,7 +43,6 @@ use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
 
 use crate::api_listener::ApiListener;
-use crate::boxed_verifier::BoxedVerifier;
 use crate::guarded_body::GuardedBody;
 use crate::inbound_trace::InboundTrace;
 use crate::panic_response::panic_response;
@@ -54,7 +54,7 @@ use crate::serve_connections::serve_connections;
 /// The axum-backed HTTP server backend, normally used through [`ApiServer`](crate::ApiServer).
 #[derive(Default, Clone)]
 pub struct AxumBackend {
-    verifier: Option<Arc<dyn BoxedVerifier>>,
+    verifier: Option<SharedVerifier>,
 }
 
 impl AxumBackend {
@@ -64,7 +64,7 @@ impl AxumBackend {
         Self::default()
     }
 
-    pub(crate) fn with_verifier(verifier: Option<Arc<dyn BoxedVerifier>>) -> Self {
+    pub(crate) fn with_verifier(verifier: Option<SharedVerifier>) -> Self {
         Self { verifier }
     }
 }
@@ -167,7 +167,7 @@ fn activated(name: &SocketName) -> Result<TcpListener, AnyError> {
 struct AppState<S> {
     state: S,
     router: Arc<Router<S>>,
-    verifier: Option<Arc<dyn BoxedVerifier>>,
+    verifier: Option<SharedVerifier>,
     config: Arc<ServerConfig>,
 }
 
@@ -189,7 +189,7 @@ fn build_app<S>(
     security_headers: &SecurityHeaderLayer,
     state: S,
     router: Arc<Router<S>>,
-    verifier: Option<Arc<dyn BoxedVerifier>>,
+    verifier: Option<SharedVerifier>,
 ) -> axum::Router
 where
     S: Clone + Send + Sync + 'static,

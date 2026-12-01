@@ -9,6 +9,26 @@ The first public release.
 
 ### Added
 
+- An app attaches a session verifier to its web listener, so a cookie credential source signs
+  readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
+  the app is served with and its state; a part returns one from the new `AppPart::verifier`,
+  wrapped in the new `fundamental_auth::SharedVerifier`, any `PrincipalVerifier` with its type
+  erased (also what `ApiServer::with_verifier` keeps, so a `SharedVerifier` passed to it is
+  not wrapped twice). The verifier is built once per serve, once the state is built and before
+  any listener opens, and the `the web listener verifies sessions` event says whether the app
+  or which part gave it. A web listener that reads its session from a cookie with no verifier
+  attached was already refused by `WebServer::serve` (`API_014`, `CredentialSourceWithoutVerifier`)
+  as its listener was bound; the app now refuses it earlier, before any listener opens, with its
+  own `SERVE_012` (`AppError::SessionUnverified`, naming the cookie), logged once on the line
+  that says the app stopped. More than one verifier across the app and its parts is refused
+  with `SERVE_013` (`AppError::VerifierGivenTwice`, naming the app and each part by its type),
+  since which one verifies a session would otherwise depend on the order the parts were added
+  in. A verifier that cannot be built refuses the start with `SERVE_014`
+  (`AppError::VerifierUnbuilt`, naming the app or the part, its cause kept). A check builds
+  the verifier only when it builds the state, so never for an `async_state`, whose missing
+  verifier `serve` refuses. `AppPart::verifier` defaults to none, so existing parts compile
+  unchanged, and an app that reads no session cookie serves as before. `fundamental_auth` is
+  now a dependency of `fundamental_app` without the `sync` feature.
 - An app's admin port serves `/metrics` and readiness probes it and its parts register.
   `/metrics` renders the process's metrics registry, which carries the framework's
   `fundamental_app_info{app, version} 1`, followed by every renderer a part returns from the new

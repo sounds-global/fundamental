@@ -1,13 +1,10 @@
-use std::sync::Arc;
-
-use fundamental_auth::PrincipalVerifier;
+use fundamental_auth::{PrincipalVerifier, SharedVerifier};
 use fundamental_core::{AnyError, Error};
 use fundamental_server::{Router, Server, ServerConfig, ServerError};
 use tracing::{error, info, warn};
 
 use crate::api_listener::ApiListener;
 use crate::axum_backend::AxumBackend;
-use crate::boxed_verifier::BoxedVerifier;
 
 /// An HTTP API server backed by axum.
 ///
@@ -34,7 +31,7 @@ pub struct ApiServer<S> {
     config: ServerConfig,
     state: S,
     router: Router<S>,
-    verifier: Option<Arc<dyn BoxedVerifier>>,
+    verifier: Option<SharedVerifier>,
     require_object_authorization: bool,
 }
 
@@ -59,7 +56,7 @@ where
     where
         V: PrincipalVerifier + Send + Sync + 'static,
     {
-        self.verifier = Some(Arc::new(verifier) as Arc<dyn BoxedVerifier>);
+        self.verifier = Some(SharedVerifier::new(verifier));
         self
     }
 

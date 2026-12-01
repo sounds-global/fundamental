@@ -1,3 +1,4 @@
+use fundamental_auth::SharedVerifier;
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, ReadinessProbe};
 use fundamental_runtime::{MetricsRenderer, Surface};
@@ -86,6 +87,69 @@ pub trait AppPart<S>: Send + Sync + 'static {
     fn metrics(&self, served: &Served) -> Result<Vec<MetricsRenderer>, AnyError> {
         let _ = served;
         Ok(Vec::new())
+    }
+
+    /// The session verifier this part attaches to the web listener; none by default.
+    ///
+    /// A part that reads the session from a cookie (a cookie
+    /// [`CredentialSource`](fundamental_server::CredentialSource) set in
+    /// [`install`](Self::install)) returns the verifier that turns it into a signed-in
+    /// principal. It is built once per serve, from `served` and the app's state, once the state
+    /// is built; a check builds it only when it builds the state, which it never does for an
+    /// [`async_state`](crate::App::async_state). One verifier at most may be attached across
+    /// the app's [`verifier`](crate::App::verifier) and every part's: more is refused with
+    /// [`AppError::VerifierGivenTwice`](crate::AppError::VerifierGivenTwice), naming each part
+    /// by its type, and a verifier this part cannot build refuses the start with
+    /// [`AppError::VerifierUnbuilt`](crate::AppError::VerifierUnbuilt), its cause kept.
+    ///
+    /// ```
+    /// # extern crate fundamental_app;
+    /// # extern crate fundamental_auth;
+    /// # extern crate fundamental_server;
+    /// use fundamental_app::{App, AppPart, Served};
+    /// use fundamental_auth::{
+    ///     AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier, SharedVerifier,
+    /// };
+    /// use fundamental_core::AnyError;
+    /// use fundamental_core::secrets::SecretString;
+    /// use fundamental_server::{CredentialSource, Router, ServerConfig};
+    ///
+    /// /// Knows no session yet.
+    /// struct Nobody;
+    ///
+    /// impl PrincipalVerifier for Nobody {
+    ///     async fn verify(&self, _: &SecretString) -> Result<AuthenticatedPrincipal, AuthError> {
+    ///         Err(AuthError::Invalid(InvalidToken::Unrecognised))
+    ///     }
+    /// }
+    ///
+    /// /// Signs readers in with the `__Host-session` cookie.
+    /// struct Sessions;
+    ///
+    /// impl AppPart<()> for Sessions {
+    ///     fn install(
+    ///         &self,
+    ///         _served: &Served,
+    ///         router: Router<()>,
+    ///         server: ServerConfig,
+    ///     ) -> Result<(Router<()>, ServerConfig), AnyError> {
+    ///         Ok((router, server.with_credential_source(CredentialSource::cookie("__Host-session"))))
+    ///     }
+    ///
+    ///     fn verifier(&self, _served: &Served, _state: &()) -> Result<Option<SharedVerifier>, AnyError> {
+    ///         Ok(Some(SharedVerifier::new(Nobody)))
+    ///     }
+    /// }
+    ///
+    /// let app: App<()> = App::new("www").part(Sessions);
+    /// # let _ = app;
+    /// ```
+    ///
+    /// # Errors
+    /// A verifier this part cannot build from `served` and `state`.
+    fn verifier(&self, served: &Served, state: &S) -> Result<Option<SharedVerifier>, AnyError> {
+        let _ = (served, state);
+        Ok(None)
     }
 
     /// What a release check asks of this part beyond building it; nothing by default.

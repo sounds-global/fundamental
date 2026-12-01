@@ -25,12 +25,13 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = []
 introspect = ["dep:fundamental_introspect"]
 worker = ["dep:fundamental_nats", "fundamental_runtime/nats"]
-sync = ["dep:fundamental_sync_server", "dep:fundamental_sync", "dep:fundamental_auth", "dep:fundamental_ws", "fundamental_runtime/ws"]
+sync = ["dep:fundamental_sync_server", "dep:fundamental_sync", "dep:fundamental_ws", "fundamental_runtime/ws"]
 cql = ["dep:fundamental_cql"]
 socket = ["dep:fundamental_ws", "fundamental_runtime/ws"]
 
 [dependencies]
 fundamental_api.workspace = true
+fundamental_auth.workspace = true
 fundamental_core.workspace = true
 fundamental_macros.workspace = true
 fundamental_config.workspace = true
@@ -47,7 +48,6 @@ fundamental_ws = { workspace = true, optional = true }
 fundamental_nats = { workspace = true, optional = true }
 fundamental_sync_server = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
-fundamental_auth = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 prometheus.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

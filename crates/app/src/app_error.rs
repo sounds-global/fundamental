@@ -142,6 +142,50 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// The web listener reads its session from a cookie (a cookie `CredentialSource`), but no
+    /// session verifier is attached (`App::verifier` or `AppPart::verifier`). The start is
+    /// refused before any listener opens, rather than when the web listener is bound.
+    #[error(
+        code = "SERVE_012",
+        message = "the web listener reads its session from the {cookie} cookie, but no session verifier is attached; attach one with App::verifier or a part's AppPart::verifier",
+        status = 500
+    )]
+    SessionUnverified {
+        /// The cookie the web listener reads its session from. Never a value.
+        cookie: String,
+    },
+
+    /// More than one session verifier is attached to the web listener (`App::verifier` and
+    /// each part's `AppPart::verifier`), so which one verifies a session would depend on the
+    /// order the parts were added in.
+    #[error(
+        code = "SERVE_013",
+        message = "session verifiers are attached to the web listener by {given_by}; attach one, with App::verifier or a single part's AppPart::verifier",
+        status = 500
+    )]
+    VerifierGivenTwice {
+        /// Who attached each verifier, in the order they are built: `the app`, or `the part`
+        /// and the part's type.
+        given_by: String,
+    },
+
+    /// A session verifier could not be built (`App::verifier` or `AppPart::verifier`), so the
+    /// app does not serve.
+    ///
+    /// The cause keeps its own code and `retryable` flag in the chain.
+    #[error(
+        code = "SERVE_014",
+        message = "the session verifier {given_by} attaches could not be built",
+        status = 500
+    )]
+    VerifierUnbuilt {
+        /// Who attaches the verifier: `the app`, or `the part` and the part's type.
+        given_by: String,
+        /// Why the verifier could not be built.
+        #[source]
+        source: AnyError,
+    },
 }
 
 #[cfg(test)]
@@ -239,6 +283,39 @@ mod tests {
             StdError::source(&unreachable).is_some(),
             "the cause stays in the chain"
         );
+    }
+
+    #[test]
+    fn a_cookie_session_with_no_verifier_is_serve_012_and_names_the_cookie() {
+        let unverified = AppError::SessionUnverified {
+            cookie: "__Host-session".to_owned(),
+        };
+        assert_eq!(metadata(&unverified), ("SERVE_012", 500, false));
+        assert!(unverified.to_string().contains("__Host-session"));
+    }
+
+    #[test]
+    fn two_session_verifiers_are_serve_013() {
+        let twice = AppError::VerifierGivenTwice {
+            given_by: "the app, the part www::Sessions".to_owned(),
+        };
+        assert_eq!(metadata(&twice), ("SERVE_013", 500, false));
+        assert!(
+            twice
+                .to_string()
+                .contains("the app, the part www::Sessions")
+        );
+    }
+
+    #[test]
+    fn a_verifier_that_cannot_be_built_is_serve_014_and_keeps_its_cause() {
+        let unbuilt = AppError::VerifierUnbuilt {
+            given_by: "the part www::Sessions".to_owned(),
+            source: AnyError::new(AppError::Stateless),
+        };
+        assert_eq!(metadata(&unbuilt), ("SERVE_014", 500, false));
+        assert!(unbuilt.to_string().contains("the part www::Sessions"));
+        assert!(StdError::source(&unbuilt).is_some(), "the cause is kept");
     }
 
     #[test]
