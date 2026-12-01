@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `AppError::PartFailed { part, hook, source }` (`SERVE_017`, status 500, not retryable) names
+  the part and the hook whenever a part's `install`, `surfaces`, `probes`, `metrics` or `check`
+  fails, with the part's own error as its source. Every hook of a part now runs in a span with
+  the part's name as its `part` field, so the line that says the app stopped says which part
+  failed. `PreparationFailed`, `BackgroundUnbuilt` and `VerifierUnbuilt` are unchanged. The rule
+  is recorded in `docs/adr/surfaces/0002-every-failure-from-a-part-hook-names-the-part.md`.
 - `Served::vault` hands an app's async state, and a probe, the vault client every surface
   shares: the app logs in to the vault at most once per serve, on the first surface that needs
   it (a pool that leases its credential, the worker, the sync server's CQL store or the state),
@@ -993,6 +999,9 @@ The first public release.
 
 ### Changed
 
+- A failing `install`, `surfaces`, `probes`, `metrics` or `check` of an `AppPart` now comes
+  back from `App::serve` and `App::check` wrapped in `AppError::PartFailed`, where it came back
+  as the part's own error. Match `PartFailed`, then take the part's error from its `source`.
 - A `tailwindcss` or `curl` the pinned Tailwind cannot start now reports
   `BuildError::TailwindSpawn` (`BUILD_042`, "Tailwind could not start '<program>'") with its
   `io::Error` as the cause, where it was `BuildError::Tailwind` (`BUILD_038`) with the error

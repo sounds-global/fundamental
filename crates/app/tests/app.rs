@@ -1,6 +1,7 @@
 //! An app, as its tests answer it and as a deploy checks it: one value, no listener started.
 
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -396,7 +397,10 @@ fn a_check_fails_when_a_part_refuses() {
         .part(Refusing)
         .check(&settings(Environment::Development, ""))
         .expect_err("the part refused");
-    assert!(error.to_string().contains("/robots.txt"), "{error}");
+    assert_eq!(error.get().error_code(), "SERVE_017", "{error:?}");
+    assert!(error.to_string().contains("app::Refusing"), "{error}");
+    let cause = StdError::source(error.get()).expect("the part's own error is the source");
+    assert!(cause.to_string().contains("/robots.txt"), "{cause}");
 }
 
 /// A part that records whether the router it was given serves the live reload.

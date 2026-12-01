@@ -1,14 +1,11 @@
 //! [`part_surfaces`]: every surface the app's parts run, their own and their background ones.
 
-use std::time::Instant;
-
 use fundamental_core::AnyError;
-use fundamental_runtime::Surface;
-use tracing::{debug, info, instrument};
+use tracing::debug;
 
+use crate::Served;
 use crate::added_part::AddedPart;
 use crate::part_surface::PartSurface;
-use crate::{AppError, Served};
 
 /// Every surface `parts` run over what the app is `served` with, in the order the parts were
 /// added: each part's own [`surfaces`](crate::AppPart::surfaces), then its
@@ -34,50 +31,14 @@ pub(crate) fn part_surfaces<S: 'static>(
     }
     let mut built = Vec::new();
     for added in parts {
-        let own = added.part.surfaces(served)?;
+        let own = added.surfaces(served)?;
         let over_state = state
-            .map(|state| background(added, served, state))
+            .map(|state| added.background(served, state))
             .transpose()?
             .unwrap_or_default();
         built.extend(own.into_iter().chain(over_state).map(PartSurface::new));
     }
     Ok(built)
-}
-
-/// The background surfaces `added` runs over the app's `state`, built in a `background` span
-/// naming the part and logged, when there are any, with their names and how long building them
-/// took.
-///
-/// # Errors
-/// [`AppError::BackgroundUnbuilt`], naming the part, when they could not be built.
-#[instrument(name = "background", skip_all, fields(part = added.name))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the span's and the event's own expansion; the body is two steps"
-)]
-fn background<S: 'static>(
-    added: &AddedPart<S>,
-    served: &Served,
-    state: &S,
-) -> Result<Vec<Box<dyn Surface>>, AppError> {
-    let started = Instant::now();
-    let surfaces =
-        added
-            .part
-            .background(served, state)
-            .map_err(|source| AppError::BackgroundUnbuilt {
-                part: added.name,
-                source,
-            })?;
-    if !surfaces.is_empty() {
-        let names: Vec<&'static str> = surfaces.iter().map(|surface| surface.name()).collect();
-        info!(
-            surfaces = ?names,
-            elapsed = ?started.elapsed(),
-            "the part's background surfaces are built"
-        );
-    }
-    Ok(surfaces)
 }
 
 #[cfg(test)]
@@ -98,7 +59,9 @@ mod tests {
     use tracing_test::traced_test;
 
     use super::*;
+    use crate::AppError;
     use crate::AppPart;
+    use fundamental_runtime::Surface;
 
     /// Why a test part could not build a surface.
     #[derive(Debug, Error)]
@@ -176,10 +139,7 @@ mod tests {
     }
 
     fn added(name: &'static str, part: Given) -> AddedPart<()> {
-        AddedPart {
-            name,
-            part: Box::new(part),
-        }
+        AddedPart::new(name, Box::new(part))
     }
 
     /// What the app `www` is served with, from a manifest declaring no pool.
@@ -247,15 +207,21 @@ mod tests {
     }
 
     #[test]
-    fn a_part_whose_surfaces_fail_passes_its_error_through_untouched() {
+    fn a_part_whose_surfaces_fail_is_part_failed_naming_it_and_keeps_its_error() {
         let parts = [added("www::Mail", Given::new(Err(()), Ok(vec!["outbox"])))];
 
         let error = part_surfaces(&parts, &served(), Some(&()))
             .err()
             .expect("the part's surfaces cannot be built");
 
-        assert!(error.downcast_ref::<PartError>().is_some(), "{error:?}");
-        assert_eq!(error.get().error_code(), "TEST_001");
+        let Some(AppError::PartFailed { part, hook, source }) = error.downcast_ref::<AppError>()
+        else {
+            panic!("expected PartFailed, got {error:?}");
+        };
+        assert_eq!((*part, *hook), ("www::Mail", "surfaces"));
+        assert!(source.downcast_ref::<PartError>().is_some(), "{source:?}");
+        assert_eq!(error.get().error_code(), "SERVE_017");
+        assert_eq!(source.get().error_code(), "TEST_001");
     }
 
     #[test]

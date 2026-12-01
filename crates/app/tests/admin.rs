@@ -422,7 +422,7 @@ fn probes_a_part_cannot_build_refuse_the_start_with_its_error() {
         .check(&settings(free_port()))
         .expect_err("the part's probes could not be built");
 
-    assert_eq!(error.get().error_code(), "TEST_003", "{error:?}");
+    assert_eq!(cause_codes(&error), ["SERVE_017", "TEST_003"], "{error:?}");
 }
 
 #[test]
@@ -435,5 +435,5 @@ fn metrics_a_part_cannot_build_refuse_the_start_with_its_error() {
         .check(&settings(free_port()))
         .expect_err("the part's renderers could not be built");
 
-    assert_eq!(error.get().error_code(), "TEST_003", "{error:?}");
+    assert_eq!(cause_codes(&error), ["SERVE_017", "TEST_003"], "{error:?}");
 }

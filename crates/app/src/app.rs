@@ -4,7 +4,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use fundamental_api::ApiServer;
 use fundamental_auth::{PrincipalVerifier, SharedVerifier};
@@ -24,7 +23,7 @@ use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
 use tokio::runtime::Builder;
-use tracing::{Instrument, debug, error, info, info_span, instrument, warn};
+use tracing::{debug, error, info, instrument, warn};
 
 use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
@@ -811,10 +810,8 @@ where
 
     /// Adds `part`, installed after the app's own pages in the order parts are added.
     pub fn part<P: AppPart<S>>(mut self, part: P) -> Self {
-        self.parts.push(AddedPart {
-            name: type_name::<P>(),
-            part: Box::new(part),
-        });
+        self.parts
+            .push(AddedPart::new(type_name::<P>(), Box::new(part)));
         self
     }
 
@@ -977,7 +974,7 @@ where
         drop(self.assemble(settings, routed, state)?);
         self.parts
             .iter()
-            .try_for_each(|added| added.part.check(settings))?;
+            .try_for_each(|added| added.check(settings))?;
         info!(surfaces = ?self.surfaces(settings), "the app starts as configured");
         Ok(())
     }
@@ -1387,7 +1384,7 @@ where
         let router = self.introspection(drain).mount(router)?;
         let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
         for added in &self.parts {
-            (router, server) = added.part.install(&served, router, server)?;
+            (router, server) = added.install(&served, router, server)?;
         }
         Ok(Routed {
             web: Some(WebListener { router, server }),
@@ -1408,9 +1405,7 @@ where
     async fn prepare_parts(&self, routed: &Routed<S>) -> Result<(), AppError> {
         let router = routed.web.as_ref().map(|web| &web.router);
         for added in &self.parts {
-            prepared(added, &routed.served, router)
-                .instrument(info_span!("prepare", part = added.name))
-                .await?;
+            added.prepare(&routed.served, router).await?;
         }
         Ok(())
     }
@@ -1539,7 +1534,7 @@ where
         let renderers = self
             .parts
             .iter()
-            .map(|added| added.part.metrics(served))
+            .map(|added| added.metrics(served).map_err(AnyError::from))
             .collect::<Result<Vec<_>, _>>()?
             .concat();
         let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
@@ -1570,7 +1565,7 @@ where
             probes.push(probe(served)?);
         }
         for added in &self.parts {
-            probes.extend(added.part.probes(served)?);
+            probes.extend(added.probes(served)?);
         }
         let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
         match named_twice(&names) {
@@ -1671,29 +1666,6 @@ fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
             debug!("the default pool is probed as sql");
             Box::new(PoolProbe::new("sql", pool)) as Box<dyn ReadinessProbe>
         })
-}
-
-/// `added`, prepared over what the app is `served` with and `router`, logged with how long it
-/// took.
-///
-/// # Errors
-/// [`AppError::PreparationFailed`], naming the part, when it could not be prepared.
-async fn prepared<S: Send + Sync + 'static>(
-    added: &AddedPart<S>,
-    served: &Served,
-    router: Option<&Router<S>>,
-) -> Result<(), AppError> {
-    let started = Instant::now();
-    added
-        .part
-        .prepare(served, router)
-        .await
-        .map_err(|source| AppError::PreparationFailed {
-            part: added.name,
-            source,
-        })?;
-    info!(elapsed = ?started.elapsed(), "the part is prepared");
-    Ok(())
 }
 
 /// The first of `names` that an earlier one repeats.

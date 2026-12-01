@@ -17,7 +17,9 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// Adds this part's routes and settings to `router` and `server`, once per serve or check.
     ///
     /// # Errors
-    /// Whatever this part refuses: its settings, a path another route already serves.
+    /// Whatever this part refuses: its settings, a path another route already serves. The app
+    /// returns it as [`AppError::PartFailed`](crate::AppError::PartFailed), naming the part and
+    /// `install`, with this error as its source.
     fn install(
         &self,
         served: &Served,
@@ -103,7 +105,9 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// state; a surface that needs the state comes from [`background`](Self::background).
     ///
     /// # Errors
-    /// A surface this part cannot build from `served`.
+    /// A surface this part cannot build from `served`. The app returns it as
+    /// [`AppError::PartFailed`](crate::AppError::PartFailed), naming the part and `surfaces`, with
+    /// this error as its source.
     fn surfaces(&self, served: &Served) -> Result<Vec<Box<dyn Surface>>, AnyError> {
         let _ = served;
         Ok(Vec::new())
@@ -200,7 +204,9 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// probe's name must differ from every other probe's.
     ///
     /// # Errors
-    /// A probe this part cannot build from `served`.
+    /// A probe this part cannot build from `served`. The app returns it as
+    /// [`AppError::PartFailed`](crate::AppError::PartFailed), naming the part and `probes`, with
+    /// this error as its source.
     fn probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let _ = served;
         Ok(Vec::new())
@@ -248,7 +254,9 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// ```
     ///
     /// # Errors
-    /// A renderer this part cannot build from `served`.
+    /// A renderer this part cannot build from `served`. The app returns it as
+    /// [`AppError::PartFailed`](crate::AppError::PartFailed), naming the part and `metrics`, with
+    /// this error as its source.
     fn metrics(&self, served: &Served) -> Result<Vec<MetricsRenderer>, AnyError> {
         let _ = served;
         Ok(Vec::new())
@@ -320,7 +328,9 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// What a release check asks of this part beyond building it; nothing by default.
     ///
     /// # Errors
-    /// What this part would refuse at start-up.
+    /// What this part would refuse at start-up. The app returns it as
+    /// [`AppError::PartFailed`](crate::AppError::PartFailed), naming the part and `check`, with
+    /// this error as its source.
     fn check(&self, settings: &AppSettings) -> Result<(), AnyError> {
         let _ = settings;
         Ok(())
