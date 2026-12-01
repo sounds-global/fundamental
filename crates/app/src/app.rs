@@ -1211,7 +1211,7 @@ where
     /// The router built over the app's registered `pages`: its shell, its address registry and
     /// its language and unlisted middleware, the language cookie sent over plain `http` when
     /// `development`.
-    #[instrument(skip_all, fields(app = self.name, development))]
+    #[instrument(skip_all, fields(app = self.name, development = development))]
     fn router_over(&self, pages: Router<S>, development: bool) -> Result<Router<S>, AnyError> {
         let mut router = self.shell().install(pages)?;
         if let Some(addresses) = &self.addresses {
