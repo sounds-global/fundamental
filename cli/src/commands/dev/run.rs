@@ -323,26 +323,33 @@ fn run_native(
             let cargo = cargo_run(project, &native_crate_name(app), args.release);
             run_and_check(cargo, args.platform)
         }
-        NativePlatform::Ios | NativePlatform::Android => {
-            let platform = args
-                .platform
-                .tauri_name()
-                .expect("a mobile platform has a Tauri name");
-            ensure_tauri_cli()?;
-            let dir = native_dir(project, app);
-            ensure_mobile_project(&dir, app, platform, args.release, ui)?;
-
-            ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
-            let cargo = cargo_tauri_dev(&dir, platform, args.release, args.device.as_deref());
-            run_and_check(cargo, args.platform)
-        }
+        NativePlatform::Ios => run_mobile(args, project, app, "ios", ui),
+        NativePlatform::Android => run_mobile(args, project, app, "android", ui),
     }
+}
+
+/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is missing.
+#[instrument(skip(args, project, ui), fields(release = args.release))]
+fn run_mobile(
+    args: &DevArgs,
+    project: &Project,
+    app: &str,
+    platform: &str,
+    ui: &Ui,
+) -> CliResult<()> {
+    ensure_tauri_cli()?;
+    let dir = native_dir(project, app);
+    ensure_mobile_project(&dir, app, platform, args.release, ui)?;
+
+    ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
+    let cargo = cargo_tauri_dev(&dir, platform, args.release, args.device.as_deref());
+    run_and_check(cargo, args.platform)
 }
 
 /// Run `command` to its end; a program that cannot start or exits non-zero is an error.
 ///
-/// `platform` names the native target in the span, the error and the events.
-#[instrument(skip(command), fields(platform = ?platform))]
+/// `platform` and the `program` it runs are recorded on the span, the error and the events.
+#[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
 fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
     let program = program_label(platform);
     let status = command.status().map_err(|source| {
