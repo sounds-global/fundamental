@@ -121,6 +121,10 @@ impl<S: 'static> AddedPart<S> {
     /// # Errors
     /// [`AppError::PartFailed`], naming the part and `probes`, when a probe cannot be built.
     #[instrument(skip_all, fields(part = self.name))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is two steps"
+    )]
     pub(crate) fn probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AppError> {
         let started = Instant::now();
         let probes = self
@@ -140,6 +144,10 @@ impl<S: 'static> AddedPart<S> {
     /// # Errors
     /// [`AppError::PartFailed`], naming the part and `metrics`, when a renderer cannot be built.
     #[instrument(skip_all, fields(part = self.name))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is two steps"
+    )]
     pub(crate) fn metrics(&self, served: &Served) -> Result<Vec<MetricsRenderer>, AppError> {
         let started = Instant::now();
         let renderers = self
@@ -159,6 +167,10 @@ impl<S: 'static> AddedPart<S> {
     /// # Errors
     /// [`AppError::VerifierUnbuilt`], naming the part, when the verifier cannot be built.
     #[instrument(skip_all, fields(part = self.name))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is two steps"
+    )]
     pub(crate) fn verifier(
         &self,
         served: &Served,

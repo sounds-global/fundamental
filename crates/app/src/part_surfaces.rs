@@ -19,6 +19,10 @@ use crate::part_surface::PartSurface;
 /// [`AppError::BackgroundUnbuilt`] naming the first part whose background surfaces cannot be
 /// built.
 #[instrument(skip_all, fields(parts = parts.len(), has_state = state.is_some()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's and the event's own expansion; the body is one loop"
+)]
 pub(crate) fn part_surfaces<S: 'static>(
     parts: &[AddedPart<S>],
     served: &Served,

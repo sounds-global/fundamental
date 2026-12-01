@@ -1557,6 +1557,10 @@ where
     /// # Errors
     /// A probe that cannot be built from `served`.
     #[instrument(skip_all, fields(app = self.name, probes = self.probes.len(), parts = self.parts.len()))]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's and the event's own expansion; the body is one loop per source"
+    )]
     fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
         probes.extend(default_pool_probe(served));
