@@ -6,7 +6,7 @@ use tracing::instrument;
 
 use super::native::{self, NativePlatform};
 use super::web::build_bundle;
-use super::{BuildArgs, BuildCommand, BuildSurface, wasm};
+use super::{BuildArgs, BuildCommand, BuildSurface, build_step, wasm};
 use crate::helpers::{Manifest, Project};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -85,7 +85,9 @@ fn has_server_binary(manifest: &Manifest, app: &str) -> bool {
 /// Compile the app's crate with `cargo build -p <crate>`.
 ///
 /// # Errors
-/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::Io`] if it cannot be launched.
+/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::CommandSpawn`] if it cannot be
+/// started.
+#[instrument(skip(project, ui))]
 fn cargo_build(project: &Project, app: &str, release: bool, ui: &Ui) -> CliResult<()> {
     let crate_name = app.replace('-', "_");
     ui.section(format!("Building {app}"));
@@ -103,14 +105,5 @@ fn cargo_build(project: &Project, app: &str, release: bool, ui: &Ui) -> CliResul
     if release {
         cargo.arg("--release");
     }
-    let status = cargo.status().map_err(|e| CliError::Io {
-        path: "cargo".to_string(),
-        reason: format!("could not run cargo build: {e}"),
-    })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
-    Ok(())
+    build_step("cargo build", &mut cargo)
 }

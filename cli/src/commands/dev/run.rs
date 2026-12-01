@@ -320,10 +320,9 @@ fn run_native(
         NativePlatform::Desktop => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
             let mut cargo = cargo_run(project, &native_crate_name(app), args.release);
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo".to_string(),
-                reason: format!("could not run the native app: {e}"),
-            })?;
+            let status = cargo
+                .status()
+                .map_err(|source| CliError::command_spawn("cargo run", source))?;
             if !status.success() {
                 return Err(CliError::DevServerFailed {
                     code: status.code().unwrap_or(-1),
@@ -350,9 +349,8 @@ fn run_native(
             if let Some(device) = &args.device {
                 cargo.arg(device);
             }
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo tauri".to_string(),
-                reason: format!("could not run cargo tauri {platform} dev: {e}"),
+            let status = cargo.status().map_err(|source| {
+                CliError::command_spawn(format!("cargo tauri {platform} dev"), source)
             })?;
             if !status.success() {
                 return Err(CliError::DevServerFailed {

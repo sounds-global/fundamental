@@ -23,7 +23,8 @@ pub(crate) const PROFILE: &str = "agent";
 /// Always `--workspace`, narrowed by filters (never `-p`), so every run reuses one build.
 ///
 /// # Errors
-/// [`CliError::TestsDidNotRun`] without a readable report, [`CliError::TestsFailed`] on a failure.
+/// [`CliError::TestsDidNotRun`] without a readable report, [`CliError::TestsFailed`] on a failure,
+/// [`CliError::CommandSpawn`] when `cargo` cannot be started.
 #[instrument(skip_all, fields(filters = ?args.filters))]
 pub(crate) fn run(args: TestArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -46,7 +47,7 @@ pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliRes
     }
     let status = nextest(root, &filters, args)
         .status()
-        .map_err(|error| did_not_run(format!("cargo nextest cannot be run: {error}")))?;
+        .map_err(|source| CliError::command_spawn("cargo nextest", source))?;
     let text = fs::read_to_string(&report).map_err(|error| {
         warn!(%status, report = %report.display(), %error, "fun.test.no_report");
         did_not_run(format!(
@@ -161,7 +162,7 @@ pub(crate) fn metadata(root: &Path, extra: &[&str]) -> CliResult<serde_json::Val
         .args(["metadata", "--format-version", "1"])
         .args(extra)
         .output()
-        .map_err(|error| did_not_run(format!("cargo metadata cannot be run: {error}")))?;
+        .map_err(|source| CliError::command_spawn("cargo metadata", source))?;
     if !done.status.success() {
         return Err(did_not_run(format!(
             "cargo metadata failed: {}",

@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,7 +10,8 @@ use crate::helpers::WorkspaceManifest;
 /// The directory cargo builds the workspace at `root` into, as `cargo metadata` resolves it.
 ///
 /// # Errors
-/// [`CliError::CommandSpawn`] when `cargo metadata` fails or answers no `target_directory`.
+/// [`CliError::CommandSpawn`] when `cargo metadata` cannot be started, fails or answers no
+/// `target_directory`; its cause is the I/O error, or one holding what went wrong.
 pub(crate) fn cargo_target_dir(root: &Path) -> Result<PathBuf, CliError> {
     target_directory_from(&mut metadata_command(root))
 }
@@ -31,28 +33,23 @@ fn metadata_command(root: &Path) -> Command {
 }
 
 fn target_directory_from(command: &mut Command) -> Result<PathBuf, CliError> {
-    let failed = |reason: String| {
-        warn!(%reason, "cargo metadata could not say where the build goes");
-        CliError::CommandSpawn {
-            bin: "cargo metadata".to_owned(),
-            reason,
-        }
+    let failed = |source: io::Error| {
+        warn!(error = %source, "cargo metadata could not say where the build goes");
+        CliError::command_spawn("cargo metadata", source)
     };
-    let output = command
-        .output()
-        .map_err(|error| failed(error.to_string()))?;
+    let output = command.output().map_err(failed)?;
     if !output.status.success() {
-        return Err(failed(
+        return Err(failed(io::Error::other(
             String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
+        )));
     }
     let metadata: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|error| failed(error.to_string()))?;
+        serde_json::from_slice(&output.stdout).map_err(|error| failed(io::Error::other(error)))?;
     let target = metadata
         .get("target_directory")
         .and_then(serde_json::Value::as_str)
         .map(PathBuf::from)
-        .ok_or_else(|| failed("no target_directory in its answer".to_owned()))?;
+        .ok_or_else(|| failed(io::Error::other("no target_directory in its answer")))?;
     debug!(target = %target.display(), "the workspace builds here");
     Ok(target)
 }

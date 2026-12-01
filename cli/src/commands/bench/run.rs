@@ -24,7 +24,8 @@ const BASELINE_DIR: &str = "benches/baseline";
 /// Runs every member's bench target of the layer `args` names (instruction counts by default).
 ///
 /// # Errors
-/// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`].
+/// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`];
+/// [`CliError::CommandSpawn`] when `cargo` cannot be started.
 #[instrument(skip_all, fields(layer = ?args.layer, save = args.save))]
 pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -79,7 +80,7 @@ fn programs(
             .args(layer.program_args())
             .env("BENCH_OUT", target_dir.join("bench"))
             .status()
-            .map_err(|error| did_not_run(format!("cargo bench cannot be run: {error}")))?;
+            .map_err(|source| CliError::command_spawn("cargo bench", source))?;
         info!(package = %target.package, layer = layer.target(), %status, "fun.bench.ran");
         if !status.success() {
             return Err(CliError::BenchFailed {
@@ -181,7 +182,7 @@ fn count_natively(root: &Path, target_dir: &Path, targets: &[BenchTarget]) -> Cl
             .args(target.cargo_args("instructions"))
             .args(["--", "--save-summary=json"])
             .status()
-            .map_err(|error| did_not_run(format!("cargo bench cannot be run: {error}")))?;
+            .map_err(|source| CliError::command_spawn("cargo bench", source))?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),

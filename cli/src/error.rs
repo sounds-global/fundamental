@@ -185,14 +185,18 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Local(#[from] fundamental_local::LocalError),
 
-    /// The seeder binary could not be launched.
+    /// The seeder binary could not be launched, with the I/O error that says why.
     #[error(
         code = "CLI_005",
-        message = "Could not run the seeder binary: {reason}",
-        developer_message = "Failed to spawn `cargo run --bin {bin}`: {reason}",
+        message = "Could not start the seeder binary {bin}",
+        developer_message = "Failed to spawn `cargo run --bin {bin}`: {source}",
         status = 500
     )]
-    SeedSpawn { bin: String, reason: String },
+    SeedSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// The seeder binary ran but exited with a non-zero status.
     #[error(
@@ -202,14 +206,18 @@ pub(crate) enum CliError {
     )]
     SeedFailed { code: i32 },
 
-    /// The migration binary could not be launched.
+    /// The migration binary could not be launched, with the I/O error that says why.
     #[error(
         code = "CLI_017",
-        message = "Could not run the migration binary: {reason}",
-        developer_message = "Failed to spawn `cargo run --bin {bin}`: {reason}",
+        message = "Could not start the migration binary {bin}",
+        developer_message = "Failed to spawn `cargo run --bin {bin}`: {source}",
         status = 500
     )]
-    MigrateSpawn { bin: String, reason: String },
+    MigrateSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// `fun migrate verify` could not name the base its branch is verified against.
     #[error(
@@ -243,8 +251,9 @@ pub(crate) enum CliError {
     )]
     MigrateFailed { code: i32 },
 
-    /// A failure described in words with no file path, such as a process that cannot be started;
-    /// a file or directory that cannot be read or written is [`Self::FileIo`].
+    /// A failure described in words with no file path; a file or directory that cannot be read
+    /// or written is [`Self::FileIo`], and a program that cannot be started is
+    /// [`Self::CommandSpawn`].
     #[error(
         code = "CLI_007",
         message = "Could not write project files",
@@ -611,14 +620,19 @@ pub(crate) enum CliError {
     )]
     Internal { detail: String },
 
-    /// A `fun run` command could not be launched (the shell, or `cargo run`).
+    /// A program `fun` runs (`cargo`, `git`, `sh`, `wasm-pack`, a `fun-<name>` command) could
+    /// not be started, with the I/O error that says why. Built with [`CliError::command_spawn`].
     #[error(
         code = "CLI_032",
-        message = "Could not run command: {reason}",
-        developer_message = "Failed to spawn `{bin}`: {reason}",
+        message = "Could not start {bin}",
+        developer_message = "Failed to spawn `{bin}`: {source}",
         status = 500
     )]
-    CommandSpawn { bin: String, reason: String },
+    CommandSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// A `fun run` command ran but exited with a non-zero status.
     #[error(
@@ -783,6 +797,15 @@ impl CliError {
         }
     }
 
+    /// The [`Self::CommandSpawn`] for `source`, the I/O error that kept the program `bin` from
+    /// starting, which it keeps as its cause.
+    pub(crate) fn command_spawn(bin: impl Into<String>, source: io::Error) -> Self {
+        Self::CommandSpawn {
+            bin: bin.into(),
+            source,
+        }
+    }
+
     /// The [`Self::Json`] for `source`, the `serde_json` error on the file at `path`, which it
     /// keeps as its cause.
     pub(crate) fn json(path: &Path, source: serde_json::Error) -> Self {
@@ -907,6 +930,74 @@ mod tests {
         );
         let cause = err.source().expect("the I/O error is its cause");
         assert_eq!(cause.to_string(), "denied");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_keeps_its_cause() {
+        use std::error::Error as _;
+        let err = CliError::command_spawn(
+            "wasm-pack",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+        assert_eq!(err.error_code(), "CLI_032");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::CommandSpawn { bin, .. } if bin == "wasm-pack"),
+            "{err:?}"
+        );
+        let cause = err
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named_in_its_message() {
+        let err = CliError::command_spawn(
+            "cargo build",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+        assert_eq!(err.to_string(), "Could not start cargo build");
+        assert_eq!(
+            err.developer_message().as_deref(),
+            Some("Failed to spawn `cargo build`: missing")
+        );
+    }
+
+    #[test]
+    fn a_seeder_that_cannot_start_keeps_its_code_and_cause() {
+        use std::error::Error as _;
+        let err = CliError::SeedSpawn {
+            bin: "seed".to_owned(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        assert_eq!(err.error_code(), "CLI_005");
+        assert_eq!(err.to_string(), "Could not start the seeder binary seed");
+        assert!(
+            err.source().is_some_and(|cause| cause.is::<io::Error>()),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_migrator_that_cannot_start_keeps_its_code_and_cause() {
+        use std::error::Error as _;
+        let err = CliError::MigrateSpawn {
+            bin: "migrate".to_owned(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        assert_eq!(err.error_code(), "CLI_017");
+        assert_eq!(
+            err.to_string(),
+            "Could not start the migration binary migrate"
+        );
+        assert!(
+            err.source().is_some_and(|cause| cause.is::<io::Error>()),
+            "{err:?}"
+        );
     }
 
     #[test]

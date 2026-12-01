@@ -973,6 +973,19 @@ The first public release.
 
 ### Changed
 
+- A program `fun` cannot start now reports `CLI_032` ("Could not start <program>") with the
+  `io::Error` that says why kept as its cause and shown in the error's detail. `cargo build`,
+  `cargo tauri build` and `cargo tauri <platform> init` in `fun build`, `wasm-pack` in
+  `fun build wasm`, the `css_command` shell, the native runs of `fun dev`, `git` and a
+  `fun-<name>` command reported `CLI_007` ("Could not write project files"); `cargo nextest`
+  and `cargo metadata` in `fun test` reported `CLI_060`, `cargo bench` and the container engine
+  in `fun bench` `CLI_082`, and `cargo metadata` in `fun messages check` `CLI_076`, each with the
+  cause flattened into text. A seeder or migration binary that cannot start keeps `CLI_005` or
+  `CLI_017` and now keeps its cause too, its message naming the binary. `fun migrate rebase`
+  failing to read the current directory reports `CLI_102`. A script that matched one of the old
+  codes for a program that would not start matches `CLI_032` instead. `fun build` now opens a
+  `cargo_build` span carrying the app and whether it is a release build, as each native build
+  step does.
 - **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
   `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
   its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.
