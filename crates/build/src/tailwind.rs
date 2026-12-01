@@ -576,29 +576,37 @@ mod tests {
         assert!(!output.exists(), "tailwindcss is not started");
     }
 
-    #[test]
-    fn a_binary_that_cannot_be_started_is_a_tailwind_spawn_error_with_its_io_error() {
+    /// Runs `run` on a binary that does not exist, returning that binary's path and the error.
+    fn run_missing_binary() -> (PathBuf, BuildError) {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("no-such-tailwindcss");
         let input = dir.path().join("input.css");
         write(&input, "").unwrap();
-
         let failed = run(&binary, &input, &dir.path().join("output"), &temp_dir());
+        (binary, failed.unwrap_err())
+    }
 
-        let Err(error @ BuildError::TailwindSpawn { .. }) = failed else {
-            panic!("expected BuildError::TailwindSpawn, got {failed:?}");
-        };
+    #[test]
+    fn a_binary_that_cannot_be_started_is_a_tailwind_spawn_error_with_its_code() {
+        let (_, error) = run_missing_binary();
+
+        assert!(
+            matches!(error, BuildError::TailwindSpawn { .. }),
+            "{error:?}"
+        );
         assert_eq!(error.error_code(), "BUILD_042");
         assert_eq!(error.http_status_code(), 500);
-        let kind = error
-            .source()
-            .and_then(|source| source.downcast_ref::<IoError>())
-            .map(IoError::kind);
-        assert_eq!(kind, Some(ErrorKind::NotFound), "{error:?}");
-        let BuildError::TailwindSpawn { program, .. } = error else {
-            unreachable!("matched as BuildError::TailwindSpawn above");
+    }
+
+    #[test]
+    fn a_binary_that_cannot_be_started_names_its_program_and_keeps_its_io_error() {
+        let (binary, error) = run_missing_binary();
+
+        let BuildError::TailwindSpawn { program, source } = error else {
+            panic!("expected BuildError::TailwindSpawn, got {error:?}");
         };
         assert_eq!(program, binary);
+        assert_eq!(source.kind(), ErrorKind::NotFound);
     }
 
     #[cfg(unix)]
