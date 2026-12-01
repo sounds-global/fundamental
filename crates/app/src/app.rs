@@ -75,6 +75,243 @@ type Drain = Option<()>;
 /// assert_eq!(app.router()?.page_paths(), ["/"]);
 /// # Ok::<(), fundamental_core::AnyError>(())
 /// ```
+///
+/// # A production-shaped app
+///
+/// A signed-in site that runs in production uses every hook at once. Its state is awaited
+/// before anything serves: the default pool, and the keys session handles are digested under,
+/// read from the vault. Its settings name the vault as the credential source of that pool, so
+/// the pool never holds a static password, and the admin port's `/metrics` shows the pool's
+/// gauges without any code:
+///
+/// ```toml
+/// [vault]
+/// enabled = true
+/// address = "${VAULT_ADDR}"
+/// [vault.auth]
+/// method = "app_role"
+/// role_id = "www"
+/// secret_id = "${VAULT_SECRET_ID}"
+///
+/// [apps.www.database.sql]
+/// url = "postgresql://db.internal:5433/www"
+/// [apps.www.database.sql.credentials]
+/// source = "vault_dynamic"
+/// mount = "database"
+/// role = "www"
+/// ```
+///
+/// Over that state the app attaches a [session verifier](Self::verifier) for the cookie its
+/// `Accounts` part reads the session from, adds a [readiness probe](Self::probe) for its mail
+/// relay, and sets its [runtime](Self::thread_stack_size) and its
+/// [log directives](Self::log_directives). The part [prepares](AppPart::prepare) the session
+/// table before the first request, runs a session sweeper as a
+/// [background surface](AppPart::background) over the state, and adds what the sweeper swept to
+/// [`/metrics`](AppPart::metrics). Nothing here touches a live resource until the app serves,
+/// so the example builds the app and answers its router; `main.rs` is the one line in the
+/// last comment.
+///
+/// ```
+/// # extern crate fundamental_app;
+/// # extern crate fundamental_auth;
+/// # extern crate fundamental_encryption;
+/// # extern crate fundamental_runtime;
+/// # extern crate fundamental_secrets;
+/// # extern crate fundamental_server;
+/// # extern crate fundamental_sql;
+/// # extern crate tokio;
+/// # extern crate tracing;
+/// use std::io;
+/// use std::sync::Arc;
+/// use std::sync::atomic::{AtomicU64, Ordering};
+/// use std::time::Duration;
+///
+/// use fundamental_app::{App, AppPart, PrepareFuture, Served};
+/// use fundamental_auth::{
+///     AuthError, SessionDigest, SessionHandleKey, SessionRecord, SessionStore,
+///     StoredSessionVerifier, UserId,
+/// };
+/// use fundamental_core::{AnyError, ProbeFuture, ReadinessProbe};
+/// use fundamental_encryption::Keyring;
+/// use fundamental_macros::Error;
+/// use fundamental_runtime::{MetricsRenderer, SpawnedSurface, Surface};
+/// use fundamental_secrets::{KvPath, VaultClient};
+/// use fundamental_server::{
+///     CredentialSource, HttpContext, Route, Router, ServerConfig, ServerError,
+/// };
+/// use fundamental_sql::SqlPool;
+/// use fundamental_sql::sqlx::{Row, query};
+/// use tokio::net::TcpStream;
+/// use tokio::time::interval;
+/// use tracing::{info, warn};
+///
+/// /// Why the site cannot start or be ready.
+/// #[derive(Debug, Error)]
+/// enum SiteError {
+///     #[error(code = "SITE_001", message = "The vault is turned off", status = 500)]
+///     VaultOff,
+///     #[error(
+///         code = "SITE_002",
+///         message = "The mail relay does not answer",
+///         status = 503,
+///         retryable
+///     )]
+///     MailRelayDown(#[source] io::Error),
+/// }
+///
+/// /// What every page is served over, awaited before the app serves.
+/// #[derive(Clone)]
+/// struct Site {
+///     /// The default pool, its credential leased from the vault.
+///     pool: SqlPool,
+///     /// The keys session handles are digested under.
+///     session_keys: Arc<Keyring<SessionHandleKey>>,
+/// }
+///
+/// /// The site's state: the pool the app opened, and the session keys read from the vault.
+/// async fn build_site(served: Served) -> Result<Site, AnyError> {
+///     // Opened by the app through the credential source the settings name.
+///     let pool = served.pool("default")?;
+///     let vault = VaultClient::from_settings(&served.settings().config().secrets)
+///         .await?
+///         .ok_or(SiteError::VaultOff)?;
+///     let keys = Keyring::from_vault(&vault, &KvPath::new("secret", "www/session-keys")?).await?;
+///     Ok(Site { pool, session_keys: Arc::new(keys) })
+/// }
+///
+/// /// The live sessions, one row per signed-in reader.
+/// struct Sessions(SqlPool);
+///
+/// impl SessionStore for Sessions {
+///     async fn find(&self, digest: &SessionDigest) -> Result<Option<SessionRecord>, AuthError> {
+///         let pool = self.0.inner();
+///         let row = query("SELECT subject, not_after FROM sessions WHERE digest = $1")
+///             .bind(digest.as_bytes().as_slice())
+///             .fetch_optional(&pool)
+///             .await
+///             .map_err(|error| AuthError::SessionStoreUnavailable(error.to_string()))?;
+///         Ok(row.map(|row| SessionRecord {
+///             subject: UserId::new(row.get::<String, _>("subject")),
+///             device: None,
+///             scopes: Vec::new(),
+///             not_after: row.get("not_after"),
+///         }))
+///     }
+/// }
+///
+/// /// Ready while the mail relay accepts a connection.
+/// struct MailRelay {
+///     address: String,
+/// }
+///
+/// impl ReadinessProbe for MailRelay {
+///     fn name(&self) -> &'static str {
+///         "mail-relay"
+///     }
+///
+///     fn check(&self) -> ProbeFuture<'_> {
+///         Box::pin(async move {
+///             TcpStream::connect(&self.address).await.map_err(SiteError::MailRelayDown)?;
+///             Ok(())
+///         })
+///     }
+/// }
+///
+/// /// Reads the session from its cookie, keeps the session table ready and swept.
+/// #[derive(Default)]
+/// struct Accounts {
+///     swept: Arc<AtomicU64>,
+/// }
+///
+/// impl AppPart<Site> for Accounts {
+///     fn install(
+///         &self,
+///         _served: &Served,
+///         router: Router<Site>,
+///         server: ServerConfig,
+///     ) -> Result<(Router<Site>, ServerConfig), AnyError> {
+///         // A cookie session needs the verifier the app attaches below.
+///         let cookie = CredentialSource::cookie("__Host-session");
+///         Ok((router, server.with_credential_source(cookie)))
+///     }
+///
+///     fn prepare<'a>(
+///         &'a self,
+///         served: &'a Served,
+///         _router: Option<&'a Router<Site>>,
+///     ) -> PrepareFuture<'a> {
+///         Box::pin(async move {
+///             // The first sign-in must not be the one that finds the table missing.
+///             served.pool("default")?.fetch_optional("SELECT 1 FROM sessions LIMIT 1").await?;
+///             Ok(())
+///         })
+///     }
+///
+///     fn background(
+///         &self,
+///         _served: &Served,
+///         site: &Site,
+///     ) -> Result<Vec<Box<dyn Surface>>, AnyError> {
+///         let pool = site.pool.clone();
+///         let swept = Arc::clone(&self.swept);
+///         let sweeper = SpawnedSurface::new("session-sweeper", async move {
+///             let mut ticker = interval(Duration::from_secs(60));
+///             loop {
+///                 ticker.tick().await;
+///                 let sweep = "DELETE FROM sessions WHERE not_after < extract(epoch FROM now())";
+///                 match pool.execute(sweep).await {
+///                     Ok(count) => {
+///                         swept.fetch_add(count, Ordering::Relaxed);
+///                         info!(count, "expired sessions swept");
+///                     }
+///                     Err(error) => {
+///                         warn!(%error, "expired sessions not swept; the next tick retries");
+///                     }
+///                 }
+///             }
+///         });
+///         Ok(vec![Box::new(sweeper)])
+///     }
+///
+///     fn metrics(&self, _served: &Served) -> Result<Vec<MetricsRenderer>, AnyError> {
+///         let swept = Arc::clone(&self.swept);
+///         let rendered: MetricsRenderer = Arc::new(move || {
+///             let count = swept.load(Ordering::Relaxed);
+///             Ok(format!("# TYPE sessions_swept_total counter\nsessions_swept_total {count}\n"))
+///         });
+///         Ok(vec![rendered])
+///     }
+/// }
+///
+/// fn register_pages(router: Router<Site>) -> Result<Router<Site>, ServerError> {
+///     router.route(Route::html("/", |_: HttpContext<Site>| async {
+///         Ok("<h1>Welcome</h1>".to_owned())
+///     }))
+/// }
+///
+/// /// The app, as `main.rs` runs it and the tests answer it.
+/// pub fn app() -> App<Site> {
+///     // A real crate starts from `fundamental_app::app!()`, which names the app after it.
+///     App::new("www")
+///         .pages(register_pages)
+///         .async_state(build_site)
+///         .verifier(|_: &Served, site: &Site| {
+///             let sessions = Sessions(site.pool.clone());
+///             let keys = Arc::clone(&site.session_keys);
+///             Ok::<_, AnyError>(StoredSessionVerifier::new(sessions, keys))
+///         })
+///         .probe(|_: &Served| {
+///             Ok::<_, AnyError>(MailRelay { address: "mail.internal:25".to_owned() })
+///         })
+///         .part(Accounts::default())
+///         .thread_stack_size(8 * 1024 * 1024)
+///         .log_directives(["sqlx=warn", "hyper=warn"])
+/// }
+///
+/// assert_eq!(app().router()?.page_paths(), ["/"]);
+/// // main.rs: fn main() -> std::process::ExitCode { www::app().run() }
+/// # Ok::<(), AnyError>(())
+/// ```
 #[must_use]
 pub struct App<S> {
     name: &'static str,
