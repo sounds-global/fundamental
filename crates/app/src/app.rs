@@ -1,3 +1,4 @@
+use std::any::type_name;
 use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -5,7 +6,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use fundamental_api::ApiServer;
-use fundamental_auth::PrincipalVerifier;
+use fundamental_auth::{PrincipalVerifier, SharedVerifier};
 use fundamental_config::AppSettings;
 use fundamental_core::address::AddressSpace;
 use fundamental_core::listen::Listen;
@@ -21,10 +22,12 @@ use fundamental_server::{
 use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
-use tracing::{debug, error, info, instrument};
+use tracing::{debug, error, info, instrument, trace};
 
+use crate::added_part::AddedPart;
 use crate::boxed_probe::BoxedProbe;
 use crate::declared::Declared;
+use crate::given_by::GivenBy;
 use crate::launch::Launch;
 use crate::open_pools::open_pools;
 use crate::part_surface::PartSurface;
@@ -33,7 +36,7 @@ use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::state_source::StateSource;
 use crate::unlisted::Unlisted;
-use crate::{AppError, AppPart, Served, SessionVerifier};
+use crate::{AppError, AppPart, Served};
 
 const ADMIN: &str = "admin";
 const WEB: &str = "web";
@@ -45,7 +48,7 @@ type Build<T> = Box<dyn Fn() -> Result<T, AnyError> + Send + Sync>;
 type Routes<S> = Box<dyn Fn(Router<S>) -> Result<Router<S>, AnyError> + Send + Sync>;
 type Admin = Box<dyn Fn(&AppSettings) -> Result<Declared, AnyError> + Send + Sync>;
 type Probe = Box<dyn Fn(&Served) -> Result<Box<dyn ReadinessProbe>, AnyError> + Send + Sync>;
-type Verify<S> = Box<dyn Fn(&Served, &S) -> Result<SessionVerifier, AnyError> + Send + Sync>;
+type Verify<S> = Box<dyn Fn(&Served, &S) -> Result<SharedVerifier, AnyError> + Send + Sync>;
 type Shutdown = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
 /// The dev tools' drain of the app's logs and traces, when the app serves them.
 #[cfg(feature = "introspect")]
@@ -91,7 +94,7 @@ pub struct App<S> {
     admin: Option<Admin>,
     probes: Vec<Probe>,
     verifier: Option<Verify<S>>,
-    parts: Vec<Box<dyn AppPart<S>>>,
+    parts: Vec<AddedPart<S>>,
     actions: Option<fn() -> Vec<ActionDescriptor>>,
     #[cfg(feature = "socket")]
     socket: crate::socket::Socket,
@@ -464,11 +467,13 @@ where
     /// its state, once the state is built and before any listener opens; a
     /// [`check`](Self::check) builds it only when it builds the state, which it never does for
     /// an [`async_state`](Self::async_state). A verifier that cannot be built refuses the start
-    /// with its own error. A web listener that reads its session from a cookie (a cookie
+    /// with [`AppError::VerifierUnbuilt`], its cause kept. A web listener that reads its session from a cookie (a cookie
     /// [`CredentialSource`](fundamental_server::CredentialSource) a part sets) needs one: with
     /// none, the start is refused with [`AppError::SessionUnverified`]. One verifier at most
     /// may be attached across this and every part's [`AppPart::verifier`]; more is refused with
-    /// [`AppError::VerifierGivenTwice`]. Given twice here, the second replaces the first.
+    /// [`AppError::VerifierGivenTwice`], naming who attached each, since which one verifies a
+    /// session would otherwise depend on the order the parts were added in. Like every other
+    /// builder step, calling this twice keeps the second: the app still attaches one.
     ///
     /// ```
     /// # extern crate fundamental_app;
@@ -500,15 +505,18 @@ where
     {
         self.verifier = Some(Box::new(move |served, state| {
             verifier(served, state)
-                .map(SessionVerifier::new)
+                .map(SharedVerifier::new)
                 .map_err(Into::into)
         }));
         self
     }
 
     /// Adds `part`, installed after the app's own pages in the order parts are added.
-    pub fn part(mut self, part: impl AppPart<S>) -> Self {
-        self.parts.push(Box::new(part));
+    pub fn part<P: AppPart<S>>(mut self, part: P) -> Self {
+        self.parts.push(AddedPart {
+            name: type_name::<P>(),
+            part: Box::new(part),
+        });
         self
     }
 
@@ -582,6 +590,13 @@ where
 
     /// Whether the app starts as `settings` configure it, short of listening; starts nothing.
     ///
+    /// The session verifiers are built over the state, so a check makes sure of them only when
+    /// it builds the state. For an [`async_state`](Self::async_state), which a check never
+    /// builds, a web listener that reads its session from a cookie with no verifier attached
+    /// is not refused here: a part's [`AppPart::verifier`] can only say whether it attaches
+    /// one once it has the state. [`serve`](Self::serve) refuses it with
+    /// [`AppError::SessionUnverified`], once the state is built and before any listener opens.
+    ///
     /// # Errors
     /// Whatever the app would refuse at start-up.
     #[instrument(skip_all, fields(app = self.name, environment = %settings.environment()))]
@@ -603,7 +618,7 @@ where
         drop(self.assemble(settings, registered, state, None)?);
         self.parts
             .iter()
-            .try_for_each(|part| part.check(settings))?;
+            .try_for_each(|added| added.part.check(settings))?;
         info!(surfaces = ?self.surfaces(settings), "the app starts as configured");
         Ok(())
     }
@@ -631,8 +646,8 @@ where
     /// The configuration, the telemetry, the catalog, a database or anything
     /// [`check`](Self::check) refuses; a credential source the pools lease from that cannot be
     /// reached or refuses the app ([`AppError::CredentialSourceUnreachable`]); a state that
-    /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built,
-    /// given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
+    /// cannot be built ([`AppError::StateFailed`]); a session verifier that cannot be built
+    /// ([`AppError::VerifierUnbuilt`]), given twice ([`AppError::VerifierGivenTwice`]) or missing for a web listener that reads
     /// its session from a cookie ([`AppError::SessionUnverified`]); a surface that fails while
     /// running.
     pub async fn serve(self) -> Result<(), AnyError> {
@@ -950,8 +965,8 @@ where
             #[cfg(feature = "introspect")]
             let router = self.introspection(drain.take()).mount(router)?;
             let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
-            for part in &self.parts {
-                (router, server) = part.install(served, router, server)?;
+            for added in &self.parts {
+                (router, server) = added.part.install(served, router, server)?;
             }
             let verifier = self.session_verifier(served, &server, state.as_ref())?;
             if let Some(state) = state.clone() {
@@ -977,8 +992,8 @@ where
             }
         }
         runtime = self.with_background(runtime, settings, served)?;
-        for part in &self.parts {
-            for surface in part.surfaces(served)? {
+        for added in &self.parts {
+            for surface in added.part.surfaces(served)? {
                 runtime = runtime.with(PartSurface::new(surface));
             }
         }
@@ -990,7 +1005,7 @@ where
     /// is built (a check of an app whose state is awaited), since a verifier is built over it.
     ///
     /// # Errors
-    /// A verifier that cannot be built, more than one attached
+    /// A verifier that cannot be built ([`AppError::VerifierUnbuilt`]), more than one attached
     /// ([`AppError::VerifierGivenTwice`]), or none for a listener that reads its session from
     /// a cookie ([`AppError::SessionUnverified`]).
     #[instrument(
@@ -1006,18 +1021,23 @@ where
         served: &Served,
         server: &ServerConfig,
         state: Option<&S>,
-    ) -> Result<Option<SessionVerifier>, AnyError> {
+    ) -> Result<Option<SharedVerifier>, AnyError> {
         let Some(state) = state else {
             debug!("no state is built, so no session verifier is built over it");
             return Ok(None);
         };
         let mut given = self.attached_verifiers(served, state)?;
         if given.len() > 1 {
-            return Err(AppError::VerifierGivenTwice { count: given.len() }.into());
+            let given_by = given
+                .iter()
+                .map(|(given_by, _)| given_by.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(AppError::VerifierGivenTwice { given_by }.into());
         }
         match (given.pop(), server.credential_source().cookie_name()) {
             (Some((given_by, verifier)), _) => {
-                info!(given_by, "the web listener verifies sessions");
+                info!(%given_by, "the web listener verifies sessions");
                 Ok(Some(verifier))
             }
             (None, Some(cookie)) => Err(AppError::SessionUnverified {
@@ -1035,20 +1055,24 @@ where
     /// own first, then each part's, in the order they were added.
     ///
     /// # Errors
-    /// A verifier that cannot be built from `served` and `state`.
+    /// A verifier that cannot be built from `served` and `state`
+    /// ([`AppError::VerifierUnbuilt`]), naming who attaches it.
+    #[instrument(skip_all, fields(app = self.name, parts = self.parts.len()))]
     fn attached_verifiers(
         &self,
         served: &Served,
         state: &S,
-    ) -> Result<Vec<(&'static str, SessionVerifier)>, AnyError> {
+    ) -> Result<Vec<(GivenBy, SharedVerifier)>, AnyError> {
+        let own = self
+            .verifier
+            .as_ref()
+            .map(|verifier| verifier(served, state))
+            .transpose();
         let mut given = Vec::new();
-        if let Some(verifier) = &self.verifier {
-            given.push(("app", verifier(served, state)?));
-        }
-        for part in &self.parts {
-            if let Some(verifier) = part.verifier(served, state)? {
-                given.push(("part", verifier));
-            }
+        given.extend(built(GivenBy::App, own)?);
+        for added in &self.parts {
+            let attached = added.part.verifier(served, state);
+            given.extend(built(GivenBy::Part(added.name), attached)?);
         }
         Ok(given)
     }
@@ -1128,7 +1152,7 @@ where
         let renderers = self
             .parts
             .iter()
-            .map(|part| part.metrics(served))
+            .map(|added| added.part.metrics(served))
             .collect::<Result<Vec<_>, _>>()?
             .concat();
         let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
@@ -1158,8 +1182,8 @@ where
         for probe in &self.probes {
             probes.push(probe(served)?);
         }
-        for part in &self.parts {
-            probes.extend(part.probes(served)?);
+        for added in &self.parts {
+            probes.extend(added.part.probes(served)?);
         }
         let names: Vec<&'static str> = probes.iter().map(|probe| probe.name()).collect();
         match named_twice(&names) {
@@ -1219,6 +1243,35 @@ fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
             debug!("the default pool is probed as sql");
             Box::new(PoolProbe::new("sql", pool)) as Box<dyn ReadinessProbe>
         })
+}
+
+/// The session verifier `given_by` attaches, with who gave it, logged; `None` when it attaches
+/// none.
+///
+/// # Errors
+/// [`AppError::VerifierUnbuilt`], naming `given_by`, when the verifier could not be built.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the events' own expansion; the body is one match of three arms"
+)]
+fn built(
+    given_by: GivenBy,
+    verifier: Result<Option<SharedVerifier>, AnyError>,
+) -> Result<Option<(GivenBy, SharedVerifier)>, AppError> {
+    match verifier {
+        Ok(Some(verifier)) => {
+            debug!(%given_by, "a session verifier is built");
+            Ok(Some((given_by, verifier)))
+        }
+        Ok(None) => {
+            trace!(%given_by, "no session verifier is attached");
+            Ok(None)
+        }
+        Err(source) => Err(AppError::VerifierUnbuilt {
+            given_by: given_by.to_string(),
+            source,
+        }),
+    }
 }
 
 /// The first of `names` that an earlier one repeats.

@@ -26,6 +26,7 @@ mod session_handle;
 mod session_handle_key;
 mod session_record;
 mod session_store;
+mod shared_verifier;
 mod stored_session_verifier;
 #[cfg(test)]
 mod test_keys;
@@ -43,6 +44,7 @@ pub use session_handle::SessionHandle;
 pub use session_handle_key::SessionHandleKey;
 pub use session_record::SessionRecord;
 pub use session_store::SessionStore;
+pub use shared_verifier::SharedVerifier;
 pub use stored_session_verifier::StoredSessionVerifier;
 pub use token_issuer::TokenIssuer;
 pub use trusted_issuer::TrustedIssuer;

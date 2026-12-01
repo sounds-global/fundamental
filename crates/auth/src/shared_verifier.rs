@@ -1,22 +1,28 @@
+//! [`SharedVerifier`] — any [`PrincipalVerifier`], its type erased, shared by every clone.
+
+use std::any::Any;
 use std::fmt::{self, Debug, Formatter};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use fundamental_auth::{AuthError, AuthenticatedPrincipal, PrincipalVerifier};
 use fundamental_core::secrets::SecretString;
 
-/// A session verifier for an app's web listener, whatever [`PrincipalVerifier`] it wraps.
+use crate::{AuthError, AuthenticatedPrincipal, PrincipalVerifier};
+
+/// Any [`PrincipalVerifier`], its type erased, so one field or one return type holds whichever
+/// verifier an app is given.
 ///
-/// An [`AppPart`](crate::AppPart) returns one from
-/// [`verifier`](crate::AppPart::verifier); the builder's [`App::verifier`](crate::App::verifier)
-/// takes the verifier itself. Cloning it shares the one verifier it wraps.
+/// [`PrincipalVerifier::verify`] returns `impl Future`, so the trait cannot be a trait object;
+/// this is the one object-safe view of it, its future boxed. Cloning it shares the one verifier
+/// it wraps, and wrapping a `SharedVerifier` again returns it as it is rather than erasing it
+/// twice.
 ///
 /// ```
-/// # extern crate fundamental_app;
 /// # extern crate fundamental_auth;
-/// use fundamental_app::SessionVerifier;
-/// use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier};
+/// use fundamental_auth::{
+///     AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier, SharedVerifier,
+/// };
 /// use fundamental_core::secrets::SecretString;
 ///
 /// /// Knows no session.
@@ -28,30 +34,33 @@ use fundamental_core::secrets::SecretString;
 ///     }
 /// }
 ///
-/// let verifier = SessionVerifier::new(Nobody);
+/// let verifier = SharedVerifier::new(Nobody);
 /// # let _ = verifier;
 /// ```
 #[derive(Clone)]
-pub struct SessionVerifier(Arc<dyn ErasedVerifier>);
+pub struct SharedVerifier(Arc<dyn ErasedVerifier>);
 
-impl SessionVerifier {
-    /// A session verifier that verifies with `verifier`.
+impl SharedVerifier {
+    /// A shared verifier that verifies with `verifier`; `verifier` itself when it already is one.
     #[must_use]
     pub fn new<V>(verifier: V) -> Self
     where
         V: PrincipalVerifier + Send + Sync + 'static,
     {
-        Self(Arc::new(verifier))
+        match (&verifier as &dyn Any).downcast_ref::<Self>() {
+            Some(shared) => shared.clone(),
+            None => Self(Arc::new(verifier)),
+        }
     }
 }
 
-impl Debug for SessionVerifier {
+impl Debug for SharedVerifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SessionVerifier").finish_non_exhaustive()
+        f.debug_struct("SharedVerifier").finish_non_exhaustive()
     }
 }
 
-impl PrincipalVerifier for SessionVerifier {
+impl PrincipalVerifier for SharedVerifier {
     // An `async fn`, since the boxed future borrows `self` and `token` for one lifetime, which
     // the trait's future, generic over both, cannot name when returned as it is.
     async fn verify(&self, token: &SecretString) -> Result<AuthenticatedPrincipal, AuthError> {
@@ -78,7 +87,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use fundamental_auth::{InvalidToken, UserId};
+    use crate::{InvalidToken, UserId};
 
     use super::*;
 
@@ -102,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_verifies_with_the_verifier_it_wraps() {
-        let verifier = SessionVerifier::new(OneSession);
+        let verifier = SharedVerifier::new(OneSession);
         let principal = verifier
             .verify(&SecretString::new("good".to_owned()))
             .await
@@ -112,7 +121,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_refuses_what_the_verifier_it_wraps_refuses() {
-        let verifier = SessionVerifier::new(OneSession);
+        let verifier = SharedVerifier::new(OneSession);
         let refused = verifier
             .verify(&SecretString::new("forged".to_owned()))
             .await;
@@ -120,5 +129,12 @@ mod tests {
             matches!(refused, Err(AuthError::Invalid(InvalidToken::Unrecognised))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn wrapping_a_shared_verifier_again_shares_the_same_verifier() {
+        let shared = SharedVerifier::new(OneSession);
+        let again = SharedVerifier::new(shared.clone());
+        assert!(Arc::ptr_eq(&shared.0, &again.0));
     }
 }

@@ -1,9 +1,10 @@
+use fundamental_auth::SharedVerifier;
 use fundamental_config::AppSettings;
 use fundamental_core::{AnyError, ReadinessProbe};
 use fundamental_runtime::{MetricsRenderer, Surface};
 use fundamental_server::{Router, ServerConfig};
 
-use crate::{Served, SessionVerifier};
+use crate::Served;
 
 /// What a library adds to an [`App`](crate::App) beside its pages, added with [`App::part`](crate::App::part).
 pub trait AppPart<S>: Send + Sync + 'static {
@@ -97,14 +98,18 @@ pub trait AppPart<S>: Send + Sync + 'static {
     /// is built; a check builds it only when it builds the state, which it never does for an
     /// [`async_state`](crate::App::async_state). One verifier at most may be attached across
     /// the app's [`verifier`](crate::App::verifier) and every part's: more is refused with
-    /// [`AppError::VerifierGivenTwice`](crate::AppError::VerifierGivenTwice).
+    /// [`AppError::VerifierGivenTwice`](crate::AppError::VerifierGivenTwice), naming each part
+    /// by its type, and a verifier this part cannot build refuses the start with
+    /// [`AppError::VerifierUnbuilt`](crate::AppError::VerifierUnbuilt), its cause kept.
     ///
     /// ```
     /// # extern crate fundamental_app;
     /// # extern crate fundamental_auth;
     /// # extern crate fundamental_server;
-    /// use fundamental_app::{App, AppPart, Served, SessionVerifier};
-    /// use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier};
+    /// use fundamental_app::{App, AppPart, Served};
+    /// use fundamental_auth::{
+    ///     AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier, SharedVerifier,
+    /// };
     /// use fundamental_core::AnyError;
     /// use fundamental_core::secrets::SecretString;
     /// use fundamental_server::{CredentialSource, Router, ServerConfig};
@@ -131,8 +136,8 @@ pub trait AppPart<S>: Send + Sync + 'static {
     ///         Ok((router, server.with_credential_source(CredentialSource::cookie("__Host-session"))))
     ///     }
     ///
-    ///     fn verifier(&self, _served: &Served, _state: &()) -> Result<Option<SessionVerifier>, AnyError> {
-    ///         Ok(Some(SessionVerifier::new(Nobody)))
+    ///     fn verifier(&self, _served: &Served, _state: &()) -> Result<Option<SharedVerifier>, AnyError> {
+    ///         Ok(Some(SharedVerifier::new(Nobody)))
     ///     }
     /// }
     ///
@@ -142,7 +147,7 @@ pub trait AppPart<S>: Send + Sync + 'static {
     ///
     /// # Errors
     /// A verifier this part cannot build from `served` and `state`.
-    fn verifier(&self, served: &Served, state: &S) -> Result<Option<SessionVerifier>, AnyError> {
+    fn verifier(&self, served: &Served, state: &S) -> Result<Option<SharedVerifier>, AnyError> {
         let _ = (served, state);
         Ok(None)
     }

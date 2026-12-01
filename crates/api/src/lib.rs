@@ -8,7 +8,6 @@ mod accept;
 mod api_listener;
 mod api_server;
 mod axum_backend;
-mod boxed_verifier;
 mod guarded_body;
 mod inbound_trace;
 mod panic_response;

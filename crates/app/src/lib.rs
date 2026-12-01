@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod added_part;
 mod app;
 mod app_error;
 mod app_part;
@@ -30,6 +31,7 @@ mod boxed_probe;
 mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;
+mod given_by;
 mod launch;
 mod open_pools;
 mod part_surface;
@@ -37,7 +39,6 @@ mod register_app_info;
 mod register_pool_metrics;
 mod scrape;
 mod served;
-mod session_verifier;
 #[cfg(feature = "socket")]
 mod socket;
 mod state_source;
@@ -51,7 +52,6 @@ pub use app::App;
 pub use app_error::AppError;
 pub use app_part::AppPart;
 pub use served::Served;
-pub use session_verifier::SessionVerifier;
 #[cfg(feature = "sync")]
 pub use sync::SyncStore;
 

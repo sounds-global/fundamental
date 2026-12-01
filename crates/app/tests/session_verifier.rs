@@ -1,11 +1,12 @@
 //! An app whose web listener reads a session cookie, its session verifier attached through the
 //! builder or a part, served on loopback.
 
+use std::fs::write;
 use std::time::Duration;
 
-use fundamental_app::{App, AppPart, Served, SessionVerifier};
+use fundamental_app::{App, AppPart, Served};
 use fundamental_auth::{
-    AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier, UserId,
+    AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier, SharedVerifier, UserId,
 };
 use fundamental_config::AppSettings;
 use fundamental_core::secrets::SecretString;
@@ -14,8 +15,11 @@ use fundamental_server::{
     CredentialSource, HttpContext, Route, Router, ServerConfig, ServerError, auth,
 };
 use reqwest::{Client, StatusCode};
+use tempfile::tempdir;
+use tokio::spawn;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use tracing::debug;
 use tracing_test::traced_test;
 
@@ -106,9 +110,39 @@ impl AppPart<Site> for SignedInSessions {
         &self,
         _served: &Served,
         _state: &Site,
-    ) -> Result<Option<SessionVerifier>, AnyError> {
-        Ok(Some(SessionVerifier::new(OneSession)))
+    ) -> Result<Option<SharedVerifier>, AnyError> {
+        Ok(Some(SharedVerifier::new(OneSession)))
     }
+}
+
+/// Reads sessions from the [`SESSION`] cookie, as [`CookieSessions`] does, but cannot build
+/// its verifier.
+struct BrokenSessions;
+
+impl AppPart<Site> for BrokenSessions {
+    fn install(
+        &self,
+        served: &Served,
+        router: Router<Site>,
+        server: ServerConfig,
+    ) -> Result<(Router<Site>, ServerConfig), AnyError> {
+        CookieSessions.install(served, router, server)
+    }
+
+    fn verifier(
+        &self,
+        _served: &Served,
+        _state: &Site,
+    ) -> Result<Option<SharedVerifier>, AnyError> {
+        Err(stand_in_cause())
+    }
+}
+
+/// A cause a verifier cannot be built for, `API_013`, standing in for a real one.
+fn stand_in_cause() -> AnyError {
+    AnyError::new(ServerError::MissingVerifier {
+        routes: "a stand-in cause".to_owned(),
+    })
 }
 
 /// The test app, its pages served over a [`Site`].
@@ -122,9 +156,9 @@ fn site() -> App<Site> {
 
 /// The app `www`, its web listener on `port`, from a manifest in a directory dropped once loaded.
 fn settings(port: u16) -> AppSettings {
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempdir().expect("a directory");
     let manifest = dir.path().join(AppSettings::MANIFEST);
-    std::fs::write(
+    write(
         &manifest,
         format!(
             "[server]\ntls = \"terminated_upstream\"\n[apps.www]\nweb = {{ host = \"127.0.0.1\", port = {port} }}\n"
@@ -137,7 +171,7 @@ fn settings(port: u16) -> AppSettings {
 /// `app` serving on `port` until the returned sender is sent to or dropped.
 fn serve(app: App<Site>, port: u16) -> (oneshot::Sender<()>, JoinHandle<Result<(), AnyError>>) {
     let (stop, stopped) = oneshot::channel::<()>();
-    let served = tokio::spawn(async move {
+    let served = spawn(async move {
         app.serve_until(&settings(port), async move {
             if stopped.await.is_err() {
                 debug!("the stop sender was dropped, so the app stops");
@@ -196,7 +230,7 @@ async fn answer(port: u16, path: &str, sessions: &[Option<&str>]) -> Vec<Answer>
             }
             return answers;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        sleep(Duration::from_millis(50)).await;
     }
     panic!("the web listener on {port} never answered");
 }
@@ -244,7 +278,7 @@ async fn a_verifier_the_builder_attaches_signs_a_cookie_session_in() {
 
     assert_signed_in(&answers);
     assert!(logs_contain("the web listener verifies sessions"));
-    assert!(logs_contain("given_by=\"app\""));
+    assert!(logs_contain("given_by=the app"));
 }
 
 #[tokio::test]
@@ -253,7 +287,9 @@ async fn a_verifier_a_part_attaches_signs_a_cookie_session_in() {
     let answers = ask(|| site().part(SignedInSessions), "/account", &SESSIONS).await;
 
     assert_signed_in(&answers);
-    assert!(logs_contain("given_by=\"part\""));
+    assert!(logs_contain(
+        "given_by=the part session_verifier::SignedInSessions"
+    ));
 }
 
 #[tokio::test]
@@ -295,7 +331,7 @@ fn a_check_passes_a_cookie_session_with_a_verifier() {
 }
 
 #[test]
-fn two_verifiers_are_refused_at_start_up() {
+fn two_verifiers_are_refused_by_a_check_naming_who_gave_each() {
     let error = site()
         .part(SignedInSessions)
         .verifier(|_: &Served, _: &Site| Ok::<_, AnyError>(OneSession))
@@ -303,20 +339,61 @@ fn two_verifiers_are_refused_at_start_up() {
         .expect_err("two verifiers leave which one verifies a session unclear");
     assert_eq!(error.get().error_code(), "SERVE_013", "{error:?}");
     assert_eq!(error.get().http_status_code(), 500);
+    let message = error.to_string();
+    assert!(
+        message.contains("the app, the part session_verifier::SignedInSessions"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+#[traced_test]
+async fn two_verifiers_are_refused_at_start_up_and_logged_with_who_gave_each() {
+    let app = site()
+        .part(SignedInSessions)
+        .verifier(|_: &Served, _: &Site| Ok::<_, AnyError>(OneSession));
+    let (_stop, served) = serve(app, free_port());
+
+    let error = served
+        .await
+        .expect("the app's task ends")
+        .expect_err("two verifiers are refused");
+
+    assert_eq!(error.get().error_code(), "SERVE_013", "{error:?}");
+    assert!(logs_contain("the app stopped"));
+    assert!(logs_contain("SERVE_013"));
+    assert!(logs_contain(
+        "the app, the part session_verifier::SignedInSessions"
+    ));
+    assert!(!logs_contain("serving the app"), "no listener opened");
 }
 
 #[test]
-fn a_verifier_that_cannot_be_built_refuses_the_start_with_its_own_error() {
+fn a_verifier_the_builder_cannot_build_refuses_the_start_naming_the_app() {
     let error = site()
         .part(CookieSessions)
-        .verifier(|_: &Served, _: &Site| {
-            Err::<OneSession, _>(AnyError::new(ServerError::MissingVerifier {
-                routes: "a stand-in cause".to_owned(),
-            }))
-        })
+        .verifier(|_: &Served, _: &Site| Err::<OneSession, _>(stand_in_cause()))
         .check(&settings(free_port()))
         .expect_err("a verifier that cannot be built stops the start");
-    assert_eq!(error.get().error_code(), "API_013", "{error:?}");
+    assert_eq!(error.get().error_code(), "SERVE_014", "{error:?}");
+    assert!(cause_codes(&error).contains(&"API_013"), "{error:?}");
+    assert!(error.to_string().contains("the app"), "{error}");
+}
+
+#[test]
+fn a_verifier_a_part_cannot_build_refuses_the_start_naming_the_part() {
+    let error = site()
+        .part(BrokenSessions)
+        .check(&settings(free_port()))
+        .expect_err("a verifier that cannot be built stops the start");
+    assert_eq!(error.get().error_code(), "SERVE_014", "{error:?}");
+    assert_eq!(error.get().http_status_code(), 500);
+    assert!(cause_codes(&error).contains(&"API_013"), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("the part session_verifier::BrokenSessions"),
+        "{message}"
+    );
 }
 
 #[test]
