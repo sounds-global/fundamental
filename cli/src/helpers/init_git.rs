@@ -5,7 +5,7 @@ use std::process::Output;
 
 use tracing::{info, instrument, warn};
 
-use super::git_command;
+use super::{capture_program, git_command};
 
 /// Makes `root` a git repository unless it is inside a git work tree already, so an existing
 /// repository, its `.git` and its history are left as they are and no repository is nested in
@@ -31,10 +31,12 @@ pub(crate) fn init_git(root: &Path) {
 )]
 #[instrument(skip_all, fields(root = %root.display()))]
 fn needs_a_repository(root: &Path) -> bool {
-    let output = git_command(root)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .env("LC_ALL", "C")
-        .output();
+    let output = capture_program(
+        "git",
+        git_command(root)
+            .args(["rev-parse", "--is-inside-work-tree"])
+            .env("LC_ALL", "C"),
+    );
     let output = match output {
         Ok(output) => output,
         Err(error) => {
@@ -75,7 +77,7 @@ fn needs_a_repository(root: &Path) -> bool {
 )]
 #[instrument(skip_all, fields(root = %root.display()))]
 fn run_git_init(root: &Path) {
-    match git_command(root).arg("init").output() {
+    match capture_program("git", git_command(root).arg("init")) {
         Ok(output) if output.status.success() => {
             info!(path = %root.display(), "git init ran: the project is a new git repository");
         }

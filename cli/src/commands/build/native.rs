@@ -7,7 +7,7 @@ use std::process::Command;
 use clap::ValueEnum;
 use tracing::{debug, instrument};
 
-use crate::helpers::Project;
+use crate::helpers::{Project, capture_program};
 use crate::ui::Ui;
 use crate::{CliError, CliResult};
 
@@ -152,12 +152,13 @@ pub(crate) fn cargo_tauri_build(
 /// [`CliError::TauriCliMissing`] with the install command when absent.
 #[instrument]
 pub(crate) fn ensure_tauri_cli() -> CliResult<()> {
-    let available = Command::new("cargo")
-        .args(["tauri", "--version"])
-        .output()
-        .map(|out| out.status.success())
-        .inspect_err(|error| debug!(%error, "cargo could not start, so the Tauri CLI is absent"))
-        .unwrap_or(false);
+    let available = capture_program(
+        "cargo tauri",
+        Command::new("cargo").args(["tauri", "--version"]),
+    )
+    .map(|out| out.status.success())
+    .inspect_err(|error| debug!(%error, "cargo could not start, so the Tauri CLI is absent"))
+    .unwrap_or(false);
     if available {
         Ok(())
     } else {

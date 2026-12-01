@@ -9,7 +9,7 @@ use fundamental::seed::{RELEASE_OVERRIDE_VAR, SeedError, guard_environment};
 use tracing::{debug, instrument};
 
 use super::SeedArgs;
-use crate::helpers::Project;
+use crate::helpers::{Project, run_program, spawn_failure_as};
 use crate::{CliError, CliResult, CommandContext};
 
 /// Gate the environment `vars` names, resolve the app whose seeds to run in the project
@@ -43,14 +43,18 @@ pub(crate) fn run(
     ui.section(format!("Seeding ({})", environment.name()));
     ui.detail(format!("cargo {}", cargo_args.join(" ")));
 
-    let status = Command::new("cargo")
-        .args(&cargo_args)
-        .env(RELEASE_OVERRIDE_VAR, override_value(args.release))
-        .status()
-        .map_err(|source| CliError::SeedSpawn {
+    let status = run_program(
+        "cargo",
+        Command::new("cargo")
+            .args(&cargo_args)
+            .env(RELEASE_OVERRIDE_VAR, override_value(args.release)),
+    )
+    .map_err(|error| {
+        spawn_failure_as(error, |source| CliError::SeedSpawn {
             bin: args.bin.clone(),
             source,
-        })?;
+        })
+    })?;
 
     if !status.success() {
         return Err(CliError::SeedFailed {

@@ -50,12 +50,14 @@ fn failure_error(failure: MetadataFailure) -> CliError {
 mod tests {
     use std::error::Error as _;
     use std::io;
+    use std::process::Command;
 
     use fundamental::Error as _;
     use serde_json::{Error as JsonError, from_str, json};
     use tempfile::tempdir;
 
     use super::*;
+    use crate::helpers::program::{MISSING_PROGRAM, run_program};
 
     #[test]
     fn a_directory_without_a_workspace_is_a_failed_metadata_keeping_cargos_reason() {
@@ -95,7 +97,8 @@ mod tests {
 
     #[test]
     fn a_cargo_that_cannot_start_is_a_command_spawn_keeping_its_cause() {
-        let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
+        let missing = run_program("cargo metadata", &mut Command::new(MISSING_PROGRAM))
+            .expect_err("a missing program cannot start");
         let error = target_dir_in(Err(MetadataFailure::CouldNotStart(missing)))
             .expect_err("a missing program cannot start");
         assert!(

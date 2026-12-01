@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
+use crate::helpers::{capture_program, run_program};
 use crate::{CliError, CliResult};
 
 const CONTAINERFILE: &str = include_str!("Containerfile");
@@ -79,16 +80,17 @@ impl Container {
         let context = tempfile::tempdir().map_err(|error| did_not_run(error.to_string()))?;
         std::fs::write(context.path().join("Containerfile"), CONTAINERFILE)
             .map_err(|error| did_not_run(error.to_string()))?;
-        let status = Command::new(&self.engine)
-            .args(["build", "-t", &self.image, "--build-arg"])
-            .arg(format!("RUST={}", self.rust))
-            .arg("--build-arg")
-            .arg(format!("GUNGRAUN={}", self.gungraun))
-            .arg("-f")
-            .arg(context.path().join("Containerfile"))
-            .arg(context.path())
-            .status()
-            .map_err(|source| CliError::command_spawn(format!("{} build", self.engine), source))?;
+        let status = run_program(
+            &format!("{} build", self.engine),
+            Command::new(&self.engine)
+                .args(["build", "-t", &self.image, "--build-arg"])
+                .arg(format!("RUST={}", self.rust))
+                .arg("--build-arg")
+                .arg(format!("GUNGRAUN={}", self.gungraun))
+                .arg("-f")
+                .arg(context.path().join("Containerfile"))
+                .arg(context.path()),
+        )?;
         if status.success() {
             Ok(())
         } else {
@@ -186,12 +188,17 @@ fn gungraun_in_lock(text: &str) -> Option<String> {
 }
 
 pub(crate) fn answers(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    run_program(
+        program,
+        Command::new(program)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .inspect_err(|error| {
+        debug!(program, %error, "the program could not be started; it does not answer");
+    })
+    .is_ok_and(|status| status.success())
 }
 
 fn registry() -> PathBuf {
@@ -204,9 +211,10 @@ fn registry() -> PathBuf {
 
 fn user() -> String {
     let id = |flag: &str| {
-        Command::new("id")
-            .arg(flag)
-            .output()
+        capture_program("id", Command::new("id").arg(flag))
+            .inspect_err(|error| {
+                debug!(flag, %error, "id could not be started; using 0");
+            })
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
             .filter(|id| !id.is_empty())

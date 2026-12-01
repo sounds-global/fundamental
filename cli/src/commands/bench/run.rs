@@ -7,14 +7,15 @@ use std::process::Command;
 
 use fundamental_bench::{Baseline, BenchError, Measured};
 use serde_json::Value;
-use tracing::{info, instrument};
+use tracing::{debug, info, instrument};
 
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
 use super::{BenchArgs, BenchCommand};
 
 use crate::helpers::{
-    MetadataFailure, Project, WorkspaceManifest, cargo_metadata, target_directory,
+    MetadataFailure, Project, WorkspaceManifest, capture_program, cargo_metadata, run_program,
+    target_directory,
 };
 use crate::{CliError, CliResult, CommandContext};
 
@@ -75,12 +76,11 @@ fn programs(
         if layer.is_live() {
             cargo.args(["--profile", LIVE_PROFILE]);
         }
-        let status = cargo
+        cargo
             .arg("--")
             .args(layer.program_args())
-            .env("BENCH_OUT", target_dir.join("bench"))
-            .status()
-            .map_err(|source| CliError::command_spawn("cargo bench", source))?;
+            .env("BENCH_OUT", target_dir.join("bench"));
+        let status = run_program("cargo bench", &mut cargo)?;
         info!(package = %target.package, layer = layer.target(), %status, "fun.bench.ran");
         if !status.success() {
             return Err(CliError::BenchFailed {
@@ -176,13 +176,14 @@ fn count_natively(root: &Path, target_dir: &Path, targets: &[BenchTarget]) -> Cl
     let summaries = target_dir.join("gungraun");
     clear(&summaries)?;
     for target in targets {
-        let status = Command::new("cargo")
-            .current_dir(root)
-            .arg("bench")
-            .args(target.cargo_args("instructions"))
-            .args(["--", "--save-summary=json"])
-            .status()
-            .map_err(|source| CliError::command_spawn("cargo bench", source))?;
+        let status = run_program(
+            "cargo bench",
+            Command::new("cargo")
+                .current_dir(root)
+                .arg("bench")
+                .args(target.cargo_args("instructions"))
+                .args(["--", "--save-summary=json"]),
+        )?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),
@@ -230,12 +231,10 @@ fn count_in_container(
     for target in targets {
         let mut cargo = target.cargo_args("instructions");
         cargo.extend(["--".to_owned(), "--save-summary=json".to_owned()]);
-        let status = container
-            .command(root, &built, &cargo)
-            .status()
-            .map_err(|source| {
-                CliError::command_spawn(format!("{} run", container.engine()), source)
-            })?;
+        let status = run_program(
+            &format!("{} run", container.engine()),
+            &mut container.command(root, &built, &cargo),
+        )?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),
@@ -262,9 +261,10 @@ fn declares_live_profile(root: &Path) -> bool {
 }
 
 fn rustc_version() -> Option<String> {
-    Command::new("rustc")
-        .arg("--version")
-        .output()
+    capture_program("rustc", Command::new("rustc").arg("--version"))
+        .inspect_err(|error| {
+            debug!(%error, "rustc could not be started; its version is unknown");
+        })
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())

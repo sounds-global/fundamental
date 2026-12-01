@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::io::IsTerminal;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use serde_json::{Value, json};
 
@@ -14,7 +14,8 @@ use tracing::{debug, instrument};
 use super::RunArgs;
 use crate::emit::emit;
 use crate::helpers::{
-    CommandEntry, CommandIndex, CommandSource, Manifest, Project, resolve_app_bin,
+    CommandEntry, CommandIndex, CommandSource, Manifest, Project, capture_program, resolve_app_bin,
+    run_program,
 };
 use crate::{CliError, CliResult, CommandContext};
 
@@ -259,10 +260,7 @@ fn verify(
 
 fn registered_addresses(app: &str, bin: &str, release: bool) -> CliResult<BTreeSet<String>> {
     let cargo_args = cargo_args_list(Some(app), bin, release);
-    let output = Command::new("cargo")
-        .args(&cargo_args)
-        .output()
-        .map_err(|source| CliError::command_spawn("cargo", source))?;
+    let output = capture_program("cargo", Command::new("cargo").args(&cargo_args))?;
     if !output.status.success() {
         return Err(CliError::CommandFailed {
             code: output.status.code().unwrap_or(1),
@@ -326,10 +324,14 @@ fn cargo_prefix(package: Option<&str>, bin: &str, release: bool) -> Vec<String> 
 }
 
 fn cargo_run(cargo_args: &[String]) -> CliResult<()> {
-    let status = Command::new("cargo")
-        .args(cargo_args)
-        .status()
-        .map_err(|source| CliError::command_spawn("cargo", source))?;
+    exit_checked(run_program(
+        "cargo",
+        Command::new("cargo").args(cargo_args),
+    )?)
+}
+
+/// Ok on a zero exit; the code is carried by [`CliError::CommandFailed`] otherwise.
+fn exit_checked(status: ExitStatus) -> CliResult<()> {
     if !status.success() {
         return Err(CliError::CommandFailed {
             code: status.code().unwrap_or(1),
@@ -342,15 +344,7 @@ fn cargo_run(cargo_args: &[String]) -> CliResult<()> {
 fn run_shell(line: &str, passthrough: &[String], cwd: &Path) -> CliResult<()> {
     let mut command = shell_command(line, passthrough);
     command.current_dir(cwd);
-    let status = command
-        .status()
-        .map_err(|source| CliError::command_spawn(SHELL, source))?;
-    if !status.success() {
-        return Err(CliError::CommandFailed {
-            code: status.code().unwrap_or(1),
-        });
-    }
-    Ok(())
+    exit_checked(run_program(SHELL, &mut command)?)
 }
 
 #[cfg(not(windows))]

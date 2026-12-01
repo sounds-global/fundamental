@@ -999,6 +999,10 @@ The first public release.
 
 ### Changed
 
+- Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
+  `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
+  span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.
+  Every error code, status and message is unchanged.
 - `fun messages check` now reports cargo's own standard error when `cargo metadata` exits
   non-zero, as the `problems` of `MessagesUnreadable` (`CLI_076`), where it reported only that
   the output could not be parsed. Its code is unchanged.

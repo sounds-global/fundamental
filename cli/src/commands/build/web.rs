@@ -8,7 +8,7 @@ use fundamental::build::{
     BundleFingerprint, DistSnapshot, IslandsCrate, StepPrint, WasmBuild, bindgen_cli_version,
 };
 
-use crate::helpers::{Project, cargo_target_dir};
+use crate::helpers::{Project, cargo_target_dir, run_program};
 use crate::{CliError, CliResult};
 
 /// Build the web `app`'s browser bundle into its `dist/`: `css_command`, assets, then the wasm.
@@ -253,12 +253,7 @@ fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui)
                 })?;
         shell.env("PATH", joined);
     }
-    let status = shell
-        .arg("-c")
-        .arg(command)
-        .current_dir(app_dir)
-        .status()
-        .map_err(|source| CliError::command_spawn("sh", source))?;
+    let status = run_program("sh", shell.arg("-c").arg(command).current_dir(app_dir))?;
     if !status.success() {
         return Err(CliError::CssCommandFailed {
             code: status.code().unwrap_or(-1),

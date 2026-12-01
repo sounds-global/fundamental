@@ -6,7 +6,7 @@ use std::process::Command;
 use serde_json::{Value, from_slice};
 use tracing::{debug, instrument};
 
-use crate::helpers::MetadataFailure;
+use crate::helpers::{MetadataFailure, capture_program};
 
 /// What `command`, a `cargo metadata` run at `root`, answers.
 ///
@@ -29,15 +29,15 @@ use crate::helpers::MetadataFailure;
     )
 )]
 pub(super) fn read_metadata(command: &mut Command, root: &Path) -> Result<Value, MetadataFailure> {
-    let output = command.output().map_err(|error| {
+    let output = capture_program("cargo metadata", command).map_err(|error| {
         debug!(%error, "cargo metadata could not be started");
         MetadataFailure::CouldNotStart(error)
     })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let code = output.status.code();
-        debug!(?code, %stderr, "cargo metadata exited non-zero");
-        return Err(MetadataFailure::Exited { code, stderr });
+        return Err(MetadataFailure::Exited {
+            code: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
     }
     let metadata = from_slice(&output.stdout).map_err(|error| {
         debug!(%error, "cargo metadata answered something that is not JSON");
@@ -49,6 +49,7 @@ pub(super) fn read_metadata(command: &mut Command, root: &Path) -> Result<Value,
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
     use std::io;
 
     use super::*;
@@ -65,7 +66,13 @@ mod tests {
         let Err(MetadataFailure::CouldNotStart(error)) = failure else {
             panic!("not a start failure: {failure:?}");
         };
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        let cause = error
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound),
+            "{error:?}"
+        );
         assert!(logs.contains("could not be started"), "{logs}");
     }
 
