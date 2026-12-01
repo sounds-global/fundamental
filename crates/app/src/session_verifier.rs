@@ -75,12 +75,18 @@ fn attached_verifiers<S: 'static>(
     served: &Served,
     state: &S,
 ) -> Result<Vec<(GivenBy, SharedVerifier)>, AnyError> {
-    let own = own.map(|verifier| verifier(served, state)).transpose();
+    let own = own
+        .map(|verifier| {
+            verifier(served, state).map_err(|source| GivenBy::App.verifier_unbuilt(source))
+        })
+        .transpose();
     let mut given = Vec::new();
     given.extend(built(GivenBy::App, own)?);
     for added in parts {
-        let attached = added.part.verifier(served, state);
-        given.extend(built(GivenBy::Part(added.name), attached)?);
+        given.extend(built(
+            GivenBy::Part(added.name),
+            added.verifier(served, state),
+        )?);
     }
     Ok(given)
 }
@@ -88,29 +94,22 @@ fn attached_verifiers<S: 'static>(
 /// `verifier` as one given by `given_by`, logged.
 ///
 /// # Errors
-/// [`AppError::VerifierUnbuilt`], naming `given_by`, when the verifier could not be built.
+/// The [`AppError::VerifierUnbuilt`] `verifier` is, naming who attached it.
 #[expect(
     clippy::cognitive_complexity,
     reason = "the events' own expansion; the body is one match of three arms"
 )]
 fn built(
     given_by: GivenBy,
-    verifier: Result<Option<SharedVerifier>, AnyError>,
+    verifier: Result<Option<SharedVerifier>, AppError>,
 ) -> Result<Option<(GivenBy, SharedVerifier)>, AppError> {
-    match verifier {
-        Ok(Some(verifier)) => {
-            debug!(%given_by, "a session verifier is built");
-            Ok(Some((given_by, verifier)))
-        }
-        Ok(None) => {
-            trace!(%given_by, "no session verifier is attached");
-            Ok(None)
-        }
-        Err(source) => Err(AppError::VerifierUnbuilt {
-            given_by: given_by.to_string(),
-            source,
-        }),
+    let verifier = verifier?;
+    if verifier.is_some() {
+        debug!(%given_by, "a session verifier is built");
+    } else {
+        trace!(%given_by, "no session verifier is attached");
     }
+    Ok(verifier.map(|verifier| (given_by, verifier)))
 }
 
 #[cfg(test)]
@@ -186,10 +185,7 @@ mod tests {
         name: &'static str,
         build: fn() -> Result<Option<SharedVerifier>, AnyError>,
     ) -> AddedPart<()> {
-        AddedPart {
-            name,
-            part: Box::new(Attaches(build)),
-        }
+        AddedPart::new(name, Box::new(Attaches(build)))
     }
 
     fn app_verifier() -> Verify<()> {

@@ -2,6 +2,10 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use fundamental_core::AnyError;
+
+use crate::AppError;
+
 /// Who attached a session verifier: the app's own builder, or one of its parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GivenBy {
@@ -9,6 +13,16 @@ pub(crate) enum GivenBy {
     App,
     /// A part's [`AppPart::verifier`](crate::AppPart::verifier), named by the part's type.
     Part(&'static str),
+}
+
+impl GivenBy {
+    /// `source`, wrapped as the failure to build the verifier this giver attaches.
+    pub(crate) fn verifier_unbuilt(self, source: AnyError) -> AppError {
+        AppError::VerifierUnbuilt {
+            given_by: self.to_string(),
+            source,
+        }
+    }
 }
 
 impl Display for GivenBy {
