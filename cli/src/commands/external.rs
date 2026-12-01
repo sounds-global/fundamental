@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::helpers::run_program;
 use crate::{CliError, CliResult};
 
 /// Runs `fun-<name>` for `words`, `name` first, and exits as it exits.
@@ -24,10 +25,10 @@ pub(crate) fn run(words: Vec<OsString>) -> CliResult<()> {
     let Some(program) = find(&name, &path) else {
         return Err(CliError::NoSuchCommand { name });
     };
-    let status = Command::new(&program)
-        .args(rest)
-        .status()
-        .map_err(|source| CliError::command_spawn(program.display().to_string(), source))?;
+    let status = run_program(
+        &program.display().to_string(),
+        Command::new(&program).args(rest),
+    )?;
     if status.success() {
         Ok(())
     } else {

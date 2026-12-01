@@ -15,7 +15,8 @@ use super::workspace::Workspace;
 use serde_json::Value;
 
 use crate::helpers::{
-    MetadataFailure, Project, cargo_metadata, resolved_cargo_metadata, target_directory,
+    MetadataFailure, Project, cargo_metadata, resolved_cargo_metadata, run_program,
+    target_directory,
 };
 use crate::{CliError, CliResult, CommandContext};
 
@@ -49,9 +50,7 @@ pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliRes
         }
         _ => {}
     }
-    let status = nextest(root, &filters, args)
-        .status()
-        .map_err(|source| CliError::command_spawn("cargo nextest", source))?;
+    let status = run_program("cargo nextest", &mut nextest(root, &filters, args))?;
     let text = fs::read_to_string(&report).map_err(|error| {
         warn!(%status, report = %report.display(), %error, "fun.test.no_report");
         did_not_run(format!(

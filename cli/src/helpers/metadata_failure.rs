@@ -1,10 +1,8 @@
 //! [`MetadataFailure`]: why `cargo metadata` gave no answer.
 
+use serde_json::Error as JsonError;
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
-use std::io;
-
-use serde_json::Error as JsonError;
 
 use crate::CliError;
 
@@ -15,8 +13,8 @@ use crate::CliError;
 /// makes of it.
 #[derive(Debug)]
 pub(crate) enum MetadataFailure {
-    /// `cargo` could not be started.
-    CouldNotStart(io::Error),
+    /// `cargo` could not be started: the [`CliError::CommandSpawn`] that says why.
+    CouldNotStart(CliError),
     /// `cargo metadata` ran and exited non-zero.
     Exited {
         /// Its exit code; `None` when a signal ended it.
@@ -33,7 +31,7 @@ impl MetadataFailure {
     /// otherwise what `after_start` makes of it, so each command keeps its own code.
     pub(crate) fn into_cli_error(self, after_start: impl FnOnce(Self) -> CliError) -> CliError {
         match self {
-            Self::CouldNotStart(source) => CliError::command_spawn("cargo metadata", source),
+            Self::CouldNotStart(error) => error,
             other => after_start(other),
         }
     }
@@ -67,12 +65,20 @@ impl Error for MetadataFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+    use crate::helpers::program::{MISSING_PROGRAM, run_program};
+
+    /// The start failure `read_metadata` meets when cargo is missing.
+    fn missing_cargo() -> CliError {
+        run_program("cargo metadata", &mut Command::new(MISSING_PROGRAM))
+            .expect_err("a missing program cannot start")
+    }
 
     #[test]
     fn a_start_failure_is_a_command_spawn_whatever_the_command_does_after_it() {
-        let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
-        let error = MetadataFailure::CouldNotStart(missing)
+        let error = MetadataFailure::CouldNotStart(missing_cargo())
             .into_cli_error(|_| panic!("a start failure is not an after-start one"));
         assert!(
             matches!(&error, CliError::CommandSpawn { bin, .. } if bin == "cargo metadata"),
@@ -133,16 +139,15 @@ mod tests {
 
     #[test]
     fn a_start_failure_and_a_parse_failure_keep_their_causes_and_an_exit_has_none() {
-        let missing = io::Error::new(io::ErrorKind::NotFound, "missing");
         let parse = serde_json::from_str::<serde_json::Value>("not json").expect_err("not JSON");
         let exited = MetadataFailure::Exited {
             code: None,
             stderr: String::new(),
         };
         assert!(
-            MetadataFailure::CouldNotStart(missing)
+            MetadataFailure::CouldNotStart(missing_cargo())
                 .source()
-                .is_some_and(|cause| cause.is::<io::Error>())
+                .is_some_and(|cause| cause.is::<CliError>())
         );
         assert!(
             MetadataFailure::NotJson(parse)

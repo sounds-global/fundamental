@@ -6,7 +6,7 @@ use std::process::Command;
 use serde_json::Value;
 use tracing::warn;
 
-use crate::helpers::cargo_metadata;
+use crate::helpers::{cargo_metadata, run_program, spawn_failure_as};
 use crate::{CliError, CliResult, CommandContext};
 
 /// Read by `fundamental_db::migration::generate::NAME_VARIABLE`.
@@ -162,9 +162,11 @@ pub(crate) fn run(package: Option<String>, writes: &Writes, ctx: CommandContext)
     for variable in cleared {
         command.env_remove(variable);
     }
-    let status = command.status().map_err(|source| CliError::MigrateSpawn {
-        bin: "cargo test".to_owned(),
-        source,
+    let status = run_program("cargo test", &mut command).map_err(|error| {
+        spawn_failure_as(error, |source| CliError::MigrateSpawn {
+            bin: "cargo test".to_owned(),
+            source,
+        })
     })?;
     if !status.success() {
         return Err(CliError::MigrateFailed {

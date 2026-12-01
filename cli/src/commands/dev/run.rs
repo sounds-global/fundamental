@@ -17,7 +17,7 @@ use crate::commands::build::native::{
     native_crate_name, native_dir,
 };
 use crate::commands::build::web::{build_islands, build_styles_and_assets};
-use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin};
+use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin, run_program};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -352,9 +352,8 @@ fn run_mobile(
 #[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
 fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
     let program = program_label(platform);
-    let status = command.status().map_err(|source| {
-        error!(program = %program, error = %source, "fun dev: the native program could not start");
-        CliError::command_spawn(&program, source)
+    let status = run_program(&program, &mut command).inspect_err(|error| {
+        error!(program = %program, %error, "fun dev: the native program could not start");
     })?;
     check_exit(status, &program)
 }
