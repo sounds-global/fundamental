@@ -37,7 +37,7 @@ jobs:
             libayatana-appindicator3-dev libdbus-1-dev libudev-dev libssl-dev pkg-config libtss2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: lint
@@ -81,7 +81,7 @@ jobs:
           job: test
       - run: cargo nextest run --workspace
       - run: cargo test --doc --workspace --all-features
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: test
@@ -106,7 +106,7 @@ jobs:
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: docs
@@ -130,7 +130,7 @@ jobs:
           for crate in $crates; do
             cargo check --target wasm32-unknown-unknown -p "$crate" --no-default-features --features hydrate
           done
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: browser
@@ -147,7 +147,7 @@ jobs:
         with:
           job: messages
       - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: messages
@@ -188,7 +188,7 @@ jobs:
           key: bench-build-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: bench-build-
       - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- bench
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: bench

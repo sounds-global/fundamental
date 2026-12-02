@@ -54,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test -p fundamental_keys --features client-tpm --test tpm_device_key
 
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/rust-build-save
         with:
           job: native
