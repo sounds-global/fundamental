@@ -22,9 +22,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: native
       # The keychain test asks `cargo tree --offline` about the whole workspace.
       - run: cargo fetch --locked
 
@@ -53,3 +53,8 @@ jobs:
       - name: the device key in a TPM, against swtpm
         if: runner.os == 'Linux'
         run: cargo test -p fundamental_keys --features client-tpm --test tpm_device_key
+
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: native

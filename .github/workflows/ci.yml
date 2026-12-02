@@ -26,9 +26,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: lint
       - name: system libraries
         run: |
           sudo apt-get update
@@ -37,6 +37,10 @@ jobs:
             libayatana-appindicator3-dev libdbus-1-dev libudev-dev libssl-dev pkg-config libtss2-dev
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: lint
 
   test:
     name: tests
@@ -55,9 +59,6 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: system libraries
         run: |
           sudo apt-get update
@@ -74,8 +75,16 @@ jobs:
           while [ -e "/proc/$pid" ]; do sleep 2; done
           cat /tmp/free-disk.log
           df -h /
+      # After the disk is freed: the restored build is several GB.
+      - uses: ./.github/actions/rust-build
+        with:
+          job: test
       - run: cargo nextest run --workspace
       - run: cargo test --doc --workspace --all-features
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: test
 
   docs:
     name: reference docs
@@ -85,9 +94,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: docs
       - name: system libraries
         run: |
           sudo apt-get update
@@ -97,6 +106,10 @@ jobs:
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: docs
 
   browser:
     name: every browser build compiles
@@ -106,9 +119,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: browser
       - name: each crate with a hydrate feature, for wasm32
         run: |
           crates=$(cargo metadata --format-version 1 --no-deps | jq -r '
@@ -117,6 +130,10 @@ jobs:
           for crate in $crates; do
             cargo check --target wasm32-unknown-unknown -p "$crate" --no-default-features --features hydrate
           done
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: browser
 
   messages:
     name: every crate's messages
@@ -126,10 +143,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: messages
       - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: messages
 
   bench:
     name: instruction counts within the baseline
@@ -144,9 +165,9 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-build
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          job: bench
       # The counting image (valgrind and gungraun-runner) is named for the toolchain and the
       # gungraun version, so these two files decide when it changes.
       - name: restore the counting image
@@ -167,6 +188,10 @@ jobs:
           key: bench-build-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: bench-build-
       - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- bench
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-build-save
+        with:
+          job: bench
       - name: keep the counting image
         if: "!cancelled() && github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true'"
         run: |

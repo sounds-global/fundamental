@@ -1,0 +1,28 @@
+name: rust build, saved
+description: >
+  Saves the job's build for the runs after it, named for this commit, with the commit it was built
+  from recorded inside (`.github/actions/rust-build` reads it). Call it last, and only on main: a
+  pull request can restore a cache main saved, never one another pull request saved.
+
+inputs:
+  job:
+    description: The job's name, the same one given to rust-build.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: record the commit this build is of
+      shell: bash
+      run: |
+        mkdir -p target
+        echo "$GITHUB_SHA" > target/.built-from
+        echo "saving the build of $GITHUB_SHA: $(du -sh target | cut -f1)"
+    - uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: rust-build-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ github.sha }}

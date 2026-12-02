@@ -1,0 +1,66 @@
+name: rust build, restored
+description: >
+  Restores the job's build from the newest one main saved against the same toolchain and
+  Cargo.lock, workspace crates included, and marks as changed only the files that differ from
+  the commit it was built from, so cargo rebuilds what changed and nothing else.
+  `.github/actions/rust-build-save` saves it again at the end of a job on main.
+
+# Why not Swatinem/rust-cache. It names a cache after the toolchain and the manifests alone, so a
+# push to main that changes neither finds its cache already saved and never refreshes it, and it
+# leaves the workspace's own crates out. Every run then rebuilt every workspace crate (4m48s of the
+# tests job's 6m20s). Why not sccache: it caches no binary, proc-macro or link step, and test
+# binaries are most of what the tests job builds.
+#
+# Why the timestamps. A fresh checkout gives every file a new mtime, and cargo rebuilds a crate whose
+# source is newer than its last build. Each tracked file gets one fixed old mtime, and the files that
+# differ between this checkout and the commit the restored build was made from get the current time.
+# A file's last commit time is not used: on a pull request's merge commit, a file the pull request
+# changed can carry a commit time older than main's build, and cargo would skip a crate it must build.
+
+inputs:
+  job:
+    description: The job's name, which names its build cache.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: restore the build
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: rust-build-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-${{ github.sha }}
+        restore-keys: rust-build-${{ inputs.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', '.cargo/config.toml') }}-
+
+    - name: mark what changed since the restored build
+      shell: bash
+      env:
+        RESTORED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+      run: |
+        # 2000-01-01: older than any build, so an unchanged file never makes cargo rebuild.
+        git ls-files -z | xargs -0 touch -c -t 200001010000
+        built_from=$(cat target/.built-from 2>/dev/null || true)
+        if [ -z "$RESTORED_KEY" ]; then
+          echo "no build of this toolchain and Cargo.lock was saved yet; this run builds everything"
+          exit 0
+        fi
+        if [ -z "$built_from" ]; then
+          echo "::warning::the restored build ($RESTORED_KEY) does not say which commit it was built from; every workspace crate rebuilds"
+          git ls-files -z | xargs -0 touch -c
+          exit 0
+        fi
+        if ! git cat-file -e "$built_from^{commit}" 2>/dev/null \
+          && ! git fetch --quiet --no-tags --depth=1 origin "$built_from"; then
+          echo "::warning::the restored build was made from $built_from, which cannot be fetched; every workspace crate rebuilds"
+          git ls-files -z | xargs -0 touch -c
+          exit 0
+        fi
+        changed=$(( $(git diff --name-only "$built_from" HEAD | wc -l) ))
+        [ "$changed" -gt 0 ] && git diff --name-only -z "$built_from" HEAD | xargs -0 touch -c
+        echo "restored the build of $built_from ($RESTORED_KEY); $changed files changed since, their crates rebuild"
+        du -sh target 2>/dev/null || true
