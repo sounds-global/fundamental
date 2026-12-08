@@ -29,13 +29,6 @@ pub(crate) trait KindSet: Send + Sync {
     ) -> FireFuture<'a>;
 }
 
-/// The stored value of every kind `sets` serve, set by set in the order given.
-pub(crate) fn served_kinds(sets: &[Arc<dyn KindSet>]) -> Vec<&'static str> {
-    sets.iter()
-        .flat_map(|set| set.kinds().iter().copied())
-        .collect()
-}
-
 /// The [`KindSet`] of one `JobKind` enum and its handler.
 pub(crate) struct HandlerSet<K, H> {
     handler: Arc<H>,
@@ -102,6 +95,13 @@ where
             Ok(outcome)
         })
     }
+}
+
+/// The stored value of every kind `sets` serve, set by set in the order given.
+pub(crate) fn served_kinds(sets: &[Arc<dyn KindSet>]) -> Vec<&'static str> {
+    sets.iter()
+        .flat_map(|set| set.kinds().iter().copied())
+        .collect()
 }
 
 #[cfg(test)]

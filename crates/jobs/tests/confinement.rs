@@ -13,7 +13,9 @@ use fundamental_macros::{Variant, job};
 use fundamental_runtime::OutboxDrain as _;
 use fundamental_sql::SqlPool;
 use fundamental_test_containers::sql::SqlSchema;
-use support::{Deadline, Recording, database_now, drain, effects_for, job, subject};
+use support::{
+    Deadline, Recording, database_now, drain, effects_for, job, schema_with_jobs, subject,
+};
 use uuid::Uuid;
 
 /// A second kind, served beside the deadlines.
@@ -48,7 +50,7 @@ async fn schedule_due(pool: &SqlPool, name: &str) {
 
 #[tokio::test]
 async fn a_confined_drain_fires_only_its_own_jobs() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let ours = Uuid::new_v4();
     let theirs = Uuid::new_v4();
     let mine = [
@@ -95,7 +97,7 @@ async fn a_confined_drain_over_a_missing_table_fails() {
 
 #[tokio::test]
 async fn a_confined_drain_stays_confined_when_it_serves_another_kind() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let ours = Uuid::new_v4();
     let mine = format!("hold/{ours}/{}:1", Uuid::new_v4());
     let other = format!("hold/{}/{}:1", Uuid::new_v4(), Uuid::new_v4());
@@ -116,7 +118,7 @@ async fn a_confined_drain_stays_confined_when_it_serves_another_kind() {
 
 #[tokio::test]
 async fn a_confined_drain_stays_confined_when_it_serves_mounted_jobs() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let ours = Uuid::new_v4();
     let mine = format!("hold/{ours}/{}:1", Uuid::new_v4());
     let other = format!("hold/{}/{}:1", Uuid::new_v4(), Uuid::new_v4());
