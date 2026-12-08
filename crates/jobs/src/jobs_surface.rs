@@ -12,12 +12,16 @@ use tracing::{info, instrument};
 use crate::job_kind::{validate_disjoint, validate_kinds};
 use crate::job_mounts::mounted_sets;
 use crate::kind_set::{HandlerSet, KindSet, served_kinds};
+use crate::report_unserved_kinds::report_unserved_kinds;
 use crate::{
     JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
     MountedJobs,
 };
 
 /// Fires an application's durable jobs on the runtime, each once through its [`JobHandler`].
+///
+/// At start it logs one error naming every kind it does not serve that has pending jobs, with
+/// how many each has, and starts all the same: another app may be the one serving that kind.
 #[must_use = "a JobsSurface does nothing until handed to a Runtime"]
 pub struct JobsSurface<K, H> {
     name: &'static str,
@@ -159,6 +163,7 @@ where
                 _served,
             } = *self;
             let kinds = served_kinds(&sets);
+            report_unserved_kinds(name, &pool, &kinds).await;
             let drain = Arc::new(
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,

@@ -39,6 +39,7 @@ mod jobs_settings;
 mod jobs_surface;
 mod kind_set;
 mod mounted_jobs;
+mod report_unserved_kinds;
 mod rescheduled;
 mod schedule_jobs;
 mod scheduled;

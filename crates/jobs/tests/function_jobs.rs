@@ -22,7 +22,7 @@ use fundamental_runtime::{OutboxDrain, Surface};
 use fundamental_sql::SqlPool;
 use support::{
     Deadline, Effect, HandlerRefused, Recording, Step, count_jobs, database_now, drain_until_idle,
-    effects, quick, schema_with_jobs, subject,
+    effects, quick, schedule, schema_with_jobs, subject, unserved_errors,
 };
 use tokio::time::sleep;
 use tracing_test::traced_test;
@@ -141,17 +141,6 @@ fn settings() -> JobsSettings {
         defer_secs: 2,
         ..quick()
     }
-}
-
-async fn schedule<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject, due_in: TimeDelta) {
-    let due = database_now(pool).await + due_in;
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, subject, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
 }
 
 async fn row<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject) -> Option<ScheduledJob> {
@@ -577,4 +566,30 @@ async fn a_fired_job_function_is_logged_under_its_name() {
     assert!(logs_contain("jobs.function{job=\"invoice.reminder\""));
     assert!(logs_contain("job function called job=\"invoice.reminder\""));
     assert!(!logs_contain("jobs.function{job=\"lapse_hold\""));
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_surface_of_mounted_jobs_logs_an_error_for_the_pending_kinds_it_does_not_serve() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let far = TimeDelta::hours(1);
+    schedule(&pool, Deadline::HoldLapse, &subject("hold/1"), far).await;
+    schedule(&pool, LapseHold, &subject("hold/2"), far).await;
+    schedule(&pool, Remind, &subject("invoice/1"), far).await;
+    let surface = JobsSurface::mounting(
+        "jobs",
+        pool.clone(),
+        register_jobs(JobMounts::new(App::done())),
+        quick(),
+    )
+    .expect("a surface of mounted jobs");
+
+    let guard = Box::new(surface)
+        .start()
+        .await
+        .expect("started all the same");
+    guard.stop().await.expect("a clean stop");
+
+    logs_assert(unserved_errors(1));
+    assert!(logs_contain("counts={\"hold.lapse\": 1}"));
 }
