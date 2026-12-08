@@ -24,10 +24,7 @@ pub(crate) fn record_names(project: &Project, app: &str, ui: &Ui) -> CliResult<(
         return Ok(());
     }
     let mounted = MountedNames::of_app(project, app)?;
-    for unknown in mounted.unknown() {
-        warn!(app, marker = %unknown, "a mounted marker's stored name could not be told");
-        ui.note(format!("{}: not recorded, {unknown}", NamesFile::NAME));
-    }
+    say_unknown(app, &mounted, ui);
     let file = NamesFile::of_app(&app_dir)?;
     let added = file.record(mounted.names())?;
     if !added.is_empty() {
@@ -39,6 +36,14 @@ pub(crate) fn record_names(project: &Project, app: &str, ui: &Ui) -> CliResult<(
         ));
     }
     Ok(())
+}
+
+/// Says which mounted markers of `app` are left out of its file, and why.
+fn say_unknown(app: &str, mounted: &MountedNames, ui: &Ui) {
+    for unknown in mounted.unknown() {
+        warn!(app, marker = %unknown, "a mounted marker's stored name could not be told");
+        ui.note(format!("{}: not recorded, {unknown}", NamesFile::NAME));
+    }
 }
 
 #[cfg(test)]

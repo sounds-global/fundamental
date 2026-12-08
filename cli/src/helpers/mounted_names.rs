@@ -7,7 +7,10 @@ use std::path::Path;
 use syn::ext::IdentExt;
 use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, ExprLit, Ident, Item, ItemFn, Lit, LitStr, Meta, Token, bracketed};
+use syn::{
+    Attribute, Expr, ExprLit, Ident, Item, ItemFn, ItemMod, Lit, LitStr, Macro, Meta, Token,
+    bracketed,
+};
 use tracing::{debug, instrument};
 
 use super::{Project, StoredName, StoredNameKind};
@@ -118,11 +121,12 @@ impl Sources {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
-            if path.is_dir() {
-                if !(file_name.starts_with('.') || file_name == "target") {
-                    self.read_tree(&path, krate)?;
-                }
-            } else if let Some(krate) = krate
+            let directory = path.is_dir();
+            let skipped = file_name.starts_with('.') || file_name == "target";
+            if directory && !skipped {
+                self.read_tree(&path, krate)?;
+            } else if !directory
+                && let Some(krate) = krate
                 && path.extension().is_some_and(|extension| extension == "rs")
             {
                 self.read_file(&path, krate)?;
@@ -147,29 +151,34 @@ impl Sources {
         for item in items {
             match item {
                 Item::Fn(function) => self.declarations.extend(declaration(function, krate)),
-                Item::Macro(invocation) => {
-                    let kind =
-                        invocation.mac.path.segments.last().and_then(|last| {
-                            StoredNameKind::of_mount_macro(&last.ident.to_string())
-                        });
-                    if let Some(kind) = kind
-                        && let Ok(paths) = listed_markers.parse2(invocation.mac.tokens.clone())
-                    {
-                        self.mounts.extend(paths.into_iter().map(|path| Mount {
-                            kind,
-                            krate: krate.to_owned(),
-                            path,
-                        }));
-                    }
-                }
-                Item::Mod(module) => {
-                    if let Some((_, items)) = &module.content {
-                        self.read_items(items, krate);
-                    }
-                }
+                Item::Macro(invocation) => self.read_mounts(&invocation.mac, krate),
+                Item::Mod(ItemMod {
+                    content: Some((_, items)),
+                    ..
+                }) => self.read_items(items, krate),
                 _ => {}
             }
         }
+    }
+
+    /// Keeps what `invocation` mounts when it is one of the three mount lists.
+    fn read_mounts(&mut self, invocation: &Macro, krate: &str) {
+        let kind = invocation
+            .path
+            .segments
+            .last()
+            .and_then(|last| StoredNameKind::of_mount_macro(&last.ident.to_string()));
+        let Some(kind) = kind else {
+            return;
+        };
+        let Ok(paths) = listed_markers.parse2(invocation.tokens.clone()) else {
+            return;
+        };
+        self.mounts.extend(paths.into_iter().map(|path| Mount {
+            kind,
+            krate: krate.to_owned(),
+            path,
+        }));
     }
 
     /// The stored name of the declaration `mount` lists, or why it cannot be told.

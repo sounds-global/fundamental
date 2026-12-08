@@ -44,7 +44,7 @@ mod tests {
 
     #[test]
     fn names_are_ordered_by_kind_then_by_name() {
-        let mut names = vec![
+        let mut names = [
             StoredName::new(StoredNameKind::Slice, "mine"),
             StoredName::new(StoredNameKind::Job, "send_reminder"),
             StoredName::new(StoredNameKind::Job, "lapse_hold"),

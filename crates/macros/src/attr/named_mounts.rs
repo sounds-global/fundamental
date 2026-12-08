@@ -18,22 +18,7 @@ impl Parse for NamedMounts {
         let mut retired: Option<Vec<LitStr>> = None;
         while !input.is_empty() {
             if input.peek(Ident) && input.peek2(Token![=]) {
-                let key: Ident = input.parse()?;
-                if key != "retired" {
-                    return Err(syn::Error::new_spanned(
-                        key,
-                        "a mount list takes markers and `retired = [\"name\", …]`",
-                    ));
-                }
-                if retired.is_some() {
-                    return Err(syn::Error::new_spanned(key, "`retired` is given twice"));
-                }
-                input.parse::<Token![=]>()?;
-                let content;
-                bracketed!(content in input);
-                let names: Punctuated<LitStr, Token![,]> =
-                    content.parse_terminated(|name| name.parse::<LitStr>(), Token![,])?;
-                retired = Some(names.into_iter().collect());
+                retired = Some(retired_names(input, retired.is_some())?);
             } else {
                 markers.push(input.parse::<Path>()?);
             }
@@ -46,6 +31,26 @@ impl Parse for NamedMounts {
             retired: retired.unwrap_or_default(),
         })
     }
+}
+
+/// The names of `retired = ["name", …]`, refusing another key and a second `retired`.
+fn retired_names(input: ParseStream, given: bool) -> syn::Result<Vec<LitStr>> {
+    let key: Ident = input.parse()?;
+    if key != "retired" {
+        return Err(syn::Error::new_spanned(
+            key,
+            "a mount list takes markers and `retired = [\"name\", …]`",
+        ));
+    }
+    if given {
+        return Err(syn::Error::new_spanned(key, "`retired` is given twice"));
+    }
+    input.parse::<Token![=]>()?;
+    let content;
+    bracketed!(content in input);
+    let names: Punctuated<LitStr, Token![,]> =
+        content.parse_terminated(|name| name.parse::<LitStr>(), Token![,])?;
+    Ok(names.into_iter().collect())
 }
 
 #[cfg(test)]

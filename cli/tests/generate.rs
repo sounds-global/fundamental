@@ -910,6 +910,22 @@ fn replace_in(path: &Path, from: &str, to: &str) {
     fs::write(path, text.replace(from, to)).unwrap();
 }
 
+/// Runs `fun build` in the generated project at `root`, which must succeed.
+fn fun_build(root: &Path) {
+    let built = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(["build"])
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", generated_build_dir(root))
+        .current_dir(root)
+        .output()
+        .expect("spawn fun build");
+    assert!(
+        built.status.success(),
+        "`fun build` failed:\n{}",
+        build_errors(&built.stderr)
+    );
+}
+
 #[test]
 fn a_new_app_has_a_names_file_that_passes_the_check_until_it_mounts_a_name() {
     let (_tmp, root) = new_project("acme", &["--surfaces", "sync", "--yes"]);
@@ -953,18 +969,7 @@ fn a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_o
     let build = || cargo_in_generated(&root, &["build", "-p", "main"]);
 
     // `fun build` records the name the app now mounts, then builds.
-    let built = Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(["build"])
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", generated_build_dir(&root))
-        .current_dir(&root)
-        .output()
-        .expect("spawn fun build");
-    assert!(
-        built.status.success(),
-        "`fun build` failed:\n{}",
-        build_errors(&built.stderr)
-    );
+    fun_build(&root);
     assert!(read(&names).ends_with("\nslice mine\n"), "{}", read(&names));
     let (passed, stderr) = names_check(&root);
     assert!(passed, "the recorded file passes the check: {stderr}");
