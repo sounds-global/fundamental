@@ -13,6 +13,7 @@ use tracing::subscriber::set_global_default;
 use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::registry;
 
 #[derive(Clone, Debug, Model)]
 #[model(offline, syncable, table = "channel_summaries")]
@@ -115,13 +116,12 @@ impl Visit for RefreshFields {
 /// The names the refresh loop reports for one change to the source.
 async fn refreshed_names() -> Vec<String> {
     let refreshed = RefreshedProjections::default();
-    set_global_default(tracing_subscriber::registry().with(refreshed.clone()))
-        .expect("the only subscriber");
-    let registry = Arc::new(register_projections(ProjectionRegistry::new()));
+    set_global_default(registry().with(refreshed.clone())).expect("the only subscriber");
+    let projections = Arc::new(register_projections(ProjectionRegistry::new()));
     let publisher = BroadcastChangePublisher::new(32);
     let handle = tokio::spawn(run_projection_refresh(
         publisher.subscribe(),
-        registry,
+        projections,
         Arc::new(MemorySliceStore::new()),
     ));
     publisher.publish(message_change()).await.expect("publish");
