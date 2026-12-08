@@ -12,7 +12,7 @@ use tracing::{info, instrument};
 use crate::job_kind::{validate_disjoint, validate_kinds};
 use crate::job_mounts::mounted_sets;
 use crate::kind_set::{HandlerSet, KindSet, served_kinds};
-use crate::unserved_kinds::report_unserved_kinds;
+use crate::report_unserved_kinds::report_unserved_kinds;
 use crate::{
     JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
     MountedJobs,

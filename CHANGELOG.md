@@ -26,11 +26,12 @@ The first public release.
   surface's existing constructors are unchanged.
 - A `JobsSurface` reports at start the pending jobs nothing in it serves. When jobs are pending
   under a kind the surface does not serve, which is what a job renamed or removed too early
-  leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `kinds` (the
-  kind names), `counts` (how many jobs are pending under each) and `served`. The surface starts
-  and fires its own jobs all the same, because another app may be the one serving that kind. It
+  leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `counts` (each
+  such kind's name and how many jobs are pending under it) and `served`. The surface starts and
+  fires its own jobs all the same, because another app may be the one serving that kind. It
   covers enum-based kinds and `#[job]` functions alike, and logs nothing when every pending kind
-  is served.
+  is served. When the pending jobs cannot be counted, the surface logs a warning with `surface`
+  and the error's `code` instead, and starts: the report never keeps a surface from starting.
 - `#[slice]` and `#[projection]` take their name from the function they are on, so
   `#[slice(Animal)]` on `async fn mine` is the slice `mine` and
   `#[projection(ChannelSummary, sources(Message))]` on `async fn summarize_channel` is the

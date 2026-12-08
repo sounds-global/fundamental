@@ -22,7 +22,7 @@ use fundamental_runtime::{OutboxDrain, Surface};
 use fundamental_sql::SqlPool;
 use support::{
     Deadline, Effect, HandlerRefused, Recording, Step, count_jobs, database_now, drain_until_idle,
-    effects, quick, schema_with_jobs, subject,
+    effects, quick, schedule, schema_with_jobs, subject, unserved_errors,
 };
 use tokio::time::sleep;
 use tracing_test::traced_test;
@@ -141,17 +141,6 @@ fn settings() -> JobsSettings {
         defer_secs: 2,
         ..quick()
     }
-}
-
-async fn schedule<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject, due_in: TimeDelta) {
-    let due = database_now(pool).await + due_in;
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, subject, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
 }
 
 async fn row<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject) -> Option<ScheduledJob> {
@@ -601,16 +590,6 @@ async fn a_surface_of_mounted_jobs_logs_an_error_for_the_pending_kinds_it_does_n
         .expect("started all the same");
     guard.stop().await.expect("a clean stop");
 
-    logs_assert(|lines: &[&str]| {
-        let errors = lines
-            .iter()
-            .filter(|line| line.contains("ERROR") && line.contains("kinds=[\"hold.lapse\"]"))
-            .count();
-        if errors == 1 {
-            Ok(())
-        } else {
-            Err(format!("{errors} start-up errors, not one"))
-        }
-    });
+    logs_assert(unserved_errors(1));
     assert!(logs_contain("counts={\"hold.lapse\": 1}"));
 }

@@ -3,22 +3,20 @@
 use std::collections::BTreeMap;
 
 use fundamental_core::Error as _;
+use fundamental_core::model::SqlModel;
 use fundamental_db::DatabaseError;
 use fundamental_sql::sqlx::Row as _;
 use fundamental_sql::{SqlError, SqlPool};
 use tracing::{error, instrument, warn};
 
-use crate::JobError;
-
-/// Every pending job, counted by the kind it is stored under.
-const PENDING_BY_KIND: &str = "SELECT kind, count(*)::BIGINT AS pending FROM fundamental_jobs \
-                               WHERE fired_at IS NULL GROUP BY kind";
+use crate::{JobError, ScheduledJob};
 
 /// Logs one error naming every kind outside `served` that has pending jobs, with how many each
 /// has: jobs that wait unfired unless another app serves their kind.
 ///
-/// Never fails. A count that could not be read is logged as a warning, so that the surface
-/// starts either way.
+/// Never fails. The report is advice about jobs other than the surface's own, so a count that
+/// could not be read is logged as a warning and the surface starts either way; a database the
+/// surface cannot use at all still shows in its drain.
 #[instrument(name = "jobs.unserved_kinds", skip_all, fields(surface = surface))]
 pub(crate) async fn report_unserved_kinds(
     surface: &'static str,
@@ -41,10 +39,8 @@ pub(crate) async fn report_unserved_kinds(
     if counts.is_empty() {
         return;
     }
-    let kinds: Vec<&str> = counts.keys().map(String::as_str).collect();
     error!(
         surface,
-        ?kinds,
         ?counts,
         ?served,
         "pending jobs are stored under kinds this surface does not serve; they wait unfired \
@@ -58,8 +54,22 @@ fn unserved(mut pending: BTreeMap<String, i64>, served: &[&'static str]) -> BTre
     pending
 }
 
+/// Every pending job, counted by the kind it is stored under.
+///
+/// The one read of the job table written as SQL: the model's query API counts the rows a query
+/// matches (`RepositoryAggregate::count_where`) but cannot group that count by a column, and the
+/// kinds to count are the ones this surface does not know. The table and its columns are still
+/// taken from [`ScheduledJob`].
+#[instrument(name = "jobs.pending_by_kind", skip_all)]
 async fn pending_by_kind(pool: &SqlPool) -> Result<BTreeMap<String, i64>, JobError> {
-    let rows = pool.fetch_all(PENDING_BY_KIND).await.map_err(unread)?;
+    let statement = format!(
+        "SELECT {kind} AS kind, count(*)::BIGINT AS pending FROM {table} \
+         WHERE {fired_at} IS NULL GROUP BY {kind}",
+        kind = ScheduledJob::KIND,
+        table = <ScheduledJob as SqlModel>::TABLE,
+        fired_at = ScheduledJob::FIRED_AT,
+    );
+    let rows = pool.fetch_all(&statement).await.map_err(unread)?;
     let mut pending = BTreeMap::new();
     for row in rows {
         let kind: String = row.try_get("kind").map_err(|e| unread(e.into()))?;

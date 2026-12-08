@@ -9,32 +9,21 @@ use std::time::Duration;
 use chrono::TimeDelta;
 use fundamental_core::Error as _;
 use fundamental_db::IsolationLevel;
-use fundamental_jobs::{JobKind, JobSubject, JobsSettings, JobsSurface, ScheduleJobs, Scheduled};
+use fundamental_jobs::{JobKind, JobsSettings, JobsSurface, ScheduleJobs, Scheduled};
 use fundamental_macros::Variant;
 use fundamental_runtime::Surface;
 use fundamental_sql::SqlPool;
-use support::{Deadline, Effect, OldDeadline, Recording, database_now, effects, subject};
+use support::{
+    Deadline, Effect, OldDeadline, Recording, UNCOUNTED, database_now, effects, schedule, subject,
+    unserved_errors,
+};
 use tracing_test::traced_test;
-
-/// What the surface logs when it finds pending jobs of a kind it does not serve.
-const UNSERVED: &str = "pending jobs are stored under kinds this surface does not serve";
 
 fn polling_often() -> JobsSettings {
     JobsSettings {
         poll_interval_ms: 100,
         ..support::quick()
     }
-}
-
-async fn schedule<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject, due_in: TimeDelta) {
-    let due = database_now(pool).await + due_in;
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, subject, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
 }
 
 /// Waits until a fire has committed its effect, for at most five seconds.
@@ -47,21 +36,6 @@ async fn fired(pool: &SqlPool) -> Vec<Effect> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Vec::new()
-}
-
-/// Exactly `expected` logged lines are the start-up error.
-fn unserved_errors(expected: usize) -> impl Fn(&[&str]) -> Result<(), String> {
-    move |lines| {
-        let found = lines
-            .iter()
-            .filter(|line| line.contains("ERROR") && line.contains(UNSERVED))
-            .count();
-        if found == expected {
-            Ok(())
-        } else {
-            Err(format!("{found} start-up errors, not {expected}"))
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
@@ -162,15 +136,33 @@ async fn a_surface_starting_beside_pending_jobs_of_kinds_it_does_not_serve_logs_
         .start()
         .await
         .expect("started all the same");
+    guard.stop().await.expect("a clean stop");
 
     logs_assert(unserved_errors(1));
-    assert!(logs_contain(
-        "kinds=[\"bouwcheck.due\", \"pin.auto-close\"]"
-    ));
     assert!(logs_contain(
         "counts={\"bouwcheck.due\": 2, \"pin.auto-close\": 1}"
     ));
     assert!(logs_contain("jobs.unserved_kinds{surface=\"jobs\"}"));
+}
+
+#[tokio::test]
+async fn a_surface_beside_pending_jobs_of_kinds_it_does_not_serve_fires_the_kind_it_serves() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    schedule(
+        &pool,
+        Deadline::BouwcheckDue,
+        &subject("site/1"),
+        -TimeDelta::seconds(1),
+    )
+    .await;
+    let surface = JobsSurface::<OldDeadline, Recording>::new(
+        "jobs",
+        pool.clone(),
+        Recording::new(),
+        polling_often(),
+    )
+    .expect("a surface serving only hold.lapse");
+    let guard = Box::new(surface).start().await.expect("started");
 
     schedule(
         &pool,
@@ -185,6 +177,45 @@ async fn a_surface_starting_beside_pending_jobs_of_kinds_it_does_not_serve_logs_
     assert_eq!(fired.len(), 1, "it fires the jobs it does serve");
     assert_eq!(fired[0].kind, "hold.lapse");
     assert_eq!(fired[0].subject, "hold/2");
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_surface_that_cannot_count_the_pending_jobs_logs_a_warning_and_starts() {
+    let (_schema, pool) = support::schema_without_jobs().await;
+    let surface = JobsSurface::<Deadline, Recording>::new(
+        "jobs",
+        pool.clone(),
+        Recording::new(),
+        polling_often(),
+    )
+    .expect("a surface");
+
+    let guard = Box::new(surface)
+        .start()
+        .await
+        .expect("started all the same");
+    guard.stop().await.expect("a clean stop");
+
+    logs_assert(|lines: &[&str]| {
+        let warnings = lines
+            .iter()
+            .filter(|line| {
+                line.contains("WARN")
+                    && line.contains(UNCOUNTED)
+                    && line.contains("jobs.unserved_kinds{surface=\"jobs\"}")
+                    && line.contains("code=")
+            })
+            .count();
+        if warnings == 1 {
+            Ok(())
+        } else {
+            Err(format!(
+                "{warnings} warnings that the count failed, not one"
+            ))
+        }
+    });
+    logs_assert(unserved_errors(0));
 }
 
 #[tokio::test]
