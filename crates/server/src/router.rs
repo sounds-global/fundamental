@@ -18,6 +18,7 @@ use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
 use crate::live_reload::{LIVE_PATH, LIVE_SCRIPT, LIVE_SCRIPT_PATH, LiveReload, LiveReloadMounted};
 use crate::middleware::{ErasedMiddleware, Middleware};
+use crate::navigator::{NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
 use crate::route::Route;
 use crate::route_pattern::RoutePattern;
 use crate::segment_ledger::SegmentLedger;
@@ -162,6 +163,19 @@ where
                 path: route.pattern().raw().to_owned(),
                 existing: existing.pattern().raw().to_owned(),
             });
+        }
+        // A router that serves a page serves the script every page loads.
+        if route.method() == Method::Get
+            && route.content_type().starts_with("text/html")
+            && !self.assets.contains_key(NAVIGATOR_PATH)
+        {
+            self.hold_asset(
+                NAVIGATOR_PATH.to_owned(),
+                StaticAsset::typed(
+                    NAVIGATOR_SCRIPT.as_bytes().to_vec(),
+                    "text/javascript; charset=utf-8",
+                ),
+            );
         }
         // The most specific template wins whatever the registration order; equal ranks keep it.
         let key = route.pattern().specificity();
@@ -2401,6 +2415,24 @@ mod tests {
         assert_eq!(script.status(), 200);
         assert!(script.content_type().contains("javascript"));
         assert!(String::from_utf8_lossy(script.body()).contains("EventSource"));
+    }
+
+    #[tokio::test]
+    async fn a_router_with_a_page_serves_the_navigator_by_version() {
+        let router = Router::<State>::new()
+            .route(Route::html("/", |_: HttpContext<State>| async {
+                Ok("home".to_owned())
+            }))
+            .expect("unique route");
+        let version = version_of(&router, NAVIGATOR_PATH);
+        let script = router
+            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
+            .await;
+        assert_eq!(script.status(), 200);
+        assert_eq!(script.content_type(), "text/javascript; charset=utf-8");
+        assert_eq!(header(&script, "cache-control"), [IMMUTABLE]);
+        assert!(String::from_utf8_lossy(script.body()).contains("data-navigation"));
+        assert!(Router::<State>::new().asset_addresses().is_empty());
     }
 
     #[tokio::test]
