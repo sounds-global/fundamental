@@ -1029,11 +1029,28 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// Mount a surface's slices: `register_slices(registry)` off wasm, and in a web crate a
 /// `pub mod slices` with a binder per slice.
 ///
+/// # Stored names
+/// Devices in the field know a slice by its name, so a name that has shipped must not vanish
+/// by accident. An app commits a `names.lock` beside its `Cargo.toml`, with a line
+/// `slice <name>` for each slice it has mounted; `fun dev` and `fun build` add new names to it,
+/// and `fun names check` fails while the committed file is behind. When the file holds a
+/// slice name that this list no longer mounts, the crate does not compile, and the error names
+/// the two ways on:
+///
+/// - the function was renamed: pin the old name on it, `#[slice(Animal, name = "mine")]`;
+/// - the slice is gone on purpose: list its name here, `retired = ["mine"]`.
+///
+/// A name that is not in the file yet compiles. One list per crate is checked against the
+/// file, the server's; `mount_device_slices!` is not.
+///
 /// # Example
 /// ```ignore
 /// mount_slices! { Mine, Channel }
 /// // generated (server): fn register_slices(SliceRegistry) -> SliceRegistry
 /// // generated (web):    mod slices { fn mine(..); fn channel(..); }
+///
+/// // `theirs` was served once and is not any more.
+/// mount_slices! { Mine, Channel, retired = ["theirs"] }
 /// ```
 #[proc_macro]
 pub fn mount_slices(input: TokenStream) -> TokenStream {
@@ -1117,10 +1134,19 @@ pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Mount a surface's projections, emitting `register_projections(registry)` off wasm.
 ///
+/// # Stored names
+/// A projection's name is stored, as a slice's is. The app's committed `names.lock` holds a
+/// line `projection <name>` for each projection it has mounted, and a name in the file that
+/// this list no longer mounts does not compile: pin it on the renamed function with
+/// `name = "…"`, or list it here in `retired = ["…"]`. See [`mount_slices!`] for the file.
+///
 /// # Example
 /// ```ignore
 /// mount_projections! { SummarizeChannel }
 /// // generated (server): fn register_projections(ProjectionRegistry) -> ProjectionRegistry
+///
+/// // `message_totals` was kept once and is not any more.
+/// mount_projections! { SummarizeChannel, retired = ["message_totals"] }
 /// ```
 #[proc_macro]
 pub fn mount_projections(input: TokenStream) -> TokenStream {
@@ -1174,6 +1200,20 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The app passes the result to `JobsSurface::mounting`, or to `JobsSurface::serving_mounted`
 /// beside its enum-based kinds. A job listed twice, or two jobs of one name, are refused when
 /// the surface is built.
+///
+/// # Stored names
+/// Pending jobs are stored under their job's name, so a job that is renamed or removed strands
+/// them. The app's committed `names.lock`, beside its `Cargo.toml`, holds a line `job <name>`
+/// for each job it has mounted; `fun dev` and `fun build` add new names to it, and
+/// `fun names check` fails while the committed file is behind. A name in the file that this
+/// list no longer mounts does not compile, and the error names the two ways on: pin the old
+/// name on the renamed function with `#[job(name = "…")]`, or, when the job is gone on
+/// purpose, list its name as retired, as in
+/// `mount_jobs! { LapseHold, retired = ["send_reminder"] }`.
+///
+/// A name that is both mounted and retired does not compile either, and one that is not in
+/// the file yet does. Retire a job only once none is pending under its name: the jobs surface
+/// logs an error at start for pending jobs nothing serves.
 ///
 /// # Example
 /// ```

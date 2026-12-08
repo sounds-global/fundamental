@@ -40,6 +40,24 @@ The first public release.
   (`#[slice(Animal, "mine")]`) still compiles and means the same. A name, given or taken from
   the function, that is not a stored name (`[a-z][a-z0-9._-]{0,63}`) fails to compile with a
   message that says why.
+- A committed names file keeps a mounted job, slice or projection from being renamed or removed
+  by accident. Each app has a `names.lock` beside its `Cargo.toml`, with a line `job <name>`,
+  `slice <name>` or `projection <name>` for each name it has mounted. `mount_jobs!`,
+  `mount_slices!` and `mount_projections!` read it when the app compiles: a name in the file
+  that the list no longer mounts fails a plain `cargo build`, and the error names the name and
+  the two ways on. Pin the old name on the renamed function with `name = "…"`, or list it in
+  the mount macro as retired, as in `mount_jobs! { LapseHold, retired = ["send_reminder"] }`,
+  which makes a removal a line a reviewer sees. A name both mounted and retired does not compile
+  either. A name that is not in the file yet compiles, and an app without the file is not
+  checked. `fun dev` and `fun build` add the names an app mounts to its file before they build,
+  writing the file when there is none, and never remove a line. `fun names check [--app <app>]`
+  writes nothing and fails with `CLI_107` when an app mounts a name its file does not hold, so
+  run it in CI beside the tests: a file that was never updated cannot merge. It reads the names
+  from the sources, tracing each mounted marker to its `#[job]`, `#[slice]` or `#[projection]`
+  function in the app or in a `domain/` or `crates/` crate of the project, and fails with
+  `CLI_108` for a marker it cannot trace; a line of the file that is not a kind and a name is
+  `CLI_109`. `fun new` and `fun add app` write the file with each app, and the project's README
+  names the check. Each `#[projection]` marker gains a `NAME` constant, its stored name.
 - The app's part surfaces, `SharedVerifier::verify` and the part hooks now say what they ran and
   how long it took. `part_surfaces` runs in a span carrying `parts` and `has_state`;
   `SharedVerifier::verify` runs in a span naming the verifier's type that never records the token; and a part's `probes`,
@@ -1487,6 +1505,9 @@ The first public release.
 
 ### Fixed
 
+- `fun generate slice` writes a `pub` resolver, so the marker it emits can be listed in an
+  app's `mount_slices!`. The resolver was private, and the mount line `--app` adds did not
+  compile.
 - `fundamental_app` builds with feature `sync` and without `cql`.
 - A failed Tailwind download no longer leaves its partial file in the cache directory: one guard
   removes it on every path out of the fetch that does not install it (a failed `curl`, a digest

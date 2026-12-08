@@ -17,7 +17,9 @@ use crate::commands::build::native::{
     native_crate_name, native_dir,
 };
 use crate::commands::build::web::{build_islands, build_styles_and_assets};
-use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin, run_program};
+use crate::helpers::{
+    Manifest, Project, cargo_target_dir, record_names, resolve_main_bin, run_program,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -27,7 +29,8 @@ const INTROSPECT: &str = "introspect";
 ///
 /// # Errors
 /// A [`CliError`] for an unknown target, no or an ambiguous app, a surface subset with several
-/// apps or an undeclared surface, a failed bundle build, or a dev loop that cannot start.
+/// apps or an undeclared surface, a `names.lock` that cannot be read or written, a failed
+/// bundle build, or a dev loop that cannot start.
 #[instrument(skip_all, fields(targets = ?args.targets, release = args.release))]
 pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -93,6 +96,13 @@ fn run_server_set(
         // The only output, so the line can be captured verbatim.
         println!("cargo {}", plan.cargo_args().join(" "));
         return Ok(());
+    }
+
+    // Before the first build, so it reads the names it is about to mount. Not in the loop: the
+    // file lies in a watched tree, and writing it there would start another rebuild.
+    for app in &apps {
+        let names_of = manifest.instance_base(app).unwrap_or_else(|| app.clone());
+        record_names(project, &names_of, ui)?;
     }
 
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;

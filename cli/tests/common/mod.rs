@@ -22,7 +22,7 @@ mod single_domain_project;
     clippy::allow_attributes_without_reason,
     reason = "each test binary uses its own subset"
 )]
-pub use cargo_in_generated::cargo_in_generated;
+pub use cargo_in_generated::{cargo_in_generated, generated_build_dir};
 #[allow(unused_imports)]
 #[expect(
     clippy::allow_attributes,

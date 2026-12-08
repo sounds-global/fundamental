@@ -7,7 +7,9 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 mod common;
-use common::{SINGLE, cargo_in_generated, manifest_text, single_domain_project};
+use common::{
+    SINGLE, cargo_in_generated, generated_build_dir, manifest_text, single_domain_project,
+};
 
 fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
@@ -876,6 +878,149 @@ fn generated_sync_surface_app_compiles_for_each_backend() {
             String::from_utf8_lossy(&checked.stderr)
         );
     }
+}
+
+/// What `fun names check` answers in `root`: whether it passed, and what it printed to stderr.
+fn names_check(root: &Path) -> (bool, String) {
+    let out = run_in(root, &["names", "check"]);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The end of what a build printed to stderr: its errors, past the crates it compiled.
+fn build_errors(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("Compiling "))
+        .collect();
+    lines[lines.len().saturating_sub(60)..].join("\n")
+}
+
+/// Replaces `from` with `to` in the file at `path`, which must hold it.
+fn replace_in(path: &Path, from: &str, to: &str) {
+    let text = read(path);
+    assert!(
+        text.contains(from),
+        "no `{from}` in {}: {text}",
+        path.display()
+    );
+    fs::write(path, text.replace(from, to)).unwrap();
+}
+
+#[test]
+fn a_new_app_has_a_names_file_that_passes_the_check_until_it_mounts_a_name() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "sync", "--yes"]);
+
+    let names = read(&root.join("apps/main/names.lock"));
+    assert!(
+        names.starts_with("# The stored names this app mounts")
+            && names.lines().all(|line| line.starts_with('#')),
+        "{names}"
+    );
+    assert!(
+        read(&root.join("README.md")).contains("Run `fun names check` beside your tests"),
+        "the project's README names the check"
+    );
+    let (passed, stderr) = names_check(&root);
+    assert!(passed, "a new project passes the check: {stderr}");
+
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+
+    let (passed, stderr) = names_check(&root);
+    assert!(!passed, "`mine` is mounted and not recorded");
+    assert!(stderr.contains("CLI_107"), "{stderr}");
+    assert_eq!(
+        read(&root.join("apps/main/names.lock")),
+        names,
+        "the check writes nothing"
+    );
+}
+
+/// The names file through the `fun` binary and a plain `cargo build`. The project is named as
+/// the sync app of `generated_sync_surface_app_compiles_for_each_backend`, to build where it
+/// does.
+#[test]
+fn a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_or_retired() {
+    let (_tmp, root) = new_project("syncapp_cr", &["--surfaces", "sync", "--yes"]);
+    generated_stdout(&root, &["slice", "mine", "--app", "main"]);
+    point_at_local_repo(&root);
+    let names = root.join("apps/main/names.lock");
+    let slice = root.join("domain/syncapp_cr/src/slices/mine.rs");
+    let lib = root.join("apps/main/src/lib.rs");
+    let build = || cargo_in_generated(&root, &["build", "-p", "main"]);
+
+    // `fun build` records the name the app now mounts, then builds.
+    let built = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(["build"])
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", generated_build_dir(&root))
+        .current_dir(&root)
+        .output()
+        .expect("spawn fun build");
+    assert!(
+        built.status.success(),
+        "`fun build` failed:\n{}",
+        build_errors(&built.stderr)
+    );
+    assert!(read(&names).ends_with("\nslice mine\n"), "{}", read(&names));
+    let (passed, stderr) = names_check(&root);
+    assert!(passed, "the recorded file passes the check: {stderr}");
+
+    // Renamed: the recorded name is gone from the code, and a plain build says so.
+    replace_in(&slice, "#[slice(MineRow, \"mine\")]", "#[slice(MineRow)]");
+    replace_in(&slice, "pub async fn mine(", "pub async fn ours(");
+    replace_in(&lib, "slices::Mine }", "slices::Ours }");
+    let renamed = build();
+    let stderr = build_errors(&renamed.stderr);
+    assert!(
+        !renamed.status.success(),
+        "a vanished name must fail the build"
+    );
+    assert!(
+        stderr.contains("the slice `mine` is recorded in names.lock"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("`name = \"mine\"`"), "{stderr}");
+    assert!(stderr.contains("retired = [\"mine\"]"), "{stderr}");
+
+    // Pinned: the renamed function keeps the stored name.
+    replace_in(
+        &slice,
+        "#[slice(MineRow)]",
+        "#[slice(MineRow, name = \"mine\")]",
+    );
+    let pinned = build();
+    assert!(
+        pinned.status.success(),
+        "a pinned name builds:\n{}",
+        build_errors(&pinned.stderr)
+    );
+
+    // Retired instead: the old name is listed as gone, and the new, unrecorded one builds.
+    replace_in(
+        &slice,
+        "#[slice(MineRow, name = \"mine\")]",
+        "#[slice(MineRow)]",
+    );
+    replace_in(
+        &lib,
+        "slices::Ours }",
+        "slices::Ours, retired = [\"mine\"] }",
+    );
+    let retired = build();
+    assert!(
+        retired.status.success(),
+        "a retired name builds:\n{}",
+        build_errors(&retired.stderr)
+    );
+
+    // The new name is not recorded yet, which the check refuses.
+    let (passed, stderr) = names_check(&root);
+    assert!(!passed, "`ours` is mounted and not recorded");
+    assert!(stderr.contains("CLI_107"), "{stderr}");
 }
 
 /// On Linux the host check runs only when `webkit2gtk-4.1` resolves via pkg-config.

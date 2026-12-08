@@ -3,27 +3,23 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
-use syn::{Path, Token, parse_macro_input};
+use syn::parse_macro_input;
 
+use super::named_declaration::NamedDeclaration;
+use super::named_mounts::NamedMounts;
+use super::recorded_names::RecordedNames;
 use crate::derives::sync_server_path;
 
-struct MountProjections {
-    projections: Punctuated<Path, Token![,]>,
-}
-
-impl Parse for MountProjections {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        Ok(Self {
-            projections: Punctuated::parse_terminated(input)?,
-        })
+pub(crate) fn expand(input: TokenStream) -> TokenStream {
+    let parsed = parse_macro_input!(input as NamedMounts);
+    match RecordedNames::of_this_crate(NamedDeclaration::Projection) {
+        Ok(recorded) => build(&parsed, &recorded).into(),
+        Err(error) => error.to_compile_error().into(),
     }
 }
 
-pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let parsed = parse_macro_input!(input as MountProjections);
-    let markers: Vec<&Path> = parsed.projections.iter().collect();
+fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
+    let markers = &parsed.markers;
 
     let sync_server = sync_server_path();
 
@@ -34,7 +30,21 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         }
     });
 
-    let expanded: TokenStream2 = quote! {
+    let names: Vec<TokenStream2> = markers
+        .iter()
+        .map(|marker| quote! { <#marker>::NAME })
+        .collect();
+    let check = recorded.check(
+        NamedDeclaration::Projection,
+        "mount_projections",
+        &names,
+        &parsed.retired,
+    );
+
+    quote! {
+        #[cfg(not(target_arch = "wasm32"))]
+        #check
+
         #[cfg(not(target_arch = "wasm32"))]
         /// Registers every projection listed in `mount_projections!` on `registry`,
         /// returning it for the reactive refresh loop.
@@ -45,8 +55,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             #(#registrations)*
             registry
         }
-    };
-    expanded.into()
+    }
 }
 
 #[cfg(test)]
@@ -55,9 +64,27 @@ mod tests {
     use syn::parse_quote;
 
     #[test]
-    fn chains_register_per_marker() {
-        let input: MountProjections = parse_quote!(SummarizeChannel, UnreadCounts);
-        let markers: Vec<&Path> = input.projections.iter().collect();
-        assert_eq!(markers.len(), 2);
+    fn every_listed_projection_is_registered_and_its_name_checked_off_the_browser() {
+        let parsed: NamedMounts =
+            parse_quote!(SummarizeChannel, UnreadCounts, retired = ["old_counts"]);
+        let expanded = build(&parsed, &RecordedNames::default()).to_string();
+        assert_eq!(
+            expanded.matches(":: register (registry)").count(),
+            2,
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains("[< SummarizeChannel > :: NAME , < UnreadCounts > :: NAME]"),
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains("if mounted (\"old_counts\")"),
+            "{expanded}"
+        );
+        assert!(expanded.contains("`mount_projections!`"), "{expanded}");
+        assert!(
+            expanded.starts_with("# [cfg (not (target_arch = \"wasm32\"))] const _ : () ="),
+            "{expanded}"
+        );
     }
 }

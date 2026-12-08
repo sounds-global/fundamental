@@ -99,6 +99,7 @@ impl Cli {
             Command::Authz(args) => crate::commands::authz::run(args, ctx),
             Command::Keys(args) => crate::commands::keys::run(&args, &ctx),
             Command::Messages(args) => crate::commands::messages::run(args, ctx),
+            Command::Names(args) => crate::commands::names::run(args, ctx),
             Command::External(words) => crate::commands::external::run(words),
         }
     }

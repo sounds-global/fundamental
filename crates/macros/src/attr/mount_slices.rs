@@ -1,28 +1,25 @@
 //! `mount_slices! { Mine, Channel }`: a surface's slices registered from one list.
 
 use proc_macro::TokenStream;
+use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
-use syn::{Path, Token, parse_macro_input};
+use syn::parse_macro_input;
 
+use super::named_declaration::NamedDeclaration;
+use super::named_mounts::NamedMounts;
+use super::recorded_names::RecordedNames;
 use crate::derives::{sync_path, sync_server_path};
 
-struct MountSlices {
-    slices: Punctuated<Path, Token![,]>,
-}
-
-impl Parse for MountSlices {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        Ok(Self {
-            slices: Punctuated::parse_terminated(input)?,
-        })
+pub(crate) fn expand(input: TokenStream) -> TokenStream {
+    let parsed = parse_macro_input!(input as NamedMounts);
+    match RecordedNames::of_this_crate(NamedDeclaration::Slice) {
+        Ok(recorded) => build(&parsed, &recorded).into(),
+        Err(error) => error.to_compile_error().into(),
     }
 }
 
-pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let parsed = parse_macro_input!(input as MountSlices);
-    let markers: Vec<&Path> = parsed.slices.iter().collect();
+fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
+    let markers = &parsed.markers;
 
     let sync = sync_path();
     let sync_server = sync_server_path();
@@ -40,7 +37,21 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         }
     });
 
+    let names: Vec<TokenStream2> = markers
+        .iter()
+        .map(|marker| quote! { <#marker as #sync::Slice>::NAME })
+        .collect();
+    let check = recorded.check(
+        NamedDeclaration::Slice,
+        "mount_slices",
+        &names,
+        &parsed.retired,
+    );
+
     quote! {
+        #[cfg(not(target_arch = "wasm32"))]
+        #check
+
         #[cfg(not(target_arch = "wasm32"))]
         /// Registers every slice listed in `mount_slices!` on `registry`, returning it
         /// for a [`SliceServerSource`](::fundamental::sync_server::SliceServerSource).
@@ -52,7 +63,6 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             registry
         }
     }
-    .into()
 }
 
 #[cfg(test)]
@@ -61,8 +71,28 @@ mod tests {
     use syn::parse_quote;
 
     #[test]
-    fn parses_a_marker_list() {
-        let parsed: MountSlices = parse_quote!(domain::sync::Mine, domain::sync::MySummary);
-        assert_eq!(parsed.slices.len(), 2);
+    fn every_listed_slice_is_defined_and_its_name_checked_off_the_browser() {
+        let parsed: NamedMounts = parse_quote!(
+            domain::sync::Mine,
+            domain::sync::MySummary,
+            retired = ["theirs"]
+        );
+        let expanded = build(&parsed, &RecordedNames::default()).to_string();
+        assert_eq!(
+            expanded.matches("registry . define").count(),
+            2,
+            "{expanded}"
+        );
+        assert!(
+            expanded.contains("< domain :: sync :: MySummary as")
+                && expanded.contains(":: Slice > :: NAME]"),
+            "{expanded}"
+        );
+        assert!(expanded.contains("if mounted (\"theirs\")"), "{expanded}");
+        assert!(expanded.contains("`mount_slices!`"), "{expanded}");
+        assert!(
+            expanded.starts_with("# [cfg (not (target_arch = \"wasm32\"))] const _ : () ="),
+            "{expanded}"
+        );
     }
 }
