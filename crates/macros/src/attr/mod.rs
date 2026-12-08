@@ -20,6 +20,7 @@ mod respond;
 mod seed;
 mod seed_main;
 mod slice;
+mod stored_name;
 mod subscribe;
 mod subscribe_inbox;
 mod subscribe_jetstream;

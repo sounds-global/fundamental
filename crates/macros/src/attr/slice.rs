@@ -4,11 +4,12 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use syn::{FnArg, ItemFn, LitStr, Token, Type, Visibility, parse_macro_input};
+use syn::{FnArg, ItemFn, LitStr, Type, Visibility, parse_macro_input};
 
+use super::stored_name;
 use crate::derives::{db_path, sync_path, sync_server_path};
 
-/// Entry point for `#[slice(Model)]` or `#[slice(Model, "name")]`.
+/// Entry point for `#[slice(Model)]`, `#[slice(Model, name = "name")]` or `#[slice(Model, "name")]`.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as SliceArgs);
     let item = parse_macro_input!(item as ItemFn);
@@ -26,24 +27,14 @@ struct SliceArgs {
 }
 
 impl Parse for SliceArgs {
-    #[expect(clippy::excessive_nesting, reason = "readability baseline")]
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let model: Type = input.parse().map_err(|_| {
             input.error(
                 "`#[slice]` expects a model type, as in `#[slice(Animal)]` or \
-                 `#[slice(Animal, \"mine\")]`",
+                 `#[slice(Animal, name = \"mine\")]`",
             )
         })?;
-        let mut name = None;
-        if input.peek(Token![,]) {
-            input.parse::<Token![,]>()?;
-            if input.peek(LitStr) {
-                name = Some(input.parse::<LitStr>()?);
-                if input.peek(Token![,]) {
-                    input.parse::<Token![,]>()?;
-                }
-            }
-        }
+        let name = stored_name::parse_trailing(input)?;
         Ok(Self { model, name })
     }
 }
@@ -56,7 +47,8 @@ fn build(args: SliceArgs, item: ItemFn) -> syn::Result<TokenStream2> {
         ));
     }
 
-    let marker = marker_arm(&args, &item);
+    let name = stored_name::resolve(args.name.as_ref(), &item.sig.ident, "slice")?;
+    let marker = marker_arm(&args, &name, &item);
     let server = server_arm(&item);
 
     Ok(quote! {
@@ -66,7 +58,7 @@ fn build(args: SliceArgs, item: ItemFn) -> syn::Result<TokenStream2> {
 }
 
 /// The slice's marker type and its `Slice` impl; what `mount_slices!` lists.
-fn marker_arm(args: &SliceArgs, item: &ItemFn) -> TokenStream2 {
+fn marker_arm(args: &SliceArgs, name: &LitStr, item: &ItemFn) -> TokenStream2 {
     let sync = sync_path();
 
     let handler = &item.sig.ident;
@@ -74,10 +66,6 @@ fn marker_arm(args: &SliceArgs, item: &ItemFn) -> TokenStream2 {
     let marker = format_ident!("{}", pascal_case(&handler.to_string()));
     let model = &args.model;
     let params = params_type(item, &sync);
-    let name: LitStr = args
-        .name
-        .clone()
-        .unwrap_or_else(|| LitStr::new(&handler.to_string(), handler.span()));
 
     let doc = format!(
         "Typed handle for the `{}` slice — list it in `mount_slices!` to serve it.",
@@ -274,5 +262,19 @@ mod tests {
 
         let trailing: SliceArgs = parse_quote!(Animal,);
         assert!(trailing.name.is_none());
+
+        let keyed: SliceArgs = parse_quote!(Animal, name = "mine");
+        assert_eq!(keyed.name.expect("a name").value(), "mine");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_stored_name_is_an_error() {
+        let item: ItemFn = parse_quote! {
+            async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
+                Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+            }
+        };
+        let err = build(args(parse_quote!(Animal), "My Slice"), item).expect_err("not stored");
+        assert!(err.to_string().contains("not a valid slice name"), "{err}");
     }
 }

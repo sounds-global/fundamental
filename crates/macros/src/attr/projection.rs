@@ -7,6 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitStr, Token, Type, Visibility, parenthesized, parse_macro_input};
 
+use super::stored_name;
 use crate::derives::{sync_path, sync_server_path};
 
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -19,11 +20,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     }
 }
 
-/// The parsed arguments: the projection model, its source models and its stable name.
+/// The parsed arguments: the projection model, its source models and its stable name, which
+/// defaults to the handler's.
 struct ProjectionArgs {
     model: Type,
     sources: Vec<Type>,
-    name: LitStr,
+    name: Option<LitStr>,
 }
 
 impl Parse for ProjectionArgs {
@@ -31,7 +33,7 @@ impl Parse for ProjectionArgs {
         let model: Type = input.parse().map_err(|_| {
             input.error(
                 "`#[projection]` expects a projection model, as in \
-                 `#[projection(ChannelSummary, sources(Message), \"channel_summary\")]`",
+                 `#[projection(ChannelSummary, sources(Message))]`",
             )
         })?;
         input.parse::<Token![,]>()?;
@@ -47,12 +49,7 @@ impl Parse for ProjectionArgs {
         let content;
         parenthesized!(content in input);
         let sources: Punctuated<Type, Token![,]> = Punctuated::parse_terminated(&content)?;
-        input.parse::<Token![,]>()?;
-
-        let name: LitStr = input.parse()?;
-        if input.peek(Token![,]) {
-            input.parse::<Token![,]>()?;
-        }
+        let name = stored_name::parse_trailing(input)?;
 
         Ok(Self {
             model,
@@ -84,7 +81,7 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
     let marker = format_ident!("{}", pascal_case(&handler.to_string()));
     let model = &args.model;
     let sources = &args.sources;
-    let name = &args.name;
+    let name = stored_name::resolve(args.name.as_ref(), handler, "projection")?;
 
     let mut handler_item = item.clone();
     handler_item.vis = Visibility::Inherited;
@@ -141,8 +138,42 @@ mod tests {
         ProjectionArgs {
             model,
             sources,
-            name: LitStr::new(name, proc_macro2::Span::call_site()),
+            name: Some(LitStr::new(name, proc_macro2::Span::call_site())),
         }
+    }
+
+    #[test]
+    fn parses_with_and_without_a_name() {
+        let inferred: ProjectionArgs = parse_quote!(Summary, sources(Message));
+        assert!(inferred.name.is_none());
+        assert_eq!(inferred.sources.len(), 1);
+
+        let keyed: ProjectionArgs = parse_quote!(Summary, sources(Message), name = "s");
+        assert_eq!(keyed.name.expect("a name").value(), "s");
+
+        let positional: ProjectionArgs = parse_quote!(Summary, sources(Message), "s",);
+        assert_eq!(positional.name.expect("a name").value(), "s");
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_stored_name_is_an_error() {
+        let item: ItemFn = parse_quote! {
+            async fn summarize(
+                ctx: ProjectionContext,
+                change: SyncChange,
+            ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+                Ok(Vec::new())
+            }
+        };
+        let err = build(
+            args(parse_quote!(Summary), vec![parse_quote!(Message)], "S"),
+            item,
+        )
+        .expect_err("not stored");
+        assert!(
+            err.to_string().contains("not a valid projection name"),
+            "{err}"
+        );
     }
 
     #[test]
