@@ -11,7 +11,7 @@ use tracing::{info, instrument};
 
 use crate::job_kind::{validate_disjoint, validate_kinds};
 use crate::job_mounts::mounted_sets;
-use crate::kind_set::{HandlerSet, KindSet};
+use crate::kind_set::{HandlerSet, KindSet, served_kinds};
 use crate::{
     JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
     MountedJobs,
@@ -71,11 +71,7 @@ where
         H2: JobHandler<K2>,
     {
         validate_kinds::<K2>()?;
-        let served: Vec<&'static str> = self
-            .sets
-            .iter()
-            .flat_map(|set| set.kinds().iter().copied())
-            .collect();
+        let served = served_kinds(&self.sets);
         validate_disjoint::<K2>(&served)?;
         self.sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
         Ok(self)
@@ -93,11 +89,7 @@ where
         fields(surface = self.name, jobs = ?mounts.names())
     )]
     pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
-        let served: Vec<&'static str> = self
-            .sets
-            .iter()
-            .flat_map(|set| set.kinds().iter().copied())
-            .collect();
+        let served = served_kinds(&self.sets);
         self.sets.extend(mounts.into_sets(&served)?);
         Ok(self)
     }
@@ -166,10 +158,7 @@ where
                 observer,
                 _served,
             } = *self;
-            let kinds: Vec<&'static str> = sets
-                .iter()
-                .flat_map(|set| set.kinds().iter().copied())
-                .collect();
+            let kinds = served_kinds(&sets);
             let drain = Arc::new(
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,
