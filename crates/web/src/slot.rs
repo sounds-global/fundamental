@@ -46,8 +46,9 @@ where
     )
 }
 
-/// The opaque key of the slot `identity` at `prefix`, with each `[name]` or `{name}` segment
-/// replaced by the value this request captured for it.
+/// The opaque key of the slot `identity` at `prefix`, with each capture (`{name}` or `{*name}`
+/// as a route template writes it, `[name]` or `[...name]` as a page file does) replaced by the
+/// value this request captured for it.
 fn slot_key(identity: &str, prefix: &str) -> String {
     let page = use_context::<PageContext>();
     let concrete: Vec<&str> = prefix
@@ -57,7 +58,11 @@ fn slot_key(identity: &str, prefix: &str) -> String {
             let name = segment
                 .strip_prefix('[')
                 .and_then(|rest| rest.strip_suffix(']'))
-                .or_else(|| segment.strip_prefix('{')?.strip_suffix('}'));
+                .map(|name| name.trim_start_matches("..."))
+                .or_else(|| {
+                    let name = segment.strip_prefix('{')?.strip_suffix('}')?;
+                    Some(name.trim_start_matches('*'))
+                });
             name.and_then(|name| page.as_ref()?.param(name))
                 .unwrap_or(segment)
         })
