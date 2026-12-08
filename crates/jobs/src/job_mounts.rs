@@ -1,11 +1,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use fundamental_core::Error as _;
 use fundamental_core::validate::ValidationErrors;
-use tracing::debug;
+use tracing::{debug, error, instrument};
 
 use crate::job_function_handler::JobFunctionHandler;
-use crate::job_kind::{validate_kinds, validate_unserved};
+use crate::job_kind::{refuse_no_kind, validate_kinds, validate_unserved};
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::{JobError, JobFunction};
 
@@ -54,13 +55,6 @@ pub struct JobMounts<S> {
     mounted: Vec<Mounted>,
 }
 
-/// One mounted job: its name, the set that fires it, and the check of its declaration.
-struct Mounted {
-    name: &'static str,
-    set: Arc<dyn KindSet>,
-    check: fn() -> Result<(), JobError>,
-}
-
 impl<S: Send + Sync + 'static> JobMounts<S> {
     /// No job mounted yet, each to fire with `state`.
     pub fn new(state: impl Into<Arc<S>>) -> Self {
@@ -83,21 +77,25 @@ impl<S: Send + Sync + 'static> JobMounts<S> {
         });
         self
     }
-
-    /// The name of every mounted job, in mounting order.
-    #[must_use]
-    pub fn names(&self) -> Vec<&'static str> {
-        self.mounted.iter().map(|mounted| mounted.name).collect()
-    }
 }
 
 impl<S> JobMounts<S> {
+    /// The name of every mounted job, in mounting order.
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.mounted.iter().map(|mounted| mounted.name).collect()
+    }
+
     /// The mounted jobs' sets, to serve beside the kinds `served` already names.
     ///
     /// # Errors
     ///
     /// [`JobError::InvalidKinds`] for a malformed name, or one `served` or an earlier mount
     /// already declares.
+    #[instrument(
+        name = "jobs.mount.sets",
+        skip_all,
+        fields(jobs = ?self.names(), served = ?served)
+    )]
     pub(crate) fn into_sets(
         self,
         served: &[&'static str],
@@ -105,13 +103,28 @@ impl<S> JobMounts<S> {
         let mut served = served.to_vec();
         let mut sets = Vec::with_capacity(self.mounted.len());
         for mounted in self.mounted {
-            (mounted.check)()?;
-            validate_unserved(mounted.set.kinds(), &served)?;
+            (mounted.check)().map_err(refused)?;
+            validate_unserved(mounted.set.kinds(), &served).map_err(refused)?;
             served.extend_from_slice(mounted.set.kinds());
             sets.push(mounted.set);
         }
         Ok(sets)
     }
+}
+
+impl<S> fmt::Debug for JobMounts<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JobMounts")
+            .field("jobs", &self.names())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One mounted job: its name, the set that fires it, and the check of its declaration.
+struct Mounted {
+    name: &'static str,
+    set: Arc<dyn KindSet>,
+    check: fn() -> Result<(), JobError>,
 }
 
 /// The sets of `mounts` alone, for a surface or drain that serves nothing else.
@@ -122,17 +135,19 @@ impl<S> JobMounts<S> {
 pub(crate) fn mounted_sets<S>(mounts: JobMounts<S>) -> Result<Vec<Arc<dyn KindSet>>, JobError> {
     if mounts.mounted.is_empty() {
         let mut problems = ValidationErrors::new();
-        problems.add_for_field("kinds", "empty", "an application mounts at least one job");
-        return Err(JobError::InvalidKinds { problems });
+        refuse_no_kind(&mut problems);
+        return Err(refused(JobError::InvalidKinds { problems }));
     }
     mounts.into_sets(&[])
 }
 
-impl<S> fmt::Debug for JobMounts<S> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&'static str> = self.mounted.iter().map(|mounted| mounted.name).collect();
-        f.debug_struct("JobMounts")
-            .field("jobs", &names)
-            .finish_non_exhaustive()
-    }
+/// Reports a refused mount in the span of the operation that asked for it, which names the
+/// jobs being mounted.
+fn refused(error: JobError) -> JobError {
+    error!(
+        code = error.error_code(),
+        ?error,
+        "jobs not mounted: the surface or drain is refused"
+    );
+    error
 }

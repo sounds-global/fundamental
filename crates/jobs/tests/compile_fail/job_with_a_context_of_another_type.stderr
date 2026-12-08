@@ -1,0 +1,5 @@
+error: a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the function's name in PascalCase; its first parameter is not the context, as in `JobContext<'_, AppState>`
+  --> tests/compile_fail/job_with_a_context_of_another_type.rs:10:27
+   |
+10 | async fn lapse_hold(_ctx: Vec<App>, _job: &FiringJob<LapseHold>) -> Result<Fire, AnyError> {
+   |                           ^^^

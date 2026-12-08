@@ -14,7 +14,7 @@ use fundamental_core::{AnyError, Error as _, Variant};
 use fundamental_db::{IsolationLevel, KeyedRepository, RepositoryTransaction};
 use fundamental_jobs::{
     Cancelled, Fire, FiringJob, JobContext, JobError, JobId, JobKind, JobMounts, JobSubject,
-    JobsDrain, JobsSettings, JobsSurface, MountedJobs, Rescheduled, ScheduleJobs, Scheduled,
+    JobsDrain, JobsSettings, JobsSurface, MountedJobsDrain, Rescheduled, ScheduleJobs, Scheduled,
     ScheduledJob,
 };
 use fundamental_macros::{job, mount_jobs};
@@ -22,9 +22,11 @@ use fundamental_runtime::{OutboxDrain, Surface};
 use fundamental_sql::SqlPool;
 use support::{
     Deadline, Effect, HandlerRefused, Recording, Step, count_jobs, database_now, drain_until_idle,
-    effects, quick, subject,
+    effects, quick, schema_with_jobs, subject,
 };
+use tokio::time::sleep;
 use tracing_test::traced_test;
+use uuid::Uuid;
 
 /// The application's state: what its job functions answer, and how often they refuse first.
 struct App {
@@ -71,7 +73,7 @@ async fn record<K: JobKind>(
         return Err(AnyError::new(HandlerRefused::Refused));
     }
     let effect = Effect {
-        id: uuid::Uuid::new_v4(),
+        id: Uuid::new_v4(),
         kind: job.kind.value().to_owned(),
         subject: job.subject.as_str().to_owned(),
         due_at: job.due_at,
@@ -129,7 +131,7 @@ async fn lapse_as_the_enum_does(
 mount_jobs! { LapseHold, Remind }
 
 /// A drain firing the mounted jobs with `app`, on one-second leases and a two-second defer.
-fn drain(pool: &SqlPool, app: App) -> JobsDrain<MountedJobs, MountedJobs> {
+fn drain(pool: &SqlPool, app: App) -> MountedJobsDrain {
     JobsDrain::mounting(pool.clone(), register_jobs(JobMounts::new(app)), settings())
         .expect("a drain")
 }
@@ -161,7 +163,7 @@ async fn row<K: JobKind>(pool: &SqlPool, kind: K, subject: &JobSubject) -> Optio
 
 #[tokio::test]
 async fn a_mounted_job_function_is_fired_by_the_surface_when_it_falls_due() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let surface = JobsSurface::mounting(
         "jobs",
         pool.clone(),
@@ -188,7 +190,7 @@ async fn a_mounted_job_function_is_fired_by_the_surface_when_it_falls_due() {
         if !fired.is_empty() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
     }
     guard.stop().await.expect("a clean stop");
 
@@ -200,7 +202,7 @@ async fn a_mounted_job_function_is_fired_by_the_surface_when_it_falls_due() {
 
 #[tokio::test]
 async fn a_job_function_that_answers_done_is_fired_once() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let hold = subject("hold/1");
     schedule(&pool, LapseHold, &hold, -TimeDelta::seconds(1)).await;
     let drain = drain(&pool, App::done());
@@ -215,7 +217,7 @@ async fn a_job_function_that_answers_done_is_fired_once() {
 
 #[tokio::test]
 async fn a_job_function_that_answers_not_before_is_due_again_then() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let hold = subject("hold/1");
     schedule(&pool, LapseHold, &hold, -TimeDelta::seconds(1)).await;
     let drain = drain(
@@ -242,7 +244,7 @@ async fn a_job_function_that_answers_not_before_is_due_again_then() {
 
 #[tokio::test]
 async fn a_job_function_that_defers_keeps_its_due_and_counts_no_failure() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let hold = subject("hold/1");
     schedule(&pool, LapseHold, &hold, -TimeDelta::seconds(1)).await;
     let scheduled = row(&pool, LapseHold, &hold).await.expect("the job");
@@ -266,7 +268,7 @@ async fn a_job_function_that_defers_keeps_its_due_and_counts_no_failure() {
 
 #[tokio::test]
 async fn a_job_function_that_fails_leaves_the_job_pending_and_is_retried() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let hold = subject("hold/1");
     schedule(&pool, LapseHold, &hold, -TimeDelta::seconds(1)).await;
     let drain = drain(&pool, App::refusing(1));
@@ -286,7 +288,7 @@ async fn a_job_function_that_fails_leaves_the_job_pending_and_is_retried() {
         "the refused fire rolled back"
     );
 
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    sleep(Duration::from_millis(1_300)).await;
     drain_until_idle(&drain).await;
 
     assert_eq!(effects(&pool).await.len(), 1, "retried after its backoff");
@@ -296,7 +298,7 @@ async fn a_job_function_that_fails_leaves_the_job_pending_and_is_retried() {
 
 #[tokio::test]
 async fn a_job_is_scheduled_moved_and_cancelled_by_its_marker_in_the_callers_transaction() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let invoice = subject("invoice/1");
     let due = database_now(&pool).await + TimeDelta::hours(1);
     let later = due + TimeDelta::hours(1);
@@ -334,7 +336,7 @@ async fn a_job_is_scheduled_moved_and_cancelled_by_its_marker_in_the_callers_tra
 
 #[tokio::test]
 async fn a_job_scheduled_in_a_transaction_that_rolls_back_is_never_pending() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let invoice = subject("invoice/1");
     let due = database_now(&pool).await + TimeDelta::hours(1);
 
@@ -356,7 +358,7 @@ async fn a_job_scheduled_in_a_transaction_that_rolls_back_is_never_pending() {
 
 #[tokio::test]
 async fn a_function_job_and_an_enum_job_fire_on_one_surface() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     schedule(
         &pool,
         Deadline::HoldLapse,
@@ -386,7 +388,7 @@ async fn a_function_job_and_an_enum_job_fire_on_one_surface() {
         if fired.len() >= 3 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
     }
     guard.stop().await.expect("a clean stop");
 
@@ -401,7 +403,7 @@ async fn a_function_job_and_an_enum_job_fire_on_one_surface() {
 
 #[tokio::test]
 async fn a_drain_of_enum_based_kinds_also_fires_mounted_jobs() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     schedule(
         &pool,
         Deadline::HoldLapse,
@@ -420,17 +422,43 @@ async fn a_drain_of_enum_based_kinds_also_fires_mounted_jobs() {
     let mut fired: Vec<String> = effects(&pool).await.into_iter().map(|e| e.kind).collect();
     fired.sort();
     assert_eq!(fired, ["hold.lapse", "lapse_hold"]);
+}
+
+#[tokio::test]
+async fn a_drain_refuses_a_mounted_job_named_as_a_kind_it_serves() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let drain = JobsDrain::<Deadline, Recording>::new(pool, Recording::new(), quick())
+        .expect("a drain of enum-based kinds");
+
     let clash = drain
         .serving_mounted(JobMounts::new(App::done()).mount::<LapseAsTheEnumDoes>())
         .err()
         .expect("a function named as an enum-based kind is refused");
+
     assert_eq!(clash.error_code(), "JOBS_002");
     assert!(format!("{clash:?}").contains("served_twice"), "{clash:?}");
 }
 
 #[tokio::test]
+#[traced_test]
+async fn a_refused_mount_is_logged_with_the_surface_and_the_names_being_mounted() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let two_functions = JobMounts::new(App::done())
+        .mount::<LapseHold>()
+        .mount::<LapseHoldAgain>();
+
+    let refused = JobsSurface::mounting("jobs", pool, two_functions, JobsSettings::default());
+
+    assert!(refused.is_err());
+    assert!(logs_contain(
+        "jobs.mount{surface=\"jobs\" jobs=[\"lapse_hold\", \"lapse_hold\"]}"
+    ));
+    assert!(logs_contain("served_twice"));
+}
+
+#[tokio::test]
 async fn a_drain_mounting_no_job_is_refused() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
 
     let error = JobsDrain::mounting(pool, JobMounts::new(App::done()), quick())
         .err()
@@ -442,7 +470,7 @@ async fn a_drain_mounting_no_job_is_refused() {
 
 #[tokio::test]
 async fn two_jobs_of_one_name_are_refused_when_the_surface_is_built() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let two_functions = JobMounts::new(App::done())
         .mount::<LapseHold>()
         .mount::<LapseHoldAgain>();
@@ -480,7 +508,7 @@ async fn two_jobs_of_one_name_are_refused_when_the_surface_is_built() {
 
 #[tokio::test]
 async fn a_surface_mounting_no_job_is_refused() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
 
     let error = JobsSurface::mounting(
         "jobs",
@@ -497,7 +525,7 @@ async fn a_surface_mounting_no_job_is_refused() {
 
 #[tokio::test]
 async fn a_job_function_is_tested_by_constructing_its_context() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let app = App::scripted([Step::Defer]);
     let due_at = database_now(&pool).await;
     let job = FiringJob {
@@ -539,7 +567,7 @@ async fn a_job_function_is_tested_by_constructing_its_context() {
 #[tokio::test]
 #[traced_test]
 async fn a_fired_job_function_is_logged_under_its_name() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     schedule(&pool, Remind, &subject("invoice/1"), -TimeDelta::seconds(1)).await;
     let drain = drain(&pool, App::done());
 

@@ -1122,7 +1122,10 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// fundamental::mount_jobs! { LapseHold }
 ///
 /// let mounts = register_jobs(JobMounts::new(AppState));
-/// assert_eq!(mounts.names(), ["lapse_hold"]);
+/// assert_eq!(
+///     format!("{mounts:?}"),
+///     r#"JobMounts { jobs: ["lapse_hold"], .. }"#
+/// );
 /// ```
 #[proc_macro]
 pub fn mount_jobs(input: TokenStream) -> TokenStream {

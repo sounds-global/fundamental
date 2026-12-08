@@ -18,7 +18,8 @@ The first public release.
   shape, fails to compile with what a job function looks like. `mount_jobs! { LapseHold,
   SendReminder }` generates `register_jobs`, and an app passes
   `register_jobs(JobMounts::new(state))` to `JobsSurface::mounting`, or to
-  `JobsSurface::serving_mounted` beside its enum-based kinds; `JobsDrain` has the same two.
+  `JobsSurface::serving_mounted` beside its enum-based kinds; `JobsDrain` has the same two. A
+  surface or drain that fires only mounted jobs is a `MountedJobsSurface` or `MountedJobsDrain`.
   Two jobs of one name are refused with `JOBS_002` when the surface is built. `JobContext::new`
   builds the context in a test, so a job function is called directly. Each call of a job function
   runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the

@@ -96,6 +96,7 @@ where
     ///
     /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
     /// is a kind this drain already serves.
+    #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
     pub fn serving_mounted<S>(self, mounts: JobMounts<S>) -> Result<Self, JobError> {
         let mut sets = self.relay.sets();
         sets.extend(mounts.into_sets(self.scope.kinds())?);
@@ -339,13 +340,18 @@ where
     }
 }
 
-impl JobsDrain<MountedJobs, MountedJobs> {
+/// A [`JobsDrain`] that fires only mounted `#[job]` functions: what [`JobsDrain::mounting`]
+/// answers.
+pub type MountedJobsDrain = JobsDrain<MountedJobs, MountedJobs>;
+
+impl MountedJobsDrain {
     /// A drain firing the `#[job]` functions in `mounts`, under `settings`.
     ///
     /// # Errors
     ///
     /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
     /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
     pub fn mounting<S>(
         pool: SqlPool,
         mounts: JobMounts<S>,

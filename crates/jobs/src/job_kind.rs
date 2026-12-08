@@ -17,11 +17,7 @@ pub trait JobKind: Variant + Eq + Send + Sync + Debug {}
 pub(crate) fn validate_kinds<K: JobKind>() -> Result<(), JobError> {
     let mut problems = ValidationErrors::new();
     if K::OPTIONS.is_empty() {
-        problems.add_for_field(
-            "kinds",
-            "empty",
-            "an application declares at least one kind",
-        );
+        refuse_no_kind(&mut problems);
     }
     let mut seen = BTreeSet::new();
     for kind in K::OPTIONS {
@@ -42,6 +38,15 @@ pub(crate) fn validate_kinds<K: JobKind>() -> Result<(), JobError> {
     } else {
         Err(JobError::InvalidKinds { problems })
     }
+}
+
+/// Records the refusal of a kind set that declares nothing and of mounts that mount no job.
+pub(crate) fn refuse_no_kind(problems: &mut ValidationErrors) {
+    problems.add_for_field(
+        "kinds",
+        "empty",
+        "an application declares at least one kind or mounts at least one job",
+    );
 }
 
 /// Checks that `K` declares no kind value another served set already declares.
@@ -149,25 +154,40 @@ mod tests {
         assert_eq!(codes, ["pattern", "duplicate"]);
     }
 
+    /// Asserts that `error` refuses `clash`, and only it, as served twice.
+    fn assert_served_twice(error: JobError, clash: &str) {
+        assert_eq!(error.error_code(), "JOBS_002");
+        let JobError::InvalidKinds { problems } = error else {
+            panic!("not an InvalidKinds: {error:?}");
+        };
+        let problems = problems.errors_for_field("kinds");
+        assert_eq!(problems.len(), 1, "only the clashing kind is named");
+        assert_eq!(problems[0].code, "served_twice");
+        assert!(problems[0].message.contains(clash), "{problems:?}");
+    }
+
+    #[test]
+    fn a_kind_set_no_other_set_overlaps_is_accepted() {
+        assert!(validate_disjoint::<Deadline>(&["library.expire"]).is_ok());
+    }
+
     #[test]
     fn a_kind_another_set_serves_is_refused_and_named() {
-        assert!(validate_disjoint::<Deadline>(&["library.expire"]).is_ok());
+        let error = validate_disjoint::<Deadline>(&["invoice.reminder"]).expect_err("refused");
+
+        assert_served_twice(error, "invoice.reminder");
+    }
+
+    #[test]
+    fn a_name_no_set_serves_is_accepted() {
         assert!(validate_unserved(&["lapse_hold"], &["hold.lapse"]).is_ok());
+    }
 
-        let by_kind = validate_disjoint::<Deadline>(&["invoice.reminder"]).expect_err("refused");
-        let by_name =
-            validate_unserved(&["lapse_hold", "remind"], &["remind"]).expect_err("refused");
+    #[test]
+    fn a_name_another_set_serves_is_refused_and_named() {
+        let error = validate_unserved(&["lapse_hold", "remind"], &["remind"]).expect_err("refused");
 
-        for (error, clash) in [(by_kind, "invoice.reminder"), (by_name, "remind")] {
-            assert_eq!(error.error_code(), "JOBS_002");
-            let JobError::InvalidKinds { problems } = error else {
-                panic!("not an InvalidKinds: {error:?}");
-            };
-            let problems = problems.errors_for_field("kinds");
-            assert_eq!(problems.len(), 1, "only the clashing kind is named");
-            assert_eq!(problems[0].code, "served_twice");
-            assert!(problems[0].message.contains(clash), "{problems:?}");
-        }
+        assert_served_twice(error, "remind");
     }
 
     #[test]

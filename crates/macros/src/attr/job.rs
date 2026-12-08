@@ -6,10 +6,11 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
-    FnArg, GenericArgument, Ident, ItemFn, LitStr, PathArguments, ReturnType, Token, Type,
-    parse_macro_input,
+    FnArg, GenericArgument, Ident, ItemFn, LitStr, PathArguments, PathSegment, ReturnType,
+    Signature, Token, Type, parse_macro_input,
 };
 
+use crate::derives::case::to_pascal_case;
 use crate::derives::jobs_path;
 
 /// What a job function looks like, quoted by every signature error.
@@ -136,7 +137,7 @@ fn marker_arm(item: &ItemFn, name: &LitStr) -> TokenStream2 {
 }
 
 fn marker_ident(item: &ItemFn) -> Ident {
-    format_ident!("{}", pascal_case(&item.sig.ident.to_string()))
+    format_ident!("{}", to_pascal_case(&item.sig.ident.to_string()))
 }
 
 /// The marker's `JobFunction` impl, which calls the function.
@@ -191,9 +192,14 @@ fn state_type(item: &ItemFn) -> syn::Result<&Type> {
             &format!("this function takes {} parameter(s)", sig.inputs.len()),
         ));
     }
-    if matches!(sig.output, ReturnType::Default) {
-        return Err(expected(sig.ident.span(), "this function returns nothing"));
-    }
+    let state = context_state(sig)?;
+    check_firing_job(item)?;
+    check_answer(sig)?;
+    Ok(state)
+}
+
+/// The `State` of the first parameter, which is `JobContext<'_, State>`.
+fn context_state(sig: &Signature) -> syn::Result<&Type> {
     let context = match sig.inputs.first() {
         Some(FnArg::Typed(context)) => context.ty.as_ref(),
         Some(FnArg::Receiver(receiver)) => {
@@ -201,31 +207,103 @@ fn state_type(item: &ItemFn) -> syn::Result<&Type> {
         }
         None => return Err(expected(sig.ident.span(), "this function takes no context")),
     };
-    context_state(context).ok_or_else(|| {
-        expected(
+    let state = last_segment(context)
+        .filter(|segment| segment.ident == "JobContext")
+        .map(type_arguments);
+    match state.as_deref() {
+        Some([state]) => Ok(state),
+        _ => Err(expected(
             context.span(),
-            "its first parameter does not name a state, as in `JobContext<'_, AppState>`",
-        )
-    })
+            "its first parameter is not the context, as in `JobContext<'_, AppState>`",
+        )),
+    }
 }
 
-/// The last type argument of `context`'s last path segment: the `State` of
-/// `JobContext<'_, State>`.
-fn context_state(context: &Type) -> Option<&Type> {
-    let Type::Path(path) = context else {
-        return None;
+/// Checks that the second parameter is `&FiringJob<Marker>`, of the function's own marker.
+fn check_firing_job(item: &ItemFn) -> syn::Result<()> {
+    let marker = marker_ident(item);
+    let Some(job) = item.sig.inputs.iter().nth(1) else {
+        return Err(expected(
+            item.sig.ident.span(),
+            "this function takes no firing job",
+        ));
     };
-    let PathArguments::AngleBracketed(arguments) = &path.path.segments.last()?.arguments else {
-        return None;
+    let fires_marker = match job {
+        FnArg::Typed(job) => match job.ty.as_ref() {
+            Type::Reference(reference) if reference.mutability.is_none() => {
+                last_segment(&reference.elem)
+                    .filter(|segment| segment.ident == "FiringJob")
+                    .map(type_arguments)
+                    .is_some_and(|kinds| matches!(kinds[..], [kind] if is_named(kind, &marker)))
+            }
+            _ => false,
+        },
+        FnArg::Receiver(_) => false,
+    };
+    if fires_marker {
+        Ok(())
+    } else {
+        Err(expected(
+            job.span(),
+            &format!("its second parameter is not `&FiringJob<{marker}>`"),
+        ))
+    }
+}
+
+/// Checks that the function returns `Result<Fire, AnyError>`.
+fn check_answer(sig: &Signature) -> syn::Result<()> {
+    let ReturnType::Type(_, answer) = &sig.output else {
+        return Err(expected(sig.ident.span(), "this function returns nothing"));
+    };
+    let answers_a_fire = last_segment(answer)
+        .filter(|segment| segment.ident == "Result")
+        .map(type_arguments)
+        .is_some_and(|answered| {
+            matches!(
+                answered[..],
+                [fire, error] if is_named(fire, "Fire") && is_named(error, "AnyError")
+            )
+        });
+    if answers_a_fire {
+        Ok(())
+    } else {
+        Err(expected(
+            answer.span(),
+            "it does not return `Result<Fire, AnyError>`",
+        ))
+    }
+}
+
+/// The last segment of `ty` when it is a plain path, as `JobContext<'_, App>` of
+/// `fundamental::jobs::JobContext<'_, App>`.
+fn last_segment(ty: &Type) -> Option<&PathSegment> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => path.path.segments.last(),
+        _ => None,
+    }
+}
+
+/// The type arguments of `segment`, without its lifetimes.
+fn type_arguments(segment: &PathSegment) -> Vec<&Type> {
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return Vec::new();
     };
     arguments
         .args
         .iter()
-        .rev()
-        .find_map(|argument| match argument {
-            GenericArgument::Type(state) => Some(state),
+        .filter_map(|argument| match argument {
+            GenericArgument::Type(argument) => Some(argument),
             _ => None,
         })
+        .collect()
+}
+
+/// Whether `ty` is a path ending in `name`, with no argument of its own.
+fn is_named<N: ?Sized>(ty: &Type, name: &N) -> bool
+where
+    Ident: PartialEq<N>,
+{
+    last_segment(ty).is_some_and(|segment| segment.ident == *name && segment.arguments.is_none())
 }
 
 /// The job's stored name: the attribute's, or the function's, refused when it cannot be stored.
@@ -253,6 +331,9 @@ fn job_name(args: &JobArgs, item: &ItemFn) -> syn::Result<LitStr> {
 }
 
 /// Whether `name` is `[a-z][a-z0-9._-]{0,63}`, as `fundamental_db::ident::is_stored_name` reads it.
+///
+/// A proc-macro crate cannot depend on `fundamental_db`, which depends on it, so the rule is
+/// written twice; `a_stored_name_is_what_the_database_reads_as_one` holds the two together.
 fn is_stored_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|first| first.is_ascii_lowercase())
@@ -266,23 +347,9 @@ fn expected(span: Span, found: &str) -> syn::Error {
     syn::Error::new(span, format!("{EXPECTED}; {found}"))
 }
 
-/// `snake_case` to the `PascalCase` marker name.
-fn pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use fundamental::db::ident::is_stored_name as database_reads_as_stored_name;
     use syn::parse_quote;
 
     use super::*;
@@ -349,9 +416,38 @@ mod tests {
             assert!(refused.contains("is not a job name"), "{refused}");
             assert!(!refused.contains("#[job(name"), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_stored_name_is_what_the_database_reads_as_one() {
         let long = "a".repeat(65);
-        assert!(!is_stored_name(&long));
+        let names = [
+            "day-zero",
+            "hold.lapse",
+            "production.v2",
+            "lapse_hold",
+            "a",
+            &long[..64],
+            &long,
+            "",
+            "1st",
+            "Day",
+            "a b",
+            "ü",
+            "a/b",
+            "../up",
+            ".hidden",
+            "_a",
+        ];
+        for name in names {
+            assert_eq!(
+                is_stored_name(name),
+                database_reads_as_stored_name(name),
+                "{name:?}"
+            );
+        }
         assert!(is_stored_name(&long[..64]));
+        assert!(!is_stored_name(&long));
     }
 
     #[test]
@@ -366,9 +462,18 @@ mod tests {
         assert!(refused.contains("#[job(name = \"…\")]"), "{refused}");
     }
 
+    /// Asserts that each of `cases` is refused with what a job function looks like and `found`.
+    fn assert_each_refused<const N: usize>(cases: [(ItemFn, &str); N]) {
+        for (item, found) in cases {
+            let refused = refusal(&JobArgs::default(), &item);
+            assert!(refused.contains(EXPECTED), "{refused}");
+            assert!(refused.contains(found), "{refused}");
+        }
+    }
+
     #[test]
-    fn each_wrong_signature_says_what_is_expected_and_what_was_found() {
-        let cases: [(ItemFn, &str); 5] = [
+    fn each_wrong_shape_says_what_is_expected_and_what_was_found() {
+        assert_each_refused([
             (
                 parse_quote! {
                     fn lapse(ctx: JobContext<'_, App>, job: &FiringJob<Lapse>) -> Result<Fire, AnyError> {
@@ -399,20 +504,69 @@ mod tests {
                 },
                 "returns nothing",
             ),
+        ]);
+    }
+
+    #[test]
+    fn each_wrong_parameter_or_return_type_says_what_is_expected_and_what_was_found() {
+        assert_each_refused([
             (
                 parse_quote! {
                     async fn lapse(ctx: &mut SqlTransaction, job: &FiringJob<Lapse>) -> Result<Fire, AnyError> {
                         Ok(Fire::Done)
                     }
                 },
-                "does not name a state",
+                "its first parameter is not the context",
             ),
-        ];
-        for (item, found) in cases {
-            let refused = refusal(&JobArgs::default(), &item);
-            assert!(refused.contains(EXPECTED), "{refused}");
-            assert!(refused.contains(found), "{refused}");
-        }
+            (
+                parse_quote! {
+                    async fn lapse(ctx: Vec<App>, job: &FiringJob<Lapse>) -> Result<Fire, AnyError> {
+                        Ok(Fire::Done)
+                    }
+                },
+                "its first parameter is not the context",
+            ),
+            (
+                parse_quote! {
+                    async fn lapse(ctx: JobContext<'_, App>, job: FiringJob<Lapse>) -> Result<Fire, AnyError> {
+                        Ok(Fire::Done)
+                    }
+                },
+                "its second parameter is not `&FiringJob<Lapse>`",
+            ),
+            (
+                parse_quote! {
+                    async fn lapse(ctx: JobContext<'_, App>, job: &mut FiringJob<Lapse>) -> Result<Fire, AnyError> {
+                        Ok(Fire::Done)
+                    }
+                },
+                "its second parameter is not `&FiringJob<Lapse>`",
+            ),
+            (
+                parse_quote! {
+                    async fn lapse(ctx: JobContext<'_, App>, job: &FiringJob<Remind>) -> Result<Fire, AnyError> {
+                        Ok(Fire::Done)
+                    }
+                },
+                "its second parameter is not `&FiringJob<Lapse>`",
+            ),
+            (
+                parse_quote! {
+                    async fn lapse(ctx: JobContext<'_, App>, job: &FiringJob<Lapse>) -> Result<(), AnyError> {
+                        Ok(())
+                    }
+                },
+                "it does not return `Result<Fire, AnyError>`",
+            ),
+            (
+                parse_quote! {
+                    async fn lapse(ctx: JobContext<'_, App>, job: &FiringJob<Lapse>) -> Fire {
+                        Fire::Done
+                    }
+                },
+                "it does not return `Result<Fire, AnyError>`",
+            ),
+        ]);
     }
 
     #[test]
@@ -428,8 +582,17 @@ mod tests {
     }
 
     #[test]
-    fn pascal_case_joins_word_boundaries() {
-        assert_eq!(pascal_case("lapse"), "Lapse");
-        assert_eq!(pascal_case("lapse_hold"), "LapseHold");
+    fn a_path_qualified_signature_is_a_job_function() {
+        let item: ItemFn = parse_quote! {
+            async fn lapse(
+                mut ctx: fundamental::jobs::JobContext<'_, crate::App>,
+                job: &fundamental::jobs::FiringJob<self::Lapse>,
+            ) -> ::core::result::Result<fundamental::jobs::Fire, fundamental::core::AnyError> {
+                Ok(Fire::Done)
+            }
+        };
+        let expanded = build(&JobArgs::default(), &item).to_string();
+        assert!(!expanded.contains("compile_error"), "{expanded}");
+        assert!(expanded.contains("JobFunction for Lapse"), "{expanded}");
     }
 }

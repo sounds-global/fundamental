@@ -7,6 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, LitStr, Token, Type, Visibility, parenthesized, parse_macro_input};
 
+use crate::derives::case::to_pascal_case;
 use crate::derives::{sync_path, sync_server_path};
 
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -81,7 +82,7 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
 
     let handler = &item.sig.ident;
     let vis = &item.vis;
-    let marker = format_ident!("{}", pascal_case(&handler.to_string()));
+    let marker = format_ident!("{}", to_pascal_case(&handler.to_string()));
     let model = &args.model;
     let sources = &args.sources;
     let name = &args.name;
@@ -115,21 +116,6 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
             }
         }
     })
-}
-
-/// `snake_case` to the `PascalCase` marker name; name the handler apart from your models.
-fn pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -226,11 +212,5 @@ mod tests {
         let err =
             build(args(parse_quote!(Summary), Vec::new(), "s"), item).expect_err("needs a source");
         assert!(err.to_string().contains("at least one source"));
-    }
-
-    #[test]
-    fn pascal_case_joins_word_boundaries() {
-        assert_eq!(pascal_case("summarize"), "Summarize");
-        assert_eq!(pascal_case("summarize_channel"), "SummarizeChannel");
     }
 }

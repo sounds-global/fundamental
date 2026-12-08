@@ -9,6 +9,7 @@ use fundamental_sql::SqlTransaction;
 /// [`new`](Self::new) and calls the function directly, with no surface running:
 ///
 /// ```no_run
+/// use chrono::{TimeDelta, Utc};
 /// use fundamental_core::{AnyError, Error as _};
 /// use fundamental_db::IsolationLevel;
 /// use fundamental_jobs::{Fire, FiringJob, JobContext, JobError, JobSubject};
@@ -24,7 +25,7 @@ use fundamental_sql::SqlTransaction;
 ///     ctx: JobContext<'_, App>,
 ///     job: &FiringJob<LapseHold>,
 /// ) -> Result<Fire, AnyError> {
-///     let grace = chrono::TimeDelta::days(ctx.state().grace_days);
+///     let grace = TimeDelta::days(ctx.state().grace_days);
 ///     if job.fired_at < job.due_at + grace {
 ///         return Ok(Fire::NotBefore(job.due_at + grace));
 ///     }
@@ -33,7 +34,7 @@ use fundamental_sql::SqlTransaction;
 ///
 /// # async fn test(pool: SqlPool) -> Result<(), JobError> {
 /// let app = App { grace_days: 2 };
-/// let due_at = chrono::Utc::now();
+/// let due_at = Utc::now();
 /// let job = FiringJob {
 ///     kind: LapseHold,
 ///     subject: JobSubject::new("hold/1")?,
@@ -54,7 +55,7 @@ use fundamental_sql::SqlTransaction;
 ///             })
 ///     })
 ///     .await?;
-/// assert_eq!(verdict, Fire::NotBefore(due_at + chrono::TimeDelta::days(2)));
+/// assert_eq!(verdict, Fire::NotBefore(due_at + TimeDelta::days(2)));
 /// # Ok(())
 /// # }
 /// ```
@@ -65,6 +66,7 @@ pub struct JobContext<'a, S> {
 
 impl<'a, S> JobContext<'a, S> {
     /// A context firing within `tx` with `state`.
+    #[must_use = "a job function fires only when called with its context"]
     pub fn new(tx: &'a mut SqlTransaction, state: &'a S) -> Self {
         Self { tx, state }
     }

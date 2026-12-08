@@ -6,6 +6,7 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{FnArg, ItemFn, LitStr, Token, Type, Visibility, parse_macro_input};
 
+use crate::derives::case::to_pascal_case;
 use crate::derives::{db_path, sync_path, sync_server_path};
 
 /// Entry point for `#[slice(Model)]` or `#[slice(Model, "name")]`.
@@ -71,7 +72,7 @@ fn marker_arm(args: &SliceArgs, item: &ItemFn) -> TokenStream2 {
 
     let handler = &item.sig.ident;
     let vis = &item.vis;
-    let marker = format_ident!("{}", pascal_case(&handler.to_string()));
+    let marker = format_ident!("{}", to_pascal_case(&handler.to_string()));
     let model = &args.model;
     let params = params_type(item, &sync);
     let name: LitStr = args
@@ -103,7 +104,7 @@ fn server_arm(item: &ItemFn) -> TokenStream2 {
     let sync_server = sync_server_path();
     let db = db_path();
 
-    let marker = format_ident!("{}", pascal_case(&item.sig.ident.to_string()));
+    let marker = format_ident!("{}", to_pascal_case(&item.sig.ident.to_string()));
     let handler = &item.sig.ident;
     let params = params_type(item, &sync);
 
@@ -147,20 +148,6 @@ fn params_type(item: &ItemFn, sync: &TokenStream2) -> TokenStream2 {
         }
         _ => quote!(#sync::NoParams),
     }
-}
-
-fn pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -237,12 +224,6 @@ mod tests {
         };
         let err = build(args(parse_quote!(Animal), "mine"), item).expect_err("must be async");
         assert!(err.to_string().contains("must be an `async fn`"));
-    }
-
-    #[test]
-    fn pascal_case_joins_word_boundaries() {
-        assert_eq!(pascal_case("mine"), "Mine");
-        assert_eq!(pascal_case("my_channel"), "MyChannel");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use fundamental_runtime::{
     SurfaceGuard, WaitFuture,
 };
 use fundamental_sql::SqlPool;
-use tracing::info;
+use tracing::{info, instrument};
 
 use crate::job_kind::{validate_disjoint, validate_kinds};
 use crate::job_mounts::mounted_sets;
@@ -87,6 +87,11 @@ where
     ///
     /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
     /// is a kind this surface already serves.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = self.name, jobs = ?mounts.names())
+    )]
     pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
         let served: Vec<&'static str> = self
             .sets
@@ -104,7 +109,11 @@ where
     }
 }
 
-impl JobsSurface<MountedJobs, MountedJobs> {
+/// A [`JobsSurface`] that fires only mounted `#[job]` functions: what
+/// [`JobsSurface::mounting`] answers.
+pub type MountedJobsSurface = JobsSurface<MountedJobs, MountedJobs>;
+
+impl MountedJobsSurface {
     /// A surface named `name` firing the `#[job]` functions in `mounts` on `pool`, under
     /// `settings`.
     ///
@@ -114,6 +123,11 @@ impl JobsSurface<MountedJobs, MountedJobs> {
     ///
     /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
     /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = name, jobs = ?mounts.names())
+    )]
     pub fn mounting<S>(
         name: &'static str,
         pool: SqlPool,

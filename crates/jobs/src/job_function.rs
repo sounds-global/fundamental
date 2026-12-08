@@ -39,7 +39,10 @@ use crate::{Fire, FiringJob, JobContext, JobKind};
 /// assert_eq!(LapseHold::NAME, "lapse_hold");
 /// assert_eq!(SendReminder.value(), "remind");
 /// let mounts = register_jobs(JobMounts::new(App));
-/// assert_eq!(mounts.names(), ["lapse_hold", "remind"]);
+/// assert_eq!(
+///     format!("{mounts:?}"),
+///     r#"JobMounts { jobs: ["lapse_hold", "remind"], .. }"#
+/// );
 /// ```
 ///
 /// A function that is not `async fn(JobContext<'_, State>, &FiringJob<Marker>) ->

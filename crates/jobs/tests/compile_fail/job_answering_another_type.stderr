@@ -1,8 +1,5 @@
-error[E0271]: expected `impl Future<Output = Result<(), AnyError>>` to be a future that resolves to `Result<Fire, AnyError>`, but it resolves to `Result<(), AnyError>`
- --> tests/compile_fail/job_answering_another_type.rs:9:1
-  |
-9 | #[job]
-  | ^^^^^^ expected `Result<Fire, AnyError>`, found `Result<(), AnyError>`
-  |
-  = note: expected enum `Result<Fire, AnyError>`
-             found enum `Result<(), AnyError>`
+error: a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the function's name in PascalCase; it does not return `Result<Fire, AnyError>`
+  --> tests/compile_fail/job_answering_another_type.rs:13:6
+   |
+13 | ) -> Result<(), AnyError> {
+   |      ^^^^^^

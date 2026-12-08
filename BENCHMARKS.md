@@ -142,7 +142,9 @@ process over real engines from `fundamental_test_containers`:
   note's message id. Every step is idempotent, so a call retried after a lost answer writes
   nothing twice;
 - **a worker**: a `fundamental_jobs` drain that fires due jobs, each fire writing its mark in
-  the fire's own transaction;
+  the fire's own transaction. A note's reminder is a kind of the app's `JobKind` enum, fired by
+  a `JobHandler`; a worker tick's job is a `#[job]` function mounted beside it with
+  `mount_jobs!`, so one drain fires both styles;
 - **a sync slice**: `slice_sync_router` over `SqlSliceStore` on WebSockets, each of eight
   readers pulling its own 100 notes, read through an index on the owner and `updated_at`.
 
@@ -151,6 +153,14 @@ The pool holds at most 64 connections (16 in the fault runs). The live programs 
 and an engine's plain-text development connection exist only with them (a release build
 requires TLS, which a test engine does not serve). The numbers include the cost of every
 `debug_assert!`.
+
+The worker tick's job became a `#[job]` function after the numbers below were measured. Load,
+soak and fault were run again with it on the same machine, the soak for eight minutes: no call
+failed, no write was lost or made twice, every job fired, and resident memory was flat after
+the first minute (47 MiB at one minute, 47 MiB at eight). The worker fired 21, 122, 113 and 106
+jobs a second at 1, 8, 32 and 128 replicas: from 8 up that is 6 to 12% under its table, as the
+actions, which fire no job, were under theirs in the same run (7 to 13%). The difference is the
+machine's on the day, not the function's, so the tables stand.
 
 ## Load
 

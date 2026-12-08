@@ -1,0 +1,5 @@
+error: a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the function's name in PascalCase; its second parameter is not `&FiringJob<LapseHold>`
+  --> tests/compile_fail/job_firing_another_marker.rs:17:5
+   |
+17 |     _job: &FiringJob<Remind>,
+   |     ^^^^

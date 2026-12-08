@@ -8,7 +8,8 @@ use crate::{Fire, FiringJob, JobHandler, JobKind};
 ///
 /// [`JobsSurface::mounting`](crate::JobsSurface::mounting) and
 /// [`JobsDrain::mounting`](crate::JobsDrain::mounting) answer a
-/// `JobsSurface<MountedJobs, MountedJobs>` and a `JobsDrain<MountedJobs, MountedJobs>`.
+/// [`MountedJobsSurface`](crate::MountedJobsSurface) and a
+/// [`MountedJobsDrain`](crate::MountedJobsDrain), which name it so an application need not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountedJobs {}
 
