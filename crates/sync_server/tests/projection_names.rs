@@ -1,13 +1,18 @@
 //! A `#[projection]` is known by its function's name, unless it gives one.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fundamental_macros::{Model, mount_projections, projection};
-use fundamental_observability::testing::CapturedLogs;
 use fundamental_sync::change::{BroadcastChangePublisher, ChangePublisher};
 use fundamental_sync::{MemorySliceStore, SyncChange, SyncMeta, SyncRecord};
 use fundamental_sync_server::{ProjectionRegistry, run_projection_refresh};
+use tracing::field::{Field, Visit};
+use tracing::subscriber::set_global_default;
+use tracing::{Event, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
 
 #[derive(Clone, Debug, Model)]
 #[model(offline, syncable, table = "channel_summaries")]
@@ -64,9 +69,54 @@ fn message_change() -> SyncChange {
     SyncChange::new("c-1", "messages", record, 1000)
 }
 
-/// The names the refresh loop logs for one change to the source.
+/// The `projection` field of every `projection refreshed` event, in the order they were emitted.
+#[derive(Clone, Default)]
+struct RefreshedProjections(Arc<Mutex<Vec<String>>>);
+
+impl RefreshedProjections {
+    fn names(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl<S: Subscriber> Layer<S> for RefreshedProjections {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+        let mut fields = RefreshFields::default();
+        event.record(&mut fields);
+        if let (true, Some(name)) = (fields.refreshed, fields.projection) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(name);
+        }
+    }
+}
+
+/// What one event says: whether it is `projection refreshed`, and its `projection` field.
+#[derive(Default)]
+struct RefreshFields {
+    refreshed: bool,
+    projection: Option<String>,
+}
+
+impl Visit for RefreshFields {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        match field.name() {
+            "message" => self.refreshed = format!("{value:?}") == "projection refreshed",
+            "projection" => self.projection = Some(format!("{value:?}")),
+            _ => {}
+        }
+    }
+}
+
+/// The names the refresh loop reports for one change to the source.
 async fn refreshed_names() -> Vec<String> {
-    let logs = CapturedLogs::install().expect("the only subscriber");
+    let refreshed = RefreshedProjections::default();
+    set_global_default(tracing_subscriber::registry().with(refreshed.clone()))
+        .expect("the only subscriber");
     let registry = Arc::new(register_projections(ProjectionRegistry::new()));
     let publisher = BroadcastChangePublisher::new(32);
     let handle = tokio::spawn(run_projection_refresh(
@@ -78,13 +128,7 @@ async fn refreshed_names() -> Vec<String> {
     drop(publisher);
     handle.await.expect("refresh loop joins");
 
-    logs.text()
-        .lines()
-        .filter(|line| line.contains("projection refreshed"))
-        .filter_map(|line| line.split("projection=").nth(1))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .map(str::to_string)
-        .collect()
+    refreshed.names()
 }
 
 #[tokio::test]

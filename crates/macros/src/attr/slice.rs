@@ -6,7 +6,8 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{FnArg, ItemFn, LitStr, Type, Visibility, parse_macro_input};
 
-use super::stored_name;
+use super::named_declaration::NamedDeclaration;
+use super::stored_name::StoredName;
 use crate::derives::{db_path, sync_path, sync_server_path};
 
 /// Entry point for `#[slice(Model)]`, `#[slice(Model, name = "name")]` or `#[slice(Model, "name")]`.
@@ -23,7 +24,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The parsed `#[slice(...)]` arguments; `name` defaults to the resolver's.
 struct SliceArgs {
     model: Type,
-    name: Option<LitStr>,
+    name: StoredName,
 }
 
 impl Parse for SliceArgs {
@@ -34,7 +35,7 @@ impl Parse for SliceArgs {
                  `#[slice(Animal, name = \"mine\")]`",
             )
         })?;
-        let name = stored_name::parse_trailing(input)?;
+        let name = StoredName::parse_trailing(input)?;
         Ok(Self { model, name })
     }
 }
@@ -47,7 +48,9 @@ fn build(args: SliceArgs, item: ItemFn) -> syn::Result<TokenStream2> {
         ));
     }
 
-    let name = stored_name::resolve(args.name.as_ref(), &item.sig.ident, "slice")?;
+    let name = args
+        .name
+        .resolve(&item.sig.ident, NamedDeclaration::Slice)?;
     let marker = marker_arm(&args, &name, &item);
     let server = server_arm(&item);
 
@@ -154,17 +157,29 @@ fn pascal_case(snake: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proc_macro2::Span;
     use syn::parse_quote;
 
     fn args(model: Type, name: &str) -> SliceArgs {
         SliceArgs {
             model,
-            name: Some(LitStr::new(name, proc_macro2::Span::call_site())),
+            name: StoredName(Some(LitStr::new(name, Span::call_site()))),
         }
     }
 
     fn args_defaulted(model: Type) -> SliceArgs {
-        SliceArgs { model, name: None }
+        SliceArgs {
+            model,
+            name: StoredName(None),
+        }
+    }
+
+    fn mine() -> ItemFn {
+        parse_quote! {
+            async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
+                Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+            }
+        }
     }
 
     #[test]
@@ -234,47 +249,54 @@ mod tests {
     }
 
     #[test]
-    fn the_name_defaults_to_the_resolver_name_and_a_literal_overrides_it() {
-        let item: ItemFn = parse_quote! {
-            async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
-                Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
-            }
-        };
-        let defaulted = build(args_defaulted(parse_quote!(Animal)), item.clone())
+    fn the_name_defaults_to_the_resolver_name() {
+        let defaulted = build(args_defaulted(parse_quote!(Animal)), mine())
             .expect("expands")
             .to_string();
-        assert!(defaulted.contains("const NAME"));
-        assert!(defaulted.contains("\"mine\""));
-        let overridden = build(args(parse_quote!(Animal), "custom"), item)
-            .expect("expands")
-            .to_string();
-        assert!(overridden.contains("\"custom\""));
-        assert!(!overridden.contains("\"mine\""));
+        assert!(
+            defaulted.contains("const NAME : & 'static str = \"mine\""),
+            "{defaulted}"
+        );
     }
 
     #[test]
-    fn parses_with_and_without_a_name_override() {
+    fn a_given_name_overrides_the_resolver_name() {
+        let overridden = build(args(parse_quote!(Animal), "custom"), mine())
+            .expect("expands")
+            .to_string();
+        assert!(
+            overridden.contains("const NAME : & 'static str = \"custom\""),
+            "{overridden}"
+        );
+    }
+
+    #[test]
+    fn parses_without_a_name() {
         let defaulted: SliceArgs = parse_quote!(Animal);
-        assert!(defaulted.name.is_none());
+        assert!(defaulted.name.0.is_none());
+    }
 
-        let named: SliceArgs = parse_quote!(Animal, "mine");
-        assert_eq!(named.name.expect("a name").value(), "mine");
-
+    #[test]
+    fn parses_a_trailing_comma_without_a_name() {
         let trailing: SliceArgs = parse_quote!(Animal,);
-        assert!(trailing.name.is_none());
+        assert!(trailing.name.0.is_none());
+    }
 
+    #[test]
+    fn parses_a_positional_name() {
+        let named: SliceArgs = parse_quote!(Animal, "mine");
+        assert_eq!(named.name.0.expect("a name").value(), "mine");
+    }
+
+    #[test]
+    fn parses_a_keyed_name() {
         let keyed: SliceArgs = parse_quote!(Animal, name = "mine");
-        assert_eq!(keyed.name.expect("a name").value(), "mine");
+        assert_eq!(keyed.name.0.expect("a name").value(), "mine");
     }
 
     #[test]
     fn a_name_that_is_not_a_stored_name_is_an_error() {
-        let item: ItemFn = parse_quote! {
-            async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
-                Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
-            }
-        };
-        let err = build(args(parse_quote!(Animal), "My Slice"), item).expect_err("not stored");
+        let err = build(args(parse_quote!(Animal), "My Slice"), mine()).expect_err("not stored");
         assert!(err.to_string().contains("not a valid slice name"), "{err}");
     }
 }

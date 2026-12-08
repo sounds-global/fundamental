@@ -15,6 +15,7 @@ mod mount_responders;
 mod mount_slices;
 mod mount_workers;
 mod name_arg;
+mod named_declaration;
 mod projection;
 mod respond;
 mod seed;

@@ -5,9 +5,10 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Ident, ItemFn, LitStr, Token, Type, Visibility, parenthesized, parse_macro_input};
+use syn::{Ident, ItemFn, Token, Type, Visibility, parenthesized, parse_macro_input};
 
-use super::stored_name;
+use super::named_declaration::NamedDeclaration;
+use super::stored_name::StoredName;
 use crate::derives::{sync_path, sync_server_path};
 
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -25,7 +26,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 struct ProjectionArgs {
     model: Type,
     sources: Vec<Type>,
-    name: Option<LitStr>,
+    name: StoredName,
 }
 
 impl Parse for ProjectionArgs {
@@ -49,7 +50,7 @@ impl Parse for ProjectionArgs {
         let content;
         parenthesized!(content in input);
         let sources: Punctuated<Type, Token![,]> = Punctuated::parse_terminated(&content)?;
-        let name = stored_name::parse_trailing(input)?;
+        let name = StoredName::parse_trailing(input)?;
 
         Ok(Self {
             model,
@@ -81,7 +82,7 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
     let marker = format_ident!("{}", pascal_case(&handler.to_string()));
     let model = &args.model;
     let sources = &args.sources;
-    let name = stored_name::resolve(args.name.as_ref(), handler, "projection")?;
+    let name = args.name.resolve(handler, NamedDeclaration::Projection)?;
 
     let mut handler_item = item.clone();
     handler_item.vis = Visibility::Inherited;
@@ -132,27 +133,39 @@ fn pascal_case(snake: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syn::parse_quote;
+    use proc_macro2::Span;
+    use syn::{LitStr, parse_quote};
 
     fn args(model: Type, sources: Vec<Type>, name: &str) -> ProjectionArgs {
         ProjectionArgs {
             model,
             sources,
-            name: Some(LitStr::new(name, proc_macro2::Span::call_site())),
+            name: StoredName(Some(LitStr::new(name, Span::call_site()))),
         }
     }
 
     #[test]
-    fn parses_with_and_without_a_name() {
+    fn parses_without_a_name() {
         let inferred: ProjectionArgs = parse_quote!(Summary, sources(Message));
-        assert!(inferred.name.is_none());
-        assert_eq!(inferred.sources.len(), 1);
+        assert!(inferred.name.0.is_none());
+    }
 
+    #[test]
+    fn parses_the_sources() {
+        let parsed: ProjectionArgs = parse_quote!(Summary, sources(Message, Membership));
+        assert_eq!(parsed.sources.len(), 2);
+    }
+
+    #[test]
+    fn parses_a_keyed_name() {
         let keyed: ProjectionArgs = parse_quote!(Summary, sources(Message), name = "s");
-        assert_eq!(keyed.name.expect("a name").value(), "s");
+        assert_eq!(keyed.name.0.expect("a name").value(), "s");
+    }
 
+    #[test]
+    fn parses_a_positional_name() {
         let positional: ProjectionArgs = parse_quote!(Summary, sources(Message), "s",);
-        assert_eq!(positional.name.expect("a name").value(), "s");
+        assert_eq!(positional.name.0.expect("a name").value(), "s");
     }
 
     #[test]
