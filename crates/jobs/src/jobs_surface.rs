@@ -10,8 +10,12 @@ use fundamental_sql::SqlPool;
 use tracing::info;
 
 use crate::job_kind::{validate_disjoint, validate_kinds};
+use crate::job_mounts::mounted_sets;
 use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobBucket, JobError, JobHandler, JobKind, JobsDrain, JobsPurge, JobsSettings};
+use crate::{
+    JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
+    MountedJobs,
+};
 
 /// Fires an application's durable jobs on the runtime, each once through its [`JobHandler`].
 #[must_use = "a JobsSurface does nothing until handed to a Runtime"]
@@ -77,10 +81,55 @@ where
         Ok(self)
     }
 
+    /// This surface also firing every `#[job]` function in `mounts`, each at its own isolation.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
+    /// is a kind this surface already serves.
+    pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
+        let served: Vec<&'static str> = self
+            .sets
+            .iter()
+            .flat_map(|set| set.kinds().iter().copied())
+            .collect();
+        self.sets.extend(mounts.into_sets(&served)?);
+        Ok(self)
+    }
+
     /// Reports every drain tick and inventory to `observer`.
     pub fn with_observer(mut self, observer: Arc<dyn OutboxObserver>) -> Self {
         self.observer = Some(observer);
         self
+    }
+}
+
+impl JobsSurface<MountedJobs, MountedJobs> {
+    /// A surface named `name` firing the `#[job]` functions in `mounts` on `pool`, under
+    /// `settings`.
+    ///
+    /// `pool` must hold the outbox seal key, as every pool that writes an outbox row does.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
+    /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    pub fn mounting<S>(
+        name: &'static str,
+        pool: SqlPool,
+        mounts: JobMounts<S>,
+        settings: JobsSettings,
+    ) -> Result<Self, JobError> {
+        let sets = mounted_sets(mounts)?;
+        let settings = settings.checked()?;
+        Ok(Self {
+            name,
+            pool,
+            sets,
+            settings,
+            observer: None,
+            _served: PhantomData,
+        })
     }
 }
 

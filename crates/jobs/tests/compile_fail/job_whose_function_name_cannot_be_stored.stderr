@@ -1,0 +1,5 @@
+error: `lapseHold` is not a job name: a stored name is [a-z][a-z0-9._-]{0,63}; name the job with `#[job(name = "…")]`
+  --> tests/compile_fail/job_whose_function_name_cannot_be_stored.rs:12:10
+   |
+12 | async fn lapseHold(
+   |          ^^^^^^^^^

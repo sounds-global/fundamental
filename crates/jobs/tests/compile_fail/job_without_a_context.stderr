@@ -1,0 +1,5 @@
+error: a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the function's name in PascalCase; its first parameter does not name a state, as in `JobContext<'_, AppState>`
+  --> tests/compile_fail/job_without_a_context.rs:10:10
+   |
+10 |     _tx: &mut SqlTransaction,
+   |          ^

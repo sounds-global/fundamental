@@ -46,10 +46,18 @@ pub(crate) fn validate_kinds<K: JobKind>() -> Result<(), JobError> {
 
 /// Checks that `K` declares no kind value another served set already declares.
 pub(crate) fn validate_disjoint<K: JobKind>(served: &[&'static str]) -> Result<(), JobError> {
+    let declared: Vec<&'static str> = K::OPTIONS.iter().map(|kind| kind.value()).collect();
+    validate_unserved(&declared, served)
+}
+
+/// Checks that none of `declared`'s kind values is one a served set already declares.
+pub(crate) fn validate_unserved(
+    declared: &[&'static str],
+    served: &[&'static str],
+) -> Result<(), JobError> {
     let mut problems = ValidationErrors::new();
-    for kind in K::OPTIONS {
-        let name = kind.value();
-        if served.contains(&name) {
+    for name in declared {
+        if served.contains(name) {
             problems.add_for_field(
                 "kinds",
                 "served_twice",
@@ -139,6 +147,27 @@ mod tests {
             .map(|problem| problem.code.as_str())
             .collect();
         assert_eq!(codes, ["pattern", "duplicate"]);
+    }
+
+    #[test]
+    fn a_kind_another_set_serves_is_refused_and_named() {
+        assert!(validate_disjoint::<Deadline>(&["library.expire"]).is_ok());
+        assert!(validate_unserved(&["lapse_hold"], &["hold.lapse"]).is_ok());
+
+        let by_kind = validate_disjoint::<Deadline>(&["invoice.reminder"]).expect_err("refused");
+        let by_name =
+            validate_unserved(&["lapse_hold", "remind"], &["remind"]).expect_err("refused");
+
+        for (error, clash) in [(by_kind, "invoice.reminder"), (by_name, "remind")] {
+            assert_eq!(error.error_code(), "JOBS_002");
+            let JobError::InvalidKinds { problems } = error else {
+                panic!("not an InvalidKinds: {error:?}");
+            };
+            let problems = problems.errors_for_field("kinds");
+            assert_eq!(problems.len(), 1, "only the clashing kind is named");
+            assert_eq!(problems[0].code, "served_twice");
+            assert!(problems[0].message.contains(clash), "{problems:?}");
+        }
     }
 
     #[test]

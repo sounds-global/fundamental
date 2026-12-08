@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:
+  &FiringJob<Name>) -> Result<Fire, AnyError>` declares a durable job and emits the marker type
+  `Name`, a job kind of one kind: schedule, move and cancel the job by it through `ScheduleJobs`.
+  The job is named after the function; `#[job(name = "…")]` names it otherwise, which keeps the
+  pending jobs of a function that is renamed, and `#[job(isolation = …)]` sets the fire
+  transaction's isolation. A name that is not `[a-z][a-z0-9._-]{0,63}`, or a function of another
+  shape, fails to compile with what a job function looks like. `mount_jobs! { LapseHold,
+  SendReminder }` generates `register_jobs`, and an app passes
+  `register_jobs(JobMounts::new(state))` to `JobsSurface::mounting`, or to
+  `JobsSurface::serving_mounted` beside its enum-based kinds; `JobsDrain` has the same two.
+  Two jobs of one name are refused with `JOBS_002` when the surface is built. `JobContext::new`
+  builds the context in a test, so a job function is called directly. Each call of a job function
+  runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
+  surface's existing constructors are unchanged.
 - The app's part surfaces, `SharedVerifier::verify` and the part hooks now say what they ran and
   how long it took. `part_surfaces` runs in a span carrying `parts` and `has_state`;
   `SharedVerifier::verify` runs in a span naming the verifier's type that never records the token; and a part's `probes`,
