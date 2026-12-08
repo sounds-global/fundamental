@@ -10,6 +10,8 @@ use syn::{
     Signature, Token, Type, parse_macro_input,
 };
 
+use super::named_declaration::NamedDeclaration;
+use super::stored_name::StoredName;
 use crate::derives::case::to_pascal_case;
 use crate::derives::jobs_path;
 
@@ -17,9 +19,6 @@ use crate::derives::jobs_path;
 const EXPECTED: &str = "a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, \
                         job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the \
                         function's name in PascalCase";
-
-/// The longest stored name, as the job table's `kind` check allows.
-const MAX_NAME_LEN: usize = 64;
 
 /// Entry point for `#[job]`, `#[job(name = "…")]` and `#[job(isolation = …)]`.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -99,7 +98,7 @@ fn build(args: &JobArgs, item: &ItemFn) -> TokenStream2 {
 /// The state type and stored name a well-formed job function declares.
 fn declaration<'a>(args: &JobArgs, item: &'a ItemFn) -> syn::Result<(&'a Type, LitStr)> {
     let state = state_type(item)?;
-    let name = job_name(args, item)?;
+    let name = StoredName(args.name.clone()).resolve(&item.sig.ident, NamedDeclaration::Job)?;
     Ok((state, name))
 }
 
@@ -306,50 +305,12 @@ where
     last_segment(ty).is_some_and(|segment| segment.ident == *name && segment.arguments.is_none())
 }
 
-/// The job's stored name: the attribute's, or the function's, refused when it cannot be stored.
-fn job_name(args: &JobArgs, item: &ItemFn) -> syn::Result<LitStr> {
-    let handler = &item.sig.ident;
-    let (name, inferred) = match &args.name {
-        Some(name) => (name.clone(), false),
-        None => (LitStr::new(&handler.to_string(), handler.span()), true),
-    };
-    if is_stored_name(&name.value()) {
-        return Ok(name);
-    }
-    let fix = if inferred {
-        "; name the job with `#[job(name = \"…\")]`"
-    } else {
-        ""
-    };
-    Err(syn::Error::new(
-        name.span(),
-        format!(
-            "`{}` is not a job name: a stored name is [a-z][a-z0-9._-]{{0,63}}{fix}",
-            name.value()
-        ),
-    ))
-}
-
-/// Whether `name` is `[a-z][a-z0-9._-]{0,63}`, as `fundamental_db::ident::is_stored_name` reads it.
-///
-/// A proc-macro crate cannot depend on `fundamental_db`, which depends on it, so the rule is
-/// written twice; `a_stored_name_is_what_the_database_reads_as_one` holds the two together.
-fn is_stored_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-        && name.len() <= MAX_NAME_LEN
-        && bytes.all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-        })
-}
-
 fn expected(span: Span, found: &str) -> syn::Error {
     syn::Error::new(span, format!("{EXPECTED}; {found}"))
 }
 
 #[cfg(test)]
 mod tests {
-    use fundamental::db::ident::is_stored_name as database_reads_as_stored_name;
     use syn::parse_quote;
 
     use super::*;
@@ -413,41 +374,25 @@ mod tests {
                 isolation: None,
             };
             let refused = refusal(&args, &lapse_hold());
-            assert!(refused.contains("is not a job name"), "{refused}");
-            assert!(!refused.contains("#[job(name"), "{refused}");
+            assert!(
+                refused.contains(&format!("`{name}` is not a valid job name")),
+                "{refused}"
+            );
+            assert!(!refused.contains("give the job one"), "{refused}");
         }
     }
 
     #[test]
-    fn a_stored_name_is_what_the_database_reads_as_one() {
-        let long = "a".repeat(65);
-        let names = [
-            "day-zero",
-            "hold.lapse",
-            "production.v2",
-            "lapse_hold",
-            "a",
-            &long[..64],
-            &long,
-            "",
-            "1st",
-            "Day",
-            "a b",
-            "ü",
-            "a/b",
-            "../up",
-            ".hidden",
-            "_a",
-        ];
-        for name in names {
-            assert_eq!(
-                is_stored_name(name),
-                database_reads_as_stored_name(name),
-                "{name:?}"
-            );
-        }
-        assert!(is_stored_name(&long[..64]));
-        assert!(!is_stored_name(&long));
+    fn a_raw_function_name_is_stored_without_its_prefix() {
+        let item: ItemFn = parse_quote! {
+            async fn r#type(ctx: JobContext<'_, App>, job: &FiringJob<Lapse>) -> Result<Fire, AnyError> {
+                Ok(Fire::Done)
+            }
+        };
+        let name = StoredName(None)
+            .resolve(&item.sig.ident, NamedDeclaration::Job)
+            .expect("a stored name");
+        assert_eq!(name.value(), "type");
     }
 
     #[test]
@@ -458,8 +403,14 @@ mod tests {
             }
         };
         let refused = refusal(&JobArgs::default(), &item);
-        assert!(refused.contains("`_lapse` is not a job name"), "{refused}");
-        assert!(refused.contains("#[job(name = \"…\")]"), "{refused}");
+        assert!(
+            refused.contains("the function's name `_lapse` is not a valid job name"),
+            "{refused}"
+        );
+        assert!(
+            refused.contains("give the job one with `name = \"…\"`"),
+            "{refused}"
+        );
     }
 
     /// Asserts that each of `cases` is refused with what a job function looks like and `found`.

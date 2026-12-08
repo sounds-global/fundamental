@@ -1,4 +1,5 @@
-//! The name a `#[slice]` or `#[projection]` is stored under: the function's, unless one is given.
+//! The name a `#[slice]`, `#[projection]` or `#[job]` is stored under: the function's, unless one
+//! is given.
 
 use syn::ext::IdentExt;
 use syn::parse::ParseStream;
