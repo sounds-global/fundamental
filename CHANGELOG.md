@@ -24,6 +24,13 @@ The first public release.
   builds the context in a test, so a job function is called directly. Each call of a job function
   runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
   surface's existing constructors are unchanged.
+- A `JobsSurface` reports at start the pending jobs nothing in it serves. When jobs are pending
+  under a kind the surface does not serve, which is what a job renamed or removed too early
+  leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `kinds` (the
+  kind names), `counts` (how many jobs are pending under each) and `served`. The surface starts
+  and fires its own jobs all the same, because another app may be the one serving that kind. It
+  covers enum-based kinds and `#[job]` functions alike, and logs nothing when every pending kind
+  is served.
 - `#[slice]` and `#[projection]` take their name from the function they are on, so
   `#[slice(Animal)]` on `async fn mine` is the slice `mine` and
   `#[projection(ChannelSummary, sources(Message))]` on `async fn summarize_channel` is the

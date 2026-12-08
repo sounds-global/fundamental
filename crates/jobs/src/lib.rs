@@ -43,6 +43,7 @@ mod rescheduled;
 mod schedule_jobs;
 mod scheduled;
 mod scheduled_job;
+mod unserved_kinds;
 
 pub use cancelled::Cancelled;
 pub use fire::Fire;

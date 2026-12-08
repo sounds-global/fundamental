@@ -578,3 +578,39 @@ async fn a_fired_job_function_is_logged_under_its_name() {
     assert!(logs_contain("job function called job=\"invoice.reminder\""));
     assert!(!logs_contain("jobs.function{job=\"lapse_hold\""));
 }
+
+#[tokio::test]
+#[traced_test]
+async fn a_surface_of_mounted_jobs_logs_an_error_for_the_pending_kinds_it_does_not_serve() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let far = TimeDelta::hours(1);
+    schedule(&pool, Deadline::HoldLapse, &subject("hold/1"), far).await;
+    schedule(&pool, LapseHold, &subject("hold/2"), far).await;
+    schedule(&pool, Remind, &subject("invoice/1"), far).await;
+    let surface = JobsSurface::mounting(
+        "jobs",
+        pool.clone(),
+        register_jobs(JobMounts::new(App::done())),
+        quick(),
+    )
+    .expect("a surface of mounted jobs");
+
+    let guard = Box::new(surface)
+        .start()
+        .await
+        .expect("started all the same");
+    guard.stop().await.expect("a clean stop");
+
+    logs_assert(|lines: &[&str]| {
+        let errors = lines
+            .iter()
+            .filter(|line| line.contains("ERROR") && line.contains("kinds=[\"hold.lapse\"]"))
+            .count();
+        if errors == 1 {
+            Ok(())
+        } else {
+            Err(format!("{errors} start-up errors, not one"))
+        }
+    });
+    assert!(logs_contain("counts={\"hold.lapse\": 1}"));
+}
