@@ -910,19 +910,45 @@ pub fn action(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr::expand_action(attr, item)
 }
 
-/// Bind a server resolver to a syncable model and a slice name, emitting a marker type that
-/// implements `fundamental::sync::Slice` and, off wasm, `ServerSlice`.
+/// Bind a server resolver to a syncable model, emitting a marker type (the resolver's name in
+/// PascalCase) that implements `fundamental::sync::Slice` and, off wasm, `ServerSlice`.
+///
+/// The slice is known to devices by the resolver's name. `name = "…"` gives it another: when
+/// you rename the function, pin the old name so devices in the field still find the slice. The
+/// earlier form with the name alone, `#[slice(Animal, "mine")]`, means the same. The name must
+/// be a stored name: a lowercase letter, then at most 63 of `a-z`, `0-9`, `.`, `_` and `-`.
 ///
 /// Without a params argument the slice's `Params` is `fundamental::sync::NoParams`. List the
 /// marker in `mount_slices!` to serve it.
 ///
 /// # Example
-/// ```ignore
-/// #[slice(Animal, "mine")]
-/// async fn mine(ctx: SliceContext, _params: NoParams) -> Result<Filter, SliceError> {
+/// ```
+/// use fundamental::sync::Slice;
+/// use fundamental::{Model, slice};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "animals")]
+/// struct Animal {
+///     #[model(id)]
+///     id: String,
+///     owner_id: String,
+///     herd_id: String,
+/// }
+///
+/// #[slice(Animal)]
+/// async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
 ///     Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
 /// }
+///
+/// // Once `herd`; the name devices know is kept.
+/// #[slice(Animal, name = "herd")]
+/// async fn in_my_herd(ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("herd_id", ctx.user_id().as_str()))
+/// }
+///
 /// // generated: struct Mine; impl Slice for Mine; impl ServerSlice for Mine (off wasm).
+/// assert_eq!(<Mine as Slice>::NAME, "mine");
+/// assert_eq!(<InMyHerd as Slice>::NAME, "herd");
 /// ```
 #[proc_macro_attribute]
 pub fn slice(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -1027,17 +1053,62 @@ pub fn mount_device_slices(input: TokenStream) -> TokenStream {
     attr::expand_mount_device_slices(input)
 }
 
-/// Bind a recompute handler to a projection model, its source tables and a name, emitting a
-/// marker type (the handler's name in PascalCase) that implements `ServerProjection` off wasm.
+/// Bind a recompute handler to a projection model and its source tables, emitting a marker
+/// type (the handler's name in PascalCase) that implements `ServerProjection` off wasm.
+///
+/// The projection is known by the handler's name. `name = "…"` gives it another: when you
+/// rename the function, pin the old name. The earlier form with the name alone,
+/// `#[projection(ChannelSummary, sources(Message), "channel_summary")]`, means the same. The
+/// name must be a stored name: a lowercase letter, then at most 63 of `a-z`, `0-9`, `.`, `_`
+/// and `-`.
 ///
 /// List the marker in `mount_projections!`.
 ///
 /// # Example
-/// ```ignore
-/// #[projection(ChannelSummary, sources(Message), "channel_summary")]
-/// async fn summarize_channel(ctx: ProjectionContext, change: SyncChange)
-///     -> Result<Vec<ProjectionUpdate>, ProjectionError> { Ok(Vec::new()) }
+/// ```
+/// use fundamental::sync_server::{ProjectionRegistry, ServerProjection};
+/// use fundamental::{Model, projection};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "channel_summaries")]
+/// struct ChannelSummary {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+///     message_count: i64,
+/// }
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "messages")]
+/// struct Message {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+/// }
+///
+/// #[projection(ChannelSummary, sources(Message))]
+/// async fn summarize_channel(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
+///
+/// // Once `message_totals`; the name it was known by is kept.
+/// #[projection(ChannelSummary, sources(Message), name = "message_totals")]
+/// async fn count_messages(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
+///
 /// // generated: struct SummarizeChannel; impl ServerProjection for SummarizeChannel (off wasm).
+/// let registry = SummarizeChannel::register(ProjectionRegistry::new());
+/// let registry = CountMessages::register(registry);
+/// assert!(registry.watches("messages"));
 /// ```
 #[proc_macro_attribute]
 pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {

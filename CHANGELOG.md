@@ -24,6 +24,14 @@ The first public release.
   builds the context in a test, so a job function is called directly. Each call of a job function
   runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
   surface's existing constructors are unchanged.
+- `#[slice]` and `#[projection]` take their name from the function they are on, so
+  `#[slice(Animal)]` on `async fn mine` is the slice `mine` and
+  `#[projection(ChannelSummary, sources(Message))]` on `async fn summarize_channel` is the
+  projection `summarize_channel`. `name = "…"` gives another name, which is how a renamed
+  function keeps the name devices already know. The form with the name alone
+  (`#[slice(Animal, "mine")]`) still compiles and means the same. A name, given or taken from
+  the function, that is not a stored name (`[a-z][a-z0-9._-]{0,63}`) fails to compile with a
+  message that says why.
 - The app's part surfaces, `SharedVerifier::verify` and the part hooks now say what they ran and
   how long it took. `part_surfaces` runs in a span carrying `parts` and `has_state`;
   `SharedVerifier::verify` runs in a span naming the verifier's type that never records the token; and a part's `probes`,
