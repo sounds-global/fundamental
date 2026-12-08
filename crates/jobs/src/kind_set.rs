@@ -96,3 +96,46 @@ where
         })
     }
 }
+
+/// The stored value of every kind `sets` serve, set by set in the order given.
+pub(crate) fn served_kinds(sets: &[Arc<dyn KindSet>]) -> Vec<&'static str> {
+    sets.iter()
+        .flat_map(|set| set.kinds().iter().copied())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A set that declares `kinds`; no test here fires it.
+    struct Declared(&'static [&'static str]);
+
+    impl KindSet for Declared {
+        fn kinds(&self) -> &[&'static str] {
+            self.0
+        }
+
+        fn fire<'a>(
+            &'a self,
+            _pool: &'a SqlPool,
+            _job: &'a ScheduledJob,
+            _defer: Duration,
+        ) -> FireFuture<'a> {
+            Box::pin(async { Ok(FireOutcome::AlreadyFired) })
+        }
+    }
+
+    #[test]
+    fn the_served_kinds_are_every_sets_in_the_order_given() {
+        let sets: Vec<Arc<dyn KindSet>> = vec![
+            Arc::new(Declared(&["hold.lapse", "invoice.reminder"])),
+            Arc::new(Declared(&["lapse_hold"])),
+        ];
+
+        assert_eq!(
+            served_kinds(&sets),
+            ["hold.lapse", "invoice.reminder", "lapse_hold"]
+        );
+    }
+}

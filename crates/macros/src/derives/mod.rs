@@ -121,6 +121,10 @@ pub(crate) fn inbox_path() -> TokenStream {
     umbrella_routed_path("fundamental_inbox", "inbox")
 }
 
+pub(crate) fn jobs_path() -> TokenStream {
+    umbrella_routed_path("fundamental_jobs", "jobs")
+}
+
 pub(crate) fn nats_path() -> TokenStream {
     umbrella_routed_path("fundamental_nats", "nats")
 }

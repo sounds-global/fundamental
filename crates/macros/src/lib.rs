@@ -1127,6 +1127,82 @@ pub fn mount_projections(input: TokenStream) -> TokenStream {
     attr::expand_mount_projections(input)
 }
 
+/// Declare a durable job as a function, emitting a marker type named after it in PascalCase:
+/// what a caller schedules, moves and cancels the job by, and what `mount_jobs!` lists to fire
+/// it.
+///
+/// The function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) ->
+/// Result<Fire, AnyError>`. It runs inside the transaction that marks the job fired, reached
+/// through `ctx.tx()`, and may run again on a retry. `Fire::Done`, `Fire::NotBefore` and
+/// `Fire::Defer` mean what they do for a `JobHandler`, and an `Err` leaves the job pending, to
+/// be retried after a backoff. The function stays callable, so a test fires it with
+/// `JobContext::new`.
+///
+/// The marker implements `fundamental_jobs::JobFunction`, where the runnable examples are.
+///
+/// # Attributes
+/// - `name = "…"`: the job's stored name, the function's name when absent. It must be
+///   `[a-z][a-z0-9._-]{0,63}`; a name that is not fails to compile. Pin it before renaming the
+///   function, since pending jobs are stored under it.
+/// - `isolation = …`: the `IsolationLevel` the fire transaction runs at, `RepeatableRead` when
+///   absent.
+///
+/// # Example
+/// ```
+/// use fundamental::core::AnyError;
+/// use fundamental::jobs::{Fire, FiringJob, JobContext, JobFunction};
+///
+/// struct AppState;
+///
+/// #[fundamental::job(name = "hold.lapse", isolation = Serializable)]
+/// async fn lapse_hold(
+///     _ctx: JobContext<'_, AppState>,
+///     _job: &FiringJob<LapseHold>,
+/// ) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+///
+/// assert_eq!(LapseHold::NAME, "hold.lapse");
+/// ```
+#[proc_macro_attribute]
+pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attr::expand_job(attr, item)
+}
+
+/// Mount an app's `#[job]` functions, emitting `register_jobs(JobMounts<S>) -> JobMounts<S>`.
+///
+/// The app passes the result to `JobsSurface::mounting`, or to `JobsSurface::serving_mounted`
+/// beside its enum-based kinds. A job listed twice, or two jobs of one name, are refused when
+/// the surface is built.
+///
+/// # Example
+/// ```
+/// use fundamental::core::AnyError;
+/// use fundamental::jobs::{Fire, FiringJob, JobContext, JobMounts};
+///
+/// struct AppState;
+///
+/// #[fundamental::job]
+/// async fn lapse_hold(
+///     _ctx: JobContext<'_, AppState>,
+///     _job: &FiringJob<LapseHold>,
+/// ) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+///
+/// fundamental::mount_jobs! { LapseHold }
+///
+/// let mounts = register_jobs(JobMounts::new(AppState));
+/// assert_eq!(
+///     format!("{mounts:?}"),
+///     r#"JobMounts { jobs: ["lapse_hold"], .. }"#
+/// );
+/// ```
+#[proc_macro]
+pub fn mount_jobs(input: TokenStream) -> TokenStream {
+    attr::expand_mount_jobs(input)
+}
+
 /// Turn `async fn name(ctx: HttpContext<S>, body: Vec<u8>, next: Next<S>) -> MiddlewareResult`
 /// into a unit `struct name` implementing `fundamental_server::Middleware`.
 ///

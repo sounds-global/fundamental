@@ -3169,6 +3169,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-test",
+ "trybuild",
  "uuid",
 ]
 

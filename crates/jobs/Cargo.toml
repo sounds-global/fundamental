@@ -41,3 +41,4 @@ fundamental_test_containers = { workspace = true, features = ["sql"] }
 tempfile = { workspace = true }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 tracing-subscriber.workspace = true
+trybuild.workspace = true

@@ -9,6 +9,8 @@ pub(crate) enum NamedDeclaration {
     Slice,
     /// A `#[projection]`.
     Projection,
+    /// A `#[job]`.
+    Job,
 }
 
 impl fmt::Display for NamedDeclaration {
@@ -16,6 +18,7 @@ impl fmt::Display for NamedDeclaration {
         f.write_str(match self {
             Self::Slice => "slice",
             Self::Projection => "projection",
+            Self::Job => "job",
         })
     }
 }
@@ -32,5 +35,10 @@ mod tests {
     #[test]
     fn a_projection_is_named_projection() {
         assert_eq!(NamedDeclaration::Projection.to_string(), "projection");
+    }
+
+    #[test]
+    fn a_job_is_named_job() {
+        assert_eq!(NamedDeclaration::Job.to_string(), "job");
     }
 }

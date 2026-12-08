@@ -7,11 +7,15 @@ use fundamental_runtime::{
     SurfaceGuard, WaitFuture,
 };
 use fundamental_sql::SqlPool;
-use tracing::info;
+use tracing::{info, instrument};
 
 use crate::job_kind::{validate_disjoint, validate_kinds};
-use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobBucket, JobError, JobHandler, JobKind, JobsDrain, JobsPurge, JobsSettings};
+use crate::job_mounts::mounted_sets;
+use crate::kind_set::{HandlerSet, KindSet, served_kinds};
+use crate::{
+    JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
+    MountedJobs,
+};
 
 /// Fires an application's durable jobs on the runtime, each once through its [`JobHandler`].
 #[must_use = "a JobsSurface does nothing until handed to a Runtime"]
@@ -67,13 +71,26 @@ where
         H2: JobHandler<K2>,
     {
         validate_kinds::<K2>()?;
-        let served: Vec<&'static str> = self
-            .sets
-            .iter()
-            .flat_map(|set| set.kinds().iter().copied())
-            .collect();
+        let served = served_kinds(&self.sets);
         validate_disjoint::<K2>(&served)?;
         self.sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
+        Ok(self)
+    }
+
+    /// This surface also firing every `#[job]` function in `mounts`, each at its own isolation.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
+    /// is a kind this surface already serves.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = self.name, jobs = ?mounts.names())
+    )]
+    pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
+        let served = served_kinds(&self.sets);
+        self.sets.extend(mounts.into_sets(&served)?);
         Ok(self)
     }
 
@@ -81,6 +98,44 @@ where
     pub fn with_observer(mut self, observer: Arc<dyn OutboxObserver>) -> Self {
         self.observer = Some(observer);
         self
+    }
+}
+
+/// A [`JobsSurface`] that fires only mounted `#[job]` functions: what
+/// [`JobsSurface::mounting`] answers.
+pub type MountedJobsSurface = JobsSurface<MountedJobs, MountedJobs>;
+
+impl MountedJobsSurface {
+    /// A surface named `name` firing the `#[job]` functions in `mounts` on `pool`, under
+    /// `settings`.
+    ///
+    /// `pool` must hold the outbox seal key, as every pool that writes an outbox row does.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
+    /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = name, jobs = ?mounts.names())
+    )]
+    pub fn mounting<S>(
+        name: &'static str,
+        pool: SqlPool,
+        mounts: JobMounts<S>,
+        settings: JobsSettings,
+    ) -> Result<Self, JobError> {
+        let sets = mounted_sets(mounts)?;
+        let settings = settings.checked()?;
+        Ok(Self {
+            name,
+            pool,
+            sets,
+            settings,
+            observer: None,
+            _served: PhantomData,
+        })
     }
 }
 
@@ -103,10 +158,7 @@ where
                 observer,
                 _served,
             } = *self;
-            let kinds: Vec<&'static str> = sets
-                .iter()
-                .flat_map(|set| set.kinds().iter().copied())
-                .collect();
+            let kinds = served_kinds(&sets);
             let drain = Arc::new(
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,

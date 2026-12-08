@@ -22,10 +22,11 @@ use tracing::{Span, debug, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::job_kind::{validate_disjoint, validate_kinds};
-use crate::kind_set::{HandlerSet, KindSet};
+use crate::job_mounts::mounted_sets;
+use crate::kind_set::{HandlerSet, KindSet, served_kinds};
 use crate::{
-    FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobRelay, JobScope, JobsSettings,
-    ScheduledJob,
+    FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
+    JobsSettings, MountedJobs, ScheduledJob,
 };
 
 /// How many held rows one bucket's inventory reads before it reports a count as a floor.
@@ -76,6 +77,25 @@ where
         validate_disjoint::<K2>(self.scope.kinds())?;
         let mut sets = self.relay.sets();
         sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
+        self.with_sets(sets)
+    }
+
+    /// This drain also firing every `#[job]` function in `mounts`, claiming the union of every
+    /// set.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
+    /// is a kind this drain already serves.
+    #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
+    pub fn serving_mounted<S>(self, mounts: JobMounts<S>) -> Result<Self, JobError> {
+        let mut sets = self.relay.sets();
+        sets.extend(mounts.into_sets(self.scope.kinds())?);
+        self.with_sets(sets)
+    }
+
+    /// This drain rebuilt to serve `sets`, keeping its confinement.
+    fn with_sets(self, sets: Vec<Arc<dyn KindSet>>) -> Result<Self, JobError> {
         #[cfg(feature = "test-support")]
         let confinement = self.scope.confinement();
         let served = Self::from_sets(self.pool, sets, self.settings)?;
@@ -95,11 +115,7 @@ where
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
         let settings = settings.checked()?;
-        let scope = JobScope::of_kinds(
-            sets.iter()
-                .flat_map(|set| set.kinds().iter().copied())
-                .collect::<Vec<_>>(),
-        );
+        let scope = JobScope::of_kinds(served_kinds(&sets));
         Ok(Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
@@ -313,6 +329,27 @@ where
             .to_utc();
         debug!(%now, "job clock read");
         Ok(now)
+    }
+}
+
+/// A [`JobsDrain`] that fires only mounted `#[job]` functions: what [`JobsDrain::mounting`]
+/// answers.
+pub type MountedJobsDrain = JobsDrain<MountedJobs, MountedJobs>;
+
+impl MountedJobsDrain {
+    /// A drain firing the `#[job]` functions in `mounts`, under `settings`.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
+    /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
+    pub fn mounting<S>(
+        pool: SqlPool,
+        mounts: JobMounts<S>,
+        settings: JobsSettings,
+    ) -> Result<Self, JobError> {
+        Self::from_sets(pool, mounted_sets(mounts)?, settings)
     }
 }
 

@@ -4,13 +4,18 @@
 mod support;
 
 use chrono::TimeDelta;
+use fundamental_core::AnyError;
 use fundamental_db::IsolationLevel;
-use fundamental_jobs::{JobConfinement, JobKind, ScheduleJobs, Scheduled};
-use fundamental_macros::Variant;
+use fundamental_jobs::{
+    Fire, FiringJob, JobConfinement, JobContext, JobKind, JobMounts, ScheduleJobs, Scheduled,
+};
+use fundamental_macros::{Variant, job};
 use fundamental_runtime::OutboxDrain as _;
 use fundamental_sql::SqlPool;
 use fundamental_test_containers::sql::SqlSchema;
-use support::{Deadline, Recording, database_now, drain, effects_for, job, subject};
+use support::{
+    Deadline, Recording, database_now, drain, effects_for, job, schema_with_jobs, subject,
+};
 use uuid::Uuid;
 
 /// A second kind, served beside the deadlines.
@@ -21,6 +26,15 @@ enum Alert {
 }
 
 impl JobKind for Alert {}
+
+/// The state of the function job mounted beside the deadlines.
+struct App;
+
+/// A function job, mounted beside the deadlines.
+#[job]
+async fn escalate(_ctx: JobContext<'_, App>, _job: &FiringJob<Escalate>) -> Result<Fire, AnyError> {
+    Ok(Fire::Done)
+}
 
 async fn schedule_due(pool: &SqlPool, name: &str) {
     let due = database_now(pool).await - TimeDelta::seconds(1);
@@ -36,7 +50,7 @@ async fn schedule_due(pool: &SqlPool, name: &str) {
 
 #[tokio::test]
 async fn a_confined_drain_fires_only_its_own_jobs() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let ours = Uuid::new_v4();
     let theirs = Uuid::new_v4();
     let mine = [
@@ -83,7 +97,7 @@ async fn a_confined_drain_over_a_missing_table_fails() {
 
 #[tokio::test]
 async fn a_confined_drain_stays_confined_when_it_serves_another_kind() {
-    let (_schema, pool) = support::schema_with_jobs().await;
+    let (_schema, pool) = schema_with_jobs().await;
     let ours = Uuid::new_v4();
     let mine = format!("hold/{ours}/{}:1", Uuid::new_v4());
     let other = format!("hold/{}/{}:1", Uuid::new_v4(), Uuid::new_v4());
@@ -95,6 +109,27 @@ async fn a_confined_drain_stays_confined_when_it_serves_another_kind() {
         .confined_to(JobConfinement::naming(ours).expect("an owner"))
         .serving::<Alert, _>(Recording::new())
         .expect("a second kind");
+    let report = served.drain(100).await.expect("a drain tick");
+
+    assert_eq!(report.claimed, 1, "{report:?}");
+    assert_eq!(effects_for(&pool, &mine).await, 1);
+    assert_eq!(effects_for(&pool, &other).await, 0, "not ours");
+}
+
+#[tokio::test]
+async fn a_confined_drain_stays_confined_when_it_serves_mounted_jobs() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let ours = Uuid::new_v4();
+    let mine = format!("hold/{ours}/{}:1", Uuid::new_v4());
+    let other = format!("hold/{}/{}:1", Uuid::new_v4(), Uuid::new_v4());
+    for name in [&mine, &other] {
+        schedule_due(&pool, name).await;
+    }
+
+    let served = drain(&pool, Recording::new())
+        .confined_to(JobConfinement::naming(ours).expect("an owner"))
+        .serving_mounted(JobMounts::new(App).mount::<Escalate>())
+        .expect("a mounted job");
     let report = served.drain(100).await.expect("a drain tick");
 
     assert_eq!(report.claimed, 1, "{report:?}");

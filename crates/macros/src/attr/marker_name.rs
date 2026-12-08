@@ -3,24 +3,12 @@
 use quote::format_ident;
 use syn::Ident;
 
+use crate::derives::case::to_pascal_case;
+
 /// The marker type's name: `function`'s own in `PascalCase`; name the function apart from your
 /// models.
 pub(crate) fn marker_name(function: &Ident) -> Ident {
-    format_ident!("{}", pascal_case(&function.to_string()))
-}
-
-fn pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
+    format_ident!("{}", to_pascal_case(&function.to_string()))
 }
 
 #[cfg(test)]
