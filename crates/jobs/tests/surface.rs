@@ -8,13 +8,12 @@ use std::time::Duration;
 
 use chrono::TimeDelta;
 use fundamental_core::Error as _;
-use fundamental_db::IsolationLevel;
-use fundamental_jobs::{JobKind, JobsSettings, JobsSurface, ScheduleJobs, Scheduled};
+use fundamental_jobs::{JobKind, JobsSettings, JobsSurface};
 use fundamental_macros::Variant;
 use fundamental_runtime::Surface;
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Effect, OldDeadline, Recording, UNCOUNTED, database_now, effects, schedule, subject,
+    Deadline, Effect, OldDeadline, Recording, UNCOUNTED, effects, schedule, subject,
     unserved_errors,
 };
 use tracing_test::traced_test;
@@ -83,32 +82,21 @@ async fn a_started_surface_fires_what_falls_due_and_stops() {
         "jobs",
         pool.clone(),
         Recording::new(),
-        JobsSettings {
-            poll_interval_ms: 100,
-            ..support::quick()
-        },
+        polling_often(),
     )
     .expect("a surface");
     let guard = Box::new(surface).start().await.expect("started");
 
     let hold = subject("hold/1");
-    let due = database_now(&pool).await + TimeDelta::milliseconds(300);
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(Deadline::HoldLapse, &hold, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule(
+        &pool,
+        Deadline::HoldLapse,
+        &hold,
+        TimeDelta::milliseconds(300),
+    )
+    .await;
 
-    let mut fired = Vec::new();
-    for _ in 0..50 {
-        fired = effects(&pool).await;
-        if !fired.is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let fired = fired(&pool).await;
     guard.stop().await.expect("a clean stop");
 
     assert_eq!(fired.len(), 1);
