@@ -1,13 +1,14 @@
 //! `fun names check`: every app's `names.lock` holds each stored name the app mounts.
 
-use tracing::instrument;
+use tracing::{debug, instrument};
 
 use super::{NamesArgs, NamesCommand};
-use crate::helpers::{Manifest, MountedNames, NamesFile, Project};
+use crate::helpers::{Manifest, MountedNames, NamesFile, Project, StoredName, UnknownMount};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
-/// Checks the names file of every app with a crate of its own, or of the one named.
+/// Checks the names file of every app with a crate of its own, or of the one named. An
+/// instance of another app is checked as the app it is built from.
 ///
 /// It writes nothing: `fun dev` and `fun build` record. It is the gate that keeps a stale
 /// `names.lock` from merging, since a name that was never recorded is one the build cannot
@@ -22,72 +23,110 @@ pub(crate) fn run(args: NamesArgs, ctx: CommandContext) -> CliResult<()> {
     let NamesCommand::Check { app } = args.command;
     let project = Project::discover()?;
     let manifest = Manifest::load(&project.manifest_path())?;
-    let apps = match app {
+    let named = match app {
         Some(app) => vec![manifest.resolve_app(Some(app))?],
         None => manifest.app_names(),
     };
+    let mut apps: Vec<String> = Vec::new();
+    for app in &named {
+        let built_from = manifest.base_or_self(app);
+        if !apps.contains(&built_from) {
+            apps.push(built_from);
+        }
+    }
     check(&project, &apps, ctx.ui())
 }
 
-/// Checks each of `apps` that has a crate of its own; an instance of another app has none.
+/// What an app's names file is behind by.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Behind {
+    /// The mounted names the file does not hold.
+    unrecorded: usize,
+    /// The mounts whose names could not be told.
+    unknown: usize,
+}
+
+/// Checks each of `apps`.
 fn check(project: &Project, apps: &[String], ui: &Ui) -> CliResult<()> {
     ui.section("Names (check)");
-    let (mut unrecorded, mut unknown) = (0_usize, 0_usize);
+    let mut total = Behind::default();
     for app in apps {
-        let app_dir = project.app_dir(app);
-        if !app_dir.is_dir() {
-            continue;
-        }
-        let mounted = MountedNames::of_app(project, app)?;
-        let missing = NamesFile::of_app(&app_dir)?.missing(mounted.names());
-        if missing.is_empty() && mounted.unknown().is_empty() {
-            ui.detail(format!("{app}: {}", ui.ok("recorded")));
-            continue;
-        }
-        let behind = missing.len().saturating_add(mounted.unknown().len());
-        ui.detail(format!("{app}: {}", ui.warn(&behind.to_string())));
-        for name in &missing {
-            ui.note(format!("{name} is not in apps/{app}/{}", NamesFile::NAME));
-        }
-        for marker in mounted.unknown() {
-            ui.note(marker);
-        }
-        unrecorded = unrecorded.saturating_add(missing.len());
-        unknown = unknown.saturating_add(mounted.unknown().len());
+        let behind = check_app(project, app, ui)?;
+        total.unrecorded = total.unrecorded.saturating_add(behind.unrecorded);
+        total.unknown = total.unknown.saturating_add(behind.unknown);
     }
-    if unknown > 0 {
-        return Err(CliError::MountedNamesUnknown { count: unknown });
+    if total.unknown > 0 {
+        return Err(CliError::MountedNamesUnknown {
+            count: total.unknown,
+        });
     }
-    if unrecorded > 0 {
-        return Err(CliError::NamesFileStale { count: unrecorded });
+    if total.unrecorded > 0 {
+        return Err(CliError::NamesFileStale {
+            count: total.unrecorded,
+        });
     }
     Ok(())
 }
 
+/// Checks the names file of `app` and says what it is behind by; an app with no directory of
+/// its own is passed over.
+#[instrument(skip(project, ui), fields(root = %project.root().display()))]
+fn check_app(project: &Project, app: &str, ui: &Ui) -> CliResult<Behind> {
+    let Some(app_dir) = project.own_app_dir(app) else {
+        return Ok(Behind::default());
+    };
+    let mounted = MountedNames::of_app(project, app)?;
+    let missing = NamesFile::of_app(&app_dir)?.missing(mounted.names());
+    let behind = Behind {
+        unrecorded: missing.len(),
+        unknown: mounted.unknown().len(),
+    };
+    if behind == Behind::default() {
+        ui.detail(format!("{app}: {}", ui.ok("recorded")));
+    } else {
+        say_behind(app, &missing, mounted.unknown(), ui);
+    }
+    Ok(behind)
+}
+
+/// Says what the names file of `app` is behind by: each name it does not hold, and each mount
+/// whose name could not be told.
+fn say_behind(app: &str, missing: &[StoredName], unknown: &[UnknownMount], ui: &Ui) {
+    let count = missing.len().saturating_add(unknown.len());
+    ui.detail(format!("{app}: {}", ui.warn(&count.to_string())));
+    for name in missing {
+        ui.note(format!("{name} is not in apps/{app}/{}", NamesFile::NAME));
+    }
+    for mount in unknown {
+        ui.note(mount.to_string());
+    }
+    debug!(
+        unrecorded = missing.len(),
+        unknown = unknown.len(),
+        "the app's names file is behind"
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use fundamental::Error as _;
-    use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::record_names;
+    use crate::helpers::{ShopProject, record_names};
 
-    /// A project with the app `www`, whose library is `lib`.
-    fn project(lib: &str) -> (TempDir, Project) {
-        let tmp = TempDir::new().expect("tempdir");
-        fs::write(tmp.path().join("fun.toml"), "[project]\nname = \"shop\"\n").expect("manifest");
-        let app = tmp.path().join("apps").join("www");
-        fs::create_dir_all(app.join("src")).expect("dirs");
-        fs::write(app.join("Cargo.toml"), "[package]\nname = \"www\"\n").expect("crate manifest");
-        fs::write(app.join("src").join("lib.rs"), lib).expect("lib");
-        let project = Project::discover_from(tmp.path()).expect("discoverable");
-        (tmp, project)
+    /// The shop project, whose app `www` has the library `lib`.
+    fn shop(lib: &str) -> ShopProject {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", lib);
+        shop
     }
 
-    fn checked(project: &Project) -> CliResult<()> {
-        check(project, &["www".to_owned()], &Ui::new(true))
+    fn record(shop: &ShopProject) {
+        record_names(shop.project(), "www", &Ui::new(true)).expect("recorded");
+    }
+
+    fn checked(shop: &ShopProject) -> CliResult<()> {
+        check(shop.project(), &["www".to_owned()], &Ui::new(true))
     }
 
     const ONE_JOB: &str =
@@ -95,64 +134,91 @@ mod tests {
 
     #[test]
     fn an_app_whose_file_holds_every_mounted_name_passes() {
-        let (_tmp, project) = project(ONE_JOB);
-        record_names(&project, "www", &Ui::new(true)).expect("recorded");
-        checked(&project).expect("nothing is behind");
+        let shop = shop(ONE_JOB);
+        record(&shop);
+        checked(&shop).expect("nothing is behind");
     }
 
     #[test]
-    fn an_app_that_mounts_nothing_passes_with_or_without_the_file() {
-        let (_tmp, project) = project("fundamental::mount_slices! {}\n");
-        checked(&project).expect("nothing to record");
-        record_names(&project, "www", &Ui::new(true)).expect("recorded");
-        checked(&project).expect("nothing to record");
+    fn an_app_that_mounts_nothing_passes_without_the_file() {
+        let shop = shop("fundamental::mount_slices! {}\n");
+        checked(&shop).expect("nothing to record");
     }
 
     #[test]
-    fn a_mounted_name_the_file_does_not_hold_is_refused_and_nothing_is_written() {
-        let (_tmp, project) = project(ONE_JOB);
-        let err = checked(&project).expect_err("the job was never recorded");
-        assert_eq!(err.error_code(), "CLI_107");
-        assert!(err.to_string().contains("1 mounted name(s)"), "{err}");
-        assert!(!project.app_dir("www").join(NamesFile::NAME).exists());
+    fn an_app_that_mounts_nothing_passes_with_the_file() {
+        let shop = shop("fundamental::mount_slices! {}\n");
+        record(&shop);
+        checked(&shop).expect("nothing to record");
+    }
+
+    #[test]
+    fn a_mounted_name_the_file_does_not_hold_is_refused_with_the_count() {
+        let shop = shop(ONE_JOB);
+        let err = checked(&shop).expect_err("the job was never recorded");
+        assert_eq!(
+            (
+                err.error_code(),
+                err.to_string().contains("1 mounted name(s)")
+            ),
+            ("CLI_107", true),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_check_writes_nothing() {
+        let shop = shop(ONE_JOB);
+        checked(&shop).expect_err("the job was never recorded");
+        assert!(!shop.path("apps/www/names.lock").exists());
     }
 
     #[test]
     fn a_name_mounted_after_the_file_was_written_is_refused() {
-        let (_tmp, project) = project(ONE_JOB);
-        record_names(&project, "www", &Ui::new(true)).expect("recorded");
-        fs::write(
-            project.app_dir("www").join("src").join("lib.rs"),
+        let shop = shop(ONE_JOB);
+        record(&shop);
+        shop.put(
+            "apps/www/src/lib.rs",
             "fundamental::mount_jobs! { LapseHold, SendReminder }\n\
              #[job]\nasync fn lapse_hold() {}\n#[job]\nasync fn send_reminder() {}\n",
-        )
-        .expect("lib");
-        let err = checked(&project).expect_err("`send_reminder` is new");
+        );
+        let err = checked(&shop).expect_err("`send_reminder` is new");
         assert_eq!(err.error_code(), "CLI_107");
     }
 
     #[test]
     fn a_recorded_name_that_is_no_longer_mounted_is_the_builds_to_refuse() {
-        let (_tmp, project) = project(ONE_JOB);
-        record_names(&project, "www", &Ui::new(true)).expect("recorded");
-        fs::write(
-            project.app_dir("www").join("src").join("lib.rs"),
+        let shop = shop(ONE_JOB);
+        record(&shop);
+        shop.put(
+            "apps/www/src/lib.rs",
             "fundamental::mount_jobs! { retired = [\"lapse_hold\"] }\n",
-        )
-        .expect("lib");
-        checked(&project).expect("every mounted name is recorded");
+        );
+        checked(&shop).expect("every mounted name is recorded");
     }
 
     #[test]
     fn a_mounted_marker_whose_name_cannot_be_told_is_refused() {
-        let (_tmp, project) = project("fundamental::mount_jobs! { elsewhere::Unseen }\n");
-        let err = checked(&project).expect_err("`Unseen` is declared nowhere");
+        let shop = shop("fundamental::mount_jobs! { elsewhere::Unseen }\n");
+        let err = checked(&shop).expect_err("`Unseen` is declared nowhere");
+        assert_eq!(err.error_code(), "CLI_108");
+    }
+
+    #[test]
+    fn a_mount_list_that_cannot_be_read_is_refused() {
+        let shop = shop(
+            "fundamental::mount_jobs! { LapseHold, gone = [\"send_reminder\"] }\n\
+             #[job]\nasync fn lapse_hold() {}\n",
+        );
+        record(&shop);
+        let err = checked(&shop).expect_err("the list is not markers and retired names");
         assert_eq!(err.error_code(), "CLI_108");
     }
 
     #[test]
     fn an_app_without_a_crate_of_its_own_is_passed_over() {
-        let (_tmp, project) = project(ONE_JOB);
-        check(&project, &["www-eu".to_owned()], &Ui::new(true)).expect("an instance has no crate");
+        let shop = shop(ONE_JOB);
+        check(shop.project(), &["www-eu".to_owned()], &Ui::new(true))
+            .expect("an instance has no crate");
     }
 }

@@ -98,11 +98,11 @@ fn run_server_set(
         return Ok(());
     }
 
-    // Before the first build, so it reads the names it is about to mount. Not in the loop: the
-    // file lies in a watched tree, and writing it there would start another rebuild.
-    for app in &apps {
-        let names_of = manifest.instance_base(app).unwrap_or_else(|| app.clone());
-        record_names(project, &names_of, ui)?;
+    // Before anything starts, so a names file that cannot be read or written stops here as
+    // the error it is. The step before every build records again, for what is mounted later.
+    let named = named_apps(manifest, &apps);
+    for app in &named {
+        record_names(project, app, ui)?;
     }
 
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;
@@ -132,35 +132,67 @@ fn run_server_set(
         dev = dev.watch_roots(roots);
     }
 
-    if !web_apps.is_empty() {
-        let bases = bundle_bases(manifest, &web_apps);
-        dev = with_bundle_steps(dev, project, bases, args.release, *ui);
+    let css = bundle_bases(manifest, &web_apps);
+    let bundled: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
+    dev = dev.prebuild(prebuild_step(project, named, css, *ui));
+    if !bundled.is_empty() {
+        dev = with_bundle_steps(dev, project, bundled, args.release, *ui);
     }
 
     dev.run().map_err(CliError::from)
 }
 
-/// The bundle must exist before its server starts and be refreshed by a rebuild, so it runs in the loop.
-fn with_bundle_steps(
-    mut dev: DevLoop,
+/// The apps whose names are recorded for `apps`, each once: an instance mounts what the app it
+/// is built from does.
+fn named_apps(manifest: &Manifest, apps: &[String]) -> Vec<String> {
+    let mut named: Vec<String> = Vec::new();
+    for app in apps {
+        let built_from = manifest.base_or_self(app);
+        if !named.contains(&built_from) {
+            named.push(built_from);
+        }
+    }
+    named
+}
+
+/// The step before every build: the names each of `named` mounts are recorded, so one mounted
+/// while `fun dev` runs is in the file its build reads, then the styles and assets of each app
+/// in `css` are built.
+///
+/// `names.lock` lies in a watched tree, so recording a new name starts one more rebuild; that
+/// one finds every name recorded and leaves the file untouched, which ends it.
+fn prebuild_step(
     project: &Project,
+    named: Vec<String>,
     css: Vec<(String, Option<String>)>,
+    ui: Ui,
+) -> impl Fn() -> Result<(), DevError> + 'static + use<> {
+    let project = project.clone();
+    move || {
+        for app in &named {
+            record_names(&project, app, &ui).map_err(dev_error)?;
+        }
+        // Styles and assets alone, before the islands: they take under a second.
+        for (app, css_command) in &css {
+            let dist = project.app_dir(app).join("dist");
+            build_styles_and_assets(&project, app, css_command.as_deref(), &ui, &dist)
+                .map_err(dev_error)?;
+        }
+        Ok(())
+    }
+}
+
+/// The bundle must exist before its server starts and be refreshed by a rebuild, so its islands
+/// are built in the loop, for each app of `bases`; [`prebuild_step`] builds its styles.
+fn with_bundle_steps(
+    dev: DevLoop,
+    project: &Project,
+    bases: Vec<String>,
     release: bool,
     ui: Ui,
 ) -> DevLoop {
     let project = project.clone();
     let root = project.root().to_path_buf();
-    let bases: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
-    let styled = project.clone();
-    // Styles and assets first and alone: they take under a second.
-    dev = dev.prebuild(move || {
-        for (app, css_command) in &css {
-            let dist = styled.app_dir(app).join("dist");
-            build_styles_and_assets(&styled, app, css_command.as_deref(), &ui, &dist)
-                .map_err(dev_error)?;
-        }
-        Ok(())
-    });
     // Islands beside the server: each compiles in its own target directory.
     dev.alongside(move || {
         for app in &bases {
@@ -184,7 +216,7 @@ fn is_stylesheet(path: &Path) -> bool {
 fn bundle_bases(manifest: &Manifest, web_apps: &[String]) -> Vec<(String, Option<String>)> {
     let mut css: Vec<(String, Option<String>)> = Vec::new();
     for app in web_apps {
-        let base = manifest.instance_base(app).unwrap_or_else(|| app.clone());
+        let base = manifest.base_or_self(app);
         if !css.iter().any(|(built, _)| *built == base) {
             css.push((base, manifest.web_css_command(app)));
         }
@@ -315,7 +347,8 @@ fn split_targets(
     Ok((apps, surfaces))
 }
 
-/// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
+/// Record the names the app mounts and build the webview bundle, then `cargo run` on desktop or
+/// `cargo tauri ios|android dev` on mobile.
 #[instrument(skip(args, project, manifest, ui), fields(platform = ?args.platform, release = args.release))]
 fn run_native(
     args: &DevArgs,
@@ -324,6 +357,8 @@ fn run_native(
     app: &str,
     ui: &Ui,
 ) -> CliResult<()> {
+    // Before anything compiles, so the build reads the names it is about to mount.
+    record_names(project, &manifest.base_or_self(app), ui)?;
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
 
@@ -444,7 +479,8 @@ mod tests {
     use crate::CliError;
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, Project};
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject};
+    use crate::ui::Ui;
     use std::path::Path;
     use std::process::Command;
     use tempfile::TempDir;
@@ -469,6 +505,76 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    const ONE_JOB: &str =
+        "fundamental::mount_jobs! { LapseHold }\n#[job]\nasync fn lapse_hold() {}\n";
+    const TWO_JOBS: &str = "fundamental::mount_jobs! { LapseHold, SendReminder }\n\
+        #[job]\nasync fn lapse_hold() {}\n#[job]\nasync fn send_reminder() {}\n";
+
+    /// The shop project whose app `www` has the library `lib`, with the step `fun dev` runs
+    /// before every build of `www`.
+    fn shop_with_its_step(
+        lib: &str,
+    ) -> (
+        ShopProject,
+        impl Fn() -> Result<(), fundamental_dev::DevError>,
+    ) {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", lib);
+        let step = super::prebuild_step(
+            shop.project(),
+            vec!["www".to_owned()],
+            Vec::new(),
+            Ui::new(true),
+        );
+        (shop, step)
+    }
+
+    #[test]
+    fn the_step_before_a_build_records_the_names_the_app_mounts() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_adds_a_name_mounted_since_the_last_build() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        shop.put("apps/www/src/lib.rs", TWO_JOBS);
+        step().expect("recorded again");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\njob send_reminder\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_leaves_a_file_that_holds_every_name_untouched() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        let written = || {
+            std::fs::metadata(shop.path("apps/www/names.lock"))
+                .and_then(|file| file.modified())
+                .expect("the file's time")
+        };
+        let before = written();
+        step().expect("nothing new");
+        assert_eq!(written(), before);
+    }
+
+    #[test]
+    fn an_instance_and_its_base_are_named_once_as_the_base() {
+        let (_t, manifest) = manifest_with(
+            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n\n\
+             [apps.www_days]\ninstance_of = \"www\"\nweb = { port = 3001 }\n",
+        );
+        let named = super::named_apps(&manifest, &["www_days".to_owned(), "www".to_owned()]);
+        assert_eq!(named, ["www"]);
     }
 
     #[test]

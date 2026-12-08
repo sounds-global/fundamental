@@ -3,19 +3,15 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::parse_macro_input;
 
+use super::mount_expansion::expand_mounts;
 use super::named_declaration::NamedDeclaration;
 use super::named_mounts::NamedMounts;
 use super::recorded_names::RecordedNames;
 use crate::derives::{sync_path, sync_server_path};
 
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let parsed = parse_macro_input!(input as NamedMounts);
-    match RecordedNames::of_this_crate(NamedDeclaration::Slice) {
-        Ok(recorded) => build(&parsed, &recorded).into(),
-        Err(error) => error.to_compile_error().into(),
-    }
+    expand_mounts(input, NamedDeclaration::Slice, build)
 }
 
 fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
@@ -41,12 +37,7 @@ fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
         .iter()
         .map(|marker| quote! { <#marker as #sync::Slice>::NAME })
         .collect();
-    let check = recorded.check(
-        NamedDeclaration::Slice,
-        "mount_slices",
-        &names,
-        &parsed.retired,
-    );
+    let check = recorded.check(NamedDeclaration::Slice, &names, &parsed.retired);
 
     quote! {
         #[cfg(not(target_arch = "wasm32"))]
@@ -70,26 +61,48 @@ mod tests {
     use super::*;
     use syn::parse_quote;
 
-    #[test]
-    fn every_listed_slice_is_defined_and_its_name_checked_off_the_browser() {
+    /// What a list of two slices and one retired name expands to.
+    fn expanded() -> String {
         let parsed: NamedMounts = parse_quote!(
             domain::sync::Mine,
             domain::sync::MySummary,
             retired = ["theirs"]
         );
-        let expanded = build(&parsed, &RecordedNames::default()).to_string();
+        build(&parsed, &RecordedNames::default()).to_string()
+    }
+
+    #[test]
+    fn every_listed_slice_is_defined() {
+        let expanded = expanded();
         assert_eq!(
             expanded.matches("registry . define").count(),
             2,
             "{expanded}"
         );
+    }
+
+    #[test]
+    fn the_list_is_checked_against_the_names_of_its_slices() {
+        let expanded = expanded();
         assert!(
             expanded.contains("< domain :: sync :: MySummary as")
                 && expanded.contains(":: Slice > :: NAME]"),
             "{expanded}"
         );
-        assert!(expanded.contains("if mounted (\"theirs\")"), "{expanded}");
-        assert!(expanded.contains("`mount_slices!`"), "{expanded}");
+    }
+
+    #[test]
+    fn a_retired_name_is_checked_as_retired_in_mount_slices() {
+        let expanded = expanded();
+        assert!(
+            expanded.contains("if mounted (\"theirs\")") && expanded.contains("`mount_slices!`"),
+            "{expanded}"
+        );
+    }
+
+    #[test]
+    fn the_check_is_made_off_the_browser() {
+        let expanded = expanded();
         assert!(
             expanded.starts_with("# [cfg (not (target_arch = \"wasm32\"))] const _ : () ="),
             "{expanded}"

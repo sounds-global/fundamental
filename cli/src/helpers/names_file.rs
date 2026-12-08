@@ -94,6 +94,10 @@ impl NamesFile {
 
 /// The names `text`, the file at `path`, holds; a blank line or one starting with `#` says
 /// nothing.
+///
+/// # Errors
+/// [`CliError::NamesFileShape`] for the first line that is not `<kind> <name>`.
+#[instrument(level = "debug", skip_all, fields(path = %path.display()))]
 fn recorded_in(text: &str, path: &Path) -> Result<BTreeSet<StoredName>, CliError> {
     let mut recorded = BTreeSet::new();
     for (index, line) in text.lines().enumerate() {

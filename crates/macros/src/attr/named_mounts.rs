@@ -3,7 +3,7 @@
 
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{Ident, LitStr, Path, Token, bracketed};
+use syn::{Error, Ident, LitStr, Path, Token, bracketed};
 
 /// `Marker, other::Marker, retired = ["old_name", …]`, the key anywhere in the list and at
 /// most once.
@@ -37,13 +37,13 @@ impl Parse for NamedMounts {
 fn retired_names(input: ParseStream, given: bool) -> syn::Result<Vec<LitStr>> {
     let key: Ident = input.parse()?;
     if key != "retired" {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             key,
             "a mount list takes markers and `retired = [\"name\", …]`",
         ));
     }
     if given {
-        return Err(syn::Error::new_spanned(key, "`retired` is given twice"));
+        return Err(Error::new_spanned(key, "`retired` is given twice"));
     }
     input.parse::<Token![=]>()?;
     let content;
@@ -56,7 +56,7 @@ fn retired_names(input: ParseStream, given: bool) -> syn::Result<Vec<LitStr>> {
 #[cfg(test)]
 mod tests {
     use quote::quote;
-    use syn::parse_quote;
+    use syn::{parse_quote, parse2};
 
     use super::*;
 
@@ -87,13 +87,21 @@ mod tests {
     }
 
     #[test]
-    fn retired_names_may_come_first_or_alone() {
+    fn retired_names_may_come_before_the_markers() {
         let mounts: NamedMounts = parse_quote!(retired = ["send_reminder"], LapseHold);
-        assert_eq!(mounts.markers.len(), 1);
-        assert_eq!(retired(&mounts), ["send_reminder"]);
+        assert_eq!(
+            (mounts.markers.len(), retired(&mounts)),
+            (1, vec!["send_reminder".to_owned()])
+        );
+    }
+
+    #[test]
+    fn retired_names_may_stand_alone() {
         let alone: NamedMounts = parse_quote!(retired = ["send_reminder",]);
-        assert!(alone.markers.is_empty());
-        assert_eq!(retired(&alone), ["send_reminder"]);
+        assert_eq!(
+            (alone.markers.len(), retired(&alone)),
+            (0, vec!["send_reminder".to_owned()])
+        );
     }
 
     #[test]
@@ -104,13 +112,17 @@ mod tests {
     }
 
     #[test]
-    fn another_key_or_a_second_retired_is_refused() {
-        let other = syn::parse2::<NamedMounts>(quote!(LapseHold, gone = ["a"]))
+    fn another_key_is_refused() {
+        let other = parse2::<NamedMounts>(quote!(LapseHold, gone = ["a"]))
             .err()
             .expect("`gone` is no key")
             .to_string();
         assert!(other.contains("retired = ["), "{other}");
-        let twice = syn::parse2::<NamedMounts>(quote!(retired = ["a"], retired = ["b"]))
+    }
+
+    #[test]
+    fn a_second_retired_is_refused() {
+        let twice = parse2::<NamedMounts>(quote!(retired = ["a"], retired = ["b"]))
             .err()
             .expect("`retired` twice")
             .to_string();

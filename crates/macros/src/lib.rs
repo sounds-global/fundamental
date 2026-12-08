@@ -1041,7 +1041,15 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// - the slice is gone on purpose: list its name here, `retired = ["mine"]`.
 ///
 /// A name that is not in the file yet compiles. One list per crate is checked against the
-/// file, the server's; `mount_device_slices!` is not.
+/// file, the server's; `mount_device_slices!` is not. A macro sees its own list only, so a
+/// crate that has a `names.lock` and two `mount_slices!` lists does not compile, and the error
+/// names the files that hold them: mount every slice of the crate from one list. The same
+/// holds for `mount_projections!` and `mount_jobs!`.
+///
+/// `fun` reads the names from the sources: it traces each marker listed here to its
+/// `#[slice]` function in the app or in a `domain/` or `crates/` crate of the project. A
+/// marker declared anywhere else, as in a crate taken from a registry or a git repository,
+/// cannot be traced, so its name is not recorded and `fun names check` fails with `CLI_108`.
 ///
 /// # Example
 /// ```ignore
@@ -1141,12 +1149,43 @@ pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// `name = "…"`, or list it here in `retired = ["…"]`. See [`mount_slices!`] for the file.
 ///
 /// # Example
-/// ```ignore
-/// mount_projections! { SummarizeChannel }
-/// // generated (server): fn register_projections(ProjectionRegistry) -> ProjectionRegistry
+/// ```
+/// use fundamental::sync_server::ProjectionRegistry;
+/// use fundamental::{Model, projection};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "channel_summaries")]
+/// struct ChannelSummary {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+///     message_count: i64,
+/// }
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "messages")]
+/// struct Message {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+/// }
+///
+/// #[projection(ChannelSummary, sources(Message))]
+/// async fn summarize_channel(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
 ///
 /// // `message_totals` was kept once and is not any more.
-/// mount_projections! { SummarizeChannel, retired = ["message_totals"] }
+/// fundamental::mount_projections! { SummarizeChannel, retired = ["message_totals"] }
+///
+/// // generated (server): fn register_projections(ProjectionRegistry) -> ProjectionRegistry
+/// let registry = register_projections(ProjectionRegistry::new());
+/// assert!(registry.watches("messages"));
 /// ```
 #[proc_macro]
 pub fn mount_projections(input: TokenStream) -> TokenStream {

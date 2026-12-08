@@ -32,8 +32,7 @@ pub(crate) fn run(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
     let app = manifest.resolve_app(args.app)?;
 
     // Before anything compiles, so the build reads the names it is about to mount.
-    let names_of = manifest.instance_base(&app).unwrap_or_else(|| app.clone());
-    record_names(&project, &names_of, ui)?;
+    record_names(&project, &manifest.base_or_self(&app), ui)?;
 
     let builds_web =
         manifest.has_surface(&app, Surface::Web) && args.surface != Some(BuildSurface::Native);
