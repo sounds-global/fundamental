@@ -100,7 +100,7 @@ fn run_server_set(
 
     // Before anything starts, so a names file that cannot be read or written stops here as
     // the error it is. The step before every build records again, for what is mounted later.
-    let named = named_apps(manifest, &apps);
+    let named = manifest.built_from(&apps);
     for app in &named {
         record_names(project, app, ui)?;
     }
@@ -140,19 +140,6 @@ fn run_server_set(
     }
 
     dev.run().map_err(CliError::from)
-}
-
-/// The apps whose names are recorded for `apps`, each once: an instance mounts what the app it
-/// is built from does.
-fn named_apps(manifest: &Manifest, apps: &[String]) -> Vec<String> {
-    let mut named: Vec<String> = Vec::new();
-    for app in apps {
-        let built_from = manifest.base_or_self(app);
-        if !named.contains(&built_from) {
-            named.push(built_from);
-        }
-    }
-    named
 }
 
 /// The step before every build: the names each of `named` mounts are recorded, so one mounted
@@ -475,12 +462,14 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cargo_run, cargo_tauri_dev, run_and_check};
+    use super::{cargo_run, cargo_tauri_dev, prebuild_step, run_and_check};
     use crate::CliError;
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::helpers::{Manifest, NamesFile, Project, ShopProject};
     use crate::ui::Ui;
+    use fundamental_dev::DevError;
+    use std::fs::metadata;
     use std::path::Path;
     use std::process::Command;
     use tempfile::TempDir;
@@ -514,15 +503,10 @@ mod tests {
 
     /// The shop project whose app `www` has the library `lib`, with the step `fun dev` runs
     /// before every build of `www`.
-    fn shop_with_its_step(
-        lib: &str,
-    ) -> (
-        ShopProject,
-        impl Fn() -> Result<(), fundamental_dev::DevError>,
-    ) {
+    fn shop_with_its_step(lib: &str) -> (ShopProject, impl Fn() -> Result<(), DevError>) {
         let shop = ShopProject::new();
         shop.put("apps/www/src/lib.rs", lib);
-        let step = super::prebuild_step(
+        let step = prebuild_step(
             shop.project(),
             vec!["www".to_owned()],
             Vec::new(),
@@ -558,23 +542,13 @@ mod tests {
         let (shop, step) = shop_with_its_step(ONE_JOB);
         step().expect("recorded");
         let written = || {
-            std::fs::metadata(shop.path("apps/www/names.lock"))
+            metadata(shop.path("apps/www/names.lock"))
                 .and_then(|file| file.modified())
                 .expect("the file's time")
         };
         let before = written();
         step().expect("nothing new");
         assert_eq!(written(), before);
-    }
-
-    #[test]
-    fn an_instance_and_its_base_are_named_once_as_the_base() {
-        let (_t, manifest) = manifest_with(
-            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n\n\
-             [apps.www_days]\ninstance_of = \"www\"\nweb = { port = 3001 }\n",
-        );
-        let named = super::named_apps(&manifest, &["www_days".to_owned(), "www".to_owned()]);
-        assert_eq!(named, ["www"]);
     }
 
     #[test]

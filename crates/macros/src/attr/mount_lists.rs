@@ -12,6 +12,10 @@ use super::named_declaration::NamedDeclaration;
 ///
 /// A crate's `names.lock` is checked against one list of each kind, since a mount macro sees
 /// its own list only: with two, each would report the names of the other as no longer mounted.
+///
+/// Lists are counted as written, not as compiled, which is how `fun` reads the names it
+/// records: one under a `#[cfg]`, or in a file of another target, counts. The same directories
+/// are read as `fun` reads: hidden ones and `target` are not.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct MountLists {
     files: Vec<String>,
@@ -56,9 +60,10 @@ impl MountLists {
         }
         entries.sort();
         for path in entries {
-            if path.is_dir() {
+            let directory = path.is_dir();
+            if directory && !is_skipped(&path) {
                 self.read_dir(&path, src, mount_macro)?;
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
+            } else if !directory && path.extension().is_some_and(|extension| extension == "rs") {
                 self.read_file(&path, src, mount_macro)?;
             }
         }
@@ -76,6 +81,14 @@ impl MountLists {
         }
         Ok(())
     }
+}
+
+/// Whether the directory at `path` is one `fun` does not read either: a hidden one, or build
+/// output.
+fn is_skipped(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with('.') || name == "target")
 }
 
 /// How many invocations of `mount_macro` are among `items` and the modules written in them.
@@ -151,6 +164,35 @@ mod tests {
         let found = slices_under(&src).files;
         let web = Path::new("web").join("sync.rs").display().to_string();
         assert_eq!(found, ["api.rs".to_owned(), web]);
+    }
+
+    #[test]
+    fn a_list_under_a_cfg_is_counted_as_written() {
+        let src = src_with(&[(
+            "lib.rs",
+            "#[cfg(feature = \"eu\")]\nmount_slices! { Mine }\n\
+             #[cfg(test)]\nmod tests {\n    mount_slices! { Theirs }\n}\n",
+        )]);
+        assert_eq!(slices_under(&src).files, ["lib.rs", "lib.rs"]);
+    }
+
+    #[test]
+    fn a_list_in_a_file_of_another_target_is_counted_as_written() {
+        let src = src_with(&[
+            ("bin/worker.rs", "mount_slices! { Theirs }\n"),
+            ("lib.rs", "mount_slices! { Mine }\n"),
+        ]);
+        assert_eq!(slices_under(&src).files.len(), 2);
+    }
+
+    #[test]
+    fn hidden_directories_and_build_output_are_not_read_as_fun_does_not_read_them() {
+        let src = src_with(&[
+            (".old/lib.rs", "mount_slices! { Theirs }\n"),
+            ("target/lib.rs", "mount_slices! { Theirs }\n"),
+            ("lib.rs", "mount_slices! { Mine }\n"),
+        ]);
+        assert_eq!(slices_under(&src).files, ["lib.rs"]);
     }
 
     #[test]

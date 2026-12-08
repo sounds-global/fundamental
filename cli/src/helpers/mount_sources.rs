@@ -5,14 +5,13 @@ use std::fs::{read_dir, read_to_string};
 use std::path::Path;
 
 use syn::ext::IdentExt;
-use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::{
-    Attribute, Error, Expr, ExprLit, File, Ident, Item, ItemFn, ItemMod, Lit, LitStr, Macro, Meta,
-    Token, bracketed, parse_file,
+    Attribute, Expr, ExprLit, File, Item, ItemFn, ItemMod, Lit, Macro, Meta, Token, parse_file,
 };
 use tracing::{debug, instrument, warn};
 
+use super::mount::Mount;
 use super::{CrateManifest, StoredNameKind, UnknownMount};
 use crate::CliError;
 
@@ -24,34 +23,6 @@ struct Declaration {
     krate: String,
     marker: String,
     name: String,
-}
-
-/// A marker as a mount list writes it.
-#[derive(Debug)]
-struct ListedMarker {
-    /// The whole path, as written.
-    path: String,
-    /// The marker's own name, the last segment of the path.
-    marker: String,
-    /// The first segment of a path of several: the crate it names, or `crate`, `self` or
-    /// `super`.
-    first: Option<String>,
-}
-
-/// A marker listed in a mount macro.
-#[derive(Debug)]
-pub(crate) struct Mount {
-    kind: StoredNameKind,
-    /// The crate whose list it is in.
-    krate: String,
-    listed: ListedMarker,
-}
-
-impl Mount {
-    /// The kind of declaration the list mounts.
-    pub(crate) fn kind(&self) -> StoredNameKind {
-        self.kind
-    }
 }
 
 /// What the sources read so far declare and mount: each `#[job]`, `#[slice]` and
@@ -102,7 +73,9 @@ impl MountSources {
 
     /// The markers the lists of the crate `krate` hold.
     pub(crate) fn mounts_of<'s>(&'s self, krate: &'s str) -> impl Iterator<Item = &'s Mount> {
-        self.mounts.iter().filter(move |mount| mount.krate == krate)
+        self.mounts
+            .iter()
+            .filter(move |mount| mount.krate() == krate)
     }
 
     /// The lists of the crate `krate` that could not be read.
@@ -120,15 +93,14 @@ impl MountSources {
     /// A path that starts with a crate's name is looked up in that crate, and one that does
     /// not in `app_crate` first; a marker found nowhere that way is looked up in every crate.
     pub(crate) fn name_of(&self, mount: &Mount, app_crate: &str) -> Result<String, UnknownMount> {
-        let listed = &mount.listed;
         let declared: Vec<&Declaration> = self
             .declarations
             .iter()
             .filter(|declaration| {
-                declaration.kind == mount.kind && declaration.marker == listed.marker
+                declaration.kind == mount.kind() && declaration.marker == mount.marker()
             })
             .collect();
-        let near = match listed.first.as_deref() {
+        let near = match mount.first() {
             Some("crate" | "self" | "super") | None => app_crate,
             Some(krate) => krate,
         };
@@ -146,14 +118,14 @@ impl MountSources {
         match (names.next(), names.next()) {
             (Some(name), None) => Ok(name.to_owned()),
             (None, _) => Err(UnknownMount::NotDeclared {
-                kind: mount.kind,
-                path: listed.path.clone(),
-                marker: listed.marker.clone(),
+                kind: mount.kind(),
+                path: mount.path().to_owned(),
+                marker: mount.marker().to_owned(),
             }),
             (Some(one), Some(other)) => Err(UnknownMount::DeclaredTwice {
-                kind: mount.kind,
-                path: listed.path.clone(),
-                marker: listed.marker.clone(),
+                kind: mount.kind(),
+                path: mount.path().to_owned(),
+                marker: mount.marker().to_owned(),
                 one: one.to_owned(),
                 other: other.to_owned(),
             }),
@@ -224,12 +196,8 @@ impl MountSources {
         let Some(kind) = kind else {
             return;
         };
-        match listed_markers.parse2(invocation.tokens.clone()) {
-            Ok(listed) => self.mounts.extend(listed.into_iter().map(|listed| Mount {
-                kind,
-                krate: krate.to_owned(),
-                listed,
-            })),
+        match Mount::of_list(invocation, kind, krate) {
+            Ok(listed) => self.mounts.extend(listed),
             Err(error) => {
                 warn!(krate, mount_macro = kind.mount_macro(), %error, "a mount list could not be read");
                 self.unread.push(UnknownMount::ListNotRead {
@@ -340,57 +308,6 @@ fn marker_of(function: &str) -> String {
         .collect()
 }
 
-/// The markers a mount list holds, past its `retired = ["…"]`. As the macros do, it refuses
-/// another key and a second `retired`.
-fn listed_markers(input: ParseStream) -> syn::Result<Vec<ListedMarker>> {
-    let mut markers = Vec::new();
-    let mut retired = false;
-    while !input.is_empty() {
-        if input.peek(Ident) && input.peek2(Token![=]) {
-            let key: Ident = input.parse()?;
-            if key != "retired" {
-                return Err(Error::new(
-                    key.span(),
-                    "a mount list takes markers and `retired = [\"name\", …]`",
-                ));
-            }
-            if retired {
-                return Err(Error::new(key.span(), "`retired` is given twice"));
-            }
-            retired = true;
-            input.parse::<Token![=]>()?;
-            let content;
-            bracketed!(content in input);
-            content.parse_terminated(|name| name.parse::<LitStr>(), Token![,])?;
-        } else {
-            let path: syn::Path = input.parse()?;
-            let listed =
-                listed_marker(&path).ok_or_else(|| input.error("a marker path names nothing"))?;
-            markers.push(listed);
-        }
-        if !input.is_empty() {
-            input.parse::<Token![,]>()?;
-        }
-    }
-    Ok(markers)
-}
-
-/// `path` as a listed marker; none for a path of no segment.
-fn listed_marker(path: &syn::Path) -> Option<ListedMarker> {
-    let segments: Vec<String> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    let marker = segments.last().cloned()?;
-    let first = segments.first().filter(|_| segments.len() > 1).cloned();
-    Some(ListedMarker {
-        path: segments.join("::"),
-        marker,
-        first,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -399,56 +316,12 @@ mod tests {
 
     use super::*;
 
-    fn paths_of(list: &str) -> Vec<String> {
-        listed_markers
-            .parse_str(list)
-            .expect("a mount list")
-            .into_iter()
-            .map(|listed| listed.path)
-            .collect()
-    }
-
-    fn refusal_of(list: &str) -> String {
-        listed_markers
-            .parse_str(list)
-            .expect_err("no mount list")
-            .to_string()
-    }
-
     fn crate_dir(manifest: Option<&str>) -> TempDir {
         let dir = TempDir::new().expect("tempdir");
         if let Some(manifest) = manifest {
             fs::write(dir.path().join("Cargo.toml"), manifest).expect("write");
         }
         dir
-    }
-
-    #[test]
-    fn the_markers_of_a_list_are_its_paths() {
-        assert_eq!(
-            paths_of("domain::jobs::LapseHold, SendReminder,"),
-            ["domain::jobs::LapseHold", "SendReminder"]
-        );
-    }
-
-    #[test]
-    fn the_retired_names_of_a_list_are_not_markers() {
-        assert_eq!(
-            paths_of("retired = [\"send_reminder\"], LapseHold"),
-            ["LapseHold"]
-        );
-    }
-
-    #[test]
-    fn another_key_is_refused_as_the_macros_refuse_it() {
-        let refusal = refusal_of("LapseHold, gone = [\"a\"]");
-        assert!(refusal.contains("retired = ["), "{refusal}");
-    }
-
-    #[test]
-    fn a_second_retired_is_refused_as_the_macros_refuse_it() {
-        let refusal = refusal_of("retired = [\"a\"], retired = [\"b\"]");
-        assert!(refusal.contains("given twice"), "{refusal}");
     }
 
     #[test]

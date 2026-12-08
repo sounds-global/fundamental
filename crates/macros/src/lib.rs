@@ -1043,7 +1043,10 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// A name that is not in the file yet compiles. One list per crate is checked against the
 /// file, the server's; `mount_device_slices!` is not. A macro sees its own list only, so a
 /// crate that has a `names.lock` and two `mount_slices!` lists does not compile, and the error
-/// names the files that hold them: mount every slice of the crate from one list. The same
+/// names the files that hold them: mount every slice of the crate from one list. Lists are
+/// counted as written in the crate's `src`, not as compiled, which is how `fun` reads the
+/// names it records: a second list under a `#[cfg]`, in a test module or in the file of
+/// another target (`src/lib.rs` and `src/bin/worker.rs`, say) is a second list. The same
 /// holds for `mount_projections!` and `mount_jobs!`.
 ///
 /// `fun` reads the names from the sources: it traces each marker listed here to its

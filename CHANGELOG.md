@@ -51,7 +51,10 @@ The first public release.
   either. A name that is not in the file yet compiles, and an app without the file is not
   checked. A macro sees its own list only, so a crate with the file and two lists of one kind
   (two `mount_slices!`, say) does not compile, and the error names the files that hold them:
-  mount every job, slice or projection of a crate from one list. `fun dev` and `fun build` add
+  mount every job, slice or projection of a crate from one list. Lists are counted as written
+  in the crate's `src`, not as compiled, which is how `fun` reads the names it records: a
+  second list under a `#[cfg]`, in a test module or in the file of another target is a second
+  list. `fun dev` and `fun build` add
   the names an app mounts to its file before they build, writing the file when there is none,
   and never remove a line. `fun dev` records again before every rebuild, so a name mounted
   while it runs is in the file, and `fun dev <app> native` records too; a file that already

@@ -27,14 +27,7 @@ pub(crate) fn run(args: NamesArgs, ctx: CommandContext) -> CliResult<()> {
         Some(app) => vec![manifest.resolve_app(Some(app))?],
         None => manifest.app_names(),
     };
-    let mut apps: Vec<String> = Vec::new();
-    for app in &named {
-        let built_from = manifest.base_or_self(app);
-        if !apps.contains(&built_from) {
-            apps.push(built_from);
-        }
-    }
-    check(&project, &apps, ctx.ui())
+    check(&project, &manifest.built_from(&named), ctx.ui())
 }
 
 /// What an app's names file is behind by.

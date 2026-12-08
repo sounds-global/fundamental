@@ -55,6 +55,7 @@ mod module_check;
 mod module_decl;
 mod module_scan;
 mod module_source;
+mod mount;
 mod mount_sources;
 mod mounted_names;
 mod names_file;
