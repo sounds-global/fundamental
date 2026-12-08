@@ -11,9 +11,14 @@ use super::templates::{
     tailwind_input_css, web_app_cargo_toml, web_build_rs, web_document_rs, web_lib_rs,
     web_live_boot_rs, web_page_index_rs,
 };
+use crate::helpers::NamesFile;
 
 /// Adds the files of one app crate in `app_dir` to `files`.
 pub(super) fn app_crate_files(plan: &ProjectPlan, app_dir: &Path, files: &mut ScaffoldFiles) {
+    if plan.is_web_shaped() || plan.has_app() {
+        // The stored names the app mounts: none yet, so the file is its header.
+        files.text(app_dir.join(NamesFile::NAME), NamesFile::HEADER.to_owned());
+    }
     if plan.is_web_shaped() {
         web_app_crate_files(plan, app_dir, files);
     } else if plan.has_app() {
