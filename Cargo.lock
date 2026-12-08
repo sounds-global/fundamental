@@ -3153,6 +3153,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "chrono",
+ "fundamental_command",
  "fundamental_core",
  "fundamental_db",
  "fundamental_db_migrator",

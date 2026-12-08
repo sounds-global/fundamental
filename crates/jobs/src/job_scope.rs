@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "test-support")]
 use crate::JobConfinement;
-use crate::{JobBucket, JobKind};
+use crate::{JobBucket, JobId, JobKind};
 
 /// What one claim of the job table reaches: one bucket, or every bucket for an inventory, and
 /// only the kinds this binary can fire.
@@ -10,6 +10,7 @@ use crate::{JobBucket, JobKind};
 pub struct JobScope {
     bucket: Option<JobBucket>,
     kinds: Arc<[&'static str]>,
+    job: Option<JobId>,
     #[cfg(feature = "test-support")]
     confinement: Option<JobConfinement>,
 }
@@ -21,6 +22,7 @@ impl JobScope {
         Self {
             bucket: None,
             kinds: K::OPTIONS.iter().map(|kind| kind.value()).collect(),
+            job: None,
             #[cfg(feature = "test-support")]
             confinement: None,
         }
@@ -31,6 +33,7 @@ impl JobScope {
         Self {
             bucket: None,
             kinds: kinds.into_iter().collect(),
+            job: None,
             #[cfg(feature = "test-support")]
             confinement: None,
         }
@@ -42,9 +45,26 @@ impl JobScope {
         Self {
             bucket: Some(bucket),
             kinds: Arc::clone(&self.kinds),
+            job: self.job,
             #[cfg(feature = "test-support")]
             confinement: self.confinement,
         }
+    }
+
+    /// This scope reaching only the job `job`: what firing one job by hand claims.
+    pub(crate) fn only(&self, job: JobId) -> Self {
+        Self {
+            bucket: self.bucket,
+            kinds: Arc::clone(&self.kinds),
+            job: Some(job),
+            #[cfg(feature = "test-support")]
+            confinement: self.confinement,
+        }
+    }
+
+    /// The one job this scope is narrowed to, if any.
+    pub(crate) fn job(&self) -> Option<JobId> {
+        self.job
     }
 
     /// This scope reaching only the jobs about `confinement`'s owner.
@@ -54,6 +74,7 @@ impl JobScope {
         Self {
             bucket: self.bucket,
             kinds: Arc::clone(&self.kinds),
+            job: self.job,
             confinement: Some(confinement),
         }
     }

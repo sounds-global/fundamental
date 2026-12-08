@@ -9,6 +9,10 @@
 //!
 //! Either way a job is scheduled, moved and cancelled in the caller's transaction through
 //! [`ScheduleJobs`], by its marker or its enum variant.
+//!
+//! A job is fired once by hand with `fun run jobs:<name> --subject <id>`: an application lists
+//! [`jobs_command`] in its `commands_main!`, over a context that implements [`JobsContext`] and
+//! holds the [`ManualJobs`] it fires.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -32,12 +36,15 @@ mod job_mounts;
 mod job_relay;
 mod job_scope;
 mod job_subject;
+mod jobs_command;
+mod jobs_context;
 mod jobs_drain;
 mod jobs_migrations;
 mod jobs_purge;
 mod jobs_settings;
 mod jobs_surface;
 mod kind_set;
+mod manual_jobs;
 mod mounted_jobs;
 mod report_unserved_kinds;
 mod rescheduled;
@@ -63,11 +70,14 @@ pub use job_mounts::JobMounts;
 pub use job_relay::JobRelay;
 pub use job_scope::JobScope;
 pub use job_subject::JobSubject;
+pub use jobs_command::jobs_command;
+pub use jobs_context::JobsContext;
 pub use jobs_drain::{JobsDrain, MountedJobsDrain};
 pub use jobs_migrations::JOBS_MIGRATIONS;
 pub use jobs_purge::JobsPurge;
 pub use jobs_settings::JobsSettings;
 pub use jobs_surface::{JobsSurface, MountedJobsSurface};
+pub use manual_jobs::ManualJobs;
 pub use mounted_jobs::MountedJobs;
 pub use rescheduled::Rescheduled;
 pub use schedule_jobs::ScheduleJobs;

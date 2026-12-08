@@ -29,7 +29,7 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     pub bin: Option<String>,
 
-    /// Override the app whose Rust `commands` binary to run (rarely needed: the index knows the owner)
+    /// The app whose Rust `commands` binary to run: needed when several apps serve one namespace, such as `jobs:`
     #[arg(long)]
     pub app: Option<String>,
 

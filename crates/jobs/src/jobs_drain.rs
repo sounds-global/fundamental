@@ -26,7 +26,7 @@ use crate::job_mounts::mounted_sets;
 use crate::kind_set::{HandlerSet, KindSet, served_kinds};
 use crate::{
     FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
-    JobsSettings, MountedJobs, ScheduledJob,
+    JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
 };
 
 /// How many held rows one bucket's inventory reads before it reports a count as a floor.
@@ -92,6 +92,12 @@ where
         let mut sets = self.relay.sets();
         sets.extend(mounts.into_sets(self.scope.kinds())?);
         self.with_sets(sets)
+    }
+
+    /// Every job this drain fires, to fire one at a time by hand: the enum-based kinds and the
+    /// mounted `#[job]` functions alike, under this drain's settings.
+    pub fn by_hand(&self) -> ManualJobs {
+        ManualJobs::serving(self.pool.clone(), self.relay.sets(), self.settings)
     }
 
     /// This drain rebuilt to serve `sets`, keeping its confinement.

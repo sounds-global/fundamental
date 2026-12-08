@@ -39,7 +39,7 @@ mod command_error;
 mod command_listing;
 mod command_runner;
 
-pub use command::{Command, CommandFn};
+pub use command::{Command, CommandFn, NamespaceFn};
 pub use command_args::CommandArgs;
 pub use command_error::CommandError;
 pub use command_listing::CommandListing;
