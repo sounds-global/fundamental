@@ -52,3 +52,46 @@ crate and misses the CLI.
   they take tens of minutes and block every stage behind them. The one exception is a slow test
   the ticket itself added: run that test alone, by its exact name, to see it work:
   `cargo nextest run -p <crate> --ignore-default-filter -E 'test(=<name>)'`.
+
+## Environment
+
+Every session of a run and every gate command runs with these set. `AFK_REPO_HOME` is afk's
+directory for this repository (`~/.afk/<repository>`). One target directory shared by every afk
+worktree and run of the repository keeps the dependencies built: only the crates a ticket changes
+build again. A run that starts while it holds more than `AFK_CACHE_CAP_GB` wipes it first, and
+the next build starts cold.
+
+```bash
+CARGO_BUILD_JOBS=4
+AFK_CACHE_DIR=$AFK_REPO_HOME/target
+AFK_CACHE_CAP_GB=60
+CARGO_TARGET_DIR=$AFK_CACHE_DIR
+```
+
+## Inner loop
+
+What `afk check` runs while a session works, for the change from the ticket's base to the files
+on disk, uncommitted ones included. The **changed crates** are the workspace crates that own a
+changed file (`cargo metadata --format-version 1 --no-deps` maps files to crates). `<crates>` is
+one `-p <name>` for each changed crate.
+
+```bash
+cargo fmt --all
+cargo clippy <crates> --all-targets -- -D warnings
+cargo nextest run --no-tests=pass <crates>
+```
+
+When the change touches no crate (documentation only), only `cargo fmt --all` runs.
+
+## Never in a session
+
+The workspace-wide checks are the gate's, which the run runs once after a session: a session
+checks its work with `afk check` and runs single tests by name. The session hook refuses a
+command that matches one of these patterns (`*` matches anything).
+
+- `cargo clippy*--workspace*`
+- `cargo nextest run*--workspace*`
+- `cargo test*--workspace*`
+- `cargo doc*--workspace*`
+- `cargo publish*`
+- `mdbook test*`

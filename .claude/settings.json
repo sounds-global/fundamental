@@ -16,6 +16,10 @@
       "mcp__gortex__session",
       "mcp__gortex__trace",
       "mcp__gortex__workspace"
+    ],
+    "deny": [
+      "Read(/**)",
+      "Edit(/**)"
     ]
   }
 }
