@@ -98,6 +98,7 @@ fn is_stored_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fundamental::db::ident;
     use proc_macro2::{Span, TokenStream};
     use quote::quote;
     use syn::parse::Parser;
@@ -207,6 +208,34 @@ mod tests {
     #[test]
     fn a_name_past_the_longest_length_is_refused() {
         assert!(!is_stored_name(&"a".repeat(MAX_LEN + 1)));
+    }
+
+    #[test]
+    fn the_rule_is_the_one_fundamental_db_holds_stored_names_to() {
+        let edges = ["a".repeat(63), "a".repeat(64), "a".repeat(65)];
+        let names = [
+            "a",
+            "mine",
+            "channel_summary",
+            "billing.due",
+            "a-1",
+            "",
+            "Mine",
+            "1st",
+            "_mine",
+            ".mine",
+            "-mine",
+            "a/b",
+            "a b",
+            "é",
+        ];
+        for name in names.into_iter().chain(edges.iter().map(String::as_str)) {
+            assert_eq!(
+                is_stored_name(name),
+                ident::is_stored_name(name),
+                "{name:?}"
+            );
+        }
     }
 
     #[test]
