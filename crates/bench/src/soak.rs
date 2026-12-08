@@ -12,9 +12,10 @@ use crate::{BenchError, Rss, SoakReport, Step};
 /// A call held at one concurrency for a long time while resident memory is sampled.
 ///
 /// The verdict compares the last third's average memory with the first third's, so warm-up
-/// growth is judged against the steady state.
+/// growth is judged against the steady state. Memory is read from `/proc`, so a soak runs on
+/// Linux only.
 ///
-/// ```rust
+/// ```rust,no_run
 /// use std::time::Duration;
 /// use fundamental_bench::Soak;
 ///
