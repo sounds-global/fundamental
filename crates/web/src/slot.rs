@@ -8,6 +8,7 @@ use leptos::tachys::{
     no_attrs,
     view::{Position, PositionState, Render, RenderHtml},
 };
+use tracing::{instrument, warn};
 
 use crate::page_context::PageContext;
 
@@ -18,6 +19,11 @@ use crate::page_context::PageContext;
 /// template's prefix the slot applies at (`/teams/[team]`), with each captured segment filled
 /// in from the current request. The same layout under `/teams/acme` and `/teams/zen` therefore
 /// gets two keys; the query string never changes one.
+///
+/// A capture in `prefix` is written either as a page file does (`[team]`, `[...rest]`) or as a
+/// route template does (`{team}`, `{*rest}`). A capture the request holds no value for, or a
+/// render with no [`PageContext`], leaves the segment as written in the key and logs a warning,
+/// so such a key no longer tells one URL from another.
 ///
 /// The key is opaque: a hash that holds neither a source path nor a path segment in the clear,
 /// and the same within one build. The comments carry nothing else, so a captured value cannot
@@ -34,6 +40,8 @@ use crate::page_context::PageContext;
 /// slot("app::teams::layout", "/teams/[team]", view! { <main>"content"</main> })
 /// # }
 /// ```
+#[must_use]
+#[instrument(level = "debug", skip(children))]
 pub fn slot<V>(identity: &str, prefix: &str, children: V) -> impl RenderHtml + use<V>
 where
     V: RenderHtml,
@@ -46,9 +54,8 @@ where
     )
 }
 
-/// The opaque key of the slot `identity` at `prefix`, with each capture (`{name}` or `{*name}`
-/// as a route template writes it, `[name]` or `[...name]` as a page file does) replaced by the
-/// value this request captured for it.
+/// The opaque key of the slot `identity` at `prefix`, with each capture replaced by the value
+/// this request captured for it.
 fn slot_key(identity: &str, prefix: &str) -> String {
     let page = use_context::<PageContext>();
     let concrete: Vec<&str> = prefix
@@ -63,8 +70,20 @@ fn slot_key(identity: &str, prefix: &str) -> String {
                     let name = segment.strip_prefix('{')?.strip_suffix('}')?;
                     Some(name.trim_start_matches('*'))
                 });
-            name.and_then(|name| page.as_ref()?.param(name))
-                .unwrap_or(segment)
+            let Some(name) = name else {
+                return segment;
+            };
+            page.as_ref()
+                .and_then(|page| page.param(name))
+                .unwrap_or_else(|| {
+                    warn!(
+                        identity,
+                        prefix,
+                        capture = name,
+                        "no value was captured for a slot's prefix; its key keeps the segment as written"
+                    );
+                    segment
+                })
         })
         .collect();
     let mut hasher = DefaultHasher::new();
@@ -128,6 +147,10 @@ mod tests {
     use crate::{render_page, render_page_stream};
     use fundamental_server::HttpContext;
     use futures::StreamExt;
+    use tokio::task::yield_now;
+    use tracing_test::traced_test;
+
+    const NO_VALUE: &str = "no value was captured for a slot's prefix";
 
     fn at(team: &str) -> HttpContext<()> {
         let params = [("team".to_owned(), team.to_owned())].into_iter().collect();
@@ -172,6 +195,49 @@ mod tests {
         assert_ne!(acme, rendered(&at("zen"), "layout", "/teams/[team]"));
         assert_ne!(acme, rendered(&at("acme"), "other", "/teams/[team]"));
         assert_ne!(acme, rendered(&at("acme"), "layout", "/teams"));
+    }
+
+    fn catching(rest: &str) -> HttpContext<()> {
+        let params = [("rest".to_owned(), rest.to_owned())].into_iter().collect();
+        HttpContext::new((), "req-1").with_params(params)
+    }
+
+    #[test]
+    fn a_page_files_catch_all_follows_what_it_captured() {
+        let setup = rendered(&catching("guide/setup"), "layout", "/docs/[...rest]");
+        assert_ne!(
+            setup,
+            rendered(&catching("guide/deploy"), "layout", "/docs/[...rest]")
+        );
+        assert_eq!(
+            setup,
+            rendered(&catching("guide/setup"), "layout", "/docs/{*rest}")
+        );
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_capture_the_request_lacks_is_kept_as_written_and_logged() {
+        let acme = rendered(&at("acme"), "layout", "/teams/[team]/[section]");
+        assert!(logs_contain(NO_VALUE));
+        assert!(logs_contain("capture=\"section\""));
+        assert!(!logs_contain("acme"), "a captured value was logged");
+        assert_ne!(
+            acme,
+            rendered(&at("zen"), "layout", "/teams/[team]/[section]"),
+            "the captures it does hold still count"
+        );
+    }
+
+    #[traced_test]
+    #[test]
+    fn without_a_page_context_a_capture_is_kept_as_written_and_logged() {
+        let html = |prefix| slot("layout", prefix, view! { <p>"content"</p> }).to_html();
+        let unfilled = html("/teams/[team]");
+        assert!(logs_contain(NO_VALUE));
+        assert!(logs_contain("capture=\"team\""));
+        assert_eq!(unfilled, html("/teams/[team]"));
+        assert_ne!(unfilled, html("/teams"));
     }
 
     #[test]
@@ -247,35 +313,54 @@ mod tests {
         assert_eq!(inner, Some(bare.as_str()));
     }
 
-    #[tokio::test]
-    async fn a_suspended_resource_inside_a_slot_still_streams_out_of_order() {
-        let response = render_page_stream(
-            &at("acme"),
-            || {
-                slot(
-                    "layout",
-                    "/",
-                    view! {
-                        <Suspense fallback=|| view! { <p>"Pending"</p> }>
-                            {move || Suspend::new(async move {
-                                tokio::task::yield_now().await;
-                                view! { <p>"Resolved"</p> }
-                            })}
-                        </Suspense>
-                    },
-                )
-            },
-            |_, body| body.to_owned(),
-        )
-        .await
-        .expect("the page renders");
-        let html = response
+    fn island_and_resource() -> impl IntoView {
+        view! {
+            <Counter start=5 />
+            <Suspense fallback=|| view! { <p>"Pending"</p> }>
+                {move || Suspend::new(async move {
+                    yield_now().await;
+                    view! { <p>"Resolved"</p> }
+                })}
+            </Suspense>
+        }
+    }
+
+    /// `html` with the script nonce, which is drawn afresh for every render, blanked.
+    fn without_nonce(html: &str) -> String {
+        let nonce = html
+            .split_once("nonce=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(nonce, _)| nonce)
+            .expect("a streamed script carries a nonce");
+        html.replace(nonce, "")
+    }
+
+    async fn streamed<V>(view: fn() -> V) -> String
+    where
+        V: IntoView + 'static,
+    {
+        render_page_stream(&at("acme"), view, |_, body| body.to_owned())
+            .await
+            .expect("the page renders")
             .into_stream()
             .map(|chunk| String::from_utf8(chunk.expect("chunk").to_vec()).expect("UTF-8"))
             .collect::<String>()
-            .await;
-        assert!(html.contains("Pending"), "{html}");
-        assert!(html.contains("Resolved"), "{html}");
-        assert_eq!(comments(&html).len(), 2, "{html}");
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_island_and_a_suspended_resource_in_a_slot_stream_as_before() {
+        let bare = streamed(island_and_resource).await;
+        let wrapped = streamed(|| slot("layout", "/", island_and_resource()).into_any()).await;
+
+        let marks = comments(&wrapped);
+        assert_eq!(marks.len(), 2, "{wrapped}");
+        let unmarked = marks.iter().fold(wrapped.clone(), |html, mark| {
+            html.replacen(&format!("<!--{mark}-->"), "", 1)
+        });
+        assert_eq!(without_nonce(&unmarked), without_nonce(&bare));
+        let fallback = bare.find("Pending").expect("the fallback is sent");
+        let resolved = bare.find("Resolved").expect("the resource arrives");
+        assert!(fallback < resolved, "{bare}");
     }
 }
