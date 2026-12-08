@@ -1,0 +1,276 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use leptos::prelude::*;
+use leptos::tachys::{
+    html::attribute::any_attribute::AnyAttribute,
+    hydration::Cursor,
+    no_attrs,
+    view::{Position, PositionState, Render, RenderHtml},
+};
+
+use crate::page_context::PageContext;
+
+/// Wraps `children` in a slot: an opening and a closing HTML comment that carry a key.
+///
+/// No element is added, so the element tree and every selector see what they saw before.
+/// The key is made from `identity`, which names the layout or route, and `prefix`, the route
+/// template's prefix the slot applies at (`/teams/[team]`), with each captured segment filled
+/// in from the current request. The same layout under `/teams/acme` and `/teams/zen` therefore
+/// gets two keys; the query string never changes one.
+///
+/// The key is opaque: a hash that holds neither a source path nor a path segment in the clear,
+/// and the same within one build. The comments carry nothing else, so a captured value cannot
+/// break out of them.
+///
+/// Slots are only written on the server. A page is not hydrated, only its islands are.
+///
+/// ```
+/// # extern crate fundamental_web;
+/// use fundamental_web::prelude::*;
+/// use fundamental_web::slot;
+///
+/// # fn layout() -> impl IntoView {
+/// slot("app::teams::layout", "/teams/[team]", view! { <main>"content"</main> })
+/// # }
+/// ```
+pub fn slot<V>(identity: &str, prefix: &str, children: V) -> impl RenderHtml + use<V>
+where
+    V: RenderHtml,
+{
+    let key = slot_key(identity, prefix);
+    (
+        Comment(format!("slot:{key}")),
+        children,
+        Comment(format!("/slot:{key}")),
+    )
+}
+
+/// The opaque key of the slot `identity` at `prefix`, with each `[name]` or `{name}` segment
+/// replaced by the value this request captured for it.
+fn slot_key(identity: &str, prefix: &str) -> String {
+    let page = use_context::<PageContext>();
+    let concrete: Vec<&str> = prefix
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| {
+            let name = segment
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .or_else(|| segment.strip_prefix('{')?.strip_suffix('}'));
+            name.and_then(|name| page.as_ref()?.param(name))
+                .unwrap_or(segment)
+        })
+        .collect();
+    let mut hasher = DefaultHasher::new();
+    (identity, concrete).hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// An HTML comment, written verbatim as `<!--text-->`; `text` must hold no `--`.
+struct Comment(String);
+
+impl Render for Comment {
+    type State = ();
+
+    fn build(self) -> Self::State {}
+
+    fn rebuild(self, _state: &mut Self::State) {}
+}
+
+no_attrs!(Comment);
+
+impl RenderHtml for Comment {
+    type AsyncOutput = Self;
+    type Owned = Self;
+
+    const MIN_LENGTH: usize = "<!---->".len();
+
+    fn dry_resolve(&mut self) {}
+
+    async fn resolve(self) -> Self::AsyncOutput {
+        self
+    }
+
+    fn to_html_with_buf(
+        self,
+        buf: &mut String,
+        _position: &mut Position,
+        _escape: bool,
+        _mark_branches: bool,
+        _extra_attrs: Vec<AnyAttribute>,
+    ) {
+        buf.push_str("<!--");
+        buf.push_str(&self.0);
+        buf.push_str("-->");
+    }
+
+    fn hydrate<const FROM_SERVER: bool>(
+        self,
+        _cursor: &Cursor,
+        _position: &PositionState,
+    ) -> Self::State {
+    }
+
+    fn into_owned(self) -> Self::Owned {
+        self
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use crate::{render_page, render_page_stream};
+    use fundamental_server::HttpContext;
+    use futures::StreamExt;
+
+    fn at(team: &str) -> HttpContext<()> {
+        let params = [("team".to_owned(), team.to_owned())].into_iter().collect();
+        HttpContext::new((), "req-1")
+            .with_params(params)
+            .with_query("tab=1")
+    }
+
+    fn comments(html: &str) -> Vec<&str> {
+        html.split("<!--")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("-->").map(|(inner, _)| inner))
+            .filter(|inner| inner.contains("slot:"))
+            .collect()
+    }
+
+    fn rendered(ctx: &HttpContext<()>, identity: &'static str, prefix: &'static str) -> String {
+        render_page(ctx, || {
+            slot(identity, prefix, view! { <main><p>"content"</p></main> })
+        })
+        .body()
+        .to_owned()
+    }
+
+    #[test]
+    fn content_is_wrapped_in_two_comments_and_no_element() {
+        let html = rendered(&at("acme"), "layout", "/teams/[team]");
+        let marks = comments(&html);
+        assert_eq!(marks.len(), 2, "{html}");
+        let key = marks[0].strip_prefix("slot:").expect("opening comment");
+        assert_eq!(marks[1], format!("/slot:{key}"));
+        assert_eq!(
+            html,
+            format!("<!--slot:{key}--><main><p>content</p></main><!--/slot:{key}-->")
+        );
+    }
+
+    #[test]
+    fn a_key_follows_identity_and_the_captured_segment_only() {
+        let acme = rendered(&at("acme"), "layout", "/teams/[team]");
+        assert_eq!(acme, rendered(&at("acme"), "layout", "/teams/[team]"));
+        assert_ne!(acme, rendered(&at("zen"), "layout", "/teams/[team]"));
+        assert_ne!(acme, rendered(&at("acme"), "other", "/teams/[team]"));
+        assert_ne!(acme, rendered(&at("acme"), "layout", "/teams"));
+    }
+
+    #[test]
+    fn the_query_string_never_changes_a_key() {
+        let plain = rendered(&at("acme"), "layout", "/teams/[team]");
+        let queried = rendered(
+            &at("acme").with_query("page=2&sort=name"),
+            "layout",
+            "/teams/[team]",
+        );
+        assert_eq!(plain, queried);
+    }
+
+    #[test]
+    fn a_key_holds_no_path_or_segment_in_the_clear() {
+        let html = rendered(&at("acme"), "src/pages/teams/layout.rs", "/teams/[team]");
+        for clear in ["acme", "teams", "src/", "layout.rs"] {
+            assert!(!html.contains(clear), "{clear} leaked: {html}");
+        }
+    }
+
+    #[test]
+    fn a_captured_segment_cannot_break_out_of_the_comment() {
+        for hostile in ["-->", "<script>alert(1)</script>", "é世界"] {
+            let html = rendered(&at(hostile), "layout", "/teams/[team]");
+            assert_eq!(comments(&html).len(), 2, "{hostile}: {html}");
+            assert_eq!(html.matches("<!--").count(), 2, "{hostile}: {html}");
+            assert_eq!(html.matches("-->").count(), 2, "{hostile}: {html}");
+            assert!(!html.contains("<script"), "{hostile}: {html}");
+        }
+    }
+
+    #[test]
+    fn slots_nest() {
+        let html = render_page(&at("acme"), || {
+            slot(
+                "outer",
+                "/",
+                slot("inner", "/teams/[team]", view! { <p>"page"</p> }),
+            )
+        })
+        .body()
+        .to_owned();
+        let marks = comments(&html);
+        assert_eq!(marks.len(), 4, "{html}");
+        assert!(marks[0].starts_with("slot:") && marks[1].starts_with("slot:"));
+        assert!(marks[2].starts_with("/slot:") && marks[3].starts_with("/slot:"));
+        assert_eq!(&marks[0][5..], &marks[3][6..]);
+        assert_eq!(&marks[1][5..], &marks[2][6..]);
+        assert!(html.contains("<p>page</p>"), "{html}");
+    }
+
+    #[island]
+    fn Counter(start: i32) -> impl IntoView {
+        view! { <button>{start}</button> }
+    }
+
+    #[test]
+    fn an_island_inside_a_slot_renders_as_before() {
+        let bare = render_page(&at("acme"), || view! { <Counter start=5 /> })
+            .body()
+            .to_owned();
+        let wrapped = render_page(&at("acme"), || {
+            slot("layout", "/", view! { <Counter start=5 /> })
+        })
+        .body()
+        .to_owned();
+        let inner = wrapped
+            .strip_prefix("<!--slot:")
+            .and_then(|rest| rest.split_once("-->"))
+            .and_then(|(_, rest)| rest.rsplit_once("<!--/slot:"))
+            .map(|(inner, _)| inner);
+        assert_eq!(inner, Some(bare.as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_suspended_resource_inside_a_slot_still_streams_out_of_order() {
+        let response = render_page_stream(
+            &at("acme"),
+            || {
+                slot(
+                    "layout",
+                    "/",
+                    view! {
+                        <Suspense fallback=|| view! { <p>"Pending"</p> }>
+                            {move || Suspend::new(async move {
+                                tokio::task::yield_now().await;
+                                view! { <p>"Resolved"</p> }
+                            })}
+                        </Suspense>
+                    },
+                )
+            },
+            |_, body| body.to_owned(),
+        )
+        .await
+        .expect("the page renders");
+        let html = response
+            .into_stream()
+            .map(|chunk| String::from_utf8(chunk.expect("chunk").to_vec()).expect("UTF-8"))
+            .collect::<String>()
+            .await;
+        assert!(html.contains("Pending"), "{html}");
+        assert!(html.contains("Resolved"), "{html}");
+        assert_eq!(comments(&html).len(), 2, "{html}");
+    }
+}

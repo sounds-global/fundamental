@@ -9,6 +9,13 @@ The first public release.
 
 ### Added
 
+- Slots. `slot(identity, prefix, children)` wraps rendered content in a pair of HTML comments
+  that carry a key, and adds no element, so selectors see the same tree as before. The key is
+  an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix
+  with each captured segment (`[team]`) filled in from the request: the same layout under
+  `/teams/acme` and `/teams/zen` gets two keys, and the query string never changes one. A key
+  holds no source path and no path segment in the clear. Nothing calls it yet; the generated
+  page tree will.
 - Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:
   &FiringJob<Name>) -> Result<Fire, AnyError>` declares a durable job and emits the marker type
   `Name`, a job kind of one kind: schedule, move and cancel the job by it through `ScheduleJobs`.
