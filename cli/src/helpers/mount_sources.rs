@@ -134,6 +134,7 @@ impl MountSources {
     }
 
     /// Reads `dir`, which lies in `krate` unless it holds a crate of its own.
+    #[instrument(level = "debug", skip(self, dir), fields(dir = %dir.display()))]
     fn read_dir_of(&mut self, dir: &Path, krate: Option<&str>) -> Result<(), CliError> {
         let own = crate_in_tree(dir);
         let krate = own.as_deref().or(krate);

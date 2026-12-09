@@ -40,6 +40,7 @@ struct Behind {
 }
 
 /// Checks each of `apps`.
+#[instrument(skip(project, ui), fields(root = %project.root().display()))]
 fn check(project: &Project, apps: &[String], ui: &Ui) -> CliResult<()> {
     ui.section("Names (check)");
     let mut total = Behind::default();

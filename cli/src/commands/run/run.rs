@@ -9,7 +9,8 @@ use std::process::{Command, ExitStatus};
 
 use serde_json::{Value, json};
 
-use tracing::{debug, instrument};
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 use super::RunArgs;
 use crate::emit::emit;
@@ -90,6 +91,7 @@ fn run_in_commands_bin(
 ///
 /// # Errors
 /// [`CliError::NamespaceServedBySeveralApps`] when several apps serve it and `--app` names none.
+#[instrument(skip(index), fields(namespace = Empty, serving = Empty))]
 fn namespace_app(
     index: &CommandIndex,
     address: &str,
@@ -99,6 +101,16 @@ fn namespace_app(
         return Ok(None);
     };
     let serving = index.serving(namespace);
+    let span = Span::current();
+    span.record("namespace", namespace);
+    span.record(
+        "serving",
+        serving
+            .iter()
+            .map(|served| served.app.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
     match (app, serving.as_slice()) {
         (Some(app), _) => Ok(serving
             .iter()
