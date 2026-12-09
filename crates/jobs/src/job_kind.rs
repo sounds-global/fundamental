@@ -49,34 +49,6 @@ pub(crate) fn refuse_no_kind(problems: &mut ValidationErrors) {
     );
 }
 
-/// Checks that `K` declares no kind value another served set already declares.
-pub(crate) fn validate_disjoint<K: JobKind>(served: &[&'static str]) -> Result<(), JobError> {
-    let declared: Vec<&'static str> = K::OPTIONS.iter().map(|kind| kind.value()).collect();
-    validate_unserved(&declared, served)
-}
-
-/// Checks that none of `declared`'s kind values is one a served set already declares.
-pub(crate) fn validate_unserved(
-    declared: &[&'static str],
-    served: &[&'static str],
-) -> Result<(), JobError> {
-    let mut problems = ValidationErrors::new();
-    for name in declared {
-        if served.contains(name) {
-            problems.add_for_field(
-                "kinds",
-                "served_twice",
-                format!("`{name}` is already served by another set on this surface"),
-            );
-        }
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(JobError::InvalidKinds { problems })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use fundamental_core::Error as _;
@@ -152,42 +124,6 @@ mod tests {
             .map(|problem| problem.code.as_str())
             .collect();
         assert_eq!(codes, ["pattern", "duplicate"]);
-    }
-
-    /// Asserts that `error` refuses `clash`, and only it, as served twice.
-    fn assert_served_twice(error: JobError, clash: &str) {
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        let problems = problems.errors_for_field("kinds");
-        assert_eq!(problems.len(), 1, "only the clashing kind is named");
-        assert_eq!(problems[0].code, "served_twice");
-        assert!(problems[0].message.contains(clash), "{problems:?}");
-    }
-
-    #[test]
-    fn a_kind_set_no_other_set_overlaps_is_accepted() {
-        assert!(validate_disjoint::<Deadline>(&["library.expire"]).is_ok());
-    }
-
-    #[test]
-    fn a_kind_another_set_serves_is_refused_and_named() {
-        let error = validate_disjoint::<Deadline>(&["invoice.reminder"]).expect_err("refused");
-
-        assert_served_twice(error, "invoice.reminder");
-    }
-
-    #[test]
-    fn a_name_no_set_serves_is_accepted() {
-        assert!(validate_unserved(&["lapse_hold"], &["hold.lapse"]).is_ok());
-    }
-
-    #[test]
-    fn a_name_another_set_serves_is_refused_and_named() {
-        let error = validate_unserved(&["lapse_hold", "remind"], &["remind"]).expect_err("refused");
-
-        assert_served_twice(error, "remind");
     }
 
     #[test]

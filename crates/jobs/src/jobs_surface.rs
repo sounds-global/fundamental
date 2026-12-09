@@ -9,10 +9,8 @@ use fundamental_runtime::{
 use fundamental_sql::SqlPool;
 use tracing::{info, instrument};
 
-use crate::job_kind::{validate_disjoint, validate_kinds};
-use crate::job_mounts::mounted_sets;
-use crate::kind_set::{HandlerSet, KindSet, served_kinds};
 use crate::report_unserved_kinds::report_unserved_kinds;
+use crate::served_sets::ServedSets;
 use crate::{
     JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
     MountedJobs,
@@ -26,7 +24,7 @@ use crate::{
 pub struct JobsSurface<K, H> {
     name: &'static str,
     pool: SqlPool,
-    sets: Vec<Arc<dyn KindSet>>,
+    sets: ServedSets,
     settings: JobsSettings,
     observer: Option<Arc<dyn OutboxObserver>>,
     _served: PhantomData<fn() -> (K, H)>,
@@ -51,12 +49,12 @@ where
         handler: Arc<H>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        validate_kinds::<K>()?;
+        let sets = ServedSets::of_handler::<K, H>(handler)?;
         let settings = settings.checked()?;
         Ok(Self {
             name,
             pool,
-            sets: vec![Arc::new(HandlerSet::<K, H>::new(handler))],
+            sets,
             settings,
             observer: None,
             _served: PhantomData,
@@ -74,10 +72,7 @@ where
         K2: JobKind,
         H2: JobHandler<K2>,
     {
-        validate_kinds::<K2>()?;
-        let served = served_kinds(&self.sets);
-        validate_disjoint::<K2>(&served)?;
-        self.sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
+        self.sets = self.sets.add_kinds::<K2, H2>(handler)?;
         Ok(self)
     }
 
@@ -93,8 +88,7 @@ where
         fields(surface = self.name, jobs = ?mounts.names())
     )]
     pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
-        let served = served_kinds(&self.sets);
-        self.sets.extend(mounts.into_sets(&served)?);
+        self.sets = self.sets.add_mounts(mounts)?;
         Ok(self)
     }
 
@@ -130,7 +124,7 @@ impl MountedJobsSurface {
         mounts: JobMounts<S>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        let sets = mounted_sets(mounts)?;
+        let sets = ServedSets::of_mounts(mounts)?;
         let settings = settings.checked()?;
         Ok(Self {
             name,
@@ -162,7 +156,7 @@ where
                 observer,
                 _served,
             } = *self;
-            let kinds = served_kinds(&sets);
+            let kinds = sets.kinds().to_vec();
             report_unserved_kinds(name, &pool, &kinds).await;
             let drain = Arc::new(
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
