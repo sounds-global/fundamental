@@ -99,6 +99,9 @@ serde_json.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 fundamental_keys = { path = ".", features = ["client-tpm"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
 

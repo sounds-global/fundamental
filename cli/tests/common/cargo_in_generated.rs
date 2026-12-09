@@ -24,7 +24,11 @@ pub fn cargo_in_generated(project: &Path, args: &[&str]) -> Output {
         .unwrap_or_else(|error| panic!("spawn cargo {args:?} in {}: {error}", project.display()))
 }
 
-fn generated_build_dir(project: &Path) -> PathBuf {
+/// Where the generated project at `project` builds: `<target>/generated-builds/<name>`.
+///
+/// # Panics
+/// As [`cargo_in_generated`] does.
+pub fn generated_build_dir(project: &Path) -> PathBuf {
     let base = var_os("CARGO_TARGET_DIR").map_or_else(workspace_target, PathBuf::from);
     let name = project.file_name().unwrap_or_else(|| {
         panic!(

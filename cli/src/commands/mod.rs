@@ -12,6 +12,7 @@ pub(super) mod local;
 pub(super) mod manifest;
 pub(super) mod messages;
 pub(super) mod migrate;
+pub(super) mod names;
 pub(super) mod new;
 pub(super) mod package;
 pub(super) mod run;
@@ -34,6 +35,7 @@ use crate::commands::local::LocalArgs;
 use crate::commands::manifest::ManifestArgs;
 use crate::commands::messages::MessagesArgs;
 use crate::commands::migrate::MigrateArgs;
+use crate::commands::names::NamesArgs;
 use crate::commands::new::NewArgs;
 use crate::commands::package::PackageArgs;
 use crate::commands::run::RunArgs;
@@ -98,6 +100,9 @@ pub enum Command {
 
     /// Check each crate's messages: missing translations, stale ones, and unused ones
     Messages(MessagesArgs),
+
+    /// Check each app's `names.lock` against the job, slice and projection names it mounts
+    Names(NamesArgs),
 
     /// A command `fun` does not have: runs `fun-<name>` from PATH with the words after it
     #[command(external_subcommand)]

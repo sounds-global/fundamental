@@ -23,6 +23,7 @@ mod route;
 mod route_fold;
 mod route_kind;
 mod route_tree;
+mod slot_wrap;
 mod slug_resolve;
 mod special_kind;
 

@@ -44,7 +44,7 @@ pub(super) fn slice_template(name: &ItemName, engine: &Engine) -> String {
          }}\n\n\
          /// The `{snake}` slice: the caller's own `{pascal}Row` rows.\n\
          #[slice({pascal}Row, \"{snake}\")]\n\
-         async fn {snake}(ctx: SliceContext, _params: NoParams) -> Result<Filter, SliceError> {{\n\
+         pub async fn {snake}(ctx: SliceContext, _params: NoParams) -> Result<Filter, SliceError> {{\n\
          \x20   Ok(Filter::eq(\"owner_id\", ctx.user_id().as_str()))\n\
          }}\n"
     )
@@ -64,7 +64,10 @@ mod tests {
             src.contains("#[model(owner)]\n    pub owner_id: String,"),
             "{src}"
         );
-        assert!(src.contains("async fn mine(ctx: SliceContext"));
+        assert!(
+            src.contains("\npub async fn mine(ctx: SliceContext"),
+            "the marker takes the resolver's visibility, and an app mounts it: {src}"
+        );
         assert!(src.contains("pub struct MineRow"));
         assert!(!src.contains("cfg"));
         assert!(!src.contains("feature ="));

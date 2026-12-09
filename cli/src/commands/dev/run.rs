@@ -17,7 +17,9 @@ use crate::commands::build::native::{
     native_crate_name, native_dir,
 };
 use crate::commands::build::web::{build_islands, build_styles_and_assets};
-use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin, run_program};
+use crate::helpers::{
+    Manifest, Project, cargo_target_dir, record_names, resolve_main_bin, run_program,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -27,7 +29,8 @@ const INTROSPECT: &str = "introspect";
 ///
 /// # Errors
 /// A [`CliError`] for an unknown target, no or an ambiguous app, a surface subset with several
-/// apps or an undeclared surface, a failed bundle build, or a dev loop that cannot start.
+/// apps or an undeclared surface, a `names.lock` that cannot be read or written, a failed
+/// bundle build, or a dev loop that cannot start.
 #[instrument(skip_all, fields(targets = ?args.targets, release = args.release))]
 pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -95,6 +98,13 @@ fn run_server_set(
         return Ok(());
     }
 
+    // Before anything starts, so a names file that cannot be read or written stops here as
+    // the error it is. The step before every build records again, for what is mounted later.
+    let named = manifest.built_from(&apps);
+    for app in &named {
+        record_names(project, app, ui)?;
+    }
+
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;
     let plan = build_plan(args, project, manifest, &apps, surfaces, instance.as_ref())?;
 
@@ -122,35 +132,54 @@ fn run_server_set(
         dev = dev.watch_roots(roots);
     }
 
-    if !web_apps.is_empty() {
-        let bases = bundle_bases(manifest, &web_apps);
-        dev = with_bundle_steps(dev, project, bases, args.release, *ui);
+    let css = bundle_bases(manifest, &web_apps);
+    let bundled: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
+    dev = dev.prebuild(prebuild_step(project, named, css, *ui));
+    if !bundled.is_empty() {
+        dev = with_bundle_steps(dev, project, bundled, args.release, *ui);
     }
 
     dev.run().map_err(CliError::from)
 }
 
-/// The bundle must exist before its server starts and be refreshed by a rebuild, so it runs in the loop.
-fn with_bundle_steps(
-    mut dev: DevLoop,
+/// The step before every build: the names each of `named` mounts are recorded, so one mounted
+/// while `fun dev` runs is in the file its build reads, then the styles and assets of each app
+/// in `css` are built.
+///
+/// `names.lock` lies in a watched tree, so recording a new name starts one more rebuild; that
+/// one finds every name recorded and leaves the file untouched, which ends it.
+fn prebuild_step(
     project: &Project,
+    named: Vec<String>,
     css: Vec<(String, Option<String>)>,
+    ui: Ui,
+) -> impl Fn() -> Result<(), DevError> + 'static + use<> {
+    let project = project.clone();
+    move || {
+        for app in &named {
+            record_names(&project, app, &ui).map_err(dev_error)?;
+        }
+        // Styles and assets alone, before the islands: they take under a second.
+        for (app, css_command) in &css {
+            let dist = project.app_dir(app).join("dist");
+            build_styles_and_assets(&project, app, css_command.as_deref(), &ui, &dist)
+                .map_err(dev_error)?;
+        }
+        Ok(())
+    }
+}
+
+/// The bundle must exist before its server starts and be refreshed by a rebuild, so its islands
+/// are built in the loop, for each app of `bases`; [`prebuild_step`] builds its styles.
+fn with_bundle_steps(
+    dev: DevLoop,
+    project: &Project,
+    bases: Vec<String>,
     release: bool,
     ui: Ui,
 ) -> DevLoop {
     let project = project.clone();
     let root = project.root().to_path_buf();
-    let bases: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
-    let styled = project.clone();
-    // Styles and assets first and alone: they take under a second.
-    dev = dev.prebuild(move || {
-        for (app, css_command) in &css {
-            let dist = styled.app_dir(app).join("dist");
-            build_styles_and_assets(&styled, app, css_command.as_deref(), &ui, &dist)
-                .map_err(dev_error)?;
-        }
-        Ok(())
-    });
     // Islands beside the server: each compiles in its own target directory.
     dev.alongside(move || {
         for app in &bases {
@@ -174,7 +203,7 @@ fn is_stylesheet(path: &Path) -> bool {
 fn bundle_bases(manifest: &Manifest, web_apps: &[String]) -> Vec<(String, Option<String>)> {
     let mut css: Vec<(String, Option<String>)> = Vec::new();
     for app in web_apps {
-        let base = manifest.instance_base(app).unwrap_or_else(|| app.clone());
+        let base = manifest.base_or_self(app);
         if !css.iter().any(|(built, _)| *built == base) {
             css.push((base, manifest.web_css_command(app)));
         }
@@ -305,7 +334,8 @@ fn split_targets(
     Ok((apps, surfaces))
 }
 
-/// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
+/// Record the names the app mounts and build the webview bundle, then `cargo run` on desktop or
+/// `cargo tauri ios|android dev` on mobile.
 #[instrument(skip(args, project, manifest, ui), fields(platform = ?args.platform, release = args.release))]
 fn run_native(
     args: &DevArgs,
@@ -314,6 +344,8 @@ fn run_native(
     app: &str,
     ui: &Ui,
 ) -> CliResult<()> {
+    // Before anything compiles, so the build reads the names it is about to mount.
+    record_names(project, &manifest.base_or_self(app), ui)?;
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
 
@@ -430,11 +462,14 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cargo_run, cargo_tauri_dev, run_and_check};
+    use super::{cargo_run, cargo_tauri_dev, prebuild_step, run_and_check};
     use crate::CliError;
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, Project};
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject};
+    use crate::ui::Ui;
+    use fundamental_dev::DevError;
+    use std::fs::metadata;
     use std::path::Path;
     use std::process::Command;
     use tempfile::TempDir;
@@ -459,6 +494,61 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    const ONE_JOB: &str =
+        "fundamental::mount_jobs! { LapseHold }\n#[job]\nasync fn lapse_hold() {}\n";
+    const TWO_JOBS: &str = "fundamental::mount_jobs! { LapseHold, SendReminder }\n\
+        #[job]\nasync fn lapse_hold() {}\n#[job]\nasync fn send_reminder() {}\n";
+
+    /// The shop project whose app `www` has the library `lib`, with the step `fun dev` runs
+    /// before every build of `www`.
+    fn shop_with_its_step(lib: &str) -> (ShopProject, impl Fn() -> Result<(), DevError>) {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", lib);
+        let step = prebuild_step(
+            shop.project(),
+            vec!["www".to_owned()],
+            Vec::new(),
+            Ui::new(true),
+        );
+        (shop, step)
+    }
+
+    #[test]
+    fn the_step_before_a_build_records_the_names_the_app_mounts() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_adds_a_name_mounted_since_the_last_build() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        shop.put("apps/www/src/lib.rs", TWO_JOBS);
+        step().expect("recorded again");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\njob send_reminder\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_leaves_a_file_that_holds_every_name_untouched() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        let written = || {
+            metadata(shop.path("apps/www/names.lock"))
+                .and_then(|file| file.modified())
+                .expect("the file's time")
+        };
+        let before = written();
+        step().expect("nothing new");
+        assert_eq!(written(), before);
     }
 
     #[test]

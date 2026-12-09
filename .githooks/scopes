@@ -61,3 +61,9 @@ web
 ws
 ws_client
 ws_wire
+db
+db_migrator
+fundamental
+messages_app_fixture
+messages_fixture
+sqlx_sqlite

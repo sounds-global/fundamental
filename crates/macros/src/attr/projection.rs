@@ -98,6 +98,11 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
         #[allow(dead_code)]
         #vis struct #marker;
 
+        impl #marker {
+            /// The name the projection is stored under.
+            pub const NAME: &'static str = #name;
+        }
+
         // Named bare inside the `wasm32`-gated impl, since these are server-only.
         #[cfg(not(target_arch = "wasm32"))]
         impl #sync_server::ServerProjection for #marker {

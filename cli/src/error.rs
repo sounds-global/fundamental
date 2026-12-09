@@ -181,6 +181,35 @@ pub(crate) enum CliError {
     )]
     MessagesRefused { count: usize },
 
+    /// `fun names check` found mounted names that their app's `names.lock` does not hold.
+    #[error(
+        code = "CLI_107",
+        message = "{count} mounted name(s) are not recorded in their app's names.lock; run `fun build` and commit the file",
+        status = 400
+    )]
+    NamesFileStale { count: usize },
+
+    /// `fun names check` could not tell the stored name of markers an app mounts.
+    #[error(
+        code = "CLI_108",
+        message = "The stored name of {count} mounted marker(s) could not be told from the sources, so names.lock cannot be checked",
+        developer_message = "Each marker in `mount_jobs!`, `mount_slices!` and `mount_projections!` is traced to the `#[job]`, `#[slice]` or `#[projection]` function that declares it, in the app or in a `domain/` or `crates/` crate of the project; name the marker by its crate's path when two crates declare one of the same name",
+        status = 400
+    )]
+    MountedNamesUnknown { count: usize },
+
+    /// A line of an app's `names.lock` is not `<kind> <name>`.
+    #[error(
+        code = "CLI_109",
+        message = "{path}: line {line} is `{text}`, and a line is `job <name>`, `slice <name>` or `projection <name>`",
+        status = 400
+    )]
+    NamesFileShape {
+        path: String,
+        line: usize,
+        text: String,
+    },
+
     /// Local origins could not be set up, trusted, claimed or given back; forwards `LOCAL_0xx`.
     #[error(transparent)]
     Local(#[from] fundamental_local::LocalError),

@@ -21,3 +21,11 @@ fn a_projection_refuses_a_name_that_is_not_a_stored_name() {
     trybuild::TestCases::new()
         .compile_fail("tests/compile_fail/no_projection_under_a_name_that_is_not_stored.rs");
 }
+
+/// A mount list is checked against stored names while the crate compiles: a job it both mounts
+/// and retires fails the build, naming the job.
+#[test]
+fn a_mount_list_refuses_a_name_it_both_mounts_and_retires() {
+    trybuild::TestCases::new()
+        .compile_fail("tests/compile_fail/no_job_that_is_both_mounted_and_retired.rs");
+}
