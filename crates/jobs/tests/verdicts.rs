@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::model::SqlDb;
-use fundamental_db::{IsolationLevel, OutboxClaimer};
+use fundamental_db::OutboxClaimer;
 use fundamental_jobs::{
-    FireOutcome, JobBucket, JobHandler, JobRelay, JobScope, JobsDrain, JobsSettings, ScheduleJobs,
-    Scheduled, ScheduledJob,
+    FireOutcome, JobBucket, JobHandler, JobRelay, JobScope, JobsDrain, JobsSettings, Scheduled,
+    ScheduledJob,
 };
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Effect, OldDeadline, Scripted, Step, database_now, effects, job, quick, subject,
+    Deadline, Effect, OldDeadline, Scripted, Step, database_now, effects, job, quick, schedule_at,
+    subject,
 };
 use tracing_test::traced_test;
 
@@ -36,12 +37,9 @@ fn drain<H: JobHandler<Deadline>>(pool: &SqlPool, handler: Arc<H>) -> JobsDrain<
 }
 
 async fn schedule(pool: &SqlPool, kind: Deadline, name: &str, due: DateTime<Utc>) -> Scheduled {
-    let subject = subject(name);
-    pool.transaction(IsolationLevel::Serializable, async |tx| {
-        tx.schedule(kind, &subject, due).await
-    })
-    .await
-    .expect("scheduled")
+    schedule_at(pool, kind, &subject(name), due)
+        .await
+        .expect("scheduled")
 }
 
 async fn create(pool: &SqlPool, kind: Deadline, name: &str, due: DateTime<Utc>) {

@@ -13,7 +13,8 @@ use fundamental_db::IsolationLevel;
 use fundamental_jobs::{Cancelled, JobError, Rescheduled, ScheduleJobs, Scheduled};
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, subject,
+    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, schedule_at,
+    subject,
 };
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
@@ -29,11 +30,7 @@ async fn schedule(
     name: &str,
     due: DateTime<Utc>,
 ) -> Result<Scheduled, JobError> {
-    let subject = subject(name);
-    pool.transaction(IsolationLevel::Serializable, async |tx| {
-        tx.schedule(kind, &subject, due).await
-    })
-    .await
+    schedule_at(pool, kind, &subject(name), due).await
 }
 
 /// Schedules a job that did not exist.

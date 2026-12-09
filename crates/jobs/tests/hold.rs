@@ -14,14 +14,10 @@ use fundamental_jobs::{
     ScheduledJob,
 };
 use fundamental_sql::SqlPool;
-use support::{Deadline, Recording, database_now, effects, job, quick, subject};
+use support::{Deadline, Recording, database_now, effects, job, quick, schedule_at, subject};
 
 async fn schedule(pool: &SqlPool, name: &str, due: DateTime<Utc>) {
-    let hold = subject(name);
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(Deadline::HoldLapse, &hold, due).await
-        })
+    let outcome = schedule_at(pool, Deadline::HoldLapse, &subject(name), due)
         .await
         .expect("scheduled");
     assert_eq!(outcome, Scheduled::Created);
