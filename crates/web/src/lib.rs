@@ -103,6 +103,11 @@ mod site_icon;
 mod page_context;
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod slot;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use slot::slot;
+
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod module_script;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_head;
