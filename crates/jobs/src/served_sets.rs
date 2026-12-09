@@ -7,7 +7,7 @@ use tracing::{error, instrument};
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
 use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobError, JobHandler, JobKind, JobMounts};
+use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
 
 /// The kind sets a surface or a drain serves, and the rules for growing the list: no kind may be
 /// served by two sets, whether the sets are enum-based or mounted `#[job]` functions.
@@ -23,7 +23,7 @@ impl ServedSets {
     /// # Errors
     ///
     /// [`JobError::InvalidKinds`] when `K` declares no kind, a malformed one, or one twice.
-    pub(crate) fn of_kinds<K, H>(handler: Arc<H>) -> Result<Self, JobError>
+    pub(crate) fn of_handler<K, H>(handler: Arc<H>) -> Result<Self, JobError>
     where
         K: JobKind,
         H: JobHandler<K>,
@@ -45,8 +45,10 @@ impl ServedSets {
         Self::default().add_mounts(mounts)
     }
 
-    /// The sets already served, to serve beside them the sets `sets` declare.
-    pub(crate) fn of_sets(sets: Vec<Arc<dyn KindSet>>) -> Self {
+    /// Serving `sets`, which a surface or drain already serves.
+    ///
+    /// The list is trusted: no check is made that its kinds are disjoint.
+    pub(crate) fn from_served(sets: Vec<Arc<dyn KindSet>>) -> Self {
         let kinds = sets
             .iter()
             .flat_map(|set| set.kinds().iter().copied())
@@ -105,9 +107,9 @@ impl ServedSets {
         &self.kinds
     }
 
-    /// The finished list of sets.
-    pub(crate) fn into_sets(self) -> Vec<Arc<dyn KindSet>> {
-        self.sets
+    /// The scope that claims the kinds served, and the finished list of sets that fire them.
+    pub(crate) fn into_scope_and_sets(self) -> (JobScope, Vec<Arc<dyn KindSet>>) {
+        (JobScope::of_kinds(self.kinds), self.sets)
     }
 }
 
@@ -143,11 +145,15 @@ fn refused(error: JobError) -> JobError {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use fundamental_core::AnyError;
     use fundamental_macros::Variant;
     use fundamental_sql::{SqlPool, SqlTransaction};
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::fmt::format::FmtSpan;
 
     use super::*;
     use crate::kind_set::FireFuture;
@@ -209,8 +215,72 @@ mod tests {
         }
     }
 
+    /// Declared by hand, so it can be empty, which the derive refuses.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Empty {}
+
+    impl fundamental_core::Variant for Empty {
+        const KEY: &'static str = "empty";
+        const OPTIONS: &'static [Self] = &[];
+
+        fn value(&self) -> &'static str {
+            match *self {}
+        }
+
+        fn from_value(_value: &str) -> Option<Self> {
+            None
+        }
+    }
+
+    impl JobKind for Empty {}
+
+    fn empty_mounts() -> JobMounts<()> {
+        JobMounts::new(())
+    }
+
+    /// Log output, kept as text.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl Captured {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("lock")).into_owned()
+        }
+    }
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    /// What `run` answers, and the text it logged, each new span included.
+    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+        let captured = Captured::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(captured.clone())
+            .with_ansi(false)
+            .with_span_events(FmtSpan::NEW)
+            .finish();
+        let answer = tracing::subscriber::with_default(subscriber, run);
+        (answer, captured.text())
+    }
+
     /// A mounted job named `name`, whose declaration passes its check.
-    fn job(name: &'static str, kinds: &'static [&'static str]) -> Mounted {
+    fn mounted_job(name: &'static str, kinds: &'static [&'static str]) -> Mounted {
         Mounted {
             name,
             set: Arc::new(Declared(kinds)),
@@ -231,7 +301,7 @@ mod tests {
     }
 
     fn enum_sets() -> ServedSets {
-        ServedSets::of_kinds::<Deadline, Handler>(Arc::new(Handler)).expect("accepted")
+        ServedSets::of_handler::<Deadline, Handler>(Arc::new(Handler)).expect("accepted")
     }
 
     #[test]
@@ -239,7 +309,7 @@ mod tests {
         let served = enum_sets()
             .add_set(Arc::new(Declared(&["library.expire"])))
             .expect("accepted")
-            .add_mounted(vec![job("lapse_hold", &["lapse_hold"])])
+            .add_mounted(vec![mounted_job("lapse_hold", &["lapse_hold"])])
             .expect("accepted");
 
         assert_eq!(
@@ -251,7 +321,8 @@ mod tests {
                 "lapse_hold"
             ]
         );
-        assert_eq!(served.into_sets().len(), 3);
+        let (_scope, sets) = served.into_scope_and_sets();
+        assert_eq!(sets.len(), 3);
     }
 
     #[test]
@@ -279,7 +350,7 @@ mod tests {
     #[test]
     fn a_mounted_job_named_like_an_enum_kind_is_refused_and_named() {
         let error = enum_sets()
-            .add_mounted(vec![job("invoice.reminder", &["invoice.reminder"])])
+            .add_mounted(vec![mounted_job("invoice.reminder", &["invoice.reminder"])])
             .err()
             .expect("refused");
 
@@ -289,7 +360,7 @@ mod tests {
     #[test]
     fn an_enum_set_declaring_a_mounted_jobs_name_is_refused_and_named() {
         let error = ServedSets::default()
-            .add_mounted(vec![job("library.expire", &["library.expire"])])
+            .add_mounted(vec![mounted_job("library.expire", &["library.expire"])])
             .expect("accepted")
             .add_kinds::<Library, Handler>(Arc::new(Handler))
             .err()
@@ -302,8 +373,8 @@ mod tests {
     fn a_job_mounted_twice_is_refused_and_named() {
         let error = ServedSets::default()
             .add_mounted(vec![
-                job("lapse_hold", &["lapse_hold"]),
-                job("lapse_hold", &["lapse_hold"]),
+                mounted_job("lapse_hold", &["lapse_hold"]),
+                mounted_job("lapse_hold", &["lapse_hold"]),
             ])
             .err()
             .expect("refused");
@@ -341,32 +412,9 @@ mod tests {
         assert_eq!(problems[0].code, "empty");
     }
 
-    /// Declared by hand, so it can be empty, which the derive refuses.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Empty {}
-
-    impl fundamental_core::Variant for Empty {
-        const KEY: &'static str = "empty";
-        const OPTIONS: &'static [Self] = &[];
-
-        fn value(&self) -> &'static str {
-            match *self {}
-        }
-
-        fn from_value(_value: &str) -> Option<Self> {
-            None
-        }
-    }
-
-    impl JobKind for Empty {}
-
-    fn empty_mounts() -> JobMounts<()> {
-        JobMounts::new(())
-    }
-
     #[test]
     fn a_set_the_list_starts_from_keeps_its_kinds_in_order() {
-        let served = ServedSets::of_sets(vec![
+        let served = ServedSets::from_served(vec![
             Arc::new(Declared(&["hold.lapse", "invoice.reminder"])),
             Arc::new(Declared(&["lapse_hold"])),
         ]);
@@ -375,5 +423,36 @@ mod tests {
             served.kinds(),
             ["hold.lapse", "invoice.reminder", "lapse_hold"]
         );
+    }
+
+    #[test]
+    fn mounting_opens_a_span_naming_the_jobs_and_the_kinds_already_served() {
+        let (answer, log) = logged(|| enum_sets().add_mounts(empty_mounts()));
+
+        assert!(answer.is_ok());
+        assert!(log.contains("jobs.mount.sets"), "{log}");
+        assert!(log.contains("jobs=[]"), "{log}");
+        assert!(
+            log.contains("served=[\"hold.lapse\", \"invoice.reminder\"]"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_refused_mount_logs_one_error_event_with_the_error_code() {
+        let (answer, log) = logged(|| {
+            enum_sets()
+                .add_mounted(vec![mounted_job("invoice.reminder", &["invoice.reminder"])])
+                .err()
+        });
+
+        assert!(answer.is_some());
+        assert!(log.contains("ERROR"), "{log}");
+        assert!(
+            log.contains("jobs not mounted: the surface or drain is refused"),
+            "{log}"
+        );
+        assert!(log.contains("JOBS_002"), "{log}");
+        assert_eq!(log.matches("jobs not mounted").count(), 1, "{log}");
     }
 }

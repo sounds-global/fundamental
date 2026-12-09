@@ -21,7 +21,6 @@ use tracing::field::Empty;
 use tracing::{Span, debug, info, instrument, warn};
 use uuid::Uuid;
 
-use crate::kind_set::KindSet;
 use crate::served_sets::ServedSets;
 use crate::{
     FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
@@ -53,11 +52,7 @@ where
     /// [`JobError::InvalidKinds`] when `K`'s declaration is malformed;
     /// [`JobError::InvalidSettings`] with every problem in `settings`.
     pub fn new(pool: SqlPool, handler: Arc<H>, settings: JobsSettings) -> Result<Self, JobError> {
-        Self::from_sets(
-            pool,
-            ServedSets::of_kinds::<K, H>(handler)?.into_sets(),
-            settings,
-        )
+        Self::from_sets(pool, ServedSets::of_handler::<K, H>(handler)?, settings)
     }
 
     /// This drain also firing `K2`'s jobs through `handler`, claiming the union of every set.
@@ -71,9 +66,7 @@ where
         K2: JobKind,
         H2: JobHandler<K2>,
     {
-        let sets = ServedSets::of_sets(self.relay.sets())
-            .add_kinds::<K2, H2>(handler)?
-            .into_sets();
+        let sets = ServedSets::from_served(self.relay.sets()).add_kinds::<K2, H2>(handler)?;
         self.with_sets(sets)
     }
 
@@ -86,9 +79,7 @@ where
     /// is a kind this drain already serves.
     #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
     pub fn serving_mounted<S>(self, mounts: JobMounts<S>) -> Result<Self, JobError> {
-        let sets = ServedSets::of_sets(self.relay.sets())
-            .add_mounts(mounts)?
-            .into_sets();
+        let sets = ServedSets::from_served(self.relay.sets()).add_mounts(mounts)?;
         self.with_sets(sets)
     }
 
@@ -96,11 +87,15 @@ where
     /// mounted `#[job]` functions alike, under this drain's settings.
     #[must_use]
     pub fn by_hand(&self) -> ManualJobs {
-        ManualJobs::serving(self.pool.clone(), self.relay.sets(), self.settings)
+        ManualJobs::serving(
+            self.pool.clone(),
+            ServedSets::from_served(self.relay.sets()),
+            self.settings,
+        )
     }
 
     /// This drain rebuilt to serve `sets`, keeping its confinement.
-    fn with_sets(self, sets: Vec<Arc<dyn KindSet>>) -> Result<Self, JobError> {
+    fn with_sets(self, sets: ServedSets) -> Result<Self, JobError> {
         #[cfg(feature = "test-support")]
         let confinement = self.scope.confinement();
         let served = Self::from_sets(self.pool, sets, self.settings)?;
@@ -116,13 +111,11 @@ where
     /// A drain firing each of `sets`' kinds through its own handler, under `settings`.
     pub(crate) fn from_sets(
         pool: SqlPool,
-        sets: Vec<Arc<dyn KindSet>>,
+        sets: ServedSets,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
         let settings = settings.checked()?;
-        let sets = ServedSets::of_sets(sets);
-        let scope = JobScope::of_kinds(sets.kinds().to_vec());
-        let sets = sets.into_sets();
+        let (scope, sets) = sets.into_scope_and_sets();
         Ok(Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
@@ -356,7 +349,7 @@ impl MountedJobsDrain {
         mounts: JobMounts<S>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        Self::from_sets(pool, ServedSets::of_mounts(mounts)?.into_sets(), settings)
+        Self::from_sets(pool, ServedSets::of_mounts(mounts)?, settings)
     }
 }
 

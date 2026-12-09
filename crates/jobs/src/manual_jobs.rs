@@ -1,5 +1,5 @@
 use std::fmt::{self, Formatter};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::AnyError;
@@ -12,7 +12,6 @@ use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
 use tracing::{Span, info, instrument, warn};
 
-use crate::kind_set::KindSet;
 use crate::schedule_jobs::{due_assignments, key};
 use crate::served_sets::ServedSets;
 use crate::{
@@ -78,20 +77,14 @@ impl ManualJobs {
     ) -> Result<Self, JobError> {
         Ok(Self::serving(
             pool,
-            ServedSets::of_mounts(mounts)?.into_sets(),
+            ServedSets::of_mounts(mounts)?,
             settings.checked()?,
         ))
     }
 
     /// The jobs of `sets`, to fire by hand under `settings`, which the caller has checked.
-    pub(crate) fn serving(
-        pool: SqlPool,
-        sets: Vec<Arc<dyn KindSet>>,
-        settings: JobsSettings,
-    ) -> Self {
-        let sets = ServedSets::of_sets(sets);
-        let scope = JobScope::of_kinds(sets.kinds().to_vec());
-        let sets = sets.into_sets();
+    pub(crate) fn serving(pool: SqlPool, sets: ServedSets, settings: JobsSettings) -> Self {
+        let (scope, sets) = sets.into_scope_and_sets();
         Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,

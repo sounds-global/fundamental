@@ -49,7 +49,7 @@ where
         handler: Arc<H>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        let sets = ServedSets::of_kinds::<K, H>(handler)?;
+        let sets = ServedSets::of_handler::<K, H>(handler)?;
         let settings = settings.checked()?;
         Ok(Self {
             name,
@@ -159,7 +159,7 @@ where
             let kinds = sets.kinds().to_vec();
             report_unserved_kinds(name, &pool, &kinds).await;
             let drain = Arc::new(
-                JobsDrain::<K, H>::from_sets(pool.clone(), sets.into_sets(), settings)
+                JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,
             );
             let mut drain = OutboxSurface::new(
