@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Output;
 
 use common::fun_in;
-use serde_json::Value;
+use serde_json::{Value, from_slice};
 use tempfile::TempDir;
 
 /// A `commands` binary that lists the framework's jobs command and one of its own.
@@ -80,7 +80,7 @@ fn the_json_list_names_the_jobs_namespace_as_the_binary_registers_it() {
     let listed = fun_in(tmp.path(), &["run", "--list", "--json", "jobs"]);
 
     assert!(listed.status.success(), "{}", said(&listed));
-    let rows: Value = serde_json::from_slice(&listed.stdout).expect("the list is JSON");
+    let rows: Value = from_slice(&listed.stdout).expect("the list is JSON");
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
     assert_eq!(rows[0]["address"], "jobs:*");
     assert_eq!(rows[0]["app"], "worker");

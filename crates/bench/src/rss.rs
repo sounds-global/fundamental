@@ -73,8 +73,9 @@ fn read_now() -> Result<Rss, BenchError> {
 #[cfg(not(target_os = "linux"))]
 fn read_now() -> Result<Rss, BenchError> {
     let path = Path::new("ps");
+    let pid = id();
     let output = Command::new(path)
-        .args(["-o", "rss=", "-p", &id().to_string()])
+        .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
         .map_err(|error| BenchError::io(path, &error))?;
     if !output.status.success() {
