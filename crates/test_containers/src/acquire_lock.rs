@@ -191,15 +191,12 @@ fn holder_has_exited(path: &std::path::Path) -> bool {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|contents| contents.trim().parse::<u32>().ok())
-        .is_some_and(|pid| {
-            pid != std::process::id() && !PathBuf::from(format!("/proc/{pid}")).is_dir()
-        })
+        .is_some_and(|pid| pid != std::process::id() && !is_running(pid))
 }
 
 /// Whether the process that wrote `path` is still running.
 ///
-/// A file with no readable pid, or a platform without `/proc`, reports not alive, so the lock
-/// can always be cleared.
+/// A file with no readable pid reports not alive, so the lock can always be cleared.
 fn holder_is_alive(path: &std::path::Path) -> bool {
     let Ok(contents) = std::fs::read_to_string(path) else {
         return false;
@@ -211,6 +208,28 @@ fn holder_is_alive(path: &std::path::Path) -> bool {
         // Our own pid means the file outlived an earlier run whose pid was recycled.
         return false;
     }
+    is_running(pid)
+}
+
+/// Whether a process `pid` runs, asked with a null signal so it holds where there is no
+/// `/proc` (macOS). Another user's process still runs: the kernel refuses the signal, not the
+/// pid. A pid past `i32::MAX` names no process.
+#[cfg(unix)]
+fn is_running(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    match rustix::process::test_kill_process(pid) {
+        Ok(()) => true,
+        Err(error) => error == rustix::io::Errno::PERM,
+    }
+}
+
+#[cfg(not(unix))]
+fn is_running(pid: u32) -> bool {
     PathBuf::from(format!("/proc/{pid}")).is_dir()
 }
 

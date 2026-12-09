@@ -155,14 +155,7 @@ mod tests {
 
     #[cfg(unix)]
     fn running_as_root() -> bool {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|status| {
-                status
-                    .lines()
-                    .find(|line| line.starts_with("Uid:"))
-                    .map(|line| line.split_whitespace().nth(1) == Some("0"))
-            })
-            .unwrap_or(false)
+        // Asked of the kernel, not `/proc`, so it holds on macOS too.
+        rustix::process::geteuid().is_root()
     }
 }
