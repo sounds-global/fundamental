@@ -165,10 +165,7 @@ where
             });
         }
         // A router that serves a page serves the script every page loads.
-        if route.method() == Method::Get
-            && route.content_type().starts_with("text/html")
-            && !self.assets.contains_key(NAVIGATOR_PATH)
-        {
+        if route.is_page() && !self.assets.contains_key(NAVIGATOR_PATH) {
             self.hold_asset(
                 NAVIGATOR_PATH.to_owned(),
                 StaticAsset::typed(
@@ -948,11 +945,9 @@ where
     /// Whether a `GET` route answering `text/html` serves `path`, a canonical path.
     #[must_use]
     pub fn serves_page(&self, path: &str) -> bool {
-        self.routes.iter().any(|route| {
-            route.method() == Method::Get
-                && route.content_type().starts_with("text/html")
-                && route.pattern().matches(path).is_some()
-        })
+        self.routes
+            .iter()
+            .any(|route| route.is_page() && route.pattern().matches(path).is_some())
     }
 
     /// Hands `value` to every handler, read back by type through [`HttpContext::extension`].
@@ -968,9 +963,7 @@ where
         let mut paths: Vec<&str> = self
             .routes
             .iter()
-            .filter(|route| {
-                route.method() == Method::Get && route.content_type().starts_with("text/html")
-            })
+            .filter(|route| route.is_page())
             .map(|route| route.pattern().raw())
             .filter(|template| !template.contains('{'))
             .collect();
@@ -1422,7 +1415,7 @@ where
         query: &str,
     ) -> Option<ServerResponse> {
         let target = resolved?.redirect_target()?;
-        if method != Method::Get || !route.content_type().starts_with("text/html") {
+        if method != Method::Get || !route.is_page() {
             return None;
         }
         // A browser reads `/\host` as `//host`, another origin: serve the page in place.
@@ -1528,7 +1521,7 @@ where
         let address = context.address().cloned();
         let query = context.query_raw().to_owned();
         let stage = self.stage_for(route);
-        let page = method == Method::Get && route.content_type().starts_with("text/html");
+        let page = route.is_page();
 
         let response = match route.call_staged(outer, stage, context, body).await {
             Ok(body) => match response_redirect.take() {
@@ -2433,6 +2426,59 @@ mod tests {
         assert_eq!(header(&script, "cache-control"), [IMMUTABLE]);
         assert!(String::from_utf8_lossy(script.body()).contains("data-navigation"));
         assert!(Router::<State>::new().asset_addresses().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_navigator_is_served_to_a_get_and_to_no_write() {
+        let router = Router::<State>::new()
+            .route(Route::html("/", |_: HttpContext<State>| async {
+                Ok("home".to_owned())
+            }))
+            .expect("unique route");
+        let version = version_of(&router, NAVIGATOR_PATH);
+        let script = router
+            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
+            .await;
+        assert_eq!(script.status(), 200);
+        for method in [Method::Post, Method::Put, Method::Delete] {
+            let write = router.dispatch(request(method, NAVIGATOR_PATH)).await;
+            assert_ne!(
+                write.status(),
+                200,
+                "{method} must not be served the script"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_page_does_not_register_the_navigator_again() {
+        let router = Router::<State>::new()
+            .route(Route::html("/", |_: HttpContext<State>| async {
+                Ok("home".to_owned())
+            }))
+            .expect("unique route");
+        let first = version_of(&router, NAVIGATOR_PATH);
+        let router = router
+            .route(Route::html("/about", |_: HttpContext<State>| async {
+                Ok("about".to_owned())
+            }))
+            .expect("unique route");
+        assert_eq!(version_of(&router, NAVIGATOR_PATH), first);
+        let script = router
+            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={first}")))
+            .await;
+        assert_eq!(script.status(), 200);
+    }
+
+    #[tokio::test]
+    async fn a_router_with_only_a_write_serves_no_navigator() {
+        let router = Router::<State>::new()
+            .route(Route::post("/save", |_: HttpContext<State>, _: ()| async {
+                Ok("saved".to_owned())
+            }))
+            .expect("unique route");
+        let script = router.dispatch(request(Method::Get, NAVIGATOR_PATH)).await;
+        assert_eq!(script.status(), 404);
     }
 
     #[tokio::test]

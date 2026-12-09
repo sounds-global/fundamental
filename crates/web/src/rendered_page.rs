@@ -1,5 +1,6 @@
 use fundamental_core::escape;
 use fundamental_server::NAVIGATOR_PATH;
+use tracing::warn;
 
 use crate::in_language::in_language;
 use crate::page_context::PageContext;
@@ -46,15 +47,25 @@ impl RenderedPage {
     }
 }
 
-/// `document` with the navigator script loaded as a module at the end of its head; a document with no head is left as it is.
+/// `document` with the navigator script loaded as a module at the end of its head.
+///
+/// The head's closing tag is found whatever its case. A document with no head has nowhere to load
+/// a script from: it is left as it is, and the miss is logged.
 fn load_navigator(context: &PageContext, mut document: String) -> String {
-    if let Some(at) = document.find("</head>") {
-        let url = escape(&context.asset_url(NAVIGATOR_PATH).to_string());
-        document.insert_str(
-            at,
-            &format!("<script type=\"module\" src=\"{url}\"></script>"),
+    // ASCII lowercasing keeps every byte offset, so the match indexes `document` itself.
+    let Some(at) = document.to_ascii_lowercase().find("</head>") else {
+        warn!(
+            request_id = context.request_id(),
+            locale = ?context.locale(),
+            "the navigator script was not loaded: the document has no head"
         );
-    }
+        return document;
+    };
+    let url = escape(&context.asset_url(NAVIGATOR_PATH).to_string());
+    document.insert_str(
+        at,
+        &format!("<script type=\"module\" src=\"{url}\"></script>"),
+    );
     document
 }
 
@@ -72,6 +83,23 @@ mod tests {
             html,
             "<html><head><title>x</title><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></head><body></body></html>"
         );
+    }
+
+    #[test]
+    fn a_head_closed_in_capitals_still_loads_the_navigator() {
+        let page = RenderedPage::new(PageContext::new(Vec::new(), "req"), String::new());
+        let html = page.into_document(|_, _| "<HTML><HEAD></HEAD><BODY></BODY></HTML>".to_owned());
+        assert_eq!(
+            html,
+            "<HTML><HEAD><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></HEAD><BODY></BODY></HTML>"
+        );
+    }
+
+    #[test]
+    fn a_document_with_no_head_is_left_as_it_is() {
+        let page = RenderedPage::new(PageContext::new(Vec::new(), "req"), String::new());
+        let html = page.into_document(|_, _| "<p>bare</p>".to_owned());
+        assert_eq!(html, "<p>bare</p>");
     }
 
     #[test]
