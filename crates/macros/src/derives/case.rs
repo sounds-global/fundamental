@@ -29,32 +29,9 @@ pub(crate) fn to_dotted_case(name: &str) -> String {
     to_snake_case(name).replace('_', ".")
 }
 
-/// `snake_case` to `PascalCase`: the marker type a function macro names after its function.
-pub(crate) fn to_pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{to_dotted_case, to_pascal_case, to_snake_case};
-
-    #[test]
-    fn pascal_case_joins_word_boundaries() {
-        assert_eq!(to_pascal_case("lapse"), "Lapse");
-        assert_eq!(to_pascal_case("lapse_hold"), "LapseHold");
-        assert_eq!(to_pascal_case("summarize_channel"), "SummarizeChannel");
-        assert_eq!(to_pascal_case("my_channel"), "MyChannel");
-    }
+    use super::{to_dotted_case, to_snake_case};
 
     #[test]
     fn dotted_case_uses_dot_separators() {

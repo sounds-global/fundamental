@@ -1,0 +1,16 @@
+[package]
+name = "fundamental_stored_names"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The stored-name rules the Fundamental macros and the `fun` CLI both follow: the kinds, the names.lock format, the marker name of a function and the mount list grammar. Support for those two crates."
+
+[lints]
+workspace = true
+
+[dependencies]
+syn.workspace = true
