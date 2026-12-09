@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use fundamental::CommandAddress;
 use syn::parse::{ParseStream, Parser as _};
 use syn::punctuated::Punctuated;
+use syn::{Expr, File, Ident, Item, ItemFn, LitStr, Macro, Token, bracketed, parse_file};
 use tracing::{debug, instrument};
 
 use crate::CliError;
@@ -209,10 +210,10 @@ fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Scanned, CliError
     let mut namespaces = Vec::new();
     for item in file.items {
         match item {
-            syn::Item::Fn(function) => {
+            Item::Fn(function) => {
                 entries.extend(declared_command(&function, app, &declared_in));
             }
-            syn::Item::Macro(invocation) => {
+            Item::Macro(invocation) => {
                 namespaces.extend(served_namespaces(&invocation.mac, app, &declared_in));
             }
             _ => {}
@@ -228,10 +229,10 @@ fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Scanned, CliError
 ///
 /// # Errors
 /// [`CliError::FileIo`] naming `path` when the file cannot be read.
-fn parsed_source(path: &PathBuf) -> Result<Option<syn::File>, CliError> {
+fn parsed_source(path: &PathBuf) -> Result<Option<File>, CliError> {
     let text = read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
     // An unparseable file is cargo's to report; listing must not fail on unrelated mid-edit sources.
-    let Ok(file) = syn::parse_file(&text) else {
+    let Ok(file) = parse_file(&text) else {
         debug!(path = %path.display(), "skipped a file that does not parse");
         return Ok(None);
     };
@@ -242,7 +243,7 @@ fn parsed_source(path: &PathBuf) -> Result<Option<syn::File>, CliError> {
 /// `None` for a function that is no command, or one whose `#[command]` cannot be read, which
 /// is skipped with a `debug` event.
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-fn declared_command(function: &syn::ItemFn, app: &str, declared_in: &str) -> Option<CommandEntry> {
+fn declared_command(function: &ItemFn, app: &str, declared_in: &str) -> Option<CommandEntry> {
     let attribute = function
         .attrs
         .iter()
@@ -261,7 +262,7 @@ fn declared_command(function: &syn::ItemFn, app: &str, declared_in: &str) -> Opt
         } else {
             return Ok(());
         };
-        let literal: syn::LitStr = meta.value()?.parse()?;
+        let literal: LitStr = meta.value()?.parse()?;
         *target = Some(literal.value());
         Ok(())
     });
@@ -292,11 +293,7 @@ fn declared_command(function: &syn::ItemFn, app: &str, declared_in: &str) -> Opt
 
 /// The namespaces a `commands_main!` invocation serves whole: one for each framework command
 /// in its `commands` list that serves a namespace. Any other macro serves none.
-fn served_namespaces(
-    invocation: &syn::Macro,
-    app: &str,
-    declared_in: &str,
-) -> Vec<NamespaceCommand> {
+fn served_namespaces(invocation: &Macro, app: &str, declared_in: &str) -> Vec<NamespaceCommand> {
     let is_commands_main = invocation
         .path
         .segments
@@ -327,19 +324,19 @@ fn served_namespaces(
 fn listed_commands(input: ParseStream<'_>) -> syn::Result<Vec<syn::Path>> {
     let mut listed = Vec::new();
     while !input.is_empty() {
-        let key: syn::Ident = input.parse()?;
-        input.parse::<syn::Token![=]>()?;
+        let key: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
         if key == "commands" {
             let content;
-            syn::bracketed!(content in input);
-            listed.extend(Punctuated::<syn::Path, syn::Token![,]>::parse_terminated(
+            bracketed!(content in input);
+            listed.extend(Punctuated::<syn::Path, Token![,]>::parse_terminated(
                 &content,
             )?);
         } else {
-            input.parse::<syn::Expr>()?;
+            input.parse::<Expr>()?;
         }
-        if input.peek(syn::Token![,]) {
-            input.parse::<syn::Token![,]>()?;
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
         } else {
             break;
         }

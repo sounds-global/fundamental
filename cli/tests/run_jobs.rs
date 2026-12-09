@@ -4,8 +4,11 @@ mod common;
 
 use std::fs;
 use std::path::Path;
+use std::process::Output;
 
 use common::fun_in;
+use serde_json::Value;
+use tempfile::TempDir;
 
 /// A `commands` binary that lists the framework's jobs command and one of its own.
 const COMMANDS: &str = r#"
@@ -46,7 +49,7 @@ fn project(root: &Path, apps: &[&str]) {
     }
 }
 
-fn said(output: &std::process::Output) -> String {
+fn said(output: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -56,7 +59,7 @@ fn said(output: &std::process::Output) -> String {
 
 #[test]
 fn the_list_shows_the_jobs_namespace_an_app_serves_without_building_it() {
-    let tmp = tempfile::TempDir::new().expect("a temporary directory");
+    let tmp = TempDir::new().expect("a temporary directory");
     project(tmp.path(), &["worker"]);
 
     let listed = fun_in(tmp.path(), &["run", "--list"]);
@@ -71,13 +74,13 @@ fn the_list_shows_the_jobs_namespace_an_app_serves_without_building_it() {
 
 #[test]
 fn the_json_list_names_the_jobs_namespace_as_the_binary_registers_it() {
-    let tmp = tempfile::TempDir::new().expect("a temporary directory");
+    let tmp = TempDir::new().expect("a temporary directory");
     project(tmp.path(), &["worker"]);
 
     let listed = fun_in(tmp.path(), &["run", "--list", "--json", "jobs"]);
 
     assert!(listed.status.success(), "{}", said(&listed));
-    let rows: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("the list is JSON");
+    let rows: Value = serde_json::from_slice(&listed.stdout).expect("the list is JSON");
     assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
     assert_eq!(rows[0]["address"], "jobs:*");
     assert_eq!(rows[0]["app"], "worker");
@@ -85,7 +88,7 @@ fn the_json_list_names_the_jobs_namespace_as_the_binary_registers_it() {
 
 #[test]
 fn a_job_of_a_namespace_two_apps_serve_is_refused_until_the_app_is_named() {
-    let tmp = tempfile::TempDir::new().expect("a temporary directory");
+    let tmp = TempDir::new().expect("a temporary directory");
     project(tmp.path(), &["api", "worker"]);
 
     let refused = fun_in(
@@ -102,7 +105,7 @@ fn a_job_of_a_namespace_two_apps_serve_is_refused_until_the_app_is_named() {
 
 #[test]
 fn a_name_in_a_namespace_no_app_serves_is_an_unknown_command() {
-    let tmp = tempfile::TempDir::new().expect("a temporary directory");
+    let tmp = TempDir::new().expect("a temporary directory");
     project(tmp.path(), &["worker"]);
 
     let refused = fun_in(tmp.path(), &["run", "inbox:parked"]);
