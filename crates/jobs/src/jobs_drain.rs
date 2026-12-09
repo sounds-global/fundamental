@@ -21,9 +21,8 @@ use tracing::field::Empty;
 use tracing::{Span, debug, info, instrument, warn};
 use uuid::Uuid;
 
-use crate::job_kind::{validate_disjoint, validate_kinds};
-use crate::job_mounts::mounted_sets;
-use crate::kind_set::{HandlerSet, KindSet, served_kinds};
+use crate::kind_set::KindSet;
+use crate::served_sets::ServedSets;
 use crate::{
     FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
     JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
@@ -54,10 +53,9 @@ where
     /// [`JobError::InvalidKinds`] when `K`'s declaration is malformed;
     /// [`JobError::InvalidSettings`] with every problem in `settings`.
     pub fn new(pool: SqlPool, handler: Arc<H>, settings: JobsSettings) -> Result<Self, JobError> {
-        validate_kinds::<K>()?;
         Self::from_sets(
             pool,
-            vec![Arc::new(HandlerSet::<K, H>::new(handler))],
+            ServedSets::of_kinds::<K, H>(handler)?.into_sets(),
             settings,
         )
     }
@@ -73,10 +71,9 @@ where
         K2: JobKind,
         H2: JobHandler<K2>,
     {
-        validate_kinds::<K2>()?;
-        validate_disjoint::<K2>(self.scope.kinds())?;
-        let mut sets = self.relay.sets();
-        sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
+        let sets = ServedSets::of_sets(self.relay.sets())
+            .add_kinds::<K2, H2>(handler)?
+            .into_sets();
         self.with_sets(sets)
     }
 
@@ -89,8 +86,9 @@ where
     /// is a kind this drain already serves.
     #[instrument(name = "jobs.mount", skip_all, fields(jobs = ?mounts.names()))]
     pub fn serving_mounted<S>(self, mounts: JobMounts<S>) -> Result<Self, JobError> {
-        let mut sets = self.relay.sets();
-        sets.extend(mounts.into_sets(self.scope.kinds())?);
+        let sets = ServedSets::of_sets(self.relay.sets())
+            .add_mounts(mounts)?
+            .into_sets();
         self.with_sets(sets)
     }
 
@@ -122,7 +120,9 @@ where
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
         let settings = settings.checked()?;
-        let scope = JobScope::of_kinds(served_kinds(&sets));
+        let sets = ServedSets::of_sets(sets);
+        let scope = JobScope::of_kinds(sets.kinds().to_vec());
+        let sets = sets.into_sets();
         Ok(Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
@@ -356,7 +356,7 @@ impl MountedJobsDrain {
         mounts: JobMounts<S>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        Self::from_sets(pool, mounted_sets(mounts)?, settings)
+        Self::from_sets(pool, ServedSets::of_mounts(mounts)?.into_sets(), settings)
     }
 }
 

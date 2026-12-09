@@ -12,9 +12,9 @@ use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
 use tracing::{Span, info, instrument, warn};
 
-use crate::job_mounts::mounted_sets;
-use crate::kind_set::{KindSet, served_kinds};
+use crate::kind_set::KindSet;
 use crate::schedule_jobs::{due_assignments, key};
+use crate::served_sets::ServedSets;
 use crate::{
     FireOutcome, JobBucket, JobError, JobId, JobMounts, JobRelay, JobScope, JobSubject,
     JobsSettings, MountedJobs, ScheduledJob,
@@ -78,7 +78,7 @@ impl ManualJobs {
     ) -> Result<Self, JobError> {
         Ok(Self::serving(
             pool,
-            mounted_sets(mounts)?,
+            ServedSets::of_mounts(mounts)?.into_sets(),
             settings.checked()?,
         ))
     }
@@ -89,7 +89,9 @@ impl ManualJobs {
         sets: Vec<Arc<dyn KindSet>>,
         settings: JobsSettings,
     ) -> Self {
-        let scope = JobScope::of_kinds(served_kinds(&sets));
+        let sets = ServedSets::of_sets(sets);
+        let scope = JobScope::of_kinds(sets.kinds().to_vec());
+        let sets = sets.into_sets();
         Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
