@@ -40,6 +40,7 @@ struct Behind {
 }
 
 /// Checks each of `apps`.
+#[instrument(skip(project, ui), fields(root = %project.root().display()))]
 fn check(project: &Project, apps: &[String], ui: &Ui) -> CliResult<()> {
     ui.section("Names (check)");
     let mut total = Behind::default();
@@ -206,6 +207,20 @@ mod tests {
         record(&shop);
         let err = checked(&shop).expect_err("the list is not markers and retired names");
         assert_eq!(err.error_code(), "CLI_108");
+    }
+
+    #[test]
+    fn a_refused_check_opens_its_span_with_the_root_and_leaves_the_refusal_unlogged() {
+        let shop = shop(ONE_JOB);
+        let (refused, logs) = crate::helpers::logged(|| checked(&shop));
+        refused.expect_err("the job was never recorded");
+        let opened = logs
+            .lines()
+            .find(|line| line.contains(" check{") && line.ends_with(": new"))
+            .unwrap_or_else(|| panic!("no check span: {logs}"));
+        let root = format!("root={}", shop.project().root().display());
+        assert!(opened.contains(&root), "{logs}");
+        assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
     #[test]
