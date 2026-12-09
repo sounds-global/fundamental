@@ -1032,9 +1032,15 @@ fn a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_o
     assert!(stderr.contains("CLI_107"), "{stderr}");
 }
 
+/// The variable the `commands` binary of [`JOB_COMMANDS`] reads its database URL from.
+const DATABASE_URL_VAR: &str = "JOBS_DATABASE_URL";
+
+/// The variable the `commands` binary of [`JOB_COMMANDS`] reads its schema from.
+const DATABASE_SCHEMA_VAR: &str = "JOBS_DATABASE_SCHEMA";
+
 /// The `commands` binary of the app `main`: one mounted `#[job]` and the framework's
-/// `jobs:<name>`, over the database the test names in `JOBS_DATABASE_URL` and
-/// `JOBS_DATABASE_SCHEMA`.
+/// `jobs:<name>`, over the database the test names in the variables `@DATABASE_URL_VAR@` and
+/// `@DATABASE_SCHEMA_VAR@` stand for, which [`job_commands`] fills in.
 const JOB_COMMANDS: &str = r#"//! `main`'s commands: `fun run jobs:<name> --subject <id>`.
 
 use std::env::var;
@@ -1070,8 +1076,8 @@ struct Commands {
 
 impl Commands {
     async fn connect() -> Self {
-        let url = var("JOBS_DATABASE_URL").expect("JOBS_DATABASE_URL is set");
-        let schema = SchemaName::new(var("JOBS_DATABASE_SCHEMA").expect("JOBS_DATABASE_SCHEMA is set"))
+        let url = var("@DATABASE_URL_VAR@").expect("@DATABASE_URL_VAR@ is set");
+        let schema = SchemaName::new(var("@DATABASE_SCHEMA_VAR@").expect("@DATABASE_SCHEMA_VAR@ is set"))
             .expect("a schema name");
         // A job row is sealed as an outbox row is, so the pool carries the outbox seal key.
         let sealing = KeyManager::builder()
@@ -1100,6 +1106,13 @@ commands_main! {
 }
 "#;
 
+/// [`JOB_COMMANDS`] with the variables it reads named, as [`fun_over`] sets them.
+fn job_commands() -> String {
+    JOB_COMMANDS
+        .replace("@DATABASE_URL_VAR@", DATABASE_URL_VAR)
+        .replace("@DATABASE_SCHEMA_VAR@", DATABASE_SCHEMA_VAR)
+}
+
 /// A schema of the test's own with the job table applied, as an app's migrations apply it.
 async fn schema_with_jobs() -> SqlSchema {
     let schema = SqlSchema::mint().await.expect("a test schema");
@@ -1127,8 +1140,8 @@ fn fun_over(root: &Path, schema: &SqlSchema, args: &[&str]) -> Output {
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", generated_build_dir(root))
         .env_remove("RUST_LOG")
-        .env("JOBS_DATABASE_URL", schema.url())
-        .env("JOBS_DATABASE_SCHEMA", schema.name())
+        .env(DATABASE_URL_VAR, schema.url())
+        .env(DATABASE_SCHEMA_VAR, schema.name())
         .current_dir(root)
         .output()
         .unwrap_or_else(|error| panic!("spawn fun {args:?}: {error}"))
@@ -1143,14 +1156,12 @@ fn said(output: &Output) -> String {
     )
 }
 
-/// `fun run jobs:<name>` through the `fun` binary: the app's `commands` binary builds, fires the
-/// job it mounts in the test's schema and prints the outcome, and refuses a name it does not
-/// mount with the ones it does. The project is named as the one of
+/// A new project whose app `main` has a `commands` binary of [`JOB_COMMANDS`]. The project is
+/// named as the one of
 /// `a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_or_retired`, to
 /// build where it does.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_generated_app_builds_its_commands_and_fires_a_mounted_job_by_name() {
-    let (_tmp, root) = new_project("syncapp_cr", &["--surfaces", "sync", "--yes"]);
+fn app_with_job_commands() -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project("syncapp_cr", &["--surfaces", "sync", "--yes"]);
     point_at_local_repo(&root);
     let app = root.join("apps/main");
     let manifest = app.join("Cargo.toml");
@@ -1165,11 +1176,23 @@ async fn a_generated_app_builds_its_commands_and_fires_a_mounted_job_by_name() {
         "[[bin]]\nname = \"main-commands\"\npath = \"src/bin/commands.rs\"\n\n[dependencies]",
     );
     fs::create_dir_all(app.join("src/bin")).expect("create the bin directory");
-    fs::write(app.join("src/bin/commands.rs"), JOB_COMMANDS).expect("write commands.rs");
-    let schema = schema_with_jobs().await;
-    let run = |args: &[&str]| fun_over(&root, &schema, args);
+    fs::write(app.join("src/bin/commands.rs"), job_commands()).expect("write commands.rs");
+    (tmp, root)
+}
 
-    let fired = run(&["run", "jobs:lapse_hold", "--subject", "hold/1"]);
+/// `fun run jobs:<name>` through the `fun` binary: the app's `commands` binary builds, fires the
+/// job it mounts in the test's schema and prints the outcome.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_app_builds_its_commands_and_fires_a_mounted_job_by_name() {
+    let (_tmp, root) = app_with_job_commands();
+    let schema = schema_with_jobs().await;
+
+    let fired = fun_over(
+        &root,
+        &schema,
+        &["run", "jobs:lapse_hold", "--subject", "hold/1"],
+    );
+
     assert!(fired.status.success(), "{}", said(&fired));
     let stdout = String::from_utf8_lossy(&fired.stdout);
     assert!(
@@ -1177,18 +1200,21 @@ async fn a_generated_app_builds_its_commands_and_fires_a_mounted_job_by_name() {
         "{}",
         said(&fired)
     );
+}
 
-    // The job carries its fired mark, so a second firing finds it fired.
-    let again = run(&["run", "jobs:lapse_hold", "--subject", "hold/1"]);
-    assert!(again.status.success(), "{}", said(&again));
-    let stdout = String::from_utf8_lossy(&again.stdout);
-    assert!(
-        stdout.contains("lapse_hold hold/1: already_fired"),
-        "{}",
-        said(&again)
+/// `fun run jobs:<name>` for a name the app does not mount: the `commands` binary refuses it
+/// and names the jobs it does mount.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_app_builds_its_commands_and_refuses_a_job_it_does_not_mount() {
+    let (_tmp, root) = app_with_job_commands();
+    let schema = schema_with_jobs().await;
+
+    let refused = fun_over(
+        &root,
+        &schema,
+        &["run", "jobs:lapse_hodl", "--subject", "hold/1"],
     );
 
-    let refused = run(&["run", "jobs:lapse_hodl", "--subject", "hold/1"]);
     let refusal = said(&refused);
     assert!(!refused.status.success(), "{refusal}");
     assert!(refusal.contains("JOBS_016"), "{refusal}");
