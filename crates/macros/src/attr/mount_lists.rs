@@ -22,30 +22,30 @@ pub(crate) struct MountLists {
 }
 
 impl MountLists {
-    /// The lists of `declaration`'s mount macro in the sources under `src`, in the order of
+    /// The lists of `kind`'s mount macro in the sources under `src`, in the order of
     /// their paths. A directory that is not there holds none, and a file that does not parse
     /// is the compiler's to report.
     ///
     /// # Errors
     /// The path and the cause, when a directory or a file cannot be read.
-    pub(crate) fn under(src: &Path, declaration: StoredNameKind) -> Result<Self, String> {
+    pub(crate) fn under(src: &Path, kind: StoredNameKind) -> Result<Self, String> {
         let mut lists = Self::default();
         if src.is_dir() {
-            lists.read_dir(src, src, declaration.mount_macro())?;
+            lists.read_dir(src, src, kind.mount_macro())?;
         }
         Ok(lists)
     }
 
     /// Why a crate with a `names.lock` cannot be checked, when it holds several lists.
-    pub(crate) fn refusal(&self, declaration: StoredNameKind) -> Option<String> {
+    pub(crate) fn refusal(&self, kind: StoredNameKind) -> Option<String> {
         if self.files.len() < 2 {
             return None;
         }
-        let mount_macro = declaration.mount_macro();
+        let mount_macro = kind.mount_macro();
         Some(format!(
             "this crate has {} `{mount_macro}!` lists (in {}) and a names.lock, whose \
-             {declaration} names are checked against one list: each list would report the names \
-             of the others as no longer mounted. Mount every {declaration} of the crate from one \
+             {kind} names are checked against one list: each list would report the names \
+             of the others as no longer mounted. Mount every {kind} of the crate from one \
              `{mount_macro}!`",
             self.files.len(),
             self.files.join(", ")

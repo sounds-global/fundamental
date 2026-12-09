@@ -9,18 +9,22 @@
 //! - the [`names.lock`](names_lock) file name and line format;
 //! - the [marker name](marker_name) of a function;
 //! - the [mount list](MountList) grammar;
-//! - the [name an attribute gives](GIVEN_NAME_CASES).
+//! - the name an attribute gives, as a table of cases both sides' tests read.
 //!
 //! Each side keeps its own adapter over these: the macros turn a refusal into a compile error
 //! with a span, the CLI into an error or an unknown mount.
 
 mod given_name;
+mod given_name_cases;
 mod kind;
 mod marker;
 mod mount_list;
 pub mod names_lock;
 
-pub use given_name::{GIVEN_NAME_CASES, GivenNameCase};
+#[doc(hidden)]
+pub use given_name::GivenNameCase;
+#[doc(hidden)]
+pub use given_name_cases::GIVEN_NAME_CASES;
 pub use kind::StoredNameKind;
 pub use marker::marker_name;
 pub use mount_list::MountList;

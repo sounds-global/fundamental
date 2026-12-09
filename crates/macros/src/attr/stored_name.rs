@@ -43,20 +43,12 @@ impl StoredName {
     }
 
     /// The given name, or `function`'s own; refused unless it is a stored name.
-    pub(crate) fn resolve(
-        &self,
-        function: &Ident,
-        declaration: StoredNameKind,
-    ) -> syn::Result<LitStr> {
+    pub(crate) fn resolve(&self, function: &Ident, kind: StoredNameKind) -> syn::Result<LitStr> {
         match &self.0 {
             Some(name) if is_stored_name(&name.value()) => Ok(name.clone()),
             Some(name) => Err(syn::Error::new_spanned(
                 name,
-                format!(
-                    "`{}` is not a valid {declaration} name: {}",
-                    name.value(),
-                    rule()
-                ),
+                format!("`{}` is not a valid {kind} name: {}", name.value(), rule()),
             )),
             None => {
                 let inferred = function.unraw().to_string();
@@ -66,8 +58,8 @@ impl StoredName {
                     Err(syn::Error::new_spanned(
                         function,
                         format!(
-                            "the function's name `{inferred}` is not a valid {declaration} name: \
-                             {}; give the {declaration} one with `name = \"…\"`",
+                            "the function's name `{inferred}` is not a valid {kind} name: \
+                             {}; give the {kind} one with `name = \"…\"`",
                             rule()
                         ),
                     ))

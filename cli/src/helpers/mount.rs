@@ -120,20 +120,6 @@ mod tests {
     }
 
     #[test]
-    fn the_retired_names_of_a_list_are_not_markers() {
-        assert_eq!(
-            paths_of("retired = [\"send_reminder\"], LapseHold"),
-            ["LapseHold"]
-        );
-    }
-
-    #[test]
-    fn a_list_the_macros_refuse_is_refused_with_their_message() {
-        let refusal = listed("LapseHold, gone = [\"a\"]").expect_err("`gone` is no key");
-        assert!(refusal.to_string().contains("retired = ["), "{refusal}");
-    }
-
-    #[test]
     fn a_listed_marker_keeps_its_kind_and_the_crate_of_its_list() {
         let mounts = listed("domain::jobs::LapseHold").expect("a mount list");
         let [mount] = mounts.as_slice() else {

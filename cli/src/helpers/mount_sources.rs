@@ -297,6 +297,7 @@ fn string_of(expr: &Expr) -> Option<String> {
 mod tests {
     use std::fs;
 
+    use fundamental_stored_names::GIVEN_NAME_CASES;
     use tempfile::TempDir;
 
     use super::*;
@@ -311,7 +312,7 @@ mod tests {
 
     #[test]
     fn each_attribute_of_the_shared_cases_gives_the_name_the_macros_read_from_it() {
-        for case in fundamental_stored_names::GIVEN_NAME_CASES {
+        for case in GIVEN_NAME_CASES {
             let attribute = case.parsed().expect(case.attribute);
             let given = given_name(&attribute).expect(case.attribute);
             assert_eq!(given.as_deref(), case.given, "{}", case.attribute);

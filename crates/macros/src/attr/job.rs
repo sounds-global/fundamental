@@ -313,6 +313,8 @@ fn expected(span: Span, found: &str) -> syn::Error {
 mod tests {
     use syn::parse_quote;
 
+    use fundamental_stored_names::GIVEN_NAME_CASES;
+
     use super::*;
 
     fn lapse_hold() -> ItemFn {
@@ -522,7 +524,7 @@ mod tests {
 
     #[test]
     fn each_attribute_of_the_shared_cases_gives_the_name_the_cli_reads_from_it() {
-        let cases = fundamental_stored_names::GIVEN_NAME_CASES
+        let cases = GIVEN_NAME_CASES
             .iter()
             .filter(|case| case.kind == StoredNameKind::Job);
         for case in cases {

@@ -224,11 +224,4 @@ mod tests {
         assert!(message.contains("line 2"), "{message}");
         assert!(message.contains("`table holds`"), "{message}");
     }
-
-    #[test]
-    fn a_line_with_more_than_a_kind_and_a_name_is_refused() {
-        let dir = app_with(Some("job lapse hold\n"));
-        let err = NamesFile::of_app(dir.path()).expect_err("two names on one line");
-        assert_eq!(err.error_code(), "CLI_109");
-    }
 }

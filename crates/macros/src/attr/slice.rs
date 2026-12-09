@@ -141,6 +141,8 @@ fn params_type(item: &ItemFn, sync: &TokenStream2) -> TokenStream2 {
 
 #[cfg(test)]
 mod tests {
+    use fundamental_stored_names::GIVEN_NAME_CASES;
+
     use super::*;
     use proc_macro2::Span;
     use syn::parse_quote;
@@ -251,7 +253,7 @@ mod tests {
 
     #[test]
     fn each_attribute_of_the_shared_cases_gives_the_name_the_cli_reads_from_it() {
-        let cases = fundamental_stored_names::GIVEN_NAME_CASES
+        let cases = GIVEN_NAME_CASES
             .iter()
             .filter(|case| case.kind == StoredNameKind::Slice);
         for case in cases {
