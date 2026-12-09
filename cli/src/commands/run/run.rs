@@ -9,7 +9,8 @@ use std::process::{Command, ExitStatus};
 
 use serde_json::{Value, json};
 
-use tracing::{debug, instrument};
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 use super::RunArgs;
 use crate::emit::emit;
@@ -90,6 +91,7 @@ fn run_in_commands_bin(
 ///
 /// # Errors
 /// [`CliError::NamespaceServedBySeveralApps`] when several apps serve it and `--app` names none.
+#[instrument(skip(index), fields(namespace = Empty, serving = Empty))]
 fn namespace_app(
     index: &CommandIndex,
     address: &str,
@@ -99,6 +101,14 @@ fn namespace_app(
         return Ok(None);
     };
     let serving = index.serving(namespace);
+    let apps = serving
+        .iter()
+        .map(|served| served.app.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let span = Span::current();
+    span.record("namespace", namespace);
+    span.record("serving", apps.as_str());
     match (app, serving.as_slice()) {
         (Some(app), _) => Ok(serving
             .iter()
@@ -106,13 +116,9 @@ fn namespace_app(
             .map(|served| served.app.clone())),
         (None, []) => Ok(None),
         (None, [only]) => Ok(Some(only.app.clone())),
-        (None, several) => Err(CliError::NamespaceServedBySeveralApps {
+        (None, _several) => Err(CliError::NamespaceServedBySeveralApps {
             namespace: namespace.to_owned(),
-            apps: several
-                .iter()
-                .map(|served| served.app.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            apps,
         }),
     }
 }
@@ -581,6 +587,21 @@ mod tests {
             None,
             "an app that does not serve it"
         );
+    }
+
+    #[test]
+    fn the_namespace_and_the_apps_serving_it_are_on_the_span_and_the_refusal_is_not_logged() {
+        let (_tmp, index) = project_with(&[("api", SERVES_JOBS), ("worker", SERVES_JOBS)]);
+        let (refused, logs) =
+            crate::helpers::logged(|| namespace_app(&index, "jobs:lapse_hold", None));
+        refused.expect_err("ambiguous");
+        let closed = logs
+            .lines()
+            .find(|line| line.contains("namespace_app{") && line.contains(": close "))
+            .unwrap_or_else(|| panic!("no namespace_app span: {logs}"));
+        assert!(closed.contains("namespace=\"jobs\""), "{logs}");
+        assert!(closed.contains("serving=\"api, worker\""), "{logs}");
+        assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
     #[test]

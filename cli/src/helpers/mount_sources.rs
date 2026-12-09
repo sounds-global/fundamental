@@ -134,6 +134,7 @@ impl MountSources {
     }
 
     /// Reads `dir`, which lies in `krate` unless it holds a crate of its own.
+    #[instrument(level = "debug", skip(self, dir), fields(dir = %dir.display()))]
     fn read_dir_of(&mut self, dir: &Path, krate: Option<&str>) -> Result<(), CliError> {
         let own = crate_in_tree(dir);
         let krate = own.as_deref().or(krate);
@@ -338,6 +339,25 @@ mod tests {
     fn a_manifest_that_names_no_package_is_no_crate() {
         let dir = crate_dir(Some("[workspace]\nmembers = []\n"));
         assert_eq!(MountSources::crate_at(dir.path()).expect("readable"), None);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_read_is_refused_in_its_span_and_not_logged() {
+        let dir = crate_dir(None);
+        let gone = dir.path().join("gone");
+        let (refused, logs) =
+            crate::helpers::logged(|| MountSources::default().read_dir_of(&gone, None));
+        let err = refused.expect_err("there is no such directory");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("read_dir_of{") && line.ends_with(": new"))
+            .unwrap_or_else(|| panic!("no read_dir_of span: {logs}"));
+        assert!(
+            opened.contains(&format!("dir={}", gone.display())),
+            "{logs}"
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
     #[test]
