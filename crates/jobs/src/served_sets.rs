@@ -152,6 +152,8 @@ mod tests {
     use fundamental_core::AnyError;
     use fundamental_macros::Variant;
     use fundamental_sql::{SqlPool, SqlTransaction};
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::fmt;
     use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::fmt::format::FmtSpan;
 
@@ -270,12 +272,12 @@ mod tests {
     /// What `run` answers, and the text it logged, each new span included.
     fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
         let captured = Captured::default();
-        let subscriber = tracing_subscriber::fmt()
+        let subscriber = fmt()
             .with_writer(captured.clone())
             .with_ansi(false)
             .with_span_events(FmtSpan::NEW)
             .finish();
-        let answer = tracing::subscriber::with_default(subscriber, run);
+        let answer = with_default(subscriber, run);
         (answer, captured.text())
     }
 
