@@ -37,10 +37,26 @@ pub(crate) fn run(args: TestArgs, ctx: CommandContext) -> CliResult<()> {
 }
 
 pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliResult<()> {
+    test_building_in(root, args, ctx, None)
+}
+
+/// As [`test`], building under `target` instead of the directory cargo resolves, when given.
+///
+/// A run that sets `CARGO_TARGET_DIR` shares one report with every other run under it; a caller
+/// that must not (a test running on its own crate) names its own.
+fn test_building_in(
+    root: &Path,
+    args: &TestArgs,
+    ctx: &CommandContext,
+    target: Option<&Path>,
+) -> CliResult<()> {
     let Some(filters) = what_runs(root, &args.filters, args.all, ctx)? else {
         return Ok(());
     };
-    let report = report_path(root)?;
+    let report = match target {
+        Some(target) => report_under(target),
+        None => report_path(root)?,
+    };
     match fs::remove_file(&report) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             return Err(did_not_run(format!(
@@ -50,7 +66,11 @@ pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliRes
         }
         _ => {}
     }
-    let status = run_program("cargo nextest", &mut nextest(root, &filters, args))?;
+    let mut command = nextest(root, &filters, args);
+    if let Some(target) = target {
+        command.env("CARGO_TARGET_DIR", target);
+    }
+    let status = run_program("cargo nextest", &mut command)?;
     let text = fs::read_to_string(&report).map_err(|error| {
         warn!(%status, report = %report.display(), %error, "fun.test.no_report");
         did_not_run(format!(
@@ -151,7 +171,11 @@ fn reached(root: &Path, ctx: &CommandContext) -> CliResult<Option<Vec<String>>> 
 fn report_path(root: &Path) -> CliResult<PathBuf> {
     let target = target_directory(&metadata(root)?)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
-    Ok(target.join("nextest").join(PROFILE).join("junit.xml"))
+    Ok(report_under(&target))
+}
+
+fn report_under(target: &Path) -> PathBuf {
+    target.join("nextest").join(PROFILE).join("junit.xml")
 }
 
 /// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
@@ -204,7 +228,9 @@ mod tests {
             all,
             locked: false,
         };
-        test(root, &args, ctx)
+        // Each probe builds and reports in its own directory: an inherited `CARGO_TARGET_DIR` would
+        // make every test here read and remove the same report.
+        test_building_in(root, &args, ctx, Some(&root.join("target")))
     }
 
     fn crate_with(profile: &str) -> tempfile::TempDir {
