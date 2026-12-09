@@ -1111,10 +1111,13 @@ The first public release.
   The `jobs.fire_by_hand` span no longer logs the error it returns, and a refused mount
   (`JOBS_002` from `JobsSurface::mounting`, `serving_mounted`, `JobsDrain::mounting` or
   `ManualJobs::mounting`) is no longer logged at `error!` by the jobs crate: the application that
-  handles the returned `JobError` logs it, once. A job that fails, on the surface or by hand, is
-  logged once, by the drain's `warn!` as it records the failure and defers the job: the
-  `jobs.fire` span no longer logs its error at `error!`, and the separate "job handler failed"
-  `warn!` is gone.
+  handles the returned `JobError` logs it, once. Inside the framework, a job that fails is
+  logged once, by the outbox drain's `warn!` as it records the failure on the row and defers the
+  job, now with the error's whole source chain where it logged only the top error: the `jobs.fire`
+  span no longer logs its error at `error!`, and the separate "job handler failed" `warn!` is
+  gone. On a running surface that is the only log of the failure. A job fired by hand also
+  returns the failure from `ManualJobs::fire`, which the application logs as it handles it:
+  `fun run jobs:<name>` logs it at `error!`, as it does any failed command.
 - Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
   `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
   span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.

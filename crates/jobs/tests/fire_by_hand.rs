@@ -377,7 +377,7 @@ async fn a_firing_by_hand_is_logged_with_the_spans_and_events_of_the_surface() {
 
 #[tokio::test]
 #[traced_test]
-async fn a_job_failing_by_hand_is_logged_once_by_the_drain_that_records_it() {
+async fn a_job_failing_by_hand_is_logged_in_the_framework_once_by_the_drain_with_its_cause() {
     let (_schema, pool) = schema_with_jobs().await;
     let app = commands(&pool, App::refusing());
 
@@ -393,7 +393,9 @@ async fn a_job_failing_by_hand_is_logged_once_by_the_drain_that_records_it() {
             .filter(|line| line.contains("TEST_JOB_001"))
             .collect();
         match logged.as_slice() {
-            [once] if once.contains("outbox relay failed") => Ok(()),
+            [once] if once.contains("outbox relay failed") && once.contains("cause: Refused") => {
+                Ok(())
+            }
             _ => Err(format!("{logged:#?}")),
         }
     });
