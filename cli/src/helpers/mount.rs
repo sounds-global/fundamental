@@ -1,7 +1,8 @@
 //! [`Mount`]: a marker listed in a mount macro.
 
+use fundamental_stored_names::MountList;
 use syn::parse::ParseStream;
-use syn::{Error, Ident, LitStr, Macro, Token, bracketed};
+use syn::{Error, Macro};
 
 use super::StoredNameKind;
 
@@ -63,23 +64,14 @@ impl Mount {
 
     /// The markers the list `input` holds.
     fn listed(input: ParseStream, kind: StoredNameKind, krate: &str) -> syn::Result<Vec<Self>> {
-        let mut mounts = Vec::new();
-        let mut retired = false;
-        while !input.is_empty() {
-            if input.peek(Ident) && input.peek2(Token![=]) {
-                read_retired(input, retired)?;
-                retired = true;
-            } else {
-                let path: syn::Path = input.parse()?;
-                let mount = Self::of_path(&path, kind, krate)
-                    .ok_or_else(|| input.error("a marker path names nothing"))?;
-                mounts.push(mount);
-            }
-            if !input.is_empty() {
-                input.parse::<Token![,]>()?;
-            }
-        }
-        Ok(mounts)
+        let list: MountList = input.parse()?;
+        list.markers
+            .iter()
+            .map(|path| {
+                Self::of_path(path, kind, krate)
+                    .ok_or_else(|| Error::new_spanned(path, "a marker path names nothing"))
+            })
+            .collect()
     }
 
     /// `path` as a listed marker; none for a path of no segment.
@@ -101,26 +93,6 @@ impl Mount {
     }
 }
 
-/// Reads past the `retired = ["…"]` that `input` is at. Another key is refused, and so is
-/// `retired` when the list has `already` given it.
-fn read_retired(input: ParseStream, already: bool) -> syn::Result<()> {
-    let key: Ident = input.parse()?;
-    if key != "retired" {
-        return Err(Error::new(
-            key.span(),
-            "a mount list takes markers and `retired = [\"name\", …]`",
-        ));
-    }
-    if already {
-        return Err(Error::new(key.span(), "`retired` is given twice"));
-    }
-    input.parse::<Token![=]>()?;
-    let content;
-    bracketed!(content in input);
-    content.parse_terminated(|name| name.parse::<LitStr>(), Token![,])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use syn::parse::Parser;
@@ -137,10 +109,6 @@ mod tests {
             .into_iter()
             .map(|mount| mount.path)
             .collect()
-    }
-
-    fn refusal_of(list: &str) -> String {
-        listed(list).expect_err("no mount list").to_string()
     }
 
     #[test]
@@ -160,15 +128,9 @@ mod tests {
     }
 
     #[test]
-    fn another_key_is_refused_as_the_macros_refuse_it() {
-        let refusal = refusal_of("LapseHold, gone = [\"a\"]");
-        assert!(refusal.contains("retired = ["), "{refusal}");
-    }
-
-    #[test]
-    fn a_second_retired_is_refused_as_the_macros_refuse_it() {
-        let refusal = refusal_of("retired = [\"a\"], retired = [\"b\"]");
-        assert!(refusal.contains("given twice"), "{refusal}");
+    fn a_list_the_macros_refuse_is_refused_with_their_message() {
+        let refusal = listed("LapseHold, gone = [\"a\"]").expect_err("`gone` is no key");
+        assert!(refusal.to_string().contains("retired = ["), "{refusal}");
     }
 
     #[test]

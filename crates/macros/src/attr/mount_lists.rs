@@ -5,7 +5,7 @@ use std::path::Path;
 
 use syn::{Item, ItemMod, parse_file};
 
-use super::named_declaration::NamedDeclaration;
+use fundamental_stored_names::StoredNameKind;
 
 /// The lists of one mount macro in a crate's sources: the file each is in, by its path under
 /// the crate's `src`.
@@ -28,7 +28,7 @@ impl MountLists {
     ///
     /// # Errors
     /// The path and the cause, when a directory or a file cannot be read.
-    pub(crate) fn under(src: &Path, declaration: NamedDeclaration) -> Result<Self, String> {
+    pub(crate) fn under(src: &Path, declaration: StoredNameKind) -> Result<Self, String> {
         let mut lists = Self::default();
         if src.is_dir() {
             lists.read_dir(src, src, declaration.mount_macro())?;
@@ -37,7 +37,7 @@ impl MountLists {
     }
 
     /// Why a crate with a `names.lock` cannot be checked, when it holds several lists.
-    pub(crate) fn refusal(&self, declaration: NamedDeclaration) -> Option<String> {
+    pub(crate) fn refusal(&self, declaration: StoredNameKind) -> Option<String> {
         if self.files.len() < 2 {
             return None;
         }
@@ -133,13 +133,13 @@ mod tests {
     }
 
     fn slices_under(src: &TempDir) -> MountLists {
-        MountLists::under(src.path(), NamedDeclaration::Slice).expect("readable")
+        MountLists::under(src.path(), StoredNameKind::Slice).expect("readable")
     }
 
     #[test]
     fn a_crate_without_sources_has_no_list() {
         let dir = TempDir::new().expect("tempdir");
-        let lists = MountLists::under(&dir.path().join("src"), NamedDeclaration::Slice);
+        let lists = MountLists::under(&dir.path().join("src"), StoredNameKind::Slice);
         assert_eq!(lists, Ok(MountLists::default()));
     }
 
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn one_list_is_not_refused() {
         let src = src_with(&[("lib.rs", "mount_slices! { Mine }\n")]);
-        assert_eq!(slices_under(&src).refusal(NamedDeclaration::Slice), None);
+        assert_eq!(slices_under(&src).refusal(StoredNameKind::Slice), None);
     }
 
     #[test]
@@ -223,7 +223,7 @@ mod tests {
             ("lib.rs", "mount_slices! { Theirs }\n"),
         ]);
         let refusal = slices_under(&src)
-            .refusal(NamedDeclaration::Slice)
+            .refusal(StoredNameKind::Slice)
             .expect("two lists");
         assert!(
             refusal.contains("2 `mount_slices!` lists (in api.rs, lib.rs)"),
@@ -234,9 +234,9 @@ mod tests {
     #[test]
     fn the_refusal_tells_to_mount_from_one_list() {
         let src = src_with(&[("lib.rs", "mount_jobs! { A }\nmount_jobs! { B }\n")]);
-        let refusal = MountLists::under(src.path(), NamedDeclaration::Job)
+        let refusal = MountLists::under(src.path(), StoredNameKind::Job)
             .expect("readable")
-            .refusal(NamedDeclaration::Job)
+            .refusal(StoredNameKind::Job)
             .expect("two lists");
         assert!(
             refusal.contains("Mount every job of the crate from one `mount_jobs!`"),

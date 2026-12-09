@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs::{read_dir, read_to_string};
 use std::path::Path;
 
+use fundamental_stored_names::marker_name;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::{
@@ -250,7 +251,7 @@ fn declaration(function: &ItemFn, krate: &str) -> Option<Declaration> {
     Some(Declaration {
         kind,
         krate: krate.to_owned(),
-        marker: marker_of(&function_name),
+        marker: marker_name(&function_name),
         name: given.unwrap_or(function_name),
     })
 }
@@ -292,22 +293,6 @@ fn string_of(expr: &Expr) -> Option<String> {
     }
 }
 
-/// The marker type a function macro names after `function`, as the macros do: each word
-/// between underscores capitalised.
-fn marker_of(function: &str) -> String {
-    function
-        .split('_')
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut letters = word.chars();
-            match letters.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + letters.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -325,8 +310,12 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_is_named_after_its_function_in_pascal_case() {
-        assert_eq!(marker_of("summarize_channel"), "SummarizeChannel");
+    fn each_attribute_of_the_shared_cases_gives_the_name_the_macros_read_from_it() {
+        for case in fundamental_stored_names::GIVEN_NAME_CASES {
+            let attribute = case.parsed().expect(case.attribute);
+            let given = given_name(&attribute).expect(case.attribute);
+            assert_eq!(given.as_deref(), case.given, "{}", case.attribute);
+        }
     }
 
     #[test]

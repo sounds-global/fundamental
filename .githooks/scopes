@@ -48,6 +48,7 @@ site
 sql
 sql_memory
 storage
+stored_names
 sync
 sync_server
 test
