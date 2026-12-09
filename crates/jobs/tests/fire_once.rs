@@ -8,27 +8,18 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::model::SqlDb;
-use fundamental_db::{ConstraintKind, IsolationLevel, OutboxClaimer};
-use fundamental_jobs::{
-    FireOutcome, JobBucket, JobRelay, JobScope, ScheduleJobs, Scheduled, ScheduledJob,
-};
+use fundamental_db::{ConstraintKind, OutboxClaimer};
+use fundamental_jobs::{FireOutcome, JobBucket, JobRelay, JobScope, ScheduledJob};
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::{SqlError, SqlPool};
 use support::{
     Deadline, Parking, Recording, database_now, drain, drain_until_idle, effects, effects_for, job,
-    quick, subject,
+    quick, schedule_created_at, subject,
 };
 use tokio::sync::Notify;
 
 async fn schedule(pool: &SqlPool, name: &str, due: DateTime<Utc>) {
-    let hold = subject(name);
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(Deadline::HoldLapse, &hold, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule_created_at(pool, Deadline::HoldLapse, &subject(name), due).await;
 }
 
 /// Claims `name`'s job as a worker would, leasing it until `lease` past `now`.

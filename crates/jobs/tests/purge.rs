@@ -4,10 +4,10 @@
 mod support;
 
 use chrono::TimeDelta;
-use fundamental_db::IsolationLevel;
-use fundamental_jobs::{JobsPurge, ScheduleJobs, Scheduled};
+use fundamental_jobs::JobsPurge;
 use support::{
-    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, quick, subject,
+    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, quick,
+    schedule_created_at, subject,
 };
 
 #[tokio::test]
@@ -19,14 +19,7 @@ async fn a_purge_removes_only_fired_records_past_retention() {
         ("hold/recent", now - TimeDelta::seconds(1)),
         ("hold/pending", now + TimeDelta::days(3)),
     ] {
-        let hold = subject(name);
-        let outcome = pool
-            .transaction(IsolationLevel::Serializable, async |tx| {
-                tx.schedule(Deadline::HoldLapse, &hold, due).await
-            })
-            .await
-            .expect("scheduled");
-        assert_eq!(outcome, Scheduled::Created);
+        schedule_created_at(&pool, Deadline::HoldLapse, &subject(name), due).await;
     }
     drain_until_idle(&drain(&pool, Recording::new())).await;
     pool.execute(
