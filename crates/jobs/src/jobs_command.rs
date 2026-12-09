@@ -3,7 +3,7 @@
 use std::io::{Write as _, stdout};
 
 use fundamental_command::{Command, CommandArgs, CommandError};
-
+use fundamental_core::AnyError;
 use tracing::instrument;
 
 use crate::JobsContext;
@@ -61,7 +61,7 @@ async fn fire<C: JobsContext + Sync>(
         .jobs()
         .fire(&name, subject)
         .await
-        .map_err(CommandError::Other)?;
+        .map_err(|error| CommandError::Other(AnyError::new(error)))?;
     writeln!(
         stdout().lock(),
         "{name} {}: {}",

@@ -115,10 +115,6 @@ fn job_id(name: &str, subject: &JobSubject) -> Uuid {
     }
 }
 
-fn job_error(error: &AnyError) -> &JobError {
-    error.downcast_ref::<JobError>().expect("a job error")
-}
-
 #[tokio::test]
 async fn the_jobs_command_fires_a_mounted_job_once_with_no_surface_running() {
     let (_schema, pool) = schema_with_jobs().await;
@@ -177,10 +173,10 @@ async fn an_unknown_job_name_is_refused_with_the_mounted_jobs() {
         .await
         .expect_err("not mounted");
 
-    assert_eq!(refused.get().error_code(), "JOBS_016");
+    assert_eq!(refused.error_code(), "JOBS_016");
     assert!(
         matches!(
-            job_error(&refused),
+            &refused,
             JobError::NotMounted { name, mounted }
                 if name == "lapse_hodl" && mounted == "lapse_hold, invoice.reminder"
         ),
@@ -223,11 +219,8 @@ async fn a_subject_that_is_not_a_job_subject_is_refused() {
         .await
         .expect_err("not a subject");
 
-    assert_eq!(refused.get().error_code(), "JOBS_001");
-    assert!(matches!(
-        job_error(&refused),
-        JobError::InvalidSubject { .. }
-    ));
+    assert_eq!(refused.error_code(), "JOBS_001");
+    assert!(matches!(refused, JobError::InvalidSubject { .. }));
 }
 
 #[tokio::test]
@@ -268,9 +261,10 @@ async fn a_failing_job_is_the_handler_failure_the_surface_would_answer() {
         .await
         .expect_err("the job refused");
 
+    assert_eq!(failed.error_code(), "JOBS_011");
     assert!(
         matches!(
-            job_error(&failed),
+            &failed,
             JobError::HandlerFailed { kind, handler_code, .. }
                 if kind == "lapse_hold" && handler_code == "TEST_JOB_001"
         ),

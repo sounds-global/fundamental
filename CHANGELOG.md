@@ -1099,6 +1099,16 @@ The first public release.
 
 ### Changed
 
+- `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
+  `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
+  `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
+  `JobError::HandlerFailed` with the job's error code, as from `JobRelay::fire`. Code that passed
+  the error on with `?` into an `AnyError` compiles unchanged; code that downcast it matches the
+  `JobError` instead. `fun run jobs:<name>` prints the same outcomes, refusals and error codes.
+  The `jobs.fire_by_hand` span no longer logs the error it returns, and a refused mount
+  (`JOBS_002` from `JobsSurface::mounting`, `serving_mounted`, `JobsDrain::mounting` or
+  `ManualJobs::mounting`) is no longer logged at `error!` by the jobs crate: the application that
+  handles the returned `JobError` logs it, once.
 - Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
   `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
   span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.
