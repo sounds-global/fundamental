@@ -2,7 +2,7 @@
 
 use fundamental_stored_names::MountList;
 use syn::parse::ParseStream;
-use syn::{Error, Macro};
+use syn::{Error, Macro, Path};
 
 use super::StoredNameKind;
 
@@ -75,7 +75,7 @@ impl Mount {
     }
 
     /// `path` as a listed marker; none for a path of no segment.
-    fn of_path(path: &syn::Path, kind: StoredNameKind, krate: &str) -> Option<Self> {
+    fn of_path(path: &Path, kind: StoredNameKind, krate: &str) -> Option<Self> {
         let segments: Vec<String> = path
             .segments
             .iter()
