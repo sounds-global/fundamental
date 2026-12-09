@@ -11,9 +11,7 @@ use fundamental_test_containers::sql::SqlSchema;
 use tempfile::TempDir;
 
 mod common;
-use common::{
-    SINGLE, cargo_in_generated, generated_build_dir, manifest_text, single_domain_project,
-};
+use common::{SINGLE, cargo_in_generated, fun_in_generated, manifest_text, single_domain_project};
 
 fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
@@ -916,11 +914,7 @@ fn replace_in(path: &Path, from: &str, to: &str) {
 
 /// Runs `fun build` in the generated project at `root`, which must succeed.
 fn fun_build(root: &Path) {
-    let built = Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(["build"])
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", generated_build_dir(root))
-        .current_dir(root)
+    let built = fun_in_generated(root, &["build"])
         .output()
         .expect("spawn fun build");
     assert!(
@@ -1135,14 +1129,10 @@ async fn schema_with_jobs() -> SqlSchema {
 /// `fun <args>` in the generated project at `root`, building where `fun build` does, with the
 /// database of `schema` for the app's `commands` binary to connect to.
 fn fun_over(root: &Path, schema: &SqlSchema, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_fun"))
-        .args(args)
-        .env("CARGO_NET_OFFLINE", "true")
-        .env("CARGO_TARGET_DIR", generated_build_dir(root))
+    fun_in_generated(root, args)
         .env_remove("RUST_LOG")
         .env(DATABASE_URL_VAR, schema.url())
         .env(DATABASE_SCHEMA_VAR, schema.name())
-        .current_dir(root)
         .output()
         .unwrap_or_else(|error| panic!("spawn fun {args:?}: {error}"))
 }
