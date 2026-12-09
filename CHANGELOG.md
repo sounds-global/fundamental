@@ -9,6 +9,9 @@ The first public release.
 
 ### Added
 
+- `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
+  error it shares, so an `#[error(transparent)]` variant can forward an error held by two
+  owners with its code, message, status, retryable flag, exit code and cause.
 - Slots. `slot(identity, prefix, children)` wraps rendered content in a pair of HTML comments
   that carry a key, and adds no element, so selectors see the same tree as before. The key is
   an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix

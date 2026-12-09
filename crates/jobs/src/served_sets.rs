@@ -426,17 +426,4 @@ mod tests {
             "{log}"
         );
     }
-
-    #[test]
-    fn a_refused_mount_is_returned_to_the_application_and_not_logged() {
-        let (answer, log) = logged(|| {
-            enum_sets()
-                .add_mounted(vec![mounted_job("invoice.reminder", &["invoice.reminder"])])
-                .err()
-        });
-
-        assert_served_twice(answer.expect("refused"), "invoice.reminder");
-        assert!(!log.contains("ERROR"), "{log}");
-        assert!(!log.contains("JOBS_002"), "{log}");
-    }
 }
