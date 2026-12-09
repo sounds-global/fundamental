@@ -4,6 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use fundamental_db::migration::{Lints, MigrationConfig, MigrationGuard};
+use fundamental_db_migrator::MigrateRunner;
+use fundamental_jobs::JOBS_MIGRATIONS;
+use fundamental_test_containers::sql::SqlSchema;
 use tempfile::TempDir;
 
 mod common;
@@ -1026,6 +1030,169 @@ fn a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_o
     let (passed, stderr) = names_check(&root);
     assert!(!passed, "`ours` is mounted and not recorded");
     assert!(stderr.contains("CLI_107"), "{stderr}");
+}
+
+/// The `commands` binary of the app `main`: one mounted `#[job]` and the framework's
+/// `jobs:<name>`, over the database the test names in `JOBS_DATABASE_URL` and
+/// `JOBS_DATABASE_SCHEMA`.
+const JOB_COMMANDS: &str = r#"//! `main`'s commands: `fun run jobs:<name> --subject <id>`.
+
+use std::env::var;
+use std::sync::Arc;
+
+use fundamental::AnyError;
+use fundamental::db::SchemaName;
+use fundamental::encryption::KeyManager;
+use fundamental::jobs::{
+    Fire, FiringJob, JobContext, JobMounts, JobsContext, JobsSettings, ManualJobs,
+};
+use fundamental::sql::{SqlConfig, SqlPool};
+use fundamental::{commands_main, job, mount_jobs};
+
+/// What `main`'s jobs reach.
+struct Main;
+
+/// Lapses a hold; here it only answers that it is done.
+#[job]
+async fn lapse_hold(
+    _ctx: JobContext<'_, Main>,
+    _job: &FiringJob<LapseHold>,
+) -> Result<Fire, AnyError> {
+    Ok(Fire::Done)
+}
+
+mount_jobs! { LapseHold }
+
+/// The context the commands run in: the jobs `main` mounts.
+struct Commands {
+    jobs: ManualJobs,
+}
+
+impl Commands {
+    async fn connect() -> Self {
+        let url = var("JOBS_DATABASE_URL").expect("JOBS_DATABASE_URL is set");
+        let schema = SchemaName::new(var("JOBS_DATABASE_SCHEMA").expect("JOBS_DATABASE_SCHEMA is set"))
+            .expect("a schema name");
+        // A job row is sealed as an outbox row is, so the pool carries the outbox seal key.
+        let sealing = KeyManager::builder()
+            .with_local_key(KeyManager::OUTBOX_SEAL_KEY, &[0x51; 32])
+            .build()
+            .expect("an outbox seal key");
+        let pool = SqlPool::connect(&SqlConfig::development(url.as_str()).default_schema(schema))
+            .await
+            .expect("the database")
+            .with_key_manager(Arc::new(sealing));
+        let jobs = ManualJobs::mounting(pool, register_jobs(JobMounts::new(Main)), JobsSettings::default())
+            .expect("the mounted jobs");
+        Self { jobs }
+    }
+}
+
+impl JobsContext for Commands {
+    fn jobs(&self) -> &ManualJobs {
+        &self.jobs
+    }
+}
+
+commands_main! {
+    context = Commands::connect().await,
+    commands = [fundamental::jobs::jobs],
+}
+"#;
+
+/// A schema of the test's own with the job table applied, as an app's migrations apply it.
+async fn schema_with_jobs() -> SqlSchema {
+    let schema = SqlSchema::mint().await.expect("a test schema");
+    let dir = TempDir::new().expect("a temporary directory");
+    MigrateRunner::new(
+        MigrationConfig {
+            migrations_dir: dir.path().to_path_buf(),
+            environment: "test".to_owned(),
+            is_protected: false,
+        },
+        MigrationGuard::new(1_000, Lints::default(), &[]),
+    )
+    .with_embedded(&JOBS_MIGRATIONS)
+    .apply_sql(schema.pool())
+    .await
+    .expect("the job table applies");
+    schema
+}
+
+/// `fun <args>` in the generated project at `root`, building where `fun build` does, with the
+/// database of `schema` for the app's `commands` binary to connect to.
+fn fun_over(root: &Path, schema: &SqlSchema, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(args)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", generated_build_dir(root))
+        .env_remove("RUST_LOG")
+        .env("JOBS_DATABASE_URL", schema.url())
+        .env("JOBS_DATABASE_SCHEMA", schema.name())
+        .current_dir(root)
+        .output()
+        .unwrap_or_else(|error| panic!("spawn fun {args:?}: {error}"))
+}
+
+/// What a run printed, both streams, the build's progress left out.
+fn said(output: &Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        build_errors(&output.stderr)
+    )
+}
+
+/// `fun run jobs:<name>` through the `fun` binary: the app's `commands` binary builds, fires the
+/// job it mounts in the test's schema and prints the outcome, and refuses a name it does not
+/// mount with the ones it does. The project is named as the one of
+/// `a_generated_app_builds_until_a_recorded_name_vanishes_and_again_once_pinned_or_retired`, to
+/// build where it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_app_builds_its_commands_and_fires_a_mounted_job_by_name() {
+    let (_tmp, root) = new_project("syncapp_cr", &["--surfaces", "sync", "--yes"]);
+    point_at_local_repo(&root);
+    let app = root.join("apps/main");
+    let manifest = app.join("Cargo.toml");
+    replace_in(
+        &manifest,
+        "features = [\"app\", \"sync_server\", \"sql\"] }",
+        "features = [\"app\", \"sync_server\", \"sql\", \"jobs\", \"encryption\"] }\ntokio = { workspace = true }",
+    );
+    replace_in(
+        &manifest,
+        "[dependencies]",
+        "[[bin]]\nname = \"main-commands\"\npath = \"src/bin/commands.rs\"\n\n[dependencies]",
+    );
+    fs::create_dir_all(app.join("src/bin")).expect("create the bin directory");
+    fs::write(app.join("src/bin/commands.rs"), JOB_COMMANDS).expect("write commands.rs");
+    let schema = schema_with_jobs().await;
+    let run = |args: &[&str]| fun_over(&root, &schema, args);
+
+    let fired = run(&["run", "jobs:lapse_hold", "--subject", "hold/1"]);
+    assert!(fired.status.success(), "{}", said(&fired));
+    let stdout = String::from_utf8_lossy(&fired.stdout);
+    assert!(
+        stdout.contains("lapse_hold hold/1: fired"),
+        "{}",
+        said(&fired)
+    );
+
+    // The job carries its fired mark, so a second firing finds it fired.
+    let again = run(&["run", "jobs:lapse_hold", "--subject", "hold/1"]);
+    assert!(again.status.success(), "{}", said(&again));
+    let stdout = String::from_utf8_lossy(&again.stdout);
+    assert!(
+        stdout.contains("lapse_hold hold/1: already_fired"),
+        "{}",
+        said(&again)
+    );
+
+    let refused = run(&["run", "jobs:lapse_hodl", "--subject", "hold/1"]);
+    let refusal = said(&refused);
+    assert!(!refused.status.success(), "{refusal}");
+    assert!(refusal.contains("JOBS_016"), "{refusal}");
+    assert!(refusal.contains("Mounted jobs: lapse_hold"), "{refusal}");
 }
 
 /// On Linux the host check runs only when `webkit2gtk-4.1` resolves via pkg-config.
