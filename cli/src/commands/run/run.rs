@@ -563,7 +563,7 @@ mod tests {
         let (_tmp, index) = project_with(&[("api", SERVES_JOBS), ("worker", SERVES_JOBS)]);
 
         let err = namespace_app(&index, "jobs:lapse_hold", None).expect_err("ambiguous");
-        assert_eq!(err.error_code(), "CLI_107");
+        assert_eq!(err.error_code(), "CLI_110");
         assert!(
             matches!(&err, CliError::NamespaceServedBySeveralApps { namespace, apps }
                 if namespace == "jobs" && apps == "api, worker"),

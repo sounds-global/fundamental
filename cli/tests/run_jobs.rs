@@ -95,7 +95,7 @@ fn a_job_of_a_namespace_two_apps_serve_is_refused_until_the_app_is_named() {
 
     let said = said(&refused);
     assert!(!refused.status.success(), "{said}");
-    assert!(said.contains("CLI_107"), "{said}");
+    assert!(said.contains("CLI_110"), "{said}");
     assert!(said.contains("api, worker"), "{said}");
     assert!(said.contains("--app <name>"), "{said}");
 }

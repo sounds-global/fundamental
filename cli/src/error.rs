@@ -703,7 +703,7 @@ pub(crate) enum CliError {
     /// `fun run <namespace>:<name>` named a namespace several apps' `commands` binaries serve
     /// whole, without saying which app.
     #[error(
-        code = "CLI_107",
+        code = "CLI_110",
         message = "Several apps serve `{namespace}:`: {apps}. Pass `--app <name>` to choose one.",
         status = 400
     )]

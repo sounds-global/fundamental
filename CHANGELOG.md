@@ -52,7 +52,7 @@ The first public release.
   A job that already fired for that subject answers `already_fired` and does not fire again.
   `fun run --list` shows the entry as `jobs:<name>` without building anything, and `--list
   --verify` expects the binary to register `jobs:*`. When several apps serve `jobs:`, `fun run`
-  refuses with the new `CLI_107` (`NamespaceServedBySeveralApps`) until `--app <name>` picks
+  refuses with the new `CLI_110` (`NamespaceServedBySeveralApps`) until `--app <name>` picks
   one. The `jobs` feature of `fundamental` now enables `command`.
 - `Command::for_namespace` in `fundamental_command` makes a command that serves every name of
   its namespace no other command is registered under, for names only the context knows. Its
