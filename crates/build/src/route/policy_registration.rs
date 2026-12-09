@@ -8,12 +8,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::page_gen::{
-    emit_mod, emit_modules, emit_special_page, layout_call, layout_idents, page_slot,
-    root_layout_wrapped,
+    emit_mod, emit_modules, emit_special_page, layout_idents, root_layout_wrapped,
 };
 use super::route::Route;
 use super::route_fold::RouteFold;
 use super::route_tree::RouteTree;
+use super::slot_wrap::{layout_call, page_slot};
 
 /// The state type a policy tree's registration is generated over.
 const PAGE_STATE: &str = "crate::PageState";

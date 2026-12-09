@@ -8,6 +8,7 @@ use std::path::Path;
 use super::policy_registration::render_policy_registration;
 use super::route_fold::RouteFold;
 use super::route_tree::RouteTree;
+use super::slot_wrap::{layout_call, page_slot};
 
 /// Render `register_pages` source for `tree`, whose page files live under `pages_dir`.
 ///
@@ -250,41 +251,6 @@ pub(super) fn root_layout_wrapped(
     wrapped
 }
 
-/// `inner` handed to the layout `file` as its children, inside the layout's slot.
-///
-/// The slot takes the layout's module name as its identity, never its file path, and the
-/// layout's URL prefix as its depth. `frame`, the name of a bound frame, goes ahead of the
-/// children. A layout the includes lost leaves `inner` as it was.
-pub(super) fn layout_call(
-    tree: &RouteTree,
-    layout_idents: &BTreeMap<&Path, String>,
-    file: &Path,
-    frame: Option<&str>,
-    inner: &str,
-) -> String {
-    let Some(ident) = layout_idents.get(file) else {
-        return inner.to_owned();
-    };
-    let prefix = tree
-        .layouts
-        .iter()
-        .find(|layout| layout.file_path == file)
-        .map_or("/", |layout| layout.url_prefix.as_str());
-    let children = format!("::fundamental::web::slot({ident:?}, {prefix:?}, {inner})");
-    match frame {
-        Some(frame) => format!("{ident}::layout({frame}, {children})"),
-        None => format!("{ident}::layout({children})"),
-    }
-}
-
-/// `page` in the slot of its route: the innermost slot, identified by the route template.
-pub(super) fn page_slot(route: &super::route::Route, page: &str) -> String {
-    format!(
-        "::fundamental::web::slot({path:?}, {path:?}, {page})",
-        path = route.url_path
-    )
-}
-
 /// The page in its own slot, wrapped in its layout chain, outermost layout outermost.
 fn page_view_expr(
     index: usize,
@@ -432,7 +398,9 @@ mod tests {
         let src = render_page_registration(&tree, &dir);
         for slot in slots_of(&src) {
             let args = slot.split_once(", __").map_or(slot, |(args, _)| args);
-            assert!(!args.contains("layout.rs"), "{args}");
+            assert!(!args.contains("/layout"), "{args}");
+            assert!(!args.contains(".rs"), "{args}");
+            assert!(!args.contains('['), "{args}");
             assert!(!args.contains(dir.to_string_lossy().as_ref()), "{args}");
         }
     }
