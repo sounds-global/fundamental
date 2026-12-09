@@ -14,7 +14,8 @@ const TAG: &str = "151.0.7922.109";
 /// The DevTools port, on the host's loopback.
 ///
 /// Fixed, because the container shares the host's network so pages a test serves at
-/// `http://localhost:<port>` load as a secure origin.
+/// `http://localhost:<port>` load as a secure origin. Docker Desktop on macOS does that only
+/// with host networking turned on.
 const DEVTOOLS_PORT: u16 = 9322;
 
 const NAME: &str = "fundamental-test-chrome";
@@ -71,6 +72,12 @@ async fn wait_until_ready() -> Result<String, TestContainerError> {
             Err(error) => last = error.to_string(),
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    if cfg!(target_os = "macos") {
+        last.push_str(
+            "; Docker Desktop shares the host's network only with host networking turned on \
+             (Settings, Resources, Network)",
+        );
     }
     Err(TestContainerError::NotReady {
         engine: IMAGE,
