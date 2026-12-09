@@ -1,7 +1,7 @@
 //! [`Mount`]: a marker listed in a mount macro.
 
 use syn::parse::ParseStream;
-use syn::{Error, Ident, LitStr, Macro, Token, bracketed};
+use syn::{Error, Ident, LitStr, Macro, Path, Token, bracketed};
 
 use super::StoredNameKind;
 
@@ -70,7 +70,7 @@ impl Mount {
                 read_retired(input, retired)?;
                 retired = true;
             } else {
-                let path: syn::Path = input.parse()?;
+                let path: Path = input.parse()?;
                 let mount = Self::of_path(&path, kind, krate)
                     .ok_or_else(|| input.error("a marker path names nothing"))?;
                 mounts.push(mount);
@@ -83,7 +83,7 @@ impl Mount {
     }
 
     /// `path` as a listed marker; none for a path of no segment.
-    fn of_path(path: &syn::Path, kind: StoredNameKind, krate: &str) -> Option<Self> {
+    fn of_path(path: &Path, kind: StoredNameKind, krate: &str) -> Option<Self> {
         let segments: Vec<String> = path
             .segments
             .iter()
