@@ -1057,7 +1057,7 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// # Example
 /// ```
 /// use fundamental::sync_server::SliceRegistry;
-/// use fundamental::{Model, slice};
+/// use fundamental::{Model, mount_slices, slice};
 ///
 /// #[derive(Clone, Debug, Model)]
 /// #[model(offline, syncable, table = "animals")]
@@ -1065,7 +1065,7 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 ///     #[model(id)]
 ///     id: String,
 ///     owner_id: String,
-///     herd_id: String,
+///     status: String,
 /// }
 ///
 /// #[slice(Animal)]
@@ -1074,18 +1074,18 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// }
 ///
 /// #[slice(Animal)]
-/// async fn herd(ctx: SliceContext) -> Result<Filter, SliceError> {
-///     Ok(Filter::eq("herd_id", ctx.user_id().as_str()))
+/// async fn active(_ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("status", "active"))
 /// }
 ///
 /// // `theirs` was served once and is not any more.
-/// fundamental::mount_slices! { Mine, Herd, retired = ["theirs"] }
+/// mount_slices! { Mine, Active, retired = ["theirs"] }
 ///
 /// // generated (server): fn register_slices(SliceRegistry) -> SliceRegistry
-/// // generated (web):    mod slices { fn mine(..); fn herd(..); }
+/// // generated (web):    mod slices { fn mine(..); fn active(..); }
 /// let registry = register_slices(SliceRegistry::new());
 /// assert!(registry.contains("mine"));
-/// assert!(registry.contains("herd"));
+/// assert!(registry.contains("active"));
 /// assert!(!registry.contains("theirs"));
 /// ```
 #[proc_macro]
@@ -1179,7 +1179,7 @@ pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// # Example
 /// ```
 /// use fundamental::sync_server::ProjectionRegistry;
-/// use fundamental::{Model, projection};
+/// use fundamental::{Model, mount_projections, projection};
 ///
 /// #[derive(Clone, Debug, Model)]
 /// #[model(offline, syncable, table = "channel_summaries")]
@@ -1209,7 +1209,7 @@ pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 ///
 /// // `message_totals` was kept once and is not any more.
-/// fundamental::mount_projections! { SummarizeChannel, retired = ["message_totals"] }
+/// mount_projections! { SummarizeChannel, retired = ["message_totals"] }
 ///
 /// // generated (server): fn register_projections(ProjectionRegistry) -> ProjectionRegistry
 /// let registry = register_projections(ProjectionRegistry::new());
@@ -1244,10 +1244,11 @@ pub fn mount_projections(input: TokenStream) -> TokenStream {
 /// ```
 /// use fundamental::core::AnyError;
 /// use fundamental::jobs::{Fire, FiringJob, JobContext, JobFunction};
+/// use fundamental::job;
 ///
 /// struct AppState;
 ///
-/// #[fundamental::job(name = "hold.lapse", isolation = Serializable)]
+/// #[job(name = "hold.lapse", isolation = Serializable)]
 /// async fn lapse_hold(
 ///     _ctx: JobContext<'_, AppState>,
 ///     _job: &FiringJob<LapseHold>,
@@ -1286,10 +1287,11 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 /// use fundamental::core::AnyError;
 /// use fundamental::jobs::{Fire, FiringJob, JobContext, JobMounts};
+/// use fundamental::{job, mount_jobs};
 ///
 /// struct AppState;
 ///
-/// #[fundamental::job]
+/// #[job]
 /// async fn lapse_hold(
 ///     _ctx: JobContext<'_, AppState>,
 ///     _job: &FiringJob<LapseHold>,
@@ -1297,7 +1299,7 @@ pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///     Ok(Fire::Done)
 /// }
 ///
-/// fundamental::mount_jobs! { LapseHold }
+/// mount_jobs! { LapseHold }
 ///
 /// let mounts = register_jobs(JobMounts::new(AppState));
 /// assert_eq!(
