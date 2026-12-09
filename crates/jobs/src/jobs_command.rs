@@ -1,8 +1,10 @@
 //! [`jobs_command`]: `fun run jobs:<name>`, firing one mounted job once by hand.
 
-use std::io::Write as _;
+use std::io::{Write as _, stdout};
 
 use fundamental_command::{Command, CommandArgs, CommandError};
+
+use tracing::instrument;
 
 use crate::JobsContext;
 
@@ -48,6 +50,7 @@ pub fn jobs_command<C: JobsContext + Sync>() -> Command<C> {
     )
 }
 
+#[instrument(name = "jobs.command", skip(ctx, args), fields(job = %name))]
 async fn fire<C: JobsContext + Sync>(
     ctx: &C,
     name: String,
@@ -60,7 +63,7 @@ async fn fire<C: JobsContext + Sync>(
         .await
         .map_err(CommandError::Other)?;
     writeln!(
-        std::io::stdout().lock(),
+        stdout().lock(),
         "{name} {}: {}",
         subject.unwrap_or_default(),
         outcome.as_str()

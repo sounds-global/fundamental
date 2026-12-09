@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::fmt::{self, Formatter};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::AnyError;
@@ -191,6 +192,7 @@ impl ManualJobs {
             .with_recurrence(self.settings.defer())
     }
 
+    #[instrument(name = "jobs.database_now", skip_all)]
     async fn database_now(&self) -> Result<DateTime<Utc>, AnyError> {
         Ok(ClusterTime::read(&self.pool)
             .await
@@ -199,8 +201,8 @@ impl ManualJobs {
     }
 }
 
-impl std::fmt::Debug for ManualJobs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for ManualJobs {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("ManualJobs")
             .field("jobs", &self.names())
             .finish_non_exhaustive()
@@ -232,6 +234,7 @@ impl Armed {
 ///
 /// A job due later is moved to now and attempted from scratch; an overdue one keeps its due
 /// time and its recorded attempts, and only stops waiting for its backoff or its lease.
+#[instrument(name = "jobs.arm", skip(tx, subject), fields(subject = subject.as_str()))]
 async fn arm(
     tx: &mut SqlTransaction,
     kind: &'static str,
@@ -277,23 +280,14 @@ impl Answering<'_> {
     fn answered(self) -> Option<Result<FireOutcome, AnyError>> {
         self.answer
             .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Relay<ScheduledJob> for Answering<'_> {
     async fn relay(&self, row: &ScheduledJob) -> Result<(), AnyError> {
         let answer = self.relay.fire(row).await.map_err(AnyError::new);
-        if let Err(error) = &answer {
-            warn!(
-                code = error.get().error_code(),
-                "job fired by hand failed; it stays pending with its failure recorded"
-            );
-        }
-        *self
-            .answer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer.clone());
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer.clone());
         answer.map(|_| ())
     }
 }

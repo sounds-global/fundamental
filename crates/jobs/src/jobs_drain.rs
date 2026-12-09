@@ -96,6 +96,7 @@ where
 
     /// Every job this drain fires, to fire one at a time by hand: the enum-based kinds and the
     /// mounted `#[job]` functions alike, under this drain's settings.
+    #[must_use]
     pub fn by_hand(&self) -> ManualJobs {
         ManualJobs::serving(self.pool.clone(), self.relay.sets(), self.settings)
     }
