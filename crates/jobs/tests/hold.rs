@@ -10,17 +10,16 @@ use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::model::SqlDb;
 use fundamental_db::{IsolationLevel, OutboxClaimer};
 use fundamental_jobs::{
-    Cancelled, FireOutcome, Held, JobBucket, JobError, JobRelay, JobScope, ScheduleJobs, Scheduled,
+    Cancelled, FireOutcome, Held, JobBucket, JobError, JobRelay, JobScope, ScheduleJobs,
     ScheduledJob,
 };
 use fundamental_sql::SqlPool;
-use support::{Deadline, Recording, database_now, effects, job, quick, schedule_at, subject};
+use support::{
+    Deadline, Recording, database_now, effects, job, quick, schedule_created_at, subject,
+};
 
 async fn schedule(pool: &SqlPool, name: &str, due: DateTime<Utc>) {
-    let outcome = schedule_at(pool, Deadline::HoldLapse, &subject(name), due)
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule_created_at(pool, Deadline::HoldLapse, &subject(name), due).await;
 }
 
 async fn held(pool: &SqlPool, name: &str) -> Held {

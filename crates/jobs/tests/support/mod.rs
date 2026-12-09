@@ -310,6 +310,16 @@ pub async fn schedule<K: JobKind>(
     due_in: TimeDelta,
 ) {
     let due = database_now(pool).await + due_in;
+    schedule_created_at(pool, kind, subject, due).await;
+}
+
+/// Schedules a job of `kind` about `subject`, due at `due`, and asserts it was newly created.
+pub async fn schedule_created_at<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due: DateTime<Utc>,
+) {
     let outcome = schedule_at(pool, kind, subject, due)
         .await
         .expect("scheduled");

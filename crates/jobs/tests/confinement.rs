@@ -5,16 +5,14 @@ mod support;
 
 use chrono::TimeDelta;
 use fundamental_core::AnyError;
-use fundamental_jobs::{
-    Fire, FiringJob, JobConfinement, JobContext, JobKind, JobMounts, Scheduled,
-};
+use fundamental_jobs::{Fire, FiringJob, JobConfinement, JobContext, JobKind, JobMounts};
 use fundamental_macros::{Variant, job};
 use fundamental_runtime::OutboxDrain as _;
 use fundamental_sql::SqlPool;
 use fundamental_test_containers::sql::SqlSchema;
 use support::{
-    Deadline, Recording, database_now, drain, effects_for, job, schedule_at, schema_with_jobs,
-    subject,
+    Deadline, Recording, database_now, drain, effects_for, job, schedule_created_at,
+    schema_with_jobs, subject,
 };
 use uuid::Uuid;
 
@@ -38,10 +36,7 @@ async fn escalate(_ctx: JobContext<'_, App>, _job: &FiringJob<Escalate>) -> Resu
 
 async fn schedule_due(pool: &SqlPool, name: &str) {
     let due = database_now(pool).await - TimeDelta::seconds(1);
-    let outcome = schedule_at(pool, Deadline::HoldLapse, &subject(name), due)
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule_created_at(pool, Deadline::HoldLapse, &subject(name), due).await;
 }
 
 #[tokio::test]

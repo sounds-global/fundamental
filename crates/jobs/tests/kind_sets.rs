@@ -6,11 +6,13 @@ mod support;
 
 use chrono::TimeDelta;
 use fundamental_core::Error as _;
-use fundamental_db::IsolationLevel;
-use fundamental_jobs::{JobKind, JobsDrain, JobsSettings, JobsSurface, ScheduleJobs, Scheduled};
+use fundamental_jobs::{JobKind, JobsDrain, JobsSettings, JobsSurface};
 use fundamental_macros::Variant;
 use fundamental_runtime::OutboxDrain;
-use support::{Deadline, Recording, database_now, drain_until_idle, effects, quick, subject};
+use support::{
+    Deadline, Recording, database_now, drain_until_idle, effects, quick, schedule_created_at,
+    subject,
+};
 use tracing_test::traced_test;
 
 /// A library's own deadlines, beside the application's.
@@ -37,19 +39,8 @@ async fn two_kind_sets_on_one_table_raise_no_unknown_kind_warning() {
     let (_schema, pool) = support::schema_with_jobs().await;
     let due = database_now(&pool).await - TimeDelta::seconds(1);
     let (hold, expire) = (subject("hold/1"), subject("library/1"));
-    pool.transaction(IsolationLevel::Serializable, async |tx| {
-        assert_eq!(
-            tx.schedule(Deadline::HoldLapse, &hold, due).await?,
-            Scheduled::Created
-        );
-        assert_eq!(
-            tx.schedule(LibraryDeadline::Expire, &expire, due).await?,
-            Scheduled::Created
-        );
-        Ok::<_, fundamental_jobs::JobError>(())
-    })
-    .await
-    .expect("scheduled");
+    schedule_created_at(&pool, Deadline::HoldLapse, &hold, due).await;
+    schedule_created_at(&pool, LibraryDeadline::Expire, &expire, due).await;
 
     let drain: JobsDrain<Deadline, Recording> =
         JobsDrain::new(pool.clone(), Recording::new(), quick())
