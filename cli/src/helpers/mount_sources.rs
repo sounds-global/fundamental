@@ -342,6 +342,25 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_that_cannot_be_read_is_refused_in_its_span_and_not_logged() {
+        let dir = crate_dir(None);
+        let gone = dir.path().join("gone");
+        let (refused, logs) =
+            crate::helpers::logged(|| MountSources::default().read_dir_of(&gone, None));
+        let err = refused.expect_err("there is no such directory");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("read_dir_of{") && line.ends_with(": new"))
+            .unwrap_or_else(|| panic!("no read_dir_of span: {logs}"));
+        assert!(
+            opened.contains(&format!("dir={}", gone.display())),
+            "{logs}"
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
+    }
+
+    #[test]
     fn a_manifest_that_is_not_toml_is_refused() {
         let dir = crate_dir(Some("[package\n"));
         let err = MountSources::crate_at(dir.path()).expect_err("not TOML");

@@ -210,6 +210,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_check_opens_its_span_with_the_root_and_leaves_the_refusal_unlogged() {
+        let shop = shop(ONE_JOB);
+        let (refused, logs) = crate::helpers::logged(|| checked(&shop));
+        refused.expect_err("the job was never recorded");
+        let opened = logs
+            .lines()
+            .find(|line| line.contains(" check{") && line.ends_with(": new"))
+            .unwrap_or_else(|| panic!("no check span: {logs}"));
+        let root = format!("root={}", shop.project().root().display());
+        assert!(opened.contains(&root), "{logs}");
+        assert!(!logs.contains(" ERROR "), "{logs}");
+    }
+
+    #[test]
     fn an_app_without_a_crate_of_its_own_is_passed_over() {
         let shop = shop(ONE_JOB);
         check(shop.project(), &["www-eu".to_owned()], &Ui::new(true))
