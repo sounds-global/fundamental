@@ -205,6 +205,61 @@ pub enum JobError {
     )]
     NobodyToConfineTo,
 
+    /// A job was asked for by a name this application does not mount.
+    #[error(
+        code = "JOBS_016",
+        message = "Unknown job '{name}'. Mounted jobs: {mounted}",
+        status = 404
+    )]
+    NotMounted {
+        /// The name asked for.
+        name: String,
+        /// The comma-separated names of the mounted jobs.
+        mounted: String,
+    },
+
+    /// A job was fired by hand without saying which record it is about.
+    #[error(
+        code = "JOBS_017",
+        message = "Job '{name}' is about a record: pass `--subject <id>`",
+        developer_message = "job `{name}` was fired by hand with no subject",
+        status = 400
+    )]
+    SubjectRequired {
+        /// Which job.
+        name: String,
+    },
+
+    /// A job fired by hand could not be claimed: the claim itself failed, so nothing was taken.
+    #[error(
+        code = "JOBS_018",
+        message = "The job could not be claimed",
+        developer_message = "job `{name}` could not be claimed: {cause}",
+        status = 503,
+        retryable
+    )]
+    ClaimFailed {
+        /// Which job.
+        name: String,
+        /// The claim's own error.
+        #[source]
+        cause: AnyError,
+    },
+
+    /// A job fired by hand was armed but its claim took nothing: another process claimed it
+    /// first, or it is set aside or skipped.
+    #[error(
+        code = "JOBS_019",
+        message = "Job '{name}' was not fired: another process claimed it, or it is set aside",
+        developer_message = "job `{name}` was due but this claim took no row",
+        status = 409,
+        retryable
+    )]
+    NotClaimed {
+        /// Which job.
+        name: String,
+    },
+
     /// A store error, as it arrives: one raised by the caller's own transaction's begin or commit.
     #[error(transparent)]
     Store(#[from] DatabaseError),
@@ -323,11 +378,63 @@ mod tests {
                 500,
             ),
             (JobError::NobodyToConfineTo, "JOBS_015", 500),
+            (
+                JobError::NotMounted {
+                    name: "lapse_hodl".into(),
+                    mounted: "lapse_hold, invoice.reminder".into(),
+                },
+                "JOBS_016",
+                404,
+            ),
+            (
+                JobError::SubjectRequired {
+                    name: "lapse_hold".into(),
+                },
+                "JOBS_017",
+                400,
+            ),
+            (
+                JobError::ClaimFailed {
+                    name: "lapse_hold".into(),
+                    cause: AnyError::new(JobError::TableMissing),
+                },
+                "JOBS_018",
+                503,
+            ),
+            (
+                JobError::NotClaimed {
+                    name: "lapse_hold".into(),
+                },
+                "JOBS_019",
+                409,
+            ),
         ];
         for (error, code, status) in cases {
             assert_eq!(error.error_code(), code);
             assert_eq!(error.http_status_code(), status);
         }
+    }
+
+    #[test]
+    fn an_unknown_job_is_refused_with_the_mounted_names() {
+        let error = JobError::NotMounted {
+            name: "lapse_hodl".into(),
+            mounted: "lapse_hold, invoice.reminder".into(),
+        };
+        let message = error.to_string();
+        assert!(message.contains("lapse_hodl"), "{message}");
+        assert!(
+            message.contains("lapse_hold, invoice.reminder"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_missing_subject_says_which_flag_to_pass() {
+        let error = JobError::SubjectRequired {
+            name: "lapse_hold".into(),
+        };
+        assert!(error.to_string().contains("--subject <id>"), "{error}");
     }
 
     #[test]

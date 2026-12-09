@@ -22,6 +22,7 @@ test-support = []
 [dependencies]
 fundamental_core = { workspace = true, features = ["chrono"] }
 fundamental_macros.workspace = true
+fundamental_command.workspace = true
 fundamental_db.workspace = true
 fundamental_sql.workspace = true
 fundamental_encryption.workspace = true

@@ -89,7 +89,7 @@ impl<C> CommandRunner<C> {
         C: Sync,
     {
         let index = self.index()?;
-        let Some(&idx) = index.get(address) else {
+        let Some((command, name)) = self.addressed(&index, address) else {
             let available = self.sorted_addresses().join(", ");
             error!(command = address, available = %available, "unknown command");
             return Err(CommandError::UnknownCommand {
@@ -98,11 +98,10 @@ impl<C> CommandRunner<C> {
             });
         };
 
-        let command = &self.commands[idx];
-        let span = info_span!("command", name = %command.address());
+        let span = info_span!("command", name = %address, registered = %command.address());
         async {
             info!("running command");
-            if let Err(error) = command.run(ctx, args).await {
+            if let Err(error) = command.run(ctx, name, args).await {
                 error!(error = ?error, "command failed");
                 return Err(error);
             }
@@ -111,6 +110,23 @@ impl<C> CommandRunner<C> {
         }
         .instrument(span)
         .await
+    }
+
+    /// The command `address` reaches and the name it is asked for: the command registered under
+    /// exactly that address, else the one serving the address's whole namespace.
+    fn addressed<'a>(
+        &self,
+        index: &HashMap<String, usize>,
+        address: &'a str,
+    ) -> Option<(&Command<C>, &'a str)> {
+        let name = address.split_once(':').map(|(_, name)| name);
+        if let Some(&exact) = index.get(address) {
+            return Some((&self.commands[exact], name.unwrap_or(address)));
+        }
+        let (namespace, name) = address.split_once(':')?;
+        let wide = index.get(&format!("{namespace}:{}", Command::<C>::ANY_NAME))?;
+        let command = &self.commands[*wide];
+        command.serves_namespace().then_some((command, name))
     }
 
     /// Builds an address-to-index map, erroring on the first duplicate.
@@ -313,6 +329,88 @@ mod tests {
             .await
             .expect_err("the command fails");
         assert!(matches!(err, CommandError::Message { .. }));
+    }
+
+    struct Names {
+        asked: Mutex<Vec<String>>,
+    }
+
+    fn any_job() -> Command<Names> {
+        Command::for_namespace("jobs", Some("fire a job"), |ctx: &Names, name, _args| {
+            Box::pin(async move {
+                ctx.asked.lock().unwrap().push(name);
+                Ok(())
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn a_namespace_wide_command_runs_any_name_of_its_namespace() {
+        let ctx = Names {
+            asked: Mutex::new(Vec::new()),
+        };
+        let runner = CommandRunner::new().register(any_job());
+
+        for address in ["jobs:lapse_hold", "jobs:invoice.reminder"] {
+            runner
+                .run(address, &ctx, CommandArgs::default())
+                .await
+                .expect("served by the namespace");
+        }
+
+        assert_eq!(
+            *ctx.asked.lock().unwrap(),
+            vec!["lapse_hold", "invoice.reminder"]
+        );
+    }
+
+    #[tokio::test]
+    #[expect(clippy::excessive_nesting, reason = "readability baseline")]
+    async fn a_command_registered_under_the_exact_address_wins_over_its_namespace() {
+        let ctx = Names {
+            asked: Mutex::new(Vec::new()),
+        };
+        let runner = CommandRunner::new()
+            .register(any_job())
+            .register(Command::new("jobs", "purge", None, |ctx: &Names, _args| {
+                Box::pin(async move {
+                    ctx.asked
+                        .lock()
+                        .unwrap()
+                        .push("the purge command".to_owned());
+                    Ok(())
+                })
+            }));
+
+        runner
+            .run("jobs:purge", &ctx, CommandArgs::default())
+            .await
+            .expect("dispatch succeeds");
+
+        assert_eq!(*ctx.asked.lock().unwrap(), vec!["the purge command"]);
+    }
+
+    #[tokio::test]
+    async fn a_namespace_wide_command_serves_no_other_namespace() {
+        let ctx = Names {
+            asked: Mutex::new(Vec::new()),
+        };
+        let runner = CommandRunner::new().register(any_job());
+
+        let err = runner
+            .run("inbox:parked", &ctx, CommandArgs::default())
+            .await
+            .expect_err("another namespace");
+
+        assert!(matches!(err, CommandError::UnknownCommand { .. }));
+        assert!(ctx.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_namespace_wide_command_is_listed_under_the_any_name() {
+        let runner = CommandRunner::new().register(any_job());
+        let listings = runner.listings().expect("unique");
+        assert_eq!(listings[0].to_line(), "jobs:*\tjobs\t*\tfire a job");
     }
 
     #[tokio::test]

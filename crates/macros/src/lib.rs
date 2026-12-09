@@ -1393,6 +1393,10 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// Listing returns before `context` is built, so it needs no database. `context` runs in an
 /// `async` block. Requires a multi-thread `tokio`.
 ///
+/// A framework command that serves a whole namespace is listed the same way, by the path of its
+/// `<name>_command` function without the suffix: `fundamental::jobs::jobs` serves
+/// `jobs:<name>` for every job the context mounts.
+///
 /// # Example
 /// ```ignore
 /// // src/bin/commands.rs

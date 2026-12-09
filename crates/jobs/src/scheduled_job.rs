@@ -134,6 +134,10 @@ impl OutboxRow<SqlDb> for ScheduledJob {
             Some(confinement) => pending.filter(confinement.subject_filter(Self::SUBJECT)),
             None => pending,
         };
+        let pending = match scope.job() {
+            Some(job) => pending.filter(Filter::eq(Self::JOB_ID, job.as_uuid())),
+            None => pending,
+        };
         match scope.bucket() {
             Some(bucket) => pending.filter(Filter::eq(Self::BUCKET, i32::from(bucket.get()))),
             None => pending,

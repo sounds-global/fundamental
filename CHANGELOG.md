@@ -34,6 +34,32 @@ The first public release.
   builds the context in a test, so a job function is called directly. Each call of a job function
   runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
   surface's existing constructors are unchanged.
+- `fun run jobs:<name> --subject <id>` fires a mounted job once by hand. It runs in the
+  command's own process, so no app has to be running, and prints what the attempt found
+  (`fired`, `postponed`, `deferred`, `already_fired`). The job is made due now, created if it
+  was not pending and pulled forward if it was, then claimed and fired through the claim and the
+  fire the surface uses: the same isolation, fired mark, `jobs.fire` span and events, and a job
+  that fails stays pending with its failure recorded and is retried by a running surface. An app
+  writes no command per job. Its `commands` binary lists one entry, `commands = […,
+  fundamental::jobs::jobs]`, over a context that implements `JobsContext` and holds a
+  `ManualJobs`, built with `ManualJobs::mounting(pool, register_jobs(JobMounts::new(state)),
+  settings)` or, for enum-based kinds too, `JobsDrain::by_hand`. `ManualJobs::fire(name,
+  subject)` is the same operation from code, in a `jobs.fire_by_hand` span. A name that is not
+  mounted is refused with `JOBS_016` (`NotMounted`), which lists the mounted jobs; no
+  `--subject` with `JOBS_017` (`SubjectRequired`); a claim that failed with `JOBS_018`
+  (`ClaimFailed`); a job another process claimed first, or one set aside, with `JOBS_019`
+  (`NotClaimed`). A job that fails exits non-zero with `JOBS_011` and the job's own error code.
+  A job that already fired for that subject answers `already_fired` and does not fire again.
+  `fun run --list` shows the entry as `jobs:<name>` without building anything, and `--list
+  --verify` expects the binary to register `jobs:*`. When several apps serve `jobs:`, `fun run`
+  refuses with the new `CLI_110` (`NamespaceServedBySeveralApps`) until `--app <name>` picks
+  one. The `jobs` feature of `fundamental` now enables `command`.
+- `Command::for_namespace` in `fundamental_command` makes a command that serves every name of
+  its namespace no other command is registered under, for names only the context knows. Its
+  function receives the name asked for (`NamespaceFn`). `CommandRunner` lists it as
+  `<namespace>:*` and runs it for any `<namespace>:<name>`; a command registered under the
+  exact address still wins. `Command::serves_namespace` and `Command::ANY_NAME` tell the two
+  apart.
 - A `JobsSurface` reports at start the pending jobs nothing in it serves. When jobs are pending
   under a kind the surface does not serve, which is what a job renamed or removed too early
   leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `counts` (each
