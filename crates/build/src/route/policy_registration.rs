@@ -13,6 +13,7 @@ use super::page_gen::{
 use super::route::Route;
 use super::route_fold::RouteFold;
 use super::route_tree::RouteTree;
+use super::slot_wrap::{layout_call, page_slot};
 
 /// The state type a policy tree's registration is generated over.
 const PAGE_STATE: &str = "crate::PageState";
@@ -172,11 +173,7 @@ fn module_fn(modules: &BTreeMap<PathBuf, String>, file: &Path, function: &str) -
 }
 
 /// The `.view(..)`, `.loaded(..)?` or `.with_data::<..>(..)` that serves the route.
-#[expect(
-    clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "readability baseline"
-)]
+#[expect(clippy::too_many_arguments, reason = "readability baseline")]
 fn served_expr(
     tree: &RouteTree,
     index: usize,
@@ -220,14 +217,10 @@ fn served_expr(
     } else {
         format!("__page_{index}::page()")
     };
-    let mut view = page.clone();
+    let mut view = page_slot(route, &page);
     for layout_path in route.layout_chain.iter().rev() {
-        if let Some(ident) = layouts.get(layout_path.as_path()) {
-            view = match frames.get(layout_path.as_path()) {
-                Some(frame) => format!("{ident}::layout({frame}, {view})"),
-                None => format!("{ident}::layout({view})"),
-            };
-        }
+        let frame = frames.get(layout_path.as_path()).map(String::as_str);
+        view = layout_call(tree, layouts, layout_path, frame, &view);
     }
 
     if !sources.is_empty() {
@@ -242,12 +235,8 @@ fn served_expr(
         );
     }
 
-    // A bare `page` fn is passed as a path; a `|| page()` closure trips clippy.
-    let view_arg = if view == page {
-        format!("__page_{index}::page")
-    } else {
-        format!("|| {view}")
-    };
+    // The page is always in its own slot, so the view is always a closure.
+    let view_arg = format!("|| {view}");
     if route.loads_data {
         return format!(".with_data::<__page_{index}::Data, _, _, _, _>({view_arg}, {document})");
     }
@@ -303,11 +292,11 @@ mod tests {
             "{src}"
         );
         assert!(
-            src.contains("|(__model,)| __page_1::page(__model)"),
+            src.contains("|(__model,)| ::fundamental::web::slot(\"/teams/{team}\", \"/teams/{team}\", __page_1::page(__model))"),
             "{src}"
         );
         assert!(
-            src.contains(".view(__page_0::page, ::fundamental::web::default_document)"),
+            src.contains(".view(|| ::fundamental::web::slot(\"/\", \"/\", __page_0::page()), ::fundamental::web::default_document)"),
             "{src}"
         );
     }
@@ -346,7 +335,7 @@ mod tests {
         let src = render_policy_registration(&tree, &dir);
         syn::parse_file(&src).expect("the registration parses");
         assert!(
-            src.contains("|(__model, __f0, __f1,)| __layout_0::layout(__layout_1::layout(__f0, __layout_2::layout(__f1, __page_0::page(__model))))"),
+            src.contains("|(__model, __f0, __f1,)| __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", __layout_1::layout(__f0, ::fundamental::web::slot(\"__layout_1\", \"/\", __layout_2::layout(__f1, ::fundamental::web::slot(\"__layout_2\", \"/teams/{team}\", ::fundamental::web::slot(\"/teams/{team}\", \"/teams/{team}\", __page_0::page(__model))))))))"),
             "{src}"
         );
     }
@@ -364,7 +353,7 @@ mod tests {
         let src = render_policy_registration(&tree, &dir);
         syn::parse_file(&src).expect("the registration parses");
         assert!(
-            src.contains("gate_page(::fundamental::web::PageRoute::gate(\n        |__refused| __layout_0::layout(__gate::page(__refused)),"),
+            src.contains("gate_page(::fundamental::web::PageRoute::gate(\n        |__refused| __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", __gate::page(__refused))),"),
             "only the root layout wraps the gate: {src}"
         );
     }
@@ -377,7 +366,7 @@ mod tests {
         ]);
         let src = render_policy_registration(&tree, &dir);
         assert!(
-            src.contains(".with_data::<__page_0::Data, _, _, _, _>(__page_0::page, ::fundamental::web::default_document)"),
+            src.contains(".with_data::<__page_0::Data, _, _, _, _>(|| ::fundamental::web::slot(\"/devices\", \"/devices\", __page_0::page()), ::fundamental::web::default_document)"),
             "{src}"
         );
     }
@@ -401,7 +390,9 @@ mod tests {
             "__gate::page(__refused)",
         ] {
             assert!(
-                src.contains(&format!("__layout_0::layout({special})")),
+                src.contains(&format!(
+                    "__layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", {special}))"
+                )),
                 "{special} wears only the root layout: {src}"
             );
         }
@@ -409,7 +400,7 @@ mod tests {
         assert!(!src.contains("__layout_1::layout(__gate"), "{src}");
         assert!(
             src.contains(
-                "|(__f0,)| __layout_0::layout(__layout_1::layout(__f0, __page_0::page()))"
+                "|(__f0,)| __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", __layout_1::layout(__f0, ::fundamental::web::slot(\"__layout_1\", \"/\", ::fundamental::web::slot(\"/\", \"/\", __page_0::page())))))"
             ),
             "the group's own page still gets its frame: {src}"
         );

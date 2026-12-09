@@ -8,6 +8,7 @@ use std::path::Path;
 use super::policy_registration::render_policy_registration;
 use super::route_fold::RouteFold;
 use super::route_tree::RouteTree;
+use super::slot_wrap::{layout_call, page_slot};
 
 /// Render `register_pages` source for `tree`, whose page files live under `pages_dir`.
 ///
@@ -149,7 +150,7 @@ fn emit_register_fn(out: &mut String, tree: &RouteTree, layout_idents: &BTreeMap
         } else {
             String::new()
         };
-        let body = route_body(index, route, layout_idents, document_call);
+        let body = route_body(index, route, tree, layout_idents, document_call);
         fold.emit_route(out, index, &bounds, &body);
     }
 }
@@ -162,15 +163,12 @@ fn data_bound(index: usize) -> String {
 fn route_body(
     index: usize,
     route: &super::route::Route,
+    tree: &RouteTree,
     layout_idents: &BTreeMap<&Path, String>,
     document_call: &str,
 ) -> String {
-    let view = page_view_expr(index, route, layout_idents);
-    // An unwrapped page is passed as its `page` fn; a `|| page()` closure trips clippy.
-    let render_arg = match view.strip_suffix("()") {
-        Some(path) if path == format!("__page_{index}::page") => path.to_string(),
-        _ => format!("|| {view}"),
-    };
+    // The page is always wrapped in its own slot, so the view is always a closure.
+    let render_arg = format!("|| {}", page_view_expr(index, route, tree, layout_idents));
     let render = if route.loads_data {
         format!(
             "let __data = ::fundamental::web::in_request_language(&__ctx, \
@@ -248,24 +246,21 @@ pub(super) fn root_layout_wrapped(
         layout.url_prefix == "/"
             && (!only_the_root_file || layout.file_path == Path::new("layout.rs"))
     }) {
-        if let Some(ident) = layout_idents.get(layout.file_path.as_path()) {
-            wrapped = format!("{ident}::layout({wrapped})");
-        }
+        wrapped = layout_call(tree, layout_idents, &layout.file_path, None, &wrapped);
     }
     wrapped
 }
 
-/// The page wrapped in its layout chain, outermost layout outermost.
+/// The page in its own slot, wrapped in its layout chain, outermost layout outermost.
 fn page_view_expr(
     index: usize,
     route: &super::route::Route,
+    tree: &RouteTree,
     layout_idents: &BTreeMap<&Path, String>,
 ) -> String {
-    let mut expr = format!("__page_{index}::page()");
+    let mut expr = page_slot(route, &format!("__page_{index}::page()"));
     for layout in route.layout_chain.iter().rev() {
-        if let Some(ident) = layout_idents.get(layout.as_path()) {
-            expr = format!("{ident}::layout({expr})");
-        }
+        expr = layout_call(tree, layout_idents, layout, None, &expr);
     }
     expr
 }
@@ -328,19 +323,86 @@ mod tests {
         ]);
         let src = render_page_registration(&tree, &dir);
         assert!(
-            src.contains("__layout_0::layout(__layout_1::layout(__page_0::page()))")
-                || src.contains("__layout_1::layout(__layout_0::layout(__page_0::page()))")
+            src.contains("__layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", __layout_1::layout(::fundamental::web::slot(\"__layout_1\", \"/users\", ::fundamental::web::slot(\"/users/{id}\", \"/users/{id}\", __page_0::page())))))")
+                || src.contains("__layout_1::layout(::fundamental::web::slot(\"__layout_1\", \"/\", __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/users\", ::fundamental::web::slot(\"/users/{id}\", \"/users/{id}\", __page_0::page())))))"),
+            "{src}"
         );
-        assert!(src.contains("__layout_0"));
-        assert!(src.contains("__layout_1"));
+    }
+
+    /// The slot calls of `src`, in order.
+    fn slots_of(src: &str) -> Vec<&str> {
+        src.match_indices("::fundamental::web::slot(")
+            .map(|(at, _)| &src[at..])
+            .collect()
     }
 
     #[test]
-    fn unwrapped_page_passes_the_fn_directly_not_a_redundant_closure() {
+    fn a_page_without_a_layout_has_one_slot_its_own() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE)]);
         let src = render_page_registration(&tree, &dir);
-        assert!(src.contains("render_page_stream(&__ctx, __page_0::page, ::fundamental::web::default_document).await"), "{src}");
-        assert!(!src.contains("|| __page_0::page()"), "{src}");
+        syn::parse_file(&src).expect("parses");
+        assert_eq!(slots_of(&src).len(), 1, "{src}");
+        assert!(
+            src.contains("render_page_stream(&__ctx, || ::fundamental::web::slot(\"/\", \"/\", __page_0::page()), ::fundamental::web::default_document).await"),
+            "{src}"
+        );
+    }
+
+    #[test]
+    fn a_nested_page_has_three_slots_outermost_first() {
+        let (tree, dir) = tree_from(&[
+            ("layout.rs", LAYOUT),
+            ("users/layout.rs", LAYOUT),
+            ("users/index.rs", PAGE),
+        ]);
+        let src = render_page_registration(&tree, &dir);
+        syn::parse_file(&src).expect("parses");
+        let slots = slots_of(&src);
+        assert_eq!(slots.len(), 3, "{src}");
+        assert!(slots[0].starts_with("::fundamental::web::slot(\"__layout_0\", \"/\", "));
+        assert!(slots[1].starts_with("::fundamental::web::slot(\"__layout_1\", \"/users\", "));
+        assert!(slots[2].starts_with("::fundamental::web::slot(\"/users\", \"/users\", "));
+    }
+
+    #[test]
+    fn two_pages_under_one_layout_share_its_slot_and_differ_in_their_own() {
+        let (tree, dir) = tree_from(&[("layout.rs", LAYOUT), ("a.rs", PAGE), ("b.rs", PAGE)]);
+        let src = render_page_registration(&tree, &dir);
+        let layout_slot = "::fundamental::web::slot(\"__layout_0\", \"/\", ";
+        assert_eq!(src.matches(layout_slot).count(), 2, "{src}");
+        assert!(src.contains("slot(\"/a\", \"/a\", "), "{src}");
+        assert!(src.contains("slot(\"/b\", \"/b\", "), "{src}");
+    }
+
+    #[test]
+    fn a_layout_under_a_capture_is_given_its_prefix_with_the_capture() {
+        let (tree, dir) = tree_from(&[
+            ("teams/[team]/layout.rs", LAYOUT),
+            ("teams/[team]/index.rs", PAGE),
+        ]);
+        let src = render_page_registration(&tree, &dir);
+        syn::parse_file(&src).expect("parses");
+        assert!(
+            src.contains("slot(\"__layout_0\", \"/teams/{team}\", "),
+            "{src}"
+        );
+    }
+
+    #[test]
+    fn no_layout_path_is_written_into_a_slot() {
+        let (tree, dir) = tree_from(&[
+            ("layout.rs", LAYOUT),
+            ("teams/[team]/layout.rs", LAYOUT),
+            ("teams/[team]/index.rs", PAGE),
+        ]);
+        let src = render_page_registration(&tree, &dir);
+        for slot in slots_of(&src) {
+            let args = slot.split_once(", __").map_or(slot, |(args, _)| args);
+            assert!(!args.contains("/layout"), "{args}");
+            assert!(!args.contains(".rs"), "{args}");
+            assert!(!args.contains('['), "{args}");
+            assert!(!args.contains(dir.to_string_lossy().as_ref()), "{args}");
+        }
     }
 
     #[test]
@@ -348,7 +410,7 @@ mod tests {
         let (tree, dir) = tree_from(&[("layout.rs", LAYOUT), ("index.rs", PAGE)]);
         let src = render_page_registration(&tree, &dir);
         assert!(
-            src.contains("render_page_stream(&__ctx, || __layout_0::layout(__page_0::page()), ::fundamental::web::default_document).await"),
+            src.contains("render_page_stream(&__ctx, || __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", ::fundamental::web::slot(\"/\", \"/\", __page_0::page()))), ::fundamental::web::default_document).await"),
             "{src}"
         );
     }
@@ -374,7 +436,7 @@ mod tests {
     fn a_page_without_data_is_generated_as_it_always_was() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE)]);
         let src = render_page_registration(&tree, &dir);
-        assert!(src.contains("::fundamental::web::render_page_stream(&__ctx, __page_0::page, ::fundamental::web::default_document).await"));
+        assert!(src.contains("::fundamental::web::render_page_stream(&__ctx, || ::fundamental::web::slot(\"/\", \"/\", __page_0::page()), ::fundamental::web::default_document).await"));
         assert!(!src.contains("PageData"));
         assert!(!src.contains("render_page_with"));
     }
@@ -434,7 +496,7 @@ mod tests {
         let src = render_page_registration(&tree, &dir);
         syn::parse_file(&src).expect("parsable");
         assert!(
-            src.contains("|| __layout_0::layout(__not_found::page())"),
+            src.contains("|| __layout_0::layout(::fundamental::web::slot(\"__layout_0\", \"/\", __not_found::page()))"),
             "a 404 outside the site's own chrome meets a reader who is already lost:\n{src}"
         );
     }
@@ -529,7 +591,7 @@ mod tests {
              <__page_0::Data as ::fundamental::web::PageData<S>>::load(&__ctx)).await?;"
         ));
         assert!(
-            src.contains("::fundamental::web::render_page_stream_with(&__ctx, __data, __page_0::page, ::fundamental::web::default_document).await")
+            src.contains("::fundamental::web::render_page_stream_with(&__ctx, __data, || ::fundamental::web::slot(\"/\", \"/\", __page_0::page()), ::fundamental::web::default_document).await")
         );
     }
 

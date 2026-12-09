@@ -14,8 +14,11 @@ The first public release.
   an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix
   with each captured segment (`[team]`) filled in from the request: the same layout under
   `/teams/acme` and `/teams/zen` gets two keys, and the query string never changes one. A key
-  holds no source path and no path segment in the clear. Nothing calls it yet; the generated
-  page tree will.
+  holds no source path and no path segment in the clear. Every page now carries slot comments:
+  the generated page tree wraps each layout's children in the layout's slot and the page in the
+  innermost one, so the slots of a page mirror its layout chain, outermost first. The not-found
+  page, the error page and the gate carry the root layout's slot only. No element is added and
+  the app writes nothing.
 - Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:
   &FiringJob<Name>) -> Result<Fire, AnyError>` declares a durable job and emits the marker type
   `Name`, a job kind of one kind: schedule, move and cancel the job by it through `ScheduleJobs`.
