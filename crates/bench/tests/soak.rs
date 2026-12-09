@@ -6,10 +6,7 @@ use fundamental_bench::{Soak, SoakReport, Step};
 use fundamental_core::Error as _;
 
 #[tokio::test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "reads /proc/self/status, Linux only"
-)]
+#[cfg_attr(not(unix), ignore = "reads memory from /proc or ps")]
 async fn a_soak_samples_memory_while_the_load_runs() {
     let report = Soak::new("noop")
         .concurrency(2)
