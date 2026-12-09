@@ -27,6 +27,7 @@ fundamental_manifest = { workspace = true, features = ["edit", "ledger"] }
 fundamental_messages_build.workspace = true
 toml.workspace = true
 fundamental_package.workspace = true
+fundamental_stored_names.workspace = true
 tempfile.workspace = true
 fundamental_local.workspace = true
 fundamental_encryption.workspace = true

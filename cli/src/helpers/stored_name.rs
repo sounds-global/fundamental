@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use fundamental_stored_names::names_lock;
+
 use super::StoredNameKind;
 
 /// The stored name of a mounted job, slice or projection, ordered by kind and then by name.
@@ -21,7 +23,7 @@ impl StoredName {
 
     /// The name as its line of `names.lock`, without the line end.
     pub(crate) fn line(&self) -> String {
-        format!("{} {}", self.kind, self.name)
+        names_lock::line(self.kind, &self.name)
     }
 }
 

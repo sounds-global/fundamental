@@ -5,79 +5,87 @@ use std::env::var;
 use std::fs::read_to_string;
 use std::path::Path;
 
+use fundamental_stored_names::{StoredNameKind, names_lock};
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{Error, LitStr};
 
 use super::mount_lists::MountLists;
-use super::named_declaration::NamedDeclaration;
-
-/// The committed file, beside the app crate's `Cargo.toml`.
-pub(crate) const FILE: &str = "names.lock";
 
 /// The names of one kind of declaration that an app's `names.lock` holds.
 ///
 /// `fun dev` and `fun build` write the file, a line `<kind> <name>` for each name the app
 /// mounts; a blank line or one starting with `#` says nothing.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RecordedNames {
+    /// The kind of declaration the names were read for, and the mount list that is checked.
+    kind: StoredNameKind,
     /// The file the names were read from, for the build to follow its changes.
     file: Option<String>,
     names: Vec<String>,
 }
 
 impl RecordedNames {
-    /// The names of `declaration` recorded by the crate being compiled; none when it has no
+    /// What a crate with no `names.lock` has recorded of `kind`: nothing.
+    pub(crate) fn empty(kind: StoredNameKind) -> Self {
+        Self {
+            kind,
+            file: None,
+            names: Vec::new(),
+        }
+    }
+
+    /// The names of `kind` recorded by the crate being compiled; none when it has no
     /// `names.lock`.
     ///
     /// # Errors
     /// When the file cannot be read, holds a line that is not `<kind> <name>`, or the crate
-    /// has several lists of `declaration`'s mount macro to check it against.
-    pub(crate) fn of_this_crate(declaration: NamedDeclaration) -> syn::Result<Self> {
+    /// has several lists of `kind`'s mount macro to check it against.
+    pub(crate) fn of_this_crate(kind: StoredNameKind) -> syn::Result<Self> {
         let Ok(dir) = var("CARGO_MANIFEST_DIR") else {
-            return Ok(Self::default());
+            return Ok(Self::empty(kind));
         };
-        Self::of_crate(Path::new(&dir), declaration)
+        Self::of_crate(Path::new(&dir), kind)
     }
 
-    /// The names of `declaration` recorded by the crate at `dir`; none when it has no
-    /// `names.lock`.
-    fn of_crate(dir: &Path, declaration: NamedDeclaration) -> syn::Result<Self> {
-        let path = dir.join(FILE);
+    /// The names of `kind` recorded by the crate at `dir`; none when it has no `names.lock`.
+    fn of_crate(dir: &Path, kind: StoredNameKind) -> syn::Result<Self> {
+        let path = dir.join(names_lock::FILE);
         if !path.exists() {
-            return Ok(Self::default());
+            return Ok(Self::empty(kind));
         }
         let refused = |problem: String| Error::new(Span::call_site(), problem);
         let within = |problem: String| refused(format!("{}: {problem}", path.display()));
         let text = read_to_string(&path).map_err(|error| within(error.to_string()))?;
-        let names = names_of(&text, declaration).map_err(within)?;
-        let lists = MountLists::under(&dir.join("src"), declaration).map_err(refused)?;
-        if let Some(refusal) = lists.refusal(declaration) {
+        let names = names_lock::recorded(&text)
+            .map_err(|line| within(line.to_string()))?
+            .into_iter()
+            .filter_map(|(of, name)| (of == kind).then_some(name))
+            .collect();
+        let lists = MountLists::under(&dir.join("src"), kind).map_err(refused)?;
+        if let Some(refusal) = lists.refusal(kind) {
             return Err(refused(refusal));
         }
         Ok(Self {
+            kind,
             file: Some(path.display().to_string()),
             names,
         })
     }
 
-    /// The check of `declaration`'s mount list: a constant that fails the build for each
-    /// recorded name that is neither among `mounted`, the name of each listed marker, nor in
-    /// `retired`, and for each retired name that is still mounted.
-    pub(crate) fn check(
-        &self,
-        declaration: NamedDeclaration,
-        mounted: &[TokenStream2],
-        retired: &[LitStr],
-    ) -> TokenStream2 {
-        let mount_macro = declaration.mount_macro();
+    /// The check of the kind's mount list: a constant that fails the build for each recorded
+    /// name that is neither among `mounted`, the name of each listed marker, nor in `retired`,
+    /// and for each retired name that is still mounted.
+    pub(crate) fn check(&self, mounted: &[TokenStream2], retired: &[LitStr]) -> TokenStream2 {
+        let kind = self.kind;
+        let mount_macro = kind.mount_macro();
         let retired_names: Vec<String> = retired.iter().map(LitStr::value).collect();
         let vanished = self
             .names
             .iter()
             .filter(|name| !retired_names.contains(name))
             .map(|name| {
-                let message = braces_escaped(&vanished_message(declaration, name));
+                let message = braces_escaped(&vanished_message(kind, name));
                 quote! {
                     if !mounted(#name) {
                         ::core::panic!(#message);
@@ -86,7 +94,7 @@ impl RecordedNames {
             });
         let kept = retired_names.iter().map(|name| {
             let message = braces_escaped(&format!(
-                "the {declaration} `{name}` is both mounted and retired in `{mount_macro}!`; \
+                "the {kind} `{name}` is both mounted and retired in `{mount_macro}!`; \
                  keep one"
             ));
             quote! {
@@ -132,10 +140,11 @@ impl RecordedNames {
 }
 
 /// What the build says of a recorded name that is no longer mounted: the name and both fixes.
-fn vanished_message(declaration: NamedDeclaration, name: &str) -> String {
-    let mount_macro = declaration.mount_macro();
+fn vanished_message(kind: StoredNameKind, name: &str) -> String {
+    let mount_macro = kind.mount_macro();
+    let file = names_lock::FILE;
     format!(
-        "the {declaration} `{name}` is recorded in {FILE} and `{mount_macro}!` no longer mounts \
+        "the {kind} `{name}` is recorded in {file} and `{mount_macro}!` no longer mounts \
          it, which strands what is stored under that name. If it was renamed, pin the old name \
          on the renamed function with `name = \"{name}\"`. If it is gone on purpose, list it as \
          retired: `{mount_macro}! {{ …, retired = [\"{name}\"] }}`"
@@ -145,34 +154,6 @@ fn vanished_message(declaration: NamedDeclaration, name: &str) -> String {
 /// `message` as a format string that prints it as it is.
 fn braces_escaped(message: &str) -> String {
     message.replace('{', "{{").replace('}', "}}")
-}
-
-/// The names `text` records for `declaration`, in its order.
-fn names_of(text: &str, declaration: NamedDeclaration) -> Result<Vec<String>, String> {
-    let mut names = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut words = line.split_whitespace();
-        let kind = words.next().and_then(NamedDeclaration::of_word);
-        match (kind, words.next(), words.next()) {
-            (Some(kind), Some(name), None) => {
-                if kind == declaration {
-                    names.push(name.to_owned());
-                }
-            }
-            _ => {
-                return Err(format!(
-                    "line {} is `{line}`, and a line is `job <name>`, `slice <name>` or \
-                     `projection <name>`",
-                    index.saturating_add(1)
-                ));
-            }
-        }
-    }
-    Ok(names)
 }
 
 #[cfg(test)]
@@ -185,6 +166,7 @@ mod tests {
 
     fn recorded(names: &[&str]) -> RecordedNames {
         RecordedNames {
+            kind: StoredNameKind::Job,
             file: None,
             names: names.iter().map(|name| (*name).to_owned()).collect(),
         }
@@ -196,18 +178,14 @@ mod tests {
             .map(|name| LitStr::new(name, Span::call_site()))
             .collect();
         recorded
-            .check(
-                NamedDeclaration::Job,
-                &[quote!(<LapseHold as JobFunction>::NAME)],
-                &retired,
-            )
+            .check(&[quote!(<LapseHold as JobFunction>::NAME)], &retired)
             .to_string()
     }
 
     /// A crate directory whose `names.lock` is `names`, with each of `sources` under `src`.
     fn crate_with(names: &str, sources: &[(&str, &str)]) -> TempDir {
         let dir = TempDir::new().expect("tempdir");
-        fs::write(dir.path().join(FILE), names).expect("write");
+        fs::write(dir.path().join(names_lock::FILE), names).expect("write");
         fs::create_dir_all(dir.path().join("src")).expect("src");
         for (file, text) in sources {
             fs::write(dir.path().join("src").join(file), text).expect("write");
@@ -215,64 +193,27 @@ mod tests {
         dir
     }
 
-    const TEXT: &str = "# written by fun\n\njob lapse_hold\nslice mine\njob invoice.reminder\n";
-
     #[test]
-    fn the_names_of_one_kind_are_read_in_order_past_comments_and_blank_lines() {
-        assert_eq!(
-            names_of(TEXT, NamedDeclaration::Job),
-            Ok(vec!["lapse_hold".to_owned(), "invoice.reminder".to_owned()])
-        );
-    }
-
-    #[test]
-    fn the_names_of_another_kind_are_left_out() {
-        assert_eq!(
-            names_of(TEXT, NamedDeclaration::Slice),
-            Ok(vec!["mine".to_owned()])
-        );
-    }
-
-    #[test]
-    fn a_kind_the_file_does_not_name_has_no_names() {
-        assert_eq!(names_of(TEXT, NamedDeclaration::Projection), Ok(vec![]));
-    }
-
-    #[test]
-    fn a_line_whose_first_word_is_no_kind_is_refused_with_its_number() {
-        let problem = names_of("job lapse_hold\ntable holds\n", NamedDeclaration::Job)
-            .expect_err("`table` is no kind");
-        assert!(problem.contains("line 2 is `table holds`"), "{problem}");
-    }
-
-    #[test]
-    fn a_line_with_two_names_is_refused_with_its_number() {
-        let problem =
-            names_of("job a b\n", NamedDeclaration::Slice).expect_err("two names on one line");
-        assert!(problem.contains("line 1"), "{problem}");
+    fn only_the_names_of_the_kind_asked_for_are_read() {
+        let dir = crate_with("job lapse_hold\nslice mine\njob send_reminder\n", &[]);
+        let read = RecordedNames::of_crate(dir.path(), StoredNameKind::Job).expect("readable");
+        assert_eq!(read.names, ["lapse_hold", "send_reminder"]);
     }
 
     #[test]
     fn a_crate_without_the_file_has_recorded_nothing() {
         let dir = TempDir::new().expect("tempdir");
-        let read = RecordedNames::of_crate(dir.path(), NamedDeclaration::Job)
-            .expect("no file is no error");
-        assert_eq!(read, RecordedNames::default());
-    }
-
-    #[test]
-    fn the_names_the_file_holds_are_read() {
-        let dir = crate_with("job lapse_hold\n", &[]);
-        let read = RecordedNames::of_crate(dir.path(), NamedDeclaration::Job).expect("readable");
-        assert_eq!(read.names, ["lapse_hold"]);
+        let read =
+            RecordedNames::of_crate(dir.path(), StoredNameKind::Job).expect("no file is no error");
+        assert_eq!(read, RecordedNames::empty(StoredNameKind::Job));
     }
 
     #[test]
     fn the_build_follows_the_file_it_read() {
         let dir = crate_with("job lapse_hold\n", &[]);
-        let read = RecordedNames::of_crate(dir.path(), NamedDeclaration::Job).expect("readable");
+        let read = RecordedNames::of_crate(dir.path(), StoredNameKind::Job).expect("readable");
         let check = checked(&read, &[]);
-        let path = dir.path().join(FILE).display().to_string();
+        let path = dir.path().join(names_lock::FILE).display().to_string();
         assert!(
             check.contains("include_str !") && check.contains(&path),
             "{check}"
@@ -280,13 +221,14 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_cannot_be_parsed_is_refused_naming_it() {
+    fn a_file_that_cannot_be_parsed_is_refused_naming_it_and_the_line() {
         let dir = crate_with("lapse_hold\n", &[]);
-        let refusal = RecordedNames::of_crate(dir.path(), NamedDeclaration::Job)
+        let refusal = RecordedNames::of_crate(dir.path(), StoredNameKind::Job)
             .expect_err("a bare name is refused")
             .to_string();
-        let path = dir.path().join(FILE).display().to_string();
+        let path = dir.path().join(names_lock::FILE).display().to_string();
         assert!(refusal.contains(&path), "{refusal}");
+        assert!(refusal.contains("line 1 is `lapse_hold`"), "{refusal}");
     }
 
     #[test]
@@ -295,7 +237,7 @@ mod tests {
             "slice mine\n",
             &[("lib.rs", "fundamental::mount_slices! { Mine }\n")],
         );
-        let read = RecordedNames::of_crate(dir.path(), NamedDeclaration::Slice).expect("one list");
+        let read = RecordedNames::of_crate(dir.path(), StoredNameKind::Slice).expect("one list");
         assert_eq!(read.names, ["mine"]);
     }
 
@@ -308,7 +250,7 @@ mod tests {
                 ("web.rs", "fundamental::mount_slices! { Theirs }\n"),
             ],
         );
-        let refusal = RecordedNames::of_crate(dir.path(), NamedDeclaration::Slice)
+        let refusal = RecordedNames::of_crate(dir.path(), StoredNameKind::Slice)
             .expect_err("each list would miss the other's names")
             .to_string();
         assert!(
@@ -327,7 +269,7 @@ mod tests {
                 ("lib.rs", "fundamental::mount_jobs! { LapseHold }\n"),
             ],
         );
-        let read = RecordedNames::of_crate(dir.path(), NamedDeclaration::Job).expect("one list");
+        let read = RecordedNames::of_crate(dir.path(), StoredNameKind::Job).expect("one list");
         assert_eq!(read.names, ["lapse_hold"]);
     }
 
@@ -343,7 +285,7 @@ mod tests {
 
     #[test]
     fn the_failure_of_a_vanished_name_names_it() {
-        let message = vanished_message(NamedDeclaration::Job, "send_reminder");
+        let message = vanished_message(StoredNameKind::Job, "send_reminder");
         assert!(
             message.contains("the job `send_reminder` is recorded in names.lock"),
             "{message}"
@@ -352,13 +294,13 @@ mod tests {
 
     #[test]
     fn the_failure_of_a_vanished_name_tells_to_pin_it() {
-        let message = vanished_message(NamedDeclaration::Job, "send_reminder");
+        let message = vanished_message(StoredNameKind::Job, "send_reminder");
         assert!(message.contains("`name = \"send_reminder\"`"), "{message}");
     }
 
     #[test]
     fn the_failure_of_a_vanished_name_tells_to_retire_it() {
-        let message = vanished_message(NamedDeclaration::Job, "send_reminder");
+        let message = vanished_message(StoredNameKind::Job, "send_reminder");
         assert!(
             message.contains("`mount_jobs! { …, retired = [\"send_reminder\"] }`"),
             "{message}"
@@ -403,7 +345,7 @@ mod tests {
 
     #[test]
     fn the_mounted_names_are_those_of_the_listed_markers() {
-        let check = checked(&RecordedNames::default(), &[]);
+        let check = checked(&RecordedNames::empty(StoredNameKind::Job), &[]);
         assert!(
             check.contains("const MOUNTED : & [& str] = & [< LapseHold as JobFunction > :: NAME]"),
             "{check}"
@@ -412,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_crate_that_recorded_nothing_has_nothing_to_fail_for() {
-        let check = checked(&RecordedNames::default(), &[]);
+        let check = checked(&RecordedNames::empty(StoredNameKind::Job), &[]);
         assert!(
             !check.contains("panic") && !check.contains("include_str"),
             "{check}"

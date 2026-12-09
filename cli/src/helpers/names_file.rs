@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use fundamental_stored_names::names_lock;
 use tracing::instrument;
 
-use super::{StoredName, StoredNameKind, read_if_present, write_file};
+use super::{StoredName, read_if_present, write_file};
 use crate::CliError;
 
 /// An app's `names.lock`, beside its `Cargo.toml`: a line `<kind> <name>` for each job, slice
@@ -23,7 +24,7 @@ pub(crate) struct NamesFile {
 
 impl NamesFile {
     /// The file's name.
-    pub(crate) const NAME: &'static str = "names.lock";
+    pub(crate) const NAME: &'static str = names_lock::FILE;
 
     /// What a new file opens with.
     pub(crate) const HEADER: &'static str = "\
@@ -99,28 +100,15 @@ impl NamesFile {
 /// [`CliError::NamesFileShape`] for the first line that is not `<kind> <name>`.
 #[instrument(level = "debug", skip_all, fields(path = %path.display()))]
 fn recorded_in(text: &str, path: &Path) -> Result<BTreeSet<StoredName>, CliError> {
-    let mut recorded = BTreeSet::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut words = line.split_whitespace();
-        let kind = words.next().and_then(StoredNameKind::of_word);
-        match (kind, words.next(), words.next()) {
-            (Some(kind), Some(name), None) => {
-                recorded.insert(StoredName::new(kind, name));
-            }
-            _ => {
-                return Err(CliError::NamesFileShape {
-                    path: path.display().to_string(),
-                    line: index.saturating_add(1),
-                    text: line.to_owned(),
-                });
-            }
-        }
-    }
-    Ok(recorded)
+    let recorded = names_lock::recorded(text).map_err(|refused| CliError::NamesFileShape {
+        path: path.display().to_string(),
+        line: refused.number,
+        text: refused.text,
+    })?;
+    Ok(recorded
+        .into_iter()
+        .map(|(kind, name)| StoredName::new(kind, name))
+        .collect())
 }
 
 #[cfg(test)]
@@ -128,6 +116,7 @@ mod tests {
     use std::fs;
 
     use fundamental::Error as _;
+    use fundamental_stored_names::StoredNameKind;
     use tempfile::TempDir;
 
     use super::*;
@@ -234,12 +223,5 @@ mod tests {
         assert!(message.contains("names.lock"), "{message}");
         assert!(message.contains("line 2"), "{message}");
         assert!(message.contains("`table holds`"), "{message}");
-    }
-
-    #[test]
-    fn a_line_with_more_than_a_kind_and_a_name_is_refused() {
-        let dir = app_with(Some("job lapse hold\n"));
-        let err = NamesFile::of_app(dir.path()).expect_err("two names on one line");
-        assert_eq!(err.error_code(), "CLI_109");
     }
 }

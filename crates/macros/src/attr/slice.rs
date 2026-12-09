@@ -7,9 +7,9 @@ use syn::parse::{Parse, ParseStream};
 use syn::{FnArg, ItemFn, LitStr, Type, Visibility, parse_macro_input};
 
 use super::marker_name::marker_name;
-use super::named_declaration::NamedDeclaration;
 use super::stored_name::StoredName;
 use crate::derives::{db_path, sync_path, sync_server_path};
+use fundamental_stored_names::StoredNameKind;
 
 /// Entry point for `#[slice(Model)]`, `#[slice(Model, name = "name")]` or `#[slice(Model, "name")]`.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -49,9 +49,7 @@ fn build(args: SliceArgs, item: ItemFn) -> syn::Result<TokenStream2> {
         ));
     }
 
-    let name = args
-        .name
-        .resolve(&item.sig.ident, NamedDeclaration::Slice)?;
+    let name = args.name.resolve(&item.sig.ident, StoredNameKind::Slice)?;
     let marker = marker_arm(&args, &name, &item);
     let server = server_arm(&item);
 
@@ -143,6 +141,8 @@ fn params_type(item: &ItemFn, sync: &TokenStream2) -> TokenStream2 {
 
 #[cfg(test)]
 mod tests {
+    use fundamental_stored_names::GIVEN_NAME_CASES;
+
     use super::*;
     use proc_macro2::Span;
     use syn::parse_quote;
@@ -249,6 +249,22 @@ mod tests {
             overridden.contains("const NAME : & 'static str = \"custom\""),
             "{overridden}"
         );
+    }
+
+    #[test]
+    fn each_attribute_of_the_shared_cases_gives_the_name_the_cli_reads_from_it() {
+        let cases = GIVEN_NAME_CASES
+            .iter()
+            .filter(|case| case.kind == StoredNameKind::Slice);
+        for case in cases {
+            let args: SliceArgs = case
+                .parsed()
+                .expect(case.attribute)
+                .parse_args()
+                .expect(case.attribute);
+            let given = args.name.0.map(|name| name.value());
+            assert_eq!(given.as_deref(), case.given, "{}", case.attribute);
+        }
     }
 
     #[test]

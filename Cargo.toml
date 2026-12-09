@@ -197,6 +197,7 @@ fundamental_i18n = { path = "crates/i18n" }
 fundamental_messages = { path = "crates/messages" }
 fundamental_messages_build = { path = "crates/messages_build" }
 fundamental_i18n_keys = { path = "crates/i18n_keys" }
+fundamental_stored_names = { path = "crates/stored_names" }
 fundamental_nats = { path = "crates/nats" }
 fundamental_observability = { path = "crates/observability" }
 fundamental_ws = { path = "crates/ws" }
