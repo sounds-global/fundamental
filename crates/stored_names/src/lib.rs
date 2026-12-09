@@ -14,6 +14,9 @@
 //! Each side keeps its own adapter over these: the macros turn a refusal into a compile error
 //! with a span, the CLI into an error or an unknown mount.
 
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 mod given_name;
 mod given_name_cases;
 mod kind;

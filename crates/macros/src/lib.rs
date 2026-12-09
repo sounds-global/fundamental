@@ -1055,13 +1055,38 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// cannot be traced, so its name is not recorded and `fun names check` fails with `CLI_108`.
 ///
 /// # Example
-/// ```ignore
-/// mount_slices! { Mine, Channel }
-/// // generated (server): fn register_slices(SliceRegistry) -> SliceRegistry
-/// // generated (web):    mod slices { fn mine(..); fn channel(..); }
+/// ```
+/// use fundamental::sync_server::SliceRegistry;
+/// use fundamental::{Model, slice};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "animals")]
+/// struct Animal {
+///     #[model(id)]
+///     id: String,
+///     owner_id: String,
+///     herd_id: String,
+/// }
+///
+/// #[slice(Animal)]
+/// async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+/// }
+///
+/// #[slice(Animal)]
+/// async fn herd(ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("herd_id", ctx.user_id().as_str()))
+/// }
 ///
 /// // `theirs` was served once and is not any more.
-/// mount_slices! { Mine, Channel, retired = ["theirs"] }
+/// fundamental::mount_slices! { Mine, Herd, retired = ["theirs"] }
+///
+/// // generated (server): fn register_slices(SliceRegistry) -> SliceRegistry
+/// // generated (web):    mod slices { fn mine(..); fn herd(..); }
+/// let registry = register_slices(SliceRegistry::new());
+/// assert!(registry.contains("mine"));
+/// assert!(registry.contains("herd"));
+/// assert!(!registry.contains("theirs"));
 /// ```
 #[proc_macro]
 pub fn mount_slices(input: TokenStream) -> TokenStream {
