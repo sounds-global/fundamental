@@ -10,7 +10,7 @@ use fundamental_db::{
 };
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
-use tracing::{Span, info, instrument, warn};
+use tracing::{Span, info, instrument};
 
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::schedule_jobs::{due_assignments, in_range, key};
@@ -61,6 +61,9 @@ where
 
     /// Fires `job`, answering what the attempt found.
     ///
+    /// A failure is not logged here: the drain that handed `job` over logs it once, as it records
+    /// it on the row and defers the job to its next attempt.
+    ///
     /// # Errors
     ///
     /// [`JobError::UnknownKind`] or [`JobError::IdentityMismatch`] for a row this application
@@ -68,7 +71,7 @@ where
     /// [`JobError::PostponeRefused`] when it postponed to an instant it may not, each having rolled
     /// its writes back; [`JobError::VerdictNotRecorded`] when its verdict could not be written; a
     /// store error otherwise.
-    #[instrument(name = "jobs.fire", skip(self, job), fields(job_id = %job.job_id(), kind = %job.kind, bucket = job.bucket, due_at = %job.due_at, attempt = job.attempts + 1, lateness_ms = Empty, outcome = Empty, not_before = Empty, next_attempt_at = Empty), err(Debug))]
+    #[instrument(name = "jobs.fire", skip(self, job), fields(job_id = %job.job_id(), kind = %job.kind, bucket = job.bucket, due_at = %job.due_at, attempt = job.attempts + 1, lateness_ms = Empty, outcome = Empty, not_before = Empty, next_attempt_at = Empty))]
     pub async fn fire(&self, job: &ScheduledJob) -> Result<FireOutcome, JobError> {
         let set = self
             .sets
@@ -107,7 +110,6 @@ pub(crate) struct Claimed {
 
 #[expect(
     clippy::too_many_lines,
-    clippy::cognitive_complexity,
     clippy::too_many_arguments,
     reason = "readability baseline"
 )]
@@ -147,11 +149,9 @@ where
         let verdict = match handler.fire(tx, &job).await {
             Ok(verdict) => verdict,
             Err(cause) => {
-                let handler_code = cause.get().error_code().to_owned();
-                warn!(handler_code, "job handler failed; its writes roll back");
                 return Err(JobError::HandlerFailed {
                     kind: kind.value().to_owned(),
-                    handler_code,
+                    handler_code: cause.get().error_code().to_owned(),
                     cause,
                 });
             }

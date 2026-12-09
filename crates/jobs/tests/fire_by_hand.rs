@@ -374,3 +374,27 @@ async fn a_firing_by_hand_is_logged_with_the_spans_and_events_of_the_surface() {
     assert!(logs_contain("job function called job=\"invoice.reminder\""));
     assert!(logs_contain("job attempt answered outcome=\"fired\""));
 }
+
+#[tokio::test]
+#[traced_test]
+async fn a_job_failing_by_hand_is_logged_once_by_the_drain_that_records_it() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let app = commands(&pool, App::refusing());
+
+    let _failed = app
+        .jobs()
+        .fire("lapse_hold", Some("hold/1"))
+        .await
+        .expect_err("the job refused");
+
+    logs_assert(|lines| {
+        let logged: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("TEST_JOB_001"))
+            .collect();
+        match logged.as_slice() {
+            [once] if once.contains("outbox relay failed") => Ok(()),
+            _ => Err(format!("{logged:#?}")),
+        }
+    });
+}
