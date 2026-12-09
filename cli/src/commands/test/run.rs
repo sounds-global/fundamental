@@ -40,7 +40,7 @@ pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliRes
     test_building_in(root, args, ctx, None)
 }
 
-/// As [`test`], building under `target` instead of the directory cargo resolves, when given.
+/// As [`test()`], building under `target` instead of the directory cargo resolves, when given.
 ///
 /// A run that sets `CARGO_TARGET_DIR` shares one report with every other run under it; a caller
 /// that must not (a test running on its own crate) names its own.
