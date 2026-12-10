@@ -94,25 +94,43 @@
     for (const child of node.children) await traverse(child, mod);
   }
 
+  // Settles once the first walk is over, however it ended. An island brought to life after the
+  // page's first load waits for it, so it never runs while the first page's data is still served.
+  let endFirstWalk;
+  const firstWalkOver = new Promise((resolve) => {
+    endFirstWalk = resolve;
+  });
+
   import(bundleUrl)
     .then(async (mod) => {
       // Leptos's published escape hatch for an island that arrives after the walk — a
       // fragment inserted by the islands router, or by an island of the page's own. Kept
       // because removing it would take a documented capability away in silence.
-      window.__hydrateIsland = (el, id) => hydrateIsland(el, id, mod);
+      window.__hydrateIsland = async (el, id) => {
+        await firstWalkOver;
+        return hydrateIsland(el, id, mod);
+      };
       await mod.default({ module_or_path: wasmUrl });
       // The bundle's `hydrate` export: `fundamental_web::hydrate`, which establishes the
       // root reactive owner every island hydrates beneath. It must run before the walk.
       mod.hydrate();
       // A part of the page swapped in place by script brings islands this walk never saw: it is
       // walked as the body is, parents before their children. Published once the root owner is.
-      window.__hydrateWithin = (root) => traverse(root, mod);
-      await traverse(document.body, mod);
-      // The data serialised into the page was for the islands just walked. Leptos 0.8 never
-      // ends its first hydration in islands mode, so it is ended here: an island brought to life
-      // from now on loads its own data, never another island's. A bundle built without
-      // `fundamental_web` has no such export, and its islands are left as Leptos leaves them.
-      if (mod.fundamentalFirstWalkDone) mod.fundamentalFirstWalkDone();
+      window.__hydrateWithin = async (root) => {
+        await firstWalkOver;
+        return traverse(root, mod);
+      };
+      try {
+        await traverse(document.body, mod);
+      } finally {
+        // The data serialised into the page was for the islands of this walk. Leptos 0.8 never
+        // ends its first hydration in islands mode, so it is ended here, also when an island of
+        // the walk failed: an island brought to life from now on loads its own data, never
+        // another island's. A bundle built without `fundamental_web` has no such export, and
+        // its islands are left as Leptos leaves them.
+        if (mod.fundamentalFirstWalkDone) mod.fundamentalFirstWalkDone();
+        endFirstWalk();
+      }
       declare("complete");
     })
     .catch((error) => {
@@ -120,5 +138,7 @@
       // every island stayed dead, and nothing said why. A swallowed error is a bug.
       declare("failed");
       console.error("fundamental: island hydration failed.", error);
+      // An island asked for later is refused by the same failure, rather than kept waiting.
+      endFirstWalk();
     });
 })();

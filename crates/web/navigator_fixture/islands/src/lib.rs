@@ -6,15 +6,23 @@
 
 #![forbid(unsafe_code)]
 
+mod failing_island;
+mod name_resource;
 mod page_counter;
 mod record_name;
+mod records;
 mod shell_counter;
-
-pub use page_counter::PageCounter;
+// Compiled for the server only: the real bundle does not carry it.
 #[cfg(not(feature = "hydrate"))]
-pub use record_name::UnbundledRecordName;
-pub use record_name::{RecordName, record_name};
+mod unbundled_record_name;
+
+pub use failing_island::FailingIsland;
+pub use page_counter::PageCounter;
+pub use record_name::RecordName;
+pub use records::RECORDS;
 pub use shell_counter::ShellCounter;
+#[cfg(not(feature = "hydrate"))]
+pub use unbundled_record_name::UnbundledRecordName;
 
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::wasm_bindgen;

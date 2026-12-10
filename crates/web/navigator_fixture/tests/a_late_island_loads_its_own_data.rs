@@ -34,17 +34,23 @@ fn swap_in(path: &str) -> String {
 /// Opens `path` and waits until its islands are alive, saying what the page declared and
 /// logged when they never are.
 async fn open(page: &Page, fixture: &Fixture, path: &str) {
+    open_until(page, fixture, path, "complete").await;
+}
+
+/// Opens `path` and waits until the page declares its hydration `state`, saying what it
+/// declared and logged when it never does.
+async fn open_until(page: &Page, fixture: &Fixture, path: &str, state: &str) {
     const STATE: &str = "document.documentElement.dataset.hydration";
     page.goto(&fixture.url(path))
         .await
         .unwrap_or_else(|error| panic!("{path} does not load: {error}"));
     if let Err(error) = page
-        .wait_for(&format!("{STATE} === 'complete'"), Duration::from_secs(15))
+        .wait_for(&format!("{STATE} === '{state}'"), Duration::from_secs(15))
         .await
     {
-        let state: Option<String> = page.eval(STATE).await.unwrap_or_default();
+        let declared: Option<String> = page.eval(STATE).await.unwrap_or_default();
         panic!(
-            "hydration of {path} never completed, it is {state:?}: {error}; console: {:?}",
+            "hydration of {path} never became {state}, it is {declared:?}: {error}; console: {:?}",
             page.console()
         );
     }
@@ -123,6 +129,41 @@ async fn an_island_put_in_after_the_first_walk_asks_for_its_own_record() {
             "the late island showed the first page's record: {shown:?}"
         );
         assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_island_put_in_after_a_first_walk_that_failed_asks_for_its_own_record() {
+    in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
+        // Its first walk stops at an island that throws, before the second of Ada's names, so
+        // the value serialised for that one is left unread where the next island would look.
+        open_until(page, fixture, "/records/failing", "failed").await;
+        shows(page, "Ada Lovelace").await;
+
+        let swapped: bool = page
+            .eval(&swap_in("/records/grace"))
+            .await
+            .expect("the other record's content is put in and brought to life");
+        assert!(swapped);
+        shows(page, "Grace Hopper").await;
+
+        assert_eq!(name_requests(page), ["/names/grace"]);
+        let shown: Vec<String> = page
+            .eval("window.__shown")
+            .await
+            .expect("reads what the island showed");
+        assert!(
+            !shown.iter().any(|name| name == "Ada Lovelace"),
+            "the late island showed the first page's record: {shown:?}"
+        );
+        let console = page.console();
+        assert!(
+            console
+                .iter()
+                .any(|line| line.text.contains("island hydration failed")),
+            "the failed walk is reported: {console:?}"
+        );
     })
     .await;
 }

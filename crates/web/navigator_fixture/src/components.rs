@@ -4,9 +4,11 @@
 //! The islands themselves live in the fixture's islands crate, `islands/`, not in `pages/`, as
 //! an app's do.
 
+use any_spawner::Executor;
 use fundamental::web::prelude::*;
+use tracing::debug;
 
-use crate::{PageCounter, RecordName, ShellCounter};
+use crate::{FailingIsland, PageCounter, RecordName, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.
@@ -21,6 +23,7 @@ pub(crate) fn components() -> Vec<(&'static str, String)> {
             "RecordName",
             component(view! { <RecordName record="ada".to_owned() /> }),
         ),
+        ("FailingIsland", component(view! { <FailingIsland /> })),
     ]
 }
 
@@ -31,7 +34,9 @@ pub(crate) fn components() -> Vec<(&'static str, String)> {
 fn component(island: impl RenderHtml) -> String {
     // An island with a resource starts loading it as it renders, on the executor the server's
     // own render starts; an error only says it is already running.
-    let _ = any_spawner::Executor::init_tokio();
+    if let Err(error) = Executor::init_tokio() {
+        debug!(%error, "the executor the islands' resources load on is already running");
+    }
     let html = Owner::new().with(|| island.to_html());
     component_id(&html)
         .unwrap_or_else(|| panic!("an island renders a component id: {html}"))
@@ -68,14 +73,14 @@ mod tests {
     async fn every_island_is_listed_with_the_id_its_render_carries() {
         let components = components();
         let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["ShellCounter", "PageCounter", "RecordName"]);
-        let (shell, page, record) = (&components[0].1, &components[1].1, &components[2].1);
-        assert!(
-            !shell.is_empty() && !page.is_empty() && !record.is_empty(),
-            "{components:?}"
+        assert_eq!(
+            names,
+            ["ShellCounter", "PageCounter", "RecordName", "FailingIsland"]
         );
-        assert_ne!(shell, page);
-        assert_ne!(page, record);
-        assert_ne!(shell, record);
+        let ids: Vec<&String> = components.iter().map(|(_, id)| id).collect();
+        assert!(ids.iter().all(|id| !id.is_empty()), "{components:?}");
+        for (index, id) in ids.iter().enumerate() {
+            assert!(!ids[index + 1..].contains(id), "{components:?}");
+        }
     }
 }

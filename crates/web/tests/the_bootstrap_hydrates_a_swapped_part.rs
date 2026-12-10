@@ -7,8 +7,29 @@ use fundamental_web::hydration_bootstrap;
 fn the_bootstrap_hydrates_the_islands_within_a_part() {
     let bootstrap = hydration_bootstrap();
     assert!(
-        bootstrap.contains("window.__hydrateWithin = (root) => traverse(root, mod);"),
+        bootstrap.contains(
+            "window.__hydrateWithin = async (root) => {\n        await firstWalkOver;\n        \
+             return traverse(root, mod);\n      };"
+        ),
         "no walk for a swapped part: {bootstrap}"
+    );
+}
+
+#[test]
+fn a_part_is_walked_only_once_the_first_walk_is_over() {
+    let bootstrap = hydration_bootstrap();
+    let over = bootstrap
+        .find("finally {")
+        .expect("the first walk's end, however it went");
+    let ended = bootstrap
+        .find("mod.fundamentalFirstWalkDone();")
+        .expect("the first hydration is ended");
+    let released = bootstrap
+        .find("endFirstWalk();")
+        .expect("late parts are let in");
+    assert!(
+        over < ended && ended < released,
+        "a part could be walked while the first page's data is still served: {bootstrap}"
     );
 }
 
