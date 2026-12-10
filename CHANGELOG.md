@@ -1644,6 +1644,14 @@ The first public release.
 
 ### Fixed
 
+- The sample home page (`pages/index.rs`) of a web app with an islands crate, written by
+  `fun new --surfaces web` and `fun add surface web`, no longer says to write an `#[island]` in
+  `apps/<app>/islands`, where the app's pages cannot reach it. It says an island lives in a crate
+  the islands crate uses, the domain crate by default, that the page renders it from that crate,
+  that it is never written in `pages/`, and that this crate needs a direct `leptos` dependency with the
+  `islands` feature, an `ssr` feature and a `hydrate` feature. The commented `Counter` sample is
+  `pub`, to put in that crate. This matches the islands crate's own header and what
+  `fun add surface web` prints. The sample page of an app without an islands crate is unchanged.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
