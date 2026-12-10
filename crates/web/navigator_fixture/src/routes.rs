@@ -1,18 +1,25 @@
 //! The fixture app's routes: the pages generated from `pages/`, and what their forms post to.
 
 use fundamental::AnyError;
-use fundamental::web::Router;
+use fundamental::web::{Router, StaticAsset};
 
+use crate::PROBE_PATH;
 use crate::pages::register_pages;
 
+/// What a probe island's query reads; only the request matters.
+const PROBE_ANSWER: &[u8] = b"read";
+
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
-/// route a page's form posts to.
+/// route a page's form posts to, and what a probe island reads.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
 /// # Errors
 /// When a generated page cannot be registered.
 pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
-    let router = register_pages(router)?;
+    let router = register_pages(router)?.static_asset(
+        PROBE_PATH,
+        StaticAsset::typed(PROBE_ANSWER.to_vec(), "text/plain; charset=utf-8"),
+    );
     Ok(router)
 }

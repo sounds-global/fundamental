@@ -22,6 +22,17 @@ The first public release.
   innermost one, so the slots of a page mirror its layout chain, outermost first. The not-found
   page, the error page and the gate carry the root layout's slot only. No element is added and
   the app writes nothing.
+- An island can be disposed. The island bootstrap brings each island to life beneath a reactive
+  owner of its own, which it remembers for the island's element, and `window.__disposeWithin(node)`
+  disposes every island inside that part of the page, the node itself included: each island's
+  clean-up runs once, its effects stop, and its queries read no more after a write. An island
+  in another's children is owned by that island too, and goes with it. Disposing a part again,
+  or a part with no island, does nothing; the entry takes a node of the page and nothing else.
+  A first load hydrates as before. This stands in for Leptos 0.9's own island disposal and goes
+  at that upgrade. Known limit on Leptos 0.8: the island macro forgets the island's view state,
+  which is not freed until the next full page load. The bootstrap's text changed, and with it
+  the content security policy hash that admits it; the policy is otherwise the same. An app's
+  island bundle exports the owner from `fundamental_web` by itself, so it writes nothing.
 - Every app serves the navigator script at `/_fundamental/navigator.js`, linked by version
   and cached like the island bundle, and every document loads it as a module from the end of its
   head: a page with an island bundle, a page without one, and an app's own document, which is not
