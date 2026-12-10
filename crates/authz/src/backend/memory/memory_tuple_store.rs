@@ -8,8 +8,8 @@ use fundamental_sql_memory::MemoryDatabase;
 use tracing::{Span, debug, instrument, warn};
 
 use super::memory_read_scope::MemoryReadScope;
-use crate::backend::SqlTupleStore;
 use crate::backend::sql::RelationTupleRow;
+use crate::backend::sql::tuple_reads;
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
 use crate::tuple::{
@@ -99,7 +99,7 @@ impl MemoryTupleStore {
         Ok(copy)
     }
 
-    /// Runs a filtered tuple query on the evaluation's copy: the one place rows become tuples.
+    /// Runs a filtered tuple query on the evaluation's copy.
     #[instrument(skip(scope, builder))]
     async fn query(
         scope: &MemoryReadScope,
@@ -110,7 +110,7 @@ impl MemoryTupleStore {
             .repository::<RelationTupleRow>()
             .execute(&builder)
             .await?;
-        rows.into_iter().map(RelationTupleRow::into_tuple).collect()
+        tuple_reads::tuples_of(rows)
     }
 }
 
@@ -153,8 +153,8 @@ impl TupleStore for MemoryTupleStore {
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
         let tuples =
-            Self::query(scope, SqlTupleStore::edge_query(object, relation, subject)).await?;
-        Ok(SqlTupleStore::edge_of(tuples))
+            Self::query(scope, tuple_reads::edge_query(object, relation, subject)).await?;
+        Ok(tuple_reads::edge_of(tuples))
     }
 
     #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
@@ -167,7 +167,7 @@ impl TupleStore for MemoryTupleStore {
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         Self::query(
             scope,
-            SqlTupleStore::usersets_query(object, relation, limit),
+            tuple_reads::usersets_query(object, relation, limit),
         )
         .await
     }
@@ -180,7 +180,7 @@ impl TupleStore for MemoryTupleStore {
         relation: &RelationName,
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
-        Self::query(scope, SqlTupleStore::all_query(object, relation, limit)).await
+        Self::query(scope, tuple_reads::all_query(object, relation, limit)).await
     }
 
     #[instrument(skip(self, scope), fields(subject = %subject, limit))]
@@ -194,7 +194,7 @@ impl TupleStore for MemoryTupleStore {
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         Self::query(
             scope,
-            SqlTupleStore::by_subject_query(subject, object_namespace, relation, limit),
+            tuple_reads::by_subject_query(subject, object_namespace, relation, limit),
         )
         .await
     }

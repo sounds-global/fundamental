@@ -6,6 +6,8 @@ mod sql_transaction_scope;
 mod sql_transaction_view;
 mod sql_tuple_migrations;
 mod sql_tuple_store;
+// How a read of the tuple model is keyed and decoded, shared by every store that holds its rows.
+pub(crate) mod tuple_reads;
 mod tuple_table_problems;
 
 // The memory store holds its tuples as these rows, so both stores key a tuple alike.
