@@ -2,7 +2,9 @@
 //!
 //! Each case takes an empty store and asserts what it reads back, never how the store holds its
 //! tuples. A test binary runs the whole set against its store with [`store_cases!`], naming an
-//! `async fn` that returns an empty store.
+//! `async fn` that returns an empty store. Its name builders are the binary's fixtures too.
+
+use std::slice;
 
 use fundamental_authz::schema::{CaveatName, CaveatValue, NamespaceName, RelationName};
 use fundamental_authz::tuple::{
@@ -40,19 +42,19 @@ macro_rules! store_cases {
 }
 pub(crate) use store_cases;
 
-fn ns(name: &str) -> NamespaceName {
+pub(crate) fn ns(name: &str) -> NamespaceName {
     NamespaceName::new(name).expect("valid namespace")
 }
-fn id(value: &str) -> CanonicalId {
+pub(crate) fn id(value: &str) -> CanonicalId {
     CanonicalId::new(value).expect("valid id")
 }
-fn rel(name: &str) -> RelationName {
+pub(crate) fn rel(name: &str) -> RelationName {
     RelationName::new(name).expect("valid relation")
 }
-fn object(namespace: &str, ident: &str) -> ObjectRef {
+pub(crate) fn object(namespace: &str, ident: &str) -> ObjectRef {
     ObjectRef::new(ns(namespace), id(ident))
 }
-fn user(ident: &str) -> SubjectRef {
+pub(crate) fn user(ident: &str) -> SubjectRef {
     SubjectRef::leaf(ns("user"), id(ident))
 }
 fn eng_members() -> SubjectRef {
@@ -145,7 +147,7 @@ async fn write<S: TupleStore>(store: &S, tuples: &[RelationTuple]) {
 
 pub(crate) async fn write_then_point_lookup_finds_exact_edge<S: TupleStore>(store: S) {
     let tuple = RelationTuple::new(object("document", "readme"), rel("viewer"), user("alice"));
-    write(&store, std::slice::from_ref(&tuple)).await;
+    write(&store, slice::from_ref(&tuple)).await;
 
     assert_eq!(edge(&store, &tuple).await, Some(DirectEdge::Unconditional));
     let bob = RelationTuple::new(tuple.object.clone(), tuple.relation.clone(), user("bob"));
@@ -161,7 +163,7 @@ pub(crate) async fn a_caveated_edge_round_trips_its_caveat<S: TupleStore>(store:
     );
     let tuple = RelationTuple::new(object("document", "budget"), rel("editor"), user("carol"))
         .with_caveat(caveat.clone());
-    write(&store, std::slice::from_ref(&tuple)).await;
+    write(&store, slice::from_ref(&tuple)).await;
 
     assert_eq!(
         edge(&store, &tuple).await,
@@ -175,7 +177,7 @@ pub(crate) async fn a_wildcard_edge_is_a_point_lookup<S: TupleStore>(store: S) {
         rel("viewer"),
         SubjectRef::wildcard(ns("user")),
     );
-    write(&store, std::slice::from_ref(&public)).await;
+    write(&store, slice::from_ref(&public)).await;
 
     assert_eq!(edge(&store, &public).await, Some(DirectEdge::Unconditional));
     let one_user = RelationTuple::new(public.object.clone(), rel("viewer"), user("anyone"));
@@ -340,7 +342,7 @@ pub(crate) async fn a_tuple_written_twice_is_one_tuple_as_given_last<S: TupleSto
     write(&store, &[hours.clone(), base.clone()]).await;
     assert_eq!(edge(&store, &base).await, Some(DirectEdge::Unconditional));
 
-    write(&store, std::slice::from_ref(&hours)).await;
+    write(&store, slice::from_ref(&hours)).await;
     assert_eq!(
         edge(&store, &base).await,
         Some(DirectEdge::Conditional(
@@ -362,14 +364,14 @@ pub(crate) async fn a_deleted_tuple_is_gone_and_deleting_it_again_is_not_an_erro
     write(&store, &[kept.clone(), removed.clone()]).await;
 
     store
-        .delete(std::slice::from_ref(&removed))
+        .delete(slice::from_ref(&removed))
         .await
         .expect("delete");
     assert_eq!(edge(&store, &removed).await, None);
     assert_eq!(edge(&store, &kept).await, Some(DirectEdge::Unconditional));
 
     store
-        .delete(std::slice::from_ref(&removed))
+        .delete(slice::from_ref(&removed))
         .await
         .expect("deleting a tuple that is gone is not an error");
 }
@@ -386,7 +388,7 @@ pub(crate) async fn a_write_during_an_evaluation_is_not_seen_by_it<S: TupleStore
                     let before = store
                         .read_edge(&scope, &late.object, &late.relation, &late.subject)
                         .await?;
-                    store.write(std::slice::from_ref(&late)).await?;
+                    store.write(slice::from_ref(&late)).await?;
                     let after = store
                         .read_edge(&scope, &late.object, &late.relation, &late.subject)
                         .await?;

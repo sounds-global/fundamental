@@ -1,11 +1,11 @@
 //! [`MemoryTupleStore`]: the relation-tuple store held in a memory database, for an app's tests.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use fundamental_core::model::SqlDb;
 use fundamental_db::{KeyedRepository, QueryBuilder, QueryExecutor, Repository};
 use fundamental_sql_memory::MemoryDatabase;
-use tracing::{debug, instrument};
+use tracing::{Span, debug, instrument, warn};
 
 use super::memory_read_scope::MemoryReadScope;
 use crate::backend::SqlTupleStore;
@@ -64,19 +64,25 @@ impl MemoryTupleStore {
     /// fails with [`AuthzError::ImplausibleClock`].
     #[instrument(skip(self))]
     pub fn set_now(&self, now: WallTime) {
-        // The guarded value is a plain instant, so a poisoned lock still holds a whole one.
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+        *self.clock() = Some(now);
     }
 
     /// The instant an evaluation opened now reads at.
     fn now(&self) -> WallTime {
-        self.now
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .unwrap_or_else(WallTime::now)
+        self.clock().unwrap_or_else(WallTime::now)
+    }
+
+    /// The fixed instant, held whole even when a test panicked while holding its lock.
+    fn clock(&self) -> MutexGuard<'_, Option<WallTime>> {
+        self.now.lock().unwrap_or_else(|poisoned| {
+            // The guarded value is a plain instant, so a poisoned lock still holds a whole one.
+            warn!("the store's clock lock was poisoned; reading the instant it holds");
+            poisoned.into_inner()
+        })
     }
 
     /// A copy of every tuple as it stands now, for one evaluation to read.
+    #[instrument(skip(self), fields(tuples))]
     async fn snapshot(&self) -> Result<MemoryDatabase, AuthzError> {
         let rows = self
             .db
@@ -88,11 +94,13 @@ impl MemoryTupleStore {
         for row in &rows {
             held.upsert(row).await?;
         }
+        Span::current().record("tuples", rows.len());
         debug!(tuples = rows.len(), "copied the tuples for one evaluation");
         Ok(copy)
     }
 
     /// Runs a filtered tuple query on the evaluation's copy: the one place rows become tuples.
+    #[instrument(skip(scope, builder))]
     async fn query(
         scope: &MemoryReadScope,
         builder: QueryBuilder<RelationTupleRow, SqlDb>,
@@ -126,7 +134,10 @@ impl TupleStore for MemoryTupleStore {
         F: Fn(Arc<Self::Scope>) -> ScopedEval<'a, T> + Send + Sync + 'a,
         T: Send + 'a,
     {
-        let _ = consistency;
+        debug!(
+            ?consistency,
+            "one memory database reads every consistency alike"
+        );
         // Stamped before the copy, so the zookie understates freshness: the safe direction.
         let clock = ClockScope::new(HybridClock::now(), self.now());
         let tuples = self.snapshot().await?;
@@ -208,7 +219,8 @@ impl TupleStore for MemoryTupleStore {
                 removed += 1;
             }
         }
-        tracing::Span::current().record("removed", removed);
+        Span::current().record("removed", removed);
+        debug!(removed, "deleted the tuples by identity");
         Ok(HybridClock::now())
     }
 }

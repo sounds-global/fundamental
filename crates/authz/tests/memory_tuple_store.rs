@@ -4,20 +4,23 @@
 
 mod store_cases;
 
+use std::slice;
 use std::sync::Arc;
 
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{DynAuthorizer, NativeEngine};
 use fundamental_authz::backend::MemoryTupleStore;
 use fundamental_authz::schema::{
-    CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, NamespaceIr, NamespaceName,
-    RelatedType, RelationIr, RelationName, RewriteIr, SchemaIr,
+    CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, NamespaceIr, RelatedType,
+    RelationIr, RewriteIr, SchemaIr,
 };
 use fundamental_authz::tuple::{
-    CanonicalId, Caveat, CaveatContext, ObjectRef, RelationTuple, SubjectRef, TupleStore, WallTime,
+    Caveat, CaveatContext, ObjectRef, RelationTuple, SubjectRef, TupleStore, WallTime,
 };
 use fundamental_authz::zookie::{BackendTag, Consistency, Zookie};
 use fundamental_sql_memory::MemoryDatabase;
+use store_cases::{id, ns, object, rel, user};
+use tracing_test::traced_test;
 
 async fn fresh() -> MemoryTupleStore {
     MemoryTupleStore::new(MemoryDatabase::new())
@@ -25,48 +28,33 @@ async fn fresh() -> MemoryTupleStore {
 
 store_cases::store_cases!(fresh);
 
-fn nn(s: &str) -> NamespaceName {
-    NamespaceName::new(s).expect("namespace")
-}
-fn rn(s: &str) -> RelationName {
-    RelationName::new(s).expect("relation")
-}
-fn id(s: &str) -> CanonicalId {
-    CanonicalId::new(s).expect("id")
-}
-fn obj(ns: &str, ident: &str) -> ObjectRef {
-    ObjectRef::new(nn(ns), id(ident))
-}
-fn user(ident: &str) -> SubjectRef {
-    SubjectRef::leaf(nn("user"), id(ident))
-}
 fn computed(relation: &str) -> RewriteIr {
     RewriteIr::ComputedUserset {
-        relation: rn(relation),
+        relation: rel(relation),
     }
 }
 fn tuple(object: ObjectRef, relation: &str, subject: SubjectRef) -> RelationTuple {
-    RelationTuple::new(object, rn(relation), subject)
+    RelationTuple::new(object, rel(relation), subject)
 }
 
 /// document / folder / group / user, with an `on_duty` window caveat on `document`.
 fn schema() -> Arc<SchemaIr> {
-    let user = NamespaceIr::new(nn("user"), vec![]);
+    let user = NamespaceIr::new(ns("user"), vec![]);
     let group = NamespaceIr::new(
-        nn("group"),
+        ns("group"),
         vec![RelationIr::direct(
-            rn("member"),
+            rel("member"),
             vec![
-                RelatedType::leaf(nn("user")),
-                RelatedType::userset(nn("group"), rn("member")),
+                RelatedType::leaf(ns("user")),
+                RelatedType::userset(ns("group"), rel("member")),
             ],
         )],
     );
     let folder = NamespaceIr::new(
-        nn("folder"),
+        ns("folder"),
         vec![RelationIr::direct(
-            rn("viewer"),
-            vec![RelatedType::leaf(nn("user"))],
+            rel("viewer"),
+            vec![RelatedType::leaf(ns("user"))],
         )],
     );
     Arc::new(
@@ -83,36 +71,36 @@ fn schema() -> Arc<SchemaIr> {
 /// A document's owner, editor, parent folder, banned and viewer, with the `on_duty` caveat.
 fn document() -> NamespaceIr {
     NamespaceIr::new(
-        nn("document"),
+        ns("document"),
         vec![
             RelationIr::direct(
-                rn("owner"),
+                rel("owner"),
                 vec![
-                    RelatedType::leaf(nn("user")),
-                    RelatedType::userset(nn("group"), rn("member")),
+                    RelatedType::leaf(ns("user")),
+                    RelatedType::userset(ns("group"), rel("member")),
                 ],
             ),
             RelationIr::new(
-                rn("editor"),
+                rel("editor"),
                 RewriteIr::Union(vec![computed("owner"), RewriteIr::This]),
-                vec![RelatedType::leaf(nn("user"))],
+                vec![RelatedType::leaf(ns("user"))],
             ),
-            RelationIr::direct(rn("parent"), vec![RelatedType::leaf(nn("folder"))]),
-            RelationIr::direct(rn("banned"), vec![RelatedType::leaf(nn("user"))]),
+            RelationIr::direct(rel("parent"), vec![RelatedType::leaf(ns("folder"))]),
+            RelationIr::direct(rel("banned"), vec![RelatedType::leaf(ns("user"))]),
             RelationIr::new(
-                rn("viewer"),
+                rel("viewer"),
                 RewriteIr::Exclusion {
                     include: Box::new(RewriteIr::Union(vec![
                         computed("editor"),
                         RewriteIr::TupleToUserset {
-                            tupleset: rn("parent"),
-                            computed: rn("viewer"),
+                            tupleset: rel("parent"),
+                            computed: rel("viewer"),
                         },
                         RewriteIr::This,
                     ])),
                     exclude: Box::new(computed("banned")),
                 },
-                vec![RelatedType::leaf(nn("user"))],
+                vec![RelatedType::leaf(ns("user"))],
             ),
         ],
     )
@@ -151,7 +139,7 @@ async fn may(authz: &Arc<dyn DynAuthorizer>, object: ObjectRef, relation: &str, 
     authz
         .check(
             object,
-            rn(relation),
+            rel(relation),
             user(who),
             CaveatContext::new(),
             Consistency::default(),
@@ -163,96 +151,93 @@ async fn may(authz: &Arc<dyn DynAuthorizer>, object: ObjectRef, relation: &str, 
 
 #[tokio::test]
 async fn a_direct_relation_grants_and_denies() {
-    let authz = granted(&[tuple(obj("document", "readme"), "owner", user("bob"))]).await;
-    assert!(may(&authz, obj("document", "readme"), "owner", "bob").await);
-    assert!(!may(&authz, obj("document", "readme"), "owner", "eve").await);
+    let authz = granted(&[tuple(object("document", "readme"), "owner", user("bob"))]).await;
+    assert!(may(&authz, object("document", "readme"), "owner", "bob").await);
+    assert!(!may(&authz, object("document", "readme"), "owner", "eve").await);
 }
 
 #[tokio::test]
 async fn a_computed_userset_folds_owner_into_editor() {
-    let authz = granted(&[tuple(obj("document", "readme"), "owner", user("bob"))]).await;
-    assert!(may(&authz, obj("document", "readme"), "editor", "bob").await);
+    let authz = granted(&[tuple(object("document", "readme"), "owner", user("bob"))]).await;
+    assert!(may(&authz, object("document", "readme"), "editor", "bob").await);
 }
 
 #[tokio::test]
 async fn a_userset_grants_its_members() {
     let authz = granted(&[
-        tuple(obj("group", "eng"), "member", user("alice")),
+        tuple(object("group", "eng"), "member", user("alice")),
         tuple(
-            obj("document", "readme"),
+            object("document", "readme"),
             "owner",
-            SubjectRef::userset(nn("group"), id("eng"), rn("member")),
+            SubjectRef::userset(ns("group"), id("eng"), rel("member")),
         ),
     ])
     .await;
-    assert!(may(&authz, obj("document", "readme"), "owner", "alice").await);
-    assert!(!may(&authz, obj("document", "readme"), "owner", "mallory").await);
+    assert!(may(&authz, object("document", "readme"), "owner", "alice").await);
+    assert!(!may(&authz, object("document", "readme"), "owner", "mallory").await);
 }
 
 #[tokio::test]
 async fn a_tuple_to_userset_walks_the_parent_folder() {
     let authz = granted(&[
         tuple(
-            obj("document", "readme"),
+            object("document", "readme"),
             "parent",
-            SubjectRef::leaf(nn("folder"), id("root")),
+            SubjectRef::leaf(ns("folder"), id("root")),
         ),
-        tuple(obj("folder", "root"), "viewer", user("dave")),
+        tuple(object("folder", "root"), "viewer", user("dave")),
     ])
     .await;
-    assert!(may(&authz, obj("document", "readme"), "viewer", "dave").await);
-    assert!(!may(&authz, obj("document", "readme"), "viewer", "erin").await);
+    assert!(may(&authz, object("document", "readme"), "viewer", "dave").await);
+    assert!(!may(&authz, object("document", "readme"), "viewer", "erin").await);
 }
 
 #[tokio::test]
 async fn an_exclusion_removes_the_banned_from_the_viewers() {
     let authz = granted(&[
-        tuple(obj("document", "readme"), "editor", user("carol")),
-        tuple(obj("document", "readme"), "editor", user("bob")),
-        tuple(obj("document", "readme"), "banned", user("carol")),
+        tuple(object("document", "readme"), "editor", user("carol")),
+        tuple(object("document", "readme"), "editor", user("bob")),
+        tuple(object("document", "readme"), "banned", user("carol")),
     ])
     .await;
-    assert!(!may(&authz, obj("document", "readme"), "viewer", "carol").await);
-    assert!(may(&authz, obj("document", "readme"), "viewer", "bob").await);
+    assert!(!may(&authz, object("document", "readme"), "viewer", "carol").await);
+    assert!(may(&authz, object("document", "readme"), "viewer", "bob").await);
 }
 
 #[tokio::test]
 async fn a_wildcard_grants_every_subject() {
     let authz = granted(&[tuple(
-        obj("document", "pub"),
+        object("document", "pub"),
         "viewer",
-        SubjectRef::wildcard(nn("user")),
+        SubjectRef::wildcard(ns("user")),
     )])
     .await;
-    assert!(may(&authz, obj("document", "pub"), "viewer", "anyone").await);
-    assert!(may(&authz, obj("document", "pub"), "viewer", "someone_else").await);
+    assert!(may(&authz, object("document", "pub"), "viewer", "anyone").await);
+    assert!(may(&authz, object("document", "pub"), "viewer", "someone_else").await);
 }
 
 #[tokio::test]
 async fn a_revoked_tuple_grants_nothing_on_the_next_check() {
-    let grant = tuple(obj("document", "readme"), "owner", user("bob"));
-    let authz = granted(std::slice::from_ref(&grant)).await;
-    assert!(may(&authz, obj("document", "readme"), "viewer", "bob").await);
+    let grant = tuple(object("document", "readme"), "owner", user("bob"));
+    let authz = granted(slice::from_ref(&grant)).await;
+    assert!(may(&authz, object("document", "readme"), "viewer", "bob").await);
 
-    authz
-        .delete(std::slice::from_ref(&grant))
-        .await
-        .expect("revoke");
-    assert!(!may(&authz, obj("document", "readme"), "owner", "bob").await);
-    assert!(!may(&authz, obj("document", "readme"), "viewer", "bob").await);
+    authz.delete(slice::from_ref(&grant)).await.expect("revoke");
+    assert!(!may(&authz, object("document", "readme"), "owner", "bob").await);
+    assert!(!may(&authz, object("document", "readme"), "viewer", "bob").await);
 }
 
 #[tokio::test]
 async fn its_zookies_carry_the_memory_tag() {
     let authz = authorizer(fresh().await);
     let written = authz
-        .write(&[tuple(obj("document", "readme"), "owner", user("bob"))])
+        .write(&[tuple(object("document", "readme"), "owner", user("bob"))])
         .await
         .expect("grant");
     let checked = authz
         .check(
-            obj("document", "readme"),
-            rn("owner"),
+            object("document", "readme"),
+            rel("owner"),
             user("bob"),
             CaveatContext::new(),
             Consistency::default(),
@@ -265,10 +250,21 @@ async fn its_zookies_carry_the_memory_tag() {
         assert_eq!(zookie.backend(), BackendTag::Memory);
         let decoded = Zookie::decode(&zookie.encode()).expect("decode");
         assert_eq!(decoded.backend(), BackendTag::Memory);
-        for other in [BackendTag::SqlDb, BackendTag::CqlDb, BackendTag::Offline] {
-            assert_ne!(decoded.backend(), other);
-        }
     }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_delete_records_how_many_of_its_tuples_it_removed() {
+    let store = fresh().await;
+    let gone = tuple(object("document", "readme"), "owner", user("bob"));
+    store.write(slice::from_ref(&gone)).await.expect("grant");
+
+    let never_granted = tuple(object("document", "readme"), "owner", user("eve"));
+    store.delete(&[gone, never_granted]).await.expect("revoke");
+
+    assert!(logs_contain("tuples=2"));
+    assert!(logs_contain("removed=1"));
 }
 
 #[tokio::test]
@@ -277,10 +273,10 @@ async fn two_stores_over_one_database_hold_the_same_tuples() {
     let writer = authorizer(MemoryTupleStore::new(db.clone()));
     let reader = authorizer(MemoryTupleStore::new(db));
     writer
-        .write(&[tuple(obj("document", "readme"), "owner", user("bob"))])
+        .write(&[tuple(object("document", "readme"), "owner", user("bob"))])
         .await
         .expect("grant");
-    assert!(may(&reader, obj("document", "readme"), "owner", "bob").await);
+    assert!(may(&reader, object("document", "readme"), "owner", "bob").await);
 }
 
 /// 2026-10-01T09:00:00Z.
@@ -288,7 +284,7 @@ const SHIFT_FROM: u64 = 1_790_845_200;
 const SHIFT_UNTIL: u64 = SHIFT_FROM + 8 * 3600;
 
 fn on_shift() -> RelationTuple {
-    tuple(obj("document", "rota"), "editor", user("erin")).with_caveat(Caveat::new(
+    tuple(object("document", "rota"), "editor", user("erin")).with_caveat(Caveat::new(
         CaveatName::new("on_duty").expect("caveat"),
         CaveatContext::new()
             .with("from", CaveatValue::Timestamp(SHIFT_FROM.cast_signed()))
@@ -299,8 +295,8 @@ fn on_shift() -> RelationTuple {
 async fn erin_may_edit(authz: &Arc<dyn DynAuthorizer>) -> Result<bool, AuthzError> {
     authz
         .check(
-            obj("document", "rota"),
-            rn("editor"),
+            object("document", "rota"),
+            rel("editor"),
             user("erin"),
             CaveatContext::new(),
             Consistency::default(),
