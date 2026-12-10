@@ -58,6 +58,24 @@ impl Manifest {
             .map(str::to_owned)
     }
 
+    /// The app whose crate `app` is built from: the base it is an instance of, or itself.
+    pub(crate) fn base_or_self(&self, app: &str) -> String {
+        self.instance_base(app).unwrap_or_else(|| app.to_owned())
+    }
+
+    /// The apps whose crates `apps` are built from, each once, in the order met: an instance
+    /// and its base are one crate, with one `names.lock`.
+    pub(crate) fn built_from(&self, apps: &[String]) -> Vec<String> {
+        let mut bases: Vec<String> = Vec::new();
+        for app in apps {
+            let base = self.base_or_self(app);
+            if !bases.contains(&base) {
+                bases.push(base);
+            }
+        }
+        bases
+    }
+
     /// Whether `[apps.<app>]` declares `surface`, or the base it is an instance of does.
     pub(crate) fn has_surface(&self, app: &str, surface: Surface) -> bool {
         self.owners(app)
@@ -419,6 +437,38 @@ mod tests {
         fs::write(&path, body).unwrap();
         let m = Manifest::load(&path).unwrap();
         (tmp, m)
+    }
+
+    const WWW_AND_ITS_INSTANCE: &str = "[project]\nname = \"acme\"\n\n[apps.www]\n\
+        web = { port = 3000 }\n\n[apps.www_days]\ninstance_of = \"www\"\n";
+
+    #[test]
+    fn an_instance_is_built_from_its_base() {
+        let (_t, m) = manifest_with(WWW_AND_ITS_INSTANCE);
+        assert_eq!(m.base_or_self("www_days"), "www");
+    }
+
+    #[test]
+    fn an_app_that_is_no_instance_is_built_from_itself() {
+        let (_t, m) = manifest_with(WWW_AND_ITS_INSTANCE);
+        assert_eq!(m.base_or_self("www"), "www");
+    }
+
+    #[test]
+    fn an_instance_and_its_base_are_built_from_the_base_once() {
+        let (_t, m) = manifest_with(WWW_AND_ITS_INSTANCE);
+        let built = m.built_from(&["www_days".to_owned(), "www".to_owned()]);
+        assert_eq!(built, ["www"]);
+    }
+
+    #[test]
+    fn apps_that_are_no_instances_are_built_from_themselves_in_their_order() {
+        let (_t, m) = manifest_with(
+            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n\n\
+             [apps.api]\napi = { port = 3001 }\n",
+        );
+        let built = m.built_from(&["www".to_owned(), "api".to_owned()]);
+        assert_eq!(built, ["www", "api"]);
     }
 
     #[test]

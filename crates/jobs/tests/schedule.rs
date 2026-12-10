@@ -13,7 +13,8 @@ use fundamental_db::IsolationLevel;
 use fundamental_jobs::{Cancelled, JobError, Rescheduled, ScheduleJobs, Scheduled};
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, subject,
+    Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, schedule_at,
+    subject,
 };
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
@@ -29,11 +30,7 @@ async fn schedule(
     name: &str,
     due: DateTime<Utc>,
 ) -> Result<Scheduled, JobError> {
-    let subject = subject(name);
-    pool.transaction(IsolationLevel::Serializable, async |tx| {
-        tx.schedule(kind, &subject, due).await
-    })
-    .await
+    schedule_at(pool, kind, &subject(name), due).await
 }
 
 /// Schedules a job that did not exist.
@@ -267,6 +264,7 @@ async fn a_job_written_in_a_rolled_back_transaction_never_fires() {
     let due = database_now(&pool).await - TimeDelta::seconds(1);
     let hold = subject("hold/1");
 
+    // Opens its own transaction: the test rolls it back after the job is written.
     let rolled_back = pool
         .transaction(IsolationLevel::Serializable, async |tx| {
             let _created = tx.schedule(Deadline::HoldLapse, &hold, due).await?;
@@ -338,6 +336,8 @@ async fn no_job_span_records_a_subject() {
     let occurrence = subject("mailbox/occurrence-4242");
     let values = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let subscriber = Registry::default().with(SpanValues(Arc::clone(&values)));
+    // Opens its own transaction: the schedule, reschedule and cancel must share one transaction,
+    // inside the subscriber that watches its spans.
     let (moved, cancelled) = pool
         .transaction(IsolationLevel::ReadCommitted, async |tx| {
             let _: Scheduled = tx.schedule(Deadline::Reminder, &occurrence, due).await?;

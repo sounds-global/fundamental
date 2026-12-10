@@ -1,4 +1,5 @@
-//! [`cargo_in_generated`]: cargo run inside a generated project.
+//! [`cargo_in_generated`] and [`fun_in_generated`]: cargo, or `fun`, run inside a generated
+//! project.
 
 use std::env::var_os;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,30 @@ pub fn cargo_in_generated(project: &Path, args: &[&str]) -> Output {
         .unwrap_or_else(|error| panic!("spawn cargo {args:?} in {}: {error}", project.display()))
 }
 
-fn generated_build_dir(project: &Path) -> PathBuf {
+/// `fun <args>` in the generated project at `project`, building where [`cargo_in_generated`]
+/// does.
+///
+/// A `fun` verb that ends in cargo builds the project, so it gets the project's build directory
+/// of its own for the same reason. Offline, because the project's `fundamental` is a
+/// git-over-SSH dependency cargo would fetch. The caller adds what else the verb needs and runs
+/// it.
+///
+/// # Panics
+/// As [`generated_build_dir`] does.
+pub fn fun_in_generated(project: &Path, args: &[&str]) -> Command {
+    let mut fun = Command::new(env!("CARGO_BIN_EXE_fun"));
+    fun.args(args)
+        .current_dir(project)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", generated_build_dir(project));
+    fun
+}
+
+/// Where the generated project at `project` builds: `<target>/generated-builds/<name>`.
+///
+/// # Panics
+/// As [`cargo_in_generated`] does.
+pub fn generated_build_dir(project: &Path) -> PathBuf {
     let base = var_os("CARGO_TARGET_DIR").map_or_else(workspace_target, PathBuf::from);
     let name = project.file_name().unwrap_or_else(|| {
         panic!(

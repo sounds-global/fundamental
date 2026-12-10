@@ -304,7 +304,7 @@ async fn connect_slot(
             let creds = vault
                 .dynamic_db_creds(mount, role)
                 .await
-                .map_err(|e| SqlError::Config(e.to_string()))?;
+                .map_err(|source| SqlError::CredentialUnleased { source })?;
 
             let connected = match config_with_creds(settings, environment, &base_url, &creds) {
                 Ok(config) => SqlPool::connect(&config).await,

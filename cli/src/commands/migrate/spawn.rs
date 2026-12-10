@@ -4,7 +4,7 @@ use std::process::Command;
 
 use tracing::{debug, instrument};
 
-use crate::helpers::{Project, resolve_app_bin};
+use crate::helpers::{Project, resolve_app_bin, run_program, spawn_failure_as};
 use crate::{CliError, CliResult, CommandContext};
 
 const ROLE: &str = "migrate";
@@ -45,12 +45,12 @@ pub(crate) fn run(
     ));
     ui.detail(format!("cargo {}", cargo_args.join(" ")));
 
-    let status = Command::new("cargo")
-        .args(&cargo_args)
-        .status()
-        .map_err(|err| CliError::MigrateSpawn {
-            bin: bin.clone(),
-            reason: err.to_string(),
+    let status =
+        run_program("cargo", Command::new("cargo").args(&cargo_args)).map_err(|error| {
+            spawn_failure_as(error, |source| CliError::MigrateSpawn {
+                bin: bin.clone(),
+                source,
+            })
         })?;
 
     if !status.success() {

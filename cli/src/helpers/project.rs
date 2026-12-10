@@ -57,6 +57,17 @@ impl Project {
         self.root.join("apps").join(app)
     }
 
+    /// `apps/<app>` when the app has a directory of its own. One without, as an instance of
+    /// another app or a name that is no app's, has none, which is logged.
+    pub(crate) fn own_app_dir(&self, app: &str) -> Option<PathBuf> {
+        let dir = self.app_dir(app);
+        if dir.is_dir() {
+            return Some(dir);
+        }
+        debug!(app, app_dir = %dir.display(), "the app has no directory of its own");
+        None
+    }
+
     /// `domain/`, whether or not it exists: a crate itself, a directory of crates, or absent.
     pub(crate) fn domain_dir(&self) -> PathBuf {
         self.root.join("domain")
@@ -320,6 +331,31 @@ mod tests {
         fs::write(tmp.path().join(MARKER), "[project]\n").unwrap();
         let project = Project::discover_from(tmp.path()).unwrap();
         assert_eq!(project.app_dir("billing"), tmp.path().join("apps/billing"));
+    }
+
+    #[test]
+    fn an_app_with_a_directory_has_it_as_its_own() {
+        let shop = ShopProject::new();
+        assert_eq!(
+            shop.project().own_app_dir("www"),
+            Some(shop.path("apps/www"))
+        );
+    }
+
+    #[test]
+    fn an_app_without_a_directory_has_none_of_its_own() {
+        let shop = ShopProject::new();
+        assert_eq!(shop.project().own_app_dir("www-eu"), None);
+    }
+
+    #[test]
+    fn an_app_without_a_directory_is_logged_with_its_name() {
+        let shop = ShopProject::new();
+        let (_, logs) = logged(|| shop.project().own_app_dir("www-eu"));
+        assert!(
+            logs.contains("the app has no directory of its own") && logs.contains("www-eu"),
+            "{logs}"
+        );
     }
 
     #[test]

@@ -368,6 +368,22 @@ pub enum BuildError {
         source: IoError,
     },
 
+    /// A program the pinned Tailwind needs could not be started: the `tailwindcss` binary, or
+    /// the `curl` that fetches it. The `io::Error` says why, such as a program not found or not
+    /// executable.
+    #[error(
+        code = "BUILD_042",
+        message = "Tailwind could not start '{}': {source}", program.display(),
+        status = 500
+    )]
+    TailwindSpawn {
+        /// The program that could not be started.
+        program: PathBuf,
+        /// The underlying IO error.
+        #[source]
+        source: IoError,
+    },
+
     /// No `wasm-bindgen` CLI at the version the lockfile binds is installed.
     #[error(
         code = "BUILD_039",
@@ -417,6 +433,14 @@ impl BuildError {
     pub(crate) fn tailwind_io(path: impl Into<PathBuf>, source: IoError) -> Self {
         Self::TailwindIo {
             path: path.into(),
+            source,
+        }
+    }
+
+    /// [`BuildError::TailwindSpawn`]: `program` could not be started, `source` saying why.
+    pub(crate) fn tailwind_spawn(program: impl Into<PathBuf>, source: IoError) -> Self {
+        Self::TailwindSpawn {
+            program: program.into(),
             source,
         }
     }

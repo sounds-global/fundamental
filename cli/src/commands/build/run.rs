@@ -6,15 +6,16 @@ use tracing::instrument;
 
 use super::native::{self, NativePlatform};
 use super::web::build_bundle;
-use super::{BuildArgs, BuildCommand, BuildSurface, wasm};
-use crate::helpers::{Manifest, Project};
+use super::{BuildArgs, BuildCommand, BuildSurface, build_step, wasm};
+use crate::helpers::{Manifest, Project, record_names};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
 /// Execute `fun build`; `fun package` builds through it too.
 ///
 /// # Errors
-/// A [`CliError`] for no or an ambiguous app, a failed web bundle, or a failed `cargo build`.
+/// A [`CliError`] for no or an ambiguous app, a `names.lock` that cannot be read or written, a
+/// failed web bundle, or a failed `cargo build`.
 #[instrument(
     skip_all,
     fields(app = ?args.app, release = args.release, surface = ?args.surface)
@@ -29,6 +30,9 @@ pub(crate) fn run(args: BuildArgs, ctx: &CommandContext) -> CliResult<()> {
 
     let manifest = Manifest::load(&project.manifest_path())?;
     let app = manifest.resolve_app(args.app)?;
+
+    // Before anything compiles, so the build reads the names it is about to mount.
+    record_names(&project, &manifest.base_or_self(&app), ui)?;
 
     let builds_web =
         manifest.has_surface(&app, Surface::Web) && args.surface != Some(BuildSurface::Native);
@@ -85,7 +89,9 @@ fn has_server_binary(manifest: &Manifest, app: &str) -> bool {
 /// Compile the app's crate with `cargo build -p <crate>`.
 ///
 /// # Errors
-/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::Io`] if it cannot be launched.
+/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::CommandSpawn`] if it cannot be
+/// started.
+#[instrument(skip(project, ui))]
 fn cargo_build(project: &Project, app: &str, release: bool, ui: &Ui) -> CliResult<()> {
     let crate_name = app.replace('-', "_");
     ui.section(format!("Building {app}"));
@@ -103,14 +109,5 @@ fn cargo_build(project: &Project, app: &str, release: bool, ui: &Ui) -> CliResul
     if release {
         cargo.arg("--release");
     }
-    let status = cargo.status().map_err(|e| CliError::Io {
-        path: "cargo".to_string(),
-        reason: format!("could not run cargo build: {e}"),
-    })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
-    Ok(())
+    build_step("cargo build", &mut cargo)
 }

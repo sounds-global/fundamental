@@ -8,7 +8,7 @@ use fundamental::build::{
     BundleFingerprint, DistSnapshot, IslandsCrate, StepPrint, WasmBuild, bindgen_cli_version,
 };
 
-use crate::helpers::{Project, cargo_target_dir};
+use crate::helpers::{Project, cargo_target_dir, run_program};
 use crate::{CliError, CliResult};
 
 /// Build the web `app`'s browser bundle into its `dist/`: `css_command`, assets, then the wasm.
@@ -230,8 +230,9 @@ fn css_inputs(project_root: &Path, app_dir: &Path) -> [PathBuf; 5] {
 ///
 /// # Errors
 /// [`CliError::Build`] forwarding the `BUILD_0xx` code, with its cause, when the pinned
-/// `tailwindcss` cannot be found or fetched; [`CliError::Io`] when `sh` cannot be started or
-/// `PATH` cannot be extended; [`CliError::CssCommandFailed`] when the line exits non-zero.
+/// `tailwindcss` cannot be found or fetched; [`CliError::CommandSpawn`] when `sh` cannot be
+/// started; [`CliError::Io`] when `PATH` cannot be extended; [`CliError::CssCommandFailed`] when
+/// the line exits non-zero.
 fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui) -> CliResult<()> {
     ui.section("Building styles");
     ui.detail(command.to_string());
@@ -252,15 +253,7 @@ fn run_css_command(command: &str, app_dir: &std::path::Path, ui: &crate::ui::Ui)
                 })?;
         shell.env("PATH", joined);
     }
-    let status = shell
-        .arg("-c")
-        .arg(command)
-        .current_dir(app_dir)
-        .status()
-        .map_err(|e| CliError::Io {
-            path: "sh".to_string(),
-            reason: format!("could not run css_command: {e}"),
-        })?;
+    let status = run_program("sh", shell.arg("-c").arg(command).current_dir(app_dir))?;
     if !status.success() {
         return Err(CliError::CssCommandFailed {
             code: status.code().unwrap_or(-1),

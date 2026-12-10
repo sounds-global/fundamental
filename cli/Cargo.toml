@@ -27,6 +27,7 @@ fundamental_manifest = { workspace = true, features = ["edit", "ledger"] }
 fundamental_messages_build.workspace = true
 toml.workspace = true
 fundamental_package.workspace = true
+fundamental_stored_names.workspace = true
 tempfile.workspace = true
 fundamental_local.workspace = true
 fundamental_encryption.workspace = true
@@ -44,7 +45,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+fundamental_db.workspace = true
+fundamental_db_migrator = { workspace = true, features = ["sql"] }
+fundamental_jobs.workspace = true
 fundamental_observability = { workspace = true, features = ["testing"] }
+fundamental_test_containers = { workspace = true, features = ["sql"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 

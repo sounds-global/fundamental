@@ -7,18 +7,24 @@ use fundamental_runtime::{
     SurfaceGuard, WaitFuture,
 };
 use fundamental_sql::SqlPool;
-use tracing::info;
+use tracing::{info, instrument};
 
-use crate::job_kind::{validate_disjoint, validate_kinds};
-use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobBucket, JobError, JobHandler, JobKind, JobsDrain, JobsPurge, JobsSettings};
+use crate::report_unserved_kinds::report_unserved_kinds;
+use crate::served_sets::ServedSets;
+use crate::{
+    JobBucket, JobError, JobHandler, JobKind, JobMounts, JobsDrain, JobsPurge, JobsSettings,
+    MountedJobs,
+};
 
 /// Fires an application's durable jobs on the runtime, each once through its [`JobHandler`].
+///
+/// At start it logs one error naming every kind it does not serve that has pending jobs, with
+/// how many each has, and starts all the same: another app may be the one serving that kind.
 #[must_use = "a JobsSurface does nothing until handed to a Runtime"]
 pub struct JobsSurface<K, H> {
     name: &'static str,
     pool: SqlPool,
-    sets: Vec<Arc<dyn KindSet>>,
+    sets: ServedSets,
     settings: JobsSettings,
     observer: Option<Arc<dyn OutboxObserver>>,
     _served: PhantomData<fn() -> (K, H)>,
@@ -43,12 +49,12 @@ where
         handler: Arc<H>,
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
-        validate_kinds::<K>()?;
+        let sets = ServedSets::of_handler::<K, H>(handler)?;
         let settings = settings.checked()?;
         Ok(Self {
             name,
             pool,
-            sets: vec![Arc::new(HandlerSet::<K, H>::new(handler))],
+            sets,
             settings,
             observer: None,
             _served: PhantomData,
@@ -66,14 +72,23 @@ where
         K2: JobKind,
         H2: JobHandler<K2>,
     {
-        validate_kinds::<K2>()?;
-        let served: Vec<&'static str> = self
-            .sets
-            .iter()
-            .flat_map(|set| set.kinds().iter().copied())
-            .collect();
-        validate_disjoint::<K2>(&served)?;
-        self.sets.push(Arc::new(HandlerSet::<K2, H2>::new(handler)));
+        self.sets = self.sets.add_kinds::<K2, H2>(handler)?;
+        Ok(self)
+    }
+
+    /// This surface also firing every `#[job]` function in `mounts`, each at its own isolation.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when a mounted job's name is malformed, is mounted twice, or
+    /// is a kind this surface already serves.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = self.name, jobs = ?mounts.names())
+    )]
+    pub fn serving_mounted<S>(mut self, mounts: JobMounts<S>) -> Result<Self, JobError> {
+        self.sets = self.sets.add_mounts(mounts)?;
         Ok(self)
     }
 
@@ -81,6 +96,44 @@ where
     pub fn with_observer(mut self, observer: Arc<dyn OutboxObserver>) -> Self {
         self.observer = Some(observer);
         self
+    }
+}
+
+/// A [`JobsSurface`] that fires only mounted `#[job]` functions: what
+/// [`JobsSurface::mounting`] answers.
+pub type MountedJobsSurface = JobsSurface<MountedJobs, MountedJobs>;
+
+impl MountedJobsSurface {
+    /// A surface named `name` firing the `#[job]` functions in `mounts` on `pool`, under
+    /// `settings`.
+    ///
+    /// `pool` must hold the outbox seal key, as every pool that writes an outbox row does.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::InvalidKinds`] when `mounts` is empty, or a mounted job's name is malformed
+    /// or mounted twice; [`JobError::InvalidSettings`] with every problem in `settings`.
+    #[instrument(
+        name = "jobs.mount",
+        skip_all,
+        fields(surface = name, jobs = ?mounts.names())
+    )]
+    pub fn mounting<S>(
+        name: &'static str,
+        pool: SqlPool,
+        mounts: JobMounts<S>,
+        settings: JobsSettings,
+    ) -> Result<Self, JobError> {
+        let sets = ServedSets::of_mounts(mounts)?;
+        let settings = settings.checked()?;
+        Ok(Self {
+            name,
+            pool,
+            sets,
+            settings,
+            observer: None,
+            _served: PhantomData,
+        })
     }
 }
 
@@ -103,10 +156,8 @@ where
                 observer,
                 _served,
             } = *self;
-            let kinds: Vec<&'static str> = sets
-                .iter()
-                .flat_map(|set| set.kinds().iter().copied())
-                .collect();
+            let kinds = sets.kinds().to_vec();
+            report_unserved_kinds(name, &pool, &kinds).await;
             let drain = Arc::new(
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,

@@ -2,14 +2,14 @@
 
 use std::env::var_os;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use fundamental::config::dev_vars_for_app;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
 use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
-use tracing::{info, instrument};
+use tracing::{error, info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
@@ -19,7 +19,9 @@ use crate::commands::build::native::{
     native_crate_name, native_dir,
 };
 use crate::commands::build::web::{build_islands, build_styles_and_assets};
-use crate::helpers::{Manifest, Project, cargo_target_dir, resolve_main_bin};
+use crate::helpers::{
+    Manifest, Project, cargo_target_dir, record_names, resolve_main_bin, run_program,
+};
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
 
@@ -30,7 +32,8 @@ const INTROSPECT: &str = "introspect";
 /// # Errors
 /// A [`CliError`] for targets [`DevRun::resolve`] refuses (an unknown target, no or an ambiguous
 /// app, a surface subset with several apps, an undeclared surface, or native named with another
-/// surface), a failed bundle build, or a dev loop that cannot start.
+/// surface), a `names.lock` that cannot be read or written, a failed bundle build, or a dev loop
+/// that cannot start.
 #[instrument(skip_all, fields(targets = ?args.targets, release = args.release))]
 pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -68,6 +71,13 @@ fn run_server_set(
         return Ok(());
     }
 
+    // Before anything starts, so a names file that cannot be read or written stops here as
+    // the error it is. The step before every build records again, for what is mounted later.
+    let named = manifest.built_from(&apps);
+    for app in &named {
+        record_names(project, app, ui)?;
+    }
+
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;
     let plan = build_plan(args, project, manifest, &apps, surfaces, instance.as_ref())?;
 
@@ -95,35 +105,54 @@ fn run_server_set(
         dev = dev.watch_roots(roots);
     }
 
-    if !web_apps.is_empty() {
-        let bases = bundle_bases(manifest, &web_apps);
-        dev = with_bundle_steps(dev, project, bases, args.release, *ui);
+    let css = bundle_bases(manifest, &web_apps);
+    let bundled: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
+    dev = dev.prebuild(prebuild_step(project, named, css, *ui));
+    if !bundled.is_empty() {
+        dev = with_bundle_steps(dev, project, bundled, args.release, *ui);
     }
 
     dev.run().map_err(CliError::from)
 }
 
-/// The bundle must exist before its server starts and be refreshed by a rebuild, so it runs in the loop.
-fn with_bundle_steps(
-    mut dev: DevLoop,
+/// The step before every build: the names each of `named` mounts are recorded, so one mounted
+/// while `fun dev` runs is in the file its build reads, then the styles and assets of each app
+/// in `css` are built.
+///
+/// `names.lock` lies in a watched tree, so recording a new name starts one more rebuild; that
+/// one finds every name recorded and leaves the file untouched, which ends it.
+fn prebuild_step(
     project: &Project,
+    named: Vec<String>,
     css: Vec<(String, Option<String>)>,
+    ui: Ui,
+) -> impl Fn() -> Result<(), DevError> + 'static + use<> {
+    let project = project.clone();
+    move || {
+        for app in &named {
+            record_names(&project, app, &ui).map_err(dev_error)?;
+        }
+        // Styles and assets alone, before the islands: they take under a second.
+        for (app, css_command) in &css {
+            let dist = project.app_dir(app).join("dist");
+            build_styles_and_assets(&project, app, css_command.as_deref(), &ui, &dist)
+                .map_err(dev_error)?;
+        }
+        Ok(())
+    }
+}
+
+/// The bundle must exist before its server starts and be refreshed by a rebuild, so its islands
+/// are built in the loop, for each app of `bases`; [`prebuild_step`] builds its styles.
+fn with_bundle_steps(
+    dev: DevLoop,
+    project: &Project,
+    bases: Vec<String>,
     release: bool,
     ui: Ui,
 ) -> DevLoop {
     let project = project.clone();
     let root = project.root().to_path_buf();
-    let bases: Vec<String> = css.iter().map(|(app, _)| app.clone()).collect();
-    let styled = project.clone();
-    // Styles and assets first and alone: they take under a second.
-    dev = dev.prebuild(move || {
-        for (app, css_command) in &css {
-            let dist = styled.app_dir(app).join("dist");
-            build_styles_and_assets(&styled, app, css_command.as_deref(), &ui, &dist)
-                .map_err(dev_error)?;
-        }
-        Ok(())
-    });
     // Islands beside the server: each compiles in its own target directory.
     dev.alongside(move || {
         for app in &bases {
@@ -147,7 +176,7 @@ fn is_stylesheet(path: &Path) -> bool {
 fn bundle_bases(manifest: &Manifest, web_apps: &[String]) -> Vec<(String, Option<String>)> {
     let mut css: Vec<(String, Option<String>)> = Vec::new();
     for app in web_apps {
-        let base = manifest.instance_base(app).unwrap_or_else(|| app.clone());
+        let base = manifest.base_or_self(app);
         if !css.iter().any(|(built, _)| *built == base) {
             css.push((base, manifest.web_css_command(app)));
         }
@@ -258,8 +287,9 @@ fn watch_roots(project: &Project, extra: &[PathBuf]) -> Vec<PathBuf> {
     roots
 }
 
-/// Build the webview bundle, then `cargo run` on desktop or `cargo tauri ios|android dev` on mobile.
-#[instrument(level = "debug", skip(args, project, manifest, ui), fields(platform = ?args.platform))]
+/// Record the names the app mounts and build the webview bundle, then `cargo run` on desktop or
+/// `cargo tauri ios|android dev` on mobile.
+#[instrument(level = "debug", skip(args, project, manifest, ui), fields(platform = ?args.platform, release = args.release))]
 fn run_native(
     args: &DevArgs,
     project: &Project,
@@ -267,55 +297,82 @@ fn run_native(
     app: &str,
     ui: &Ui,
 ) -> CliResult<()> {
+    // Before anything compiles, so the build reads the names it is about to mount.
+    record_names(project, &manifest.base_or_self(app), ui)?;
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
 
     match args.platform {
         NativePlatform::Desktop => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
-            let mut cargo = cargo_run(project, &native_crate_name(app), args.release);
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo".to_string(),
-                reason: format!("could not run the native app: {e}"),
-            })?;
-            if !status.success() {
-                return Err(CliError::DevServerFailed {
-                    code: status.code().unwrap_or(-1),
-                });
-            }
-            Ok(())
+            let cargo = cargo_run(project, &native_crate_name(app), args.release);
+            run_and_check(cargo, args.platform)
         }
-        NativePlatform::Ios | NativePlatform::Android => {
-            let platform = if args.platform == NativePlatform::Ios {
-                "ios"
-            } else {
-                "android"
-            };
-            ensure_tauri_cli()?;
-            let dir = native_dir(project, app);
-            ensure_mobile_project(&dir, platform, ui)?;
-
-            ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
-            let mut cargo = Command::new("cargo");
-            cargo.args(["tauri", platform, "dev"]).current_dir(&dir);
-            if args.release {
-                cargo.arg("--release");
-            }
-            if let Some(device) = &args.device {
-                cargo.arg(device);
-            }
-            let status = cargo.status().map_err(|e| CliError::Io {
-                path: "cargo tauri".to_string(),
-                reason: format!("could not run cargo tauri {platform} dev: {e}"),
-            })?;
-            if !status.success() {
-                return Err(CliError::DevServerFailed {
-                    code: status.code().unwrap_or(-1),
-                });
-            }
-            Ok(())
-        }
+        NativePlatform::Ios => run_mobile(args, project, app, "ios", ui),
+        NativePlatform::Android => run_mobile(args, project, app, "android", ui),
     }
+}
+
+/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is missing.
+#[instrument(skip(args, project, ui), fields(release = args.release))]
+fn run_mobile(
+    args: &DevArgs,
+    project: &Project,
+    app: &str,
+    platform: &str,
+    ui: &Ui,
+) -> CliResult<()> {
+    ensure_tauri_cli()?;
+    let dir = native_dir(project, app);
+    ensure_mobile_project(&dir, app, platform, args.release, ui)?;
+
+    ui.section(format!("Running {app} native ({platform}; Ctrl-C to stop)"));
+    let cargo = cargo_tauri_dev(&dir, platform, args.release, args.device.as_deref());
+    run_and_check(cargo, args.platform)
+}
+
+/// Run `command` to its end; a program that cannot start or exits non-zero is an error.
+///
+/// `platform` and the `program` it runs are recorded on the span, the error and the events.
+#[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
+fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
+    let program = program_label(platform);
+    let status = run_program(&program, &mut command).inspect_err(|error| {
+        error!(program = %program, %error, "fun dev: the native program could not start");
+    })?;
+    check_exit(status, &program)
+}
+
+/// The command a platform runs, as the error and the events name it.
+fn program_label(platform: NativePlatform) -> String {
+    match platform.tauri_name() {
+        Some(name) => format!("cargo tauri {name} dev"),
+        None => "cargo run".to_owned(),
+    }
+}
+
+/// Ok on a zero exit; the exit code is logged and carried by the error otherwise.
+fn check_exit(status: ExitStatus, program: &str) -> CliResult<()> {
+    if status.success() {
+        info!(program, "fun dev: the native program exited cleanly");
+        return Ok(());
+    }
+    let code = status.code().unwrap_or(-1);
+    error!(program, code, "fun dev: the native program exited non-zero");
+    Err(CliError::DevServerFailed { code })
+}
+
+/// `cargo tauri <platform> dev` in `dir`, with `--release` when asked and the `device` when named.
+fn cargo_tauri_dev(dir: &Path, platform: &str, release: bool, device: Option<&str>) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo.args(["tauri", platform, "dev"]).current_dir(dir);
+    if release {
+        cargo.arg("--release");
+    }
+    if let Some(device) = device {
+        cargo.arg(device);
+    }
+    cargo
 }
 
 /// `cargo run -p <name> --bin <name>`, so an auxiliary binary does not make it ambiguous (CLI_022).
@@ -358,17 +415,23 @@ fn surface_list(surfaces: &[Surface]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{create_dir_all, write};
+    use std::fs::{create_dir_all, metadata, write};
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::slice::from_ref;
 
+    use fundamental_dev::DevError;
     use tempfile::TempDir;
 
-    use super::{build_plan, cargo_run, is_stylesheet, watch_roots};
-    use crate::Surface;
+    use super::{
+        build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, run_and_check,
+        watch_roots,
+    };
+    use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, Project, logged};
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, logged};
+    use crate::ui::Ui;
+    use crate::{CliError, Surface};
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("a temporary directory");
@@ -400,6 +463,61 @@ mod tests {
             .collect()
     }
 
+    const ONE_JOB: &str =
+        "fundamental::mount_jobs! { LapseHold }\n#[job]\nasync fn lapse_hold() {}\n";
+    const TWO_JOBS: &str = "fundamental::mount_jobs! { LapseHold, SendReminder }\n\
+        #[job]\nasync fn lapse_hold() {}\n#[job]\nasync fn send_reminder() {}\n";
+
+    /// The shop project whose app `www` has the library `lib`, with the step `fun dev` runs
+    /// before every build of `www`.
+    fn shop_with_its_step(lib: &str) -> (ShopProject, impl Fn() -> Result<(), DevError>) {
+        let shop = ShopProject::new();
+        shop.put("apps/www/src/lib.rs", lib);
+        let step = prebuild_step(
+            shop.project(),
+            vec!["www".to_owned()],
+            Vec::new(),
+            Ui::new(true),
+        );
+        (shop, step)
+    }
+
+    #[test]
+    fn the_step_before_a_build_records_the_names_the_app_mounts() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_adds_a_name_mounted_since_the_last_build() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        shop.put("apps/www/src/lib.rs", TWO_JOBS);
+        step().expect("recorded again");
+        assert_eq!(
+            shop.read("apps/www/names.lock"),
+            format!("{}job lapse_hold\njob send_reminder\n", NamesFile::HEADER)
+        );
+    }
+
+    #[test]
+    fn the_step_before_a_rebuild_leaves_a_file_that_holds_every_name_untouched() {
+        let (shop, step) = shop_with_its_step(ONE_JOB);
+        step().expect("recorded");
+        let written = || {
+            metadata(shop.path("apps/www/names.lock"))
+                .and_then(|file| file.modified())
+                .expect("the file's time")
+        };
+        let before = written();
+        step().expect("nothing new");
+        assert_eq!(written(), before);
+    }
+
     #[test]
     fn cargo_run_selects_the_named_binary() {
         let (_t, project) = project();
@@ -421,6 +539,72 @@ mod tests {
         let (_t, project) = project();
         assert!(!args(&cargo_run(&project, "layer0", false)).contains(&"--release".to_string()));
         assert!(args(&cargo_run(&project, "layer0", true)).contains(&"--release".to_string()));
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_the_platform_subcommand() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "android", false, None);
+        assert_eq!(args(&cargo), ["tauri", "android", "dev"]);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_ios_when_asked() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", false, None);
+        assert_eq!(args(&cargo), ["tauri", "ios", "dev"]);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_runs_in_the_native_dir() {
+        let dir = Path::new("/tmp/native");
+        let cargo = cargo_tauri_dev(dir, "android", false, None);
+        assert_eq!(cargo.get_current_dir(), Some(dir));
+    }
+
+    #[test]
+    fn cargo_tauri_dev_appends_release_only_when_asked() {
+        let dir = Path::new("/tmp/native");
+        assert!(!args(&cargo_tauri_dev(dir, "ios", false, None)).contains(&"--release".to_owned()));
+        assert!(args(&cargo_tauri_dev(dir, "ios", true, None)).contains(&"--release".to_owned()));
+    }
+
+    #[test]
+    fn cargo_tauri_dev_names_no_device_when_none_is_given() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", false, None);
+        assert_eq!(args(&cargo).len(), 3);
+    }
+
+    #[test]
+    fn cargo_tauri_dev_appends_the_device_last() {
+        let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", true, Some("iPhone 15"));
+        assert_eq!(args(&cargo).last().map(String::as_str), Some("iPhone 15"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code() {
+        use fundamental::core::Error as _;
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let err = run_and_check(command, NativePlatform::Desktop).expect_err("non-zero exit");
+        assert!(matches!(err, CliError::DevServerFailed { code: 3 }));
+        assert_eq!(err.error_code(), "CLI_022");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zero_exit_is_ok() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 0"]);
+        run_and_check(command, NativePlatform::Desktop).expect("zero exit");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_a_spawn_error() {
+        use fundamental::core::Error as _;
+        let command = Command::new("/nonexistent/fun-test-program");
+        let err = run_and_check(command, NativePlatform::Ios).expect_err("cannot start");
+        assert!(matches!(err, CliError::CommandSpawn { .. }));
+        assert_eq!(err.error_code(), "CLI_032");
     }
 
     #[test]

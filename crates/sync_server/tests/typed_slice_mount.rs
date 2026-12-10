@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use fundamental_auth::{AuthenticatedPrincipal, UserId};
 use fundamental_macros::{Model, mount_slices, slice};
-use fundamental_sync::{MemorySliceStore, SyncMeta, SyncRecord};
+use fundamental_sync::{MemorySliceStore, Slice, SyncMeta, SyncRecord};
 use fundamental_sync_server::{NoParams, SliceRegistry, SliceServerSource};
 use serde_json::Value;
 
@@ -43,7 +43,18 @@ async fn in_my_channels(ctx: SliceContext, _params: NoParams) -> Result<Filter, 
     Ok(Filter::in_list("channel_id", channels))
 }
 
-mount_slices! { Mine, InMyChannels }
+#[slice(Animal)]
+async fn owned(ctx: SliceContext) -> Result<Filter, SliceError> {
+    Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+}
+
+/// Renamed from `kept`; `name` keeps the name devices already know.
+#[slice(Animal, name = "kept")]
+async fn renamed(ctx: SliceContext) -> Result<Filter, SliceError> {
+    Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+}
+
+mount_slices! { Mine, InMyChannels, Owned, Renamed }
 
 fn principal(user: &str) -> AuthenticatedPrincipal {
     AuthenticatedPrincipal {
@@ -119,6 +130,44 @@ async fn relational_slice_reads_a_second_model_to_scope_the_pull() {
     let mut ids: Vec<String> = records.iter().map(|r| r.id.to_string()).collect();
     ids.sort_unstable();
     assert_eq!(ids, vec!["a-1", "a-3"]);
+}
+
+async fn pulled_ids(slice: &str) -> Result<Vec<String>, String> {
+    let (records, _next) = seeded_source()
+        .pull(&principal("alice"), slice, Value::Null, 0, None, 100)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut ids: Vec<String> = records.iter().map(|r| r.id.to_string()).collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+#[tokio::test]
+async fn a_slice_declared_without_a_name_is_known_by_its_functions_name() {
+    assert_eq!(<Owned as Slice>::NAME, "owned");
+    assert_eq!(
+        pulled_ids("owned").await,
+        Ok(vec!["a-1".into(), "a-2".into()])
+    );
+}
+
+#[tokio::test]
+async fn a_name_argument_overrides_the_functions_name() {
+    assert_eq!(<Renamed as Slice>::NAME, "kept");
+    assert_eq!(
+        pulled_ids("kept").await,
+        Ok(vec!["a-1".into(), "a-2".into()])
+    );
+    let err = pulled_ids("renamed")
+        .await
+        .expect_err("the function's name is not served");
+    assert!(err.contains("Unknown slice"), "{err}");
+}
+
+#[test]
+fn a_slice_that_spells_its_name_out_keeps_that_name() {
+    assert_eq!(<Mine as Slice>::NAME, "mine");
+    assert_eq!(<InMyChannels as Slice>::NAME, "in_my_channels");
 }
 
 #[tokio::test]

@@ -17,11 +17,7 @@ pub trait JobKind: Variant + Eq + Send + Sync + Debug {}
 pub(crate) fn validate_kinds<K: JobKind>() -> Result<(), JobError> {
     let mut problems = ValidationErrors::new();
     if K::OPTIONS.is_empty() {
-        problems.add_for_field(
-            "kinds",
-            "empty",
-            "an application declares at least one kind",
-        );
+        refuse_no_kind(&mut problems);
     }
     let mut seen = BTreeSet::new();
     for kind in K::OPTIONS {
@@ -44,24 +40,13 @@ pub(crate) fn validate_kinds<K: JobKind>() -> Result<(), JobError> {
     }
 }
 
-/// Checks that `K` declares no kind value another served set already declares.
-pub(crate) fn validate_disjoint<K: JobKind>(served: &[&'static str]) -> Result<(), JobError> {
-    let mut problems = ValidationErrors::new();
-    for kind in K::OPTIONS {
-        let name = kind.value();
-        if served.contains(&name) {
-            problems.add_for_field(
-                "kinds",
-                "served_twice",
-                format!("`{name}` is already served by another set on this surface"),
-            );
-        }
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(JobError::InvalidKinds { problems })
-    }
+/// Records the refusal of a kind set that declares nothing and of mounts that mount no job.
+pub(crate) fn refuse_no_kind(problems: &mut ValidationErrors) {
+    problems.add_for_field(
+        "kinds",
+        "empty",
+        "an application declares at least one kind or mounts at least one job",
+    );
 }
 
 #[cfg(test)]

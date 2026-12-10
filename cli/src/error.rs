@@ -181,18 +181,51 @@ pub(crate) enum CliError {
     )]
     MessagesRefused { count: usize },
 
+    /// `fun names check` found mounted names that their app's `names.lock` does not hold.
+    #[error(
+        code = "CLI_107",
+        message = "{count} mounted name(s) are not recorded in their app's names.lock; run `fun build` and commit the file",
+        status = 400
+    )]
+    NamesFileStale { count: usize },
+
+    /// `fun names check` could not tell the stored name of markers an app mounts.
+    #[error(
+        code = "CLI_108",
+        message = "The stored name of {count} mounted marker(s) could not be told from the sources, so names.lock cannot be checked",
+        developer_message = "Each marker in `mount_jobs!`, `mount_slices!` and `mount_projections!` is traced to the `#[job]`, `#[slice]` or `#[projection]` function that declares it, in the app or in a `domain/` or `crates/` crate of the project; name the marker by its crate's path when two crates declare one of the same name",
+        status = 400
+    )]
+    MountedNamesUnknown { count: usize },
+
+    /// A line of an app's `names.lock` is not `<kind> <name>`.
+    #[error(
+        code = "CLI_109",
+        message = "{path}: line {line} is `{text}`, and a line is `job <name>`, `slice <name>` or `projection <name>`",
+        status = 400
+    )]
+    NamesFileShape {
+        path: String,
+        line: usize,
+        text: String,
+    },
+
     /// Local origins could not be set up, trusted, claimed or given back; forwards `LOCAL_0xx`.
     #[error(transparent)]
     Local(#[from] fundamental_local::LocalError),
 
-    /// The seeder binary could not be launched.
+    /// The seeder binary could not be launched, with the I/O error that says why.
     #[error(
         code = "CLI_005",
-        message = "Could not run the seeder binary: {reason}",
-        developer_message = "Failed to spawn `cargo run --bin {bin}`: {reason}",
+        message = "Could not start the seeder binary {bin}",
+        developer_message = "Failed to spawn `cargo run --bin {bin}`: {source}",
         status = 500
     )]
-    SeedSpawn { bin: String, reason: String },
+    SeedSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// The seeder binary ran but exited with a non-zero status.
     #[error(
@@ -202,14 +235,18 @@ pub(crate) enum CliError {
     )]
     SeedFailed { code: i32 },
 
-    /// The migration binary could not be launched.
+    /// The migration binary could not be launched, with the I/O error that says why.
     #[error(
         code = "CLI_017",
-        message = "Could not run the migration binary: {reason}",
-        developer_message = "Failed to spawn `cargo run --bin {bin}`: {reason}",
+        message = "Could not start the migration binary {bin}",
+        developer_message = "Failed to spawn `cargo run --bin {bin}`: {source}",
         status = 500
     )]
-    MigrateSpawn { bin: String, reason: String },
+    MigrateSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// `fun migrate verify` could not name the base its branch is verified against.
     #[error(
@@ -243,8 +280,9 @@ pub(crate) enum CliError {
     )]
     MigrateFailed { code: i32 },
 
-    /// A failure described in words with no file path, such as a process that cannot be started;
-    /// a file or directory that cannot be read or written is [`Self::FileIo`].
+    /// A failure described in words with no file path; a file or directory that cannot be read
+    /// or written is [`Self::FileIo`], and a program that cannot be started is
+    /// [`Self::CommandSpawn`].
     #[error(
         code = "CLI_007",
         message = "Could not write project files",
@@ -611,14 +649,19 @@ pub(crate) enum CliError {
     )]
     Internal { detail: String },
 
-    /// A `fun run` command could not be launched (the shell, or `cargo run`).
+    /// A program `fun` runs (`cargo`, `git`, `sh`, `wasm-pack`, a `fun-<name>` command) could
+    /// not be started, with the I/O error that says why. Built with [`CliError::command_spawn`].
     #[error(
         code = "CLI_032",
-        message = "Could not run command: {reason}",
-        developer_message = "Failed to spawn `{bin}`: {reason}",
+        message = "Could not start {bin}",
+        developer_message = "Failed to spawn `{bin}`: {source}",
         status = 500
     )]
-    CommandSpawn { bin: String, reason: String },
+    CommandSpawn {
+        bin: String,
+        #[source]
+        source: io::Error,
+    },
 
     /// A `fun run` command ran but exited with a non-zero status.
     #[error(
@@ -627,6 +670,20 @@ pub(crate) enum CliError {
         status = 500
     )]
     CommandFailed { code: i32 },
+
+    /// `cargo metadata` started but could not say where the workspace builds: it exited
+    /// non-zero (`reason` holds its standard error), answered something that is not JSON (the
+    /// `serde_json` error is the cause), or named no `target_directory`.
+    #[error(
+        code = "CLI_106",
+        message = "cargo metadata could not say where the build goes: {reason}",
+        status = 500
+    )]
+    CargoMetadataFailed {
+        reason: String,
+        #[source]
+        source: Option<serde_json::Error>,
+    },
 
     // CLI_034 is retired, never reused.
     /// `fun run <address>` named a command in neither `[commands]` nor any app's `commands` binary.
@@ -641,6 +698,19 @@ pub(crate) enum CliError {
         /// ``  Did you mean `<address>`? ``, or empty when nothing was close.
         suggestion: String,
         count: usize,
+    },
+
+    /// `fun run <namespace>:<name>` named a namespace several apps' `commands` binaries serve
+    /// whole, without saying which app.
+    #[error(
+        code = "CLI_110",
+        message = "Several apps serve `{namespace}:`: {apps}. Pass `--app <name>` to choose one.",
+        status = 400
+    )]
+    NamespaceServedBySeveralApps {
+        namespace: String,
+        /// The comma-separated apps that serve it.
+        apps: String,
     },
 
     /// A schema definition file for `fun authz schema-validate` could not be read.
@@ -783,6 +853,15 @@ impl CliError {
         }
     }
 
+    /// The [`Self::CommandSpawn`] for `source`, the I/O error that kept the program `bin` from
+    /// starting, which it keeps as its cause.
+    pub(crate) fn command_spawn(bin: impl Into<String>, source: io::Error) -> Self {
+        Self::CommandSpawn {
+            bin: bin.into(),
+            source,
+        }
+    }
+
     /// The [`Self::Json`] for `source`, the `serde_json` error on the file at `path`, which it
     /// keeps as its cause.
     pub(crate) fn json(path: &Path, source: serde_json::Error) -> Self {
@@ -910,6 +989,74 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_cannot_start_keeps_its_cause() {
+        use std::error::Error as _;
+        let err = CliError::command_spawn(
+            "wasm-pack",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+        assert_eq!(err.error_code(), "CLI_032");
+        assert_eq!(err.http_status_code(), 500);
+        assert!(
+            matches!(&err, CliError::CommandSpawn { bin, .. } if bin == "wasm-pack"),
+            "{err:?}"
+        );
+        let cause = err
+            .source()
+            .and_then(|cause| cause.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_named_in_its_message() {
+        let err = CliError::command_spawn(
+            "cargo build",
+            io::Error::new(io::ErrorKind::NotFound, "missing"),
+        );
+        assert_eq!(err.to_string(), "Could not start cargo build");
+        assert_eq!(
+            err.developer_message().as_deref(),
+            Some("Failed to spawn `cargo build`: missing")
+        );
+    }
+
+    #[test]
+    fn a_seeder_that_cannot_start_keeps_its_code_and_cause() {
+        use std::error::Error as _;
+        let err = CliError::SeedSpawn {
+            bin: "seed".to_owned(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        assert_eq!(err.error_code(), "CLI_005");
+        assert_eq!(err.to_string(), "Could not start the seeder binary seed");
+        assert!(
+            err.source().is_some_and(|cause| cause.is::<io::Error>()),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_migrator_that_cannot_start_keeps_its_code_and_cause() {
+        use std::error::Error as _;
+        let err = CliError::MigrateSpawn {
+            bin: "migrate".to_owned(),
+            source: io::Error::new(io::ErrorKind::NotFound, "missing"),
+        };
+        assert_eq!(err.error_code(), "CLI_017");
+        assert_eq!(
+            err.to_string(),
+            "Could not start the migration binary migrate"
+        );
+        assert!(
+            err.source().is_some_and(|cause| cause.is::<io::Error>()),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn a_json_error_keeps_its_cause() {
         use std::error::Error as _;
         let source = from_str::<Value>("{not json").unwrap_err();
@@ -955,6 +1102,41 @@ mod tests {
             cause.is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
             "the chain carries the io::Error: {err:?}"
         );
+    }
+
+    fn tailwind_spawn_error() -> CliError {
+        CliError::from(BuildError::TailwindSpawn {
+            program: "curl".into(),
+            source: io::Error::new(io::ErrorKind::NotFound, "not found"),
+        })
+    }
+
+    #[test]
+    fn a_tailwind_program_that_cannot_start_forwards_its_code() {
+        let err = tailwind_spawn_error();
+        assert!(matches!(err, CliError::Build(_)), "{err:?}");
+        assert_eq!(err.error_code(), "BUILD_042");
+        assert_eq!(err.http_status_code(), 500);
+    }
+
+    #[test]
+    fn a_tailwind_program_that_cannot_start_keeps_its_io_error_cause() {
+        use std::error::Error as _;
+        let err = tailwind_spawn_error();
+        let cause = err
+            .source()
+            .and_then(|build| build.source())
+            .and_then(|source| source.downcast_ref::<io::Error>());
+        assert!(
+            cause.is_some_and(|source| source.kind() == io::ErrorKind::NotFound),
+            "the chain carries the io::Error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_tailwind_program_that_cannot_start_names_it_in_the_message() {
+        let message = tailwind_spawn_error().to_string();
+        assert!(message.contains("curl"), "{message}");
     }
 
     #[test]

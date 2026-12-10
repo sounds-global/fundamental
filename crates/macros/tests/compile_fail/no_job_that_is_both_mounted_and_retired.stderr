@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: the job `lapse_hold` is both mounted and retired in `mount_jobs!`; keep one
+  --> tests/compile_fail/no_job_that_is_both_mounted_and_retired.rs:18:1
+   |
+18 | fundamental::mount_jobs! { LapseHold, retired = ["lapse_hold"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `_` failed here

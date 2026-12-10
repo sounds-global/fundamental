@@ -13,6 +13,7 @@ pub mod message_set;
 pub(crate) mod messages;
 pub mod model;
 pub mod namespace;
+pub(crate) mod option_inner;
 pub(crate) mod public_segment;
 pub mod queue;
 pub mod rpc_set;
@@ -118,6 +119,10 @@ pub(crate) fn observability_path() -> TokenStream {
 
 pub(crate) fn inbox_path() -> TokenStream {
     umbrella_routed_path("fundamental_inbox", "inbox")
+}
+
+pub(crate) fn jobs_path() -> TokenStream {
+    umbrella_routed_path("fundamental_jobs", "jobs")
 }
 
 pub(crate) fn nats_path() -> TokenStream {

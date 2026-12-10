@@ -15,14 +15,14 @@ use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::AnyError;
 use fundamental_db::migration::{Lints, MigrationConfig, MigrationGuard};
 use fundamental_db::{
-    Filter, KeyedRepository, QueryBuilder, QueryExecutor, RepositoryAggregate,
+    Filter, IsolationLevel, KeyedRepository, QueryBuilder, QueryExecutor, RepositoryAggregate,
     RepositoryTransaction,
 };
 use fundamental_db_migrator::MigrateRunner;
 use fundamental_encryption::{KeyManager, SharedKeyManager};
 use fundamental_jobs::{
-    Fire, FiringJob, JOBS_MIGRATIONS, JobHandler, JobId, JobKind, JobSubject, JobsDrain,
-    JobsSettings, ScheduledJob,
+    Fire, FiringJob, JOBS_MIGRATIONS, JobError, JobHandler, JobId, JobKind, JobSubject, JobsDrain,
+    JobsSettings, ScheduleJobs, Scheduled, ScheduledJob,
 };
 use fundamental_macros::{Error, Model, Variant};
 use fundamental_runtime::OutboxDrain;
@@ -216,6 +216,34 @@ pub fn sealing() -> SharedKeyManager {
     )
 }
 
+/// What a surface logs at start when it finds pending jobs of a kind it does not serve.
+pub const UNSERVED: &str = "pending jobs are stored under kinds this surface does not serve";
+
+/// What a surface logs at start when it could not count the pending jobs.
+pub const UNCOUNTED: &str = "pending jobs could not be counted by kind";
+
+/// Exactly `expected` logged lines are the start-up error for pending jobs nothing serves.
+pub fn unserved_errors(expected: usize) -> impl Fn(&[&str]) -> Result<(), String> {
+    move |lines| {
+        let found = lines
+            .iter()
+            .filter(|line| line.contains("ERROR") && line.contains(UNSERVED))
+            .count();
+        if found == expected {
+            Ok(())
+        } else {
+            Err(format!("{found} start-up errors, not {expected}"))
+        }
+    }
+}
+
+/// A fresh schema that has no job table, and a pool that seals outbox rows.
+pub async fn schema_without_jobs() -> (SqlSchema, SqlPool) {
+    let schema = SqlSchema::mint().await.expect("a test schema");
+    let pool = schema.pool().clone().with_key_manager(sealing());
+    (schema, pool)
+}
+
 /// A fresh schema with the job table applied through the embedded migrations, an effects table,
 /// and a pool that seals outbox rows.
 pub async fn schema_with_jobs() -> (SqlSchema, SqlPool) {
@@ -272,6 +300,44 @@ pub async fn drain_until_idle(drain: &dyn OutboxDrain) {
 
 pub fn subject(name: &str) -> JobSubject {
     JobSubject::new(name).expect("a subject")
+}
+
+/// Schedules a job of `kind` about `subject`, due `due_in` after the database's clock.
+pub async fn schedule<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due_in: TimeDelta,
+) {
+    let due = database_now(pool).await + due_in;
+    schedule_created_at(pool, kind, subject, due).await;
+}
+
+/// Schedules a job of `kind` about `subject`, due at `due`, and asserts it was newly created.
+pub async fn schedule_created_at<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due: DateTime<Utc>,
+) {
+    let outcome = schedule_at(pool, kind, subject, due)
+        .await
+        .expect("scheduled");
+    assert_eq!(outcome, Scheduled::Created);
+}
+
+/// Schedules a job of `kind` about `subject`, due at `due`, in a transaction of its own, and
+/// returns what scheduling did.
+pub async fn schedule_at<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due: DateTime<Utc>,
+) -> Result<Scheduled, JobError> {
+    pool.transaction(IsolationLevel::Serializable, async |tx| {
+        tx.schedule(kind, subject, due).await
+    })
+    .await
 }
 
 pub async fn effects(pool: &SqlPool) -> Vec<Effect> {

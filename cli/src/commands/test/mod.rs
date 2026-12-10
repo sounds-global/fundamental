@@ -9,5 +9,5 @@ mod test_args;
 mod test_failure;
 mod workspace;
 
-pub(crate) use run::{metadata, run};
+pub(crate) use run::run;
 pub(crate) use test_args::TestArgs;

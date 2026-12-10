@@ -19,30 +19,47 @@
 //! # assert_eq!(app().router()?.page_paths(), ["/"]);
 //! # Ok::<(), fundamental_core::AnyError>(())
 //! ```
+//!
+//! [`App`](App#a-production-shaped-app) shows a production-shaped app: its state awaited from
+//! the vault and the database, a session verifier, `/metrics` with readiness probes, an async
+//! preparation step, a background surface and runtime settings.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod added_part;
 mod app;
 mod app_error;
 mod app_part;
+mod credential_source;
 mod declared;
 #[cfg(any(feature = "worker", feature = "sync"))]
 mod deferred;
+mod given_by;
 mod launch;
+mod open_pools;
 mod part_surface;
+mod part_surfaces;
+mod register_app_info;
+mod register_pool_metrics;
+mod scrape;
 mod served;
+mod served_on;
+mod session_verifier;
 #[cfg(feature = "socket")]
 mod socket;
+mod state_source;
+mod surface;
 #[cfg(feature = "sync")]
 mod sync;
 mod unlisted;
+mod verify;
 #[cfg(feature = "worker")]
 mod worker;
 
 pub use app::App;
 pub use app_error::AppError;
-pub use app_part::AppPart;
+pub use app_part::{AppPart, PrepareFuture};
 pub use served::Served;
 #[cfg(feature = "sync")]
 pub use sync::SyncStore;

@@ -1,12 +1,13 @@
 //! An app, as its tests answer it and as a deploy checks it: one value, no listener started.
 
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use fundamental_app::{App, AppPart, Served, SyncStore};
 use fundamental_config::AppSettings;
-use fundamental_core::address::WebOrigin;
+use fundamental_core::address::{AddressSpace, WebOrigin};
 use fundamental_core::i18n::Locale;
 use fundamental_core::{AnyError, Environment, ServiceDeclaration};
 use fundamental_nats::{Message, NatsResult, ReceivedMessage};
@@ -18,6 +19,8 @@ use fundamental_web::{Document, ShareCard, SiteIcon, default_document, render_pa
 use fundamental_ws::{WsConfig, WsRouter};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
+use tracing_test::traced_test;
 
 const ICONS: [SiteIcon; 1] = [SiteIcon::new("/icon.svg", "image/svg+xml", b"<svg/>").typed()];
 const APPEARANCE: &[&str] = &["light", "dark"];
@@ -162,6 +165,72 @@ fn a_language_policy_that_remembers_nothing_is_refused() {
         panic!("a choice that cannot be remembered is refused");
     };
     assert_eq!(error.get().error_code(), "SERVE_001");
+}
+
+/// A `pages` registration that logs why it fails and refuses, its path already taken.
+fn refuse_pages(_router: Router<()>) -> Result<Router<()>, ServerError> {
+    warn!(path = "/", "the front page is registered twice");
+    Err(ServerError::PathTaken {
+        path: "/".to_owned(),
+        held_by: "a route",
+    })
+}
+
+#[test]
+#[traced_test]
+fn a_failing_pages_registration_is_logged_inside_the_registered_pages_span() {
+    let Err(error) = App::<()>::new("www").pages(refuse_pages).router() else {
+        panic!("a refused registration fails the router build");
+    };
+    assert_eq!(error.get().error_code(), "API_019", "{error:?}");
+    logs_assert(|lines: &[&str]| {
+        let refused: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("the front page is registered twice"))
+            .collect();
+        match refused.as_slice() {
+            [line] if line.contains("registered_pages{") && line.contains("app=\"www\"") => Ok(()),
+            _ => Err(format!(
+                "one refusal line in the registered_pages span, got {refused:?}"
+            )),
+        }
+    });
+}
+
+/// An address registration that logs why it fails and refuses.
+fn refuse_addresses() -> Result<AddressSpace, ServerError> {
+    warn!("the address space cannot be built");
+    Err(ServerError::PathTaken {
+        path: "/".to_owned(),
+        held_by: "a route",
+    })
+}
+
+#[test]
+#[traced_test]
+fn a_failing_address_registration_is_logged_inside_the_router_over_span() {
+    let Err(error) = App::<()>::new("www").addresses(refuse_addresses).router() else {
+        panic!("a refused address space fails the router build");
+    };
+    assert_eq!(error.get().error_code(), "API_019", "{error:?}");
+    logs_assert(|lines: &[&str]| {
+        let refused: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("the address space cannot be built"))
+            .collect();
+        match refused.as_slice() {
+            [line]
+                if line.contains("router_over{")
+                    && line.contains("app=\"www\"")
+                    && line.contains("development=") =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "one refusal line in the router_over span, got {refused:?}"
+            )),
+        }
+    });
 }
 
 #[test]
@@ -328,7 +397,10 @@ fn a_check_fails_when_a_part_refuses() {
         .part(Refusing)
         .check(&settings(Environment::Development, ""))
         .expect_err("the part refused");
-    assert!(error.to_string().contains("/robots.txt"), "{error}");
+    assert_eq!(error.get().error_code(), "SERVE_017", "{error:?}");
+    assert!(error.to_string().contains("app::Refusing"), "{error}");
+    let cause = StdError::source(error.get()).expect("the part's own error is the source");
+    assert!(cause.to_string().contains("/robots.txt"), "{cause}");
 }
 
 /// A part that records whether the router it was given serves the live reload.

@@ -9,6 +9,7 @@ use syn::{
 };
 
 use crate::attr::action_state::ActionState;
+use crate::attr::marker_name::marker_name;
 use crate::derives::{core_path, is_web_crate, server_path, web_path};
 
 /// Entry point for `#[action(METHOD, "/path", middleware, …)]`.
@@ -369,7 +370,7 @@ fn marker_arm(args: &ActionArgs, item: &ItemFn, state: &ActionState) -> syn::Res
 
     let handler = &item.sig.ident;
     let vis = &item.vis;
-    let marker = format_ident!("{}", pascal_case(&handler.to_string()));
+    let marker = marker_name(handler);
     let route = format_ident!("{handler}_route");
     let path = &args.path;
     let method_token = args.method.to_string().to_uppercase();
@@ -661,20 +662,6 @@ fn path_fn(core: &TokenStream2, path: &LitStr, marker: &Ident) -> syn::Result<To
             }
         }
     })
-}
-
-fn pascal_case(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            let mut chars = segment.chars();
-            match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
 }
 
 /// The `{fn}_route()` builder; the handler is nested inside it so the browser stub can take its name.

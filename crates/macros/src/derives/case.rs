@@ -1,4 +1,4 @@
-//! Shared identifier-casing helpers used by the derives.
+//! Shared identifier-casing helpers used by the derives and the attribute macros.
 
 /// `PascalCase` to `snake_case`; a run of capitals stays one word (`HttpURL` to `http_url`).
 pub(crate) fn to_snake_case(name: &str) -> String {

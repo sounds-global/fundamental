@@ -6,14 +6,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fundamental_bench::{Baseline, BenchError, Measured};
-use tracing::{info, instrument};
+use serde_json::Value;
+use tracing::{debug, info, instrument};
 
 use super::bench_target::BenchTarget;
 use super::container::{Container, answers};
 use super::{BenchArgs, BenchCommand};
 
-use crate::commands::test::metadata;
-use crate::helpers::{Project, WorkspaceManifest};
+use crate::helpers::{
+    MetadataFailure, Project, WorkspaceManifest, capture_program, cargo_metadata, run_program,
+    target_directory,
+};
 use crate::{CliError, CliResult, CommandContext};
 
 /// The profile the live layers build with: `release` with debug assertions on.
@@ -24,7 +27,8 @@ const BASELINE_DIR: &str = "benches/baseline";
 /// Runs every member's bench target of the layer `args` names (instruction counts by default).
 ///
 /// # Errors
-/// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`].
+/// [`CliError::BenchDidNotRun`], [`CliError::BenchFailed`] or [`CliError::BenchRegressed`];
+/// [`CliError::CommandSpawn`] when `cargo` or the container engine cannot be started.
 #[instrument(skip_all, fields(layer = ?args.layer, save = args.save))]
 pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -33,10 +37,8 @@ pub(crate) fn run(args: BenchArgs, ctx: CommandContext) -> CliResult<()> {
         .layer
         .unwrap_or(BenchCommand::Instructions { save: args.save });
     let save = args.save || matches!(layer, BenchCommand::Instructions { save: true });
-    let metadata = metadata(root, &["--no-deps"])?;
-    let target_dir = metadata["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
+    let metadata = metadata(root)?;
+    let target_dir = target_directory(&metadata)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
     let targets = BenchTarget::all_named(&metadata, layer.target());
     if targets.is_empty() {
@@ -74,12 +76,11 @@ fn programs(
         if layer.is_live() {
             cargo.args(["--profile", LIVE_PROFILE]);
         }
-        let status = cargo
+        cargo
             .arg("--")
             .args(layer.program_args())
-            .env("BENCH_OUT", target_dir.join("bench"))
-            .status()
-            .map_err(|error| did_not_run(format!("cargo bench cannot be run: {error}")))?;
+            .env("BENCH_OUT", target_dir.join("bench"));
+        let status = run_program("cargo bench", &mut cargo)?;
         info!(package = %target.package, layer = layer.target(), %status, "fun.bench.ran");
         if !status.success() {
             return Err(CliError::BenchFailed {
@@ -175,13 +176,14 @@ fn count_natively(root: &Path, target_dir: &Path, targets: &[BenchTarget]) -> Cl
     let summaries = target_dir.join("gungraun");
     clear(&summaries)?;
     for target in targets {
-        let status = Command::new("cargo")
-            .current_dir(root)
-            .arg("bench")
-            .args(target.cargo_args("instructions"))
-            .args(["--", "--save-summary=json"])
-            .status()
-            .map_err(|error| did_not_run(format!("cargo bench cannot be run: {error}")))?;
+        let status = run_program(
+            "cargo bench",
+            Command::new("cargo")
+                .current_dir(root)
+                .arg("bench")
+                .args(target.cargo_args("instructions"))
+                .args(["--", "--save-summary=json"]),
+        )?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),
@@ -229,10 +231,10 @@ fn count_in_container(
     for target in targets {
         let mut cargo = target.cargo_args("instructions");
         cargo.extend(["--".to_owned(), "--save-summary=json".to_owned()]);
-        let status = container
-            .command(root, &built, &cargo)
-            .status()
-            .map_err(|error| did_not_run(format!("the container cannot be run: {error}")))?;
+        let status = run_program(
+            &format!("{} run", container.engine()),
+            &mut container.command(root, &built, &cargo),
+        )?;
         if !status.success() {
             return Err(CliError::BenchFailed {
                 layer: "instructions".to_owned(),
@@ -259,9 +261,10 @@ fn declares_live_profile(root: &Path) -> bool {
 }
 
 fn rustc_version() -> Option<String> {
-    Command::new("rustc")
-        .arg("--version")
-        .output()
+    capture_program("rustc", Command::new("rustc").arg("--version"))
+        .inspect_err(|error| {
+            debug!(%error, "rustc could not be started; its version is unknown");
+        })
         .ok()
         .filter(|out| out.status.success())
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -269,6 +272,16 @@ fn rustc_version() -> Option<String> {
 
 fn bench_error(error: BenchError) -> CliError {
     did_not_run(error.to_string())
+}
+
+/// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
+/// cargo started is [`CliError::TestsDidNotRun`], as it has always been for `fun bench`.
+fn metadata(root: &Path) -> CliResult<Value> {
+    cargo_metadata(root).map_err(|failure: MetadataFailure| {
+        failure.into_cli_error(|failure| CliError::TestsDidNotRun {
+            reason: failure.to_string(),
+        })
+    })
 }
 
 fn did_not_run(reason: String) -> CliError {

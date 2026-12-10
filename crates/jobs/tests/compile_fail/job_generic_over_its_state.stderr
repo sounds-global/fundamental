@@ -1,0 +1,5 @@
+error: a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the function's name in PascalCase; this function is generic, and a job names its one state type
+ --> tests/compile_fail/job_generic_over_its_state.rs:8:20
+  |
+8 | async fn lapse_hold<S: Sync>(
+  |                    ^

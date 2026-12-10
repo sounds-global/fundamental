@@ -216,7 +216,14 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
          ## Building\n\n\
          This project depends on `fundamental` straight from its git repository, declared \
          once in the workspace `Cargo.toml` under `[workspace.dependencies]`. To build \
-         against a local checkout instead, change that `git` line to a `path`.\n",
+         against a local checkout instead, change that `git` line to a `path`.\n\n\
+         ## Before you merge\n\n\
+         Run `fun names check` beside your tests, in CI too. Each app commits a `names.lock` \
+         listing the names of the jobs, slices and projections it mounts: pending jobs and \
+         devices in the field know them by those names. `fun dev` and `fun build` add new \
+         names to the file, and the check fails when the committed file is behind. A name in \
+         the file that the app no longer mounts fails `cargo build`: pin it on the renamed \
+         function with `name = \"…\"`, or list it in the mount macro's `retired = [\"…\"]`.\n",
         name = plan.name,
         domain = plan.scaffolded_domain().dir(),
         package = plan.scaffolded_domain().package(),

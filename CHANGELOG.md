@@ -9,6 +9,237 @@ The first public release.
 
 ### Added
 
+- Slots. `slot(identity, prefix, children)` wraps rendered content in a pair of HTML comments
+  that carry a key, and adds no element, so selectors see the same tree as before. The key is
+  an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix
+  with each captured segment (`[team]`) filled in from the request: the same layout under
+  `/teams/acme` and `/teams/zen` gets two keys, and the query string never changes one. A key
+  holds no source path and no path segment in the clear. Every page now carries slot comments:
+  the generated page tree wraps each layout's children in the layout's slot and the page in the
+  innermost one, so the slots of a page mirror its layout chain, outermost first. The not-found
+  page, the error page and the gate carry the root layout's slot only. No element is added and
+  the app writes nothing.
+- Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:
+  &FiringJob<Name>) -> Result<Fire, AnyError>` declares a durable job and emits the marker type
+  `Name`, a job kind of one kind: schedule, move and cancel the job by it through `ScheduleJobs`.
+  The job is named after the function; `#[job(name = "…")]` names it otherwise, which keeps the
+  pending jobs of a function that is renamed, and `#[job(isolation = …)]` sets the fire
+  transaction's isolation. A name that is not `[a-z][a-z0-9._-]{0,63}`, or a function of another
+  shape, fails to compile with what a job function looks like. `mount_jobs! { LapseHold,
+  SendReminder }` generates `register_jobs`, and an app passes
+  `register_jobs(JobMounts::new(state))` to `JobsSurface::mounting`, or to
+  `JobsSurface::serving_mounted` beside its enum-based kinds; `JobsDrain` has the same two. A
+  surface or drain that fires only mounted jobs is a `MountedJobsSurface` or `MountedJobsDrain`.
+  Two jobs of one name are refused with `JOBS_002` when the surface is built. `JobContext::new`
+  builds the context in a test, so a job function is called directly. Each call of a job function
+  runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
+  surface's existing constructors are unchanged.
+- `fun run jobs:<name> --subject <id>` fires a mounted job once by hand. It runs in the
+  command's own process, so no app has to be running, and prints what the attempt found
+  (`fired`, `postponed`, `deferred`, `already_fired`). The job is made due now, created if it
+  was not pending and pulled forward if it was, then claimed and fired through the claim and the
+  fire the surface uses: the same isolation, fired mark, `jobs.fire` span and events, and a job
+  that fails stays pending with its failure recorded and is retried by a running surface. An app
+  writes no command per job. Its `commands` binary lists one entry, `commands = […,
+  fundamental::jobs::jobs]`, over a context that implements `JobsContext` and holds a
+  `ManualJobs`, built with `ManualJobs::mounting(pool, register_jobs(JobMounts::new(state)),
+  settings)` or, for enum-based kinds too, `JobsDrain::by_hand`. `ManualJobs::fire(name,
+  subject)` is the same operation from code, in a `jobs.fire_by_hand` span. A name that is not
+  mounted is refused with `JOBS_016` (`NotMounted`), which lists the mounted jobs; no
+  `--subject` with `JOBS_017` (`SubjectRequired`); a claim that failed with `JOBS_018`
+  (`ClaimFailed`); a job another process claimed first, or one set aside, with `JOBS_019`
+  (`NotClaimed`). A job that fails exits non-zero with `JOBS_011` and the job's own error code.
+  A job that already fired for that subject answers `already_fired` and does not fire again.
+  `fun run --list` shows the entry as `jobs:<name>` without building anything, and `--list
+  --verify` expects the binary to register `jobs:*`. When several apps serve `jobs:`, `fun run`
+  refuses with the new `CLI_110` (`NamespaceServedBySeveralApps`) until `--app <name>` picks
+  one. The `jobs` feature of `fundamental` now enables `command`.
+- `Command::for_namespace` in `fundamental_command` makes a command that serves every name of
+  its namespace no other command is registered under, for names only the context knows. Its
+  function receives the name asked for (`NamespaceFn`). `CommandRunner` lists it as
+  `<namespace>:*` and runs it for any `<namespace>:<name>`; a command registered under the
+  exact address still wins. `Command::serves_namespace` and `Command::ANY_NAME` tell the two
+  apart.
+- A `JobsSurface` reports at start the pending jobs nothing in it serves. When jobs are pending
+  under a kind the surface does not serve, which is what a job renamed or removed too early
+  leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `counts` (each
+  such kind's name and how many jobs are pending under it) and `served`. The surface starts and
+  fires its own jobs all the same, because another app may be the one serving that kind. It
+  covers enum-based kinds and `#[job]` functions alike, and logs nothing when every pending kind
+  is served. When the pending jobs cannot be counted, the surface logs a warning with `surface`
+  and the error's `code` instead, and starts: the report never keeps a surface from starting.
+- `#[slice]` and `#[projection]` take their name from the function they are on, so
+  `#[slice(Animal)]` on `async fn mine` is the slice `mine` and
+  `#[projection(ChannelSummary, sources(Message))]` on `async fn summarize_channel` is the
+  projection `summarize_channel`. `name = "…"` gives another name, which is how a renamed
+  function keeps the name devices already know. The form with the name alone
+  (`#[slice(Animal, "mine")]`) still compiles and means the same. A name, given or taken from
+  the function, that is not a stored name (`[a-z][a-z0-9._-]{0,63}`) fails to compile with a
+  message that says why.
+- A committed names file keeps a mounted job, slice or projection from being renamed or removed
+  by accident. Each app has a `names.lock` beside its `Cargo.toml`, with a line `job <name>`,
+  `slice <name>` or `projection <name>` for each name it has mounted. `mount_jobs!`,
+  `mount_slices!` and `mount_projections!` read it when the app compiles: a name in the file
+  that the list no longer mounts fails a plain `cargo build`, and the error names the name and
+  the two ways on. Pin the old name on the renamed function with `name = "…"`, or list it in
+  the mount macro as retired, as in `mount_jobs! { LapseHold, retired = ["send_reminder"] }`,
+  which makes a removal a line a reviewer sees. A name both mounted and retired does not compile
+  either. A name that is not in the file yet compiles, and an app without the file is not
+  checked. A macro sees its own list only, so a crate with the file and two lists of one kind
+  (two `mount_slices!`, say) does not compile, and the error names the files that hold them:
+  mount every job, slice or projection of a crate from one list. Lists are counted as written
+  in the crate's `src`, not as compiled, which is how `fun` reads the names it records: a
+  second list under a `#[cfg]`, in a test module or in the file of another target is a second
+  list. `fun dev` and `fun build` add
+  the names an app mounts to its file before they build, writing the file when there is none,
+  and never remove a line. `fun dev` records again before every rebuild, so a name mounted
+  while it runs is in the file, and `fun dev <app> native` records too; a file that already
+  holds every name is left untouched. `fun names check [--app <app>]`
+  writes nothing and fails with `CLI_107` when an app mounts a name its file does not hold, so
+  run it in CI beside the tests: a file that was never updated cannot merge. It reads the names
+  from the sources, tracing each mounted marker to its `#[job]`, `#[slice]` or `#[projection]`
+  function in the app or in a `domain/` or `crates/` crate of the project, and fails with
+  `CLI_108` for a marker it cannot trace, as one declared in a crate outside the project, and
+  for a list that is not markers and one `retired = ["…"]`; a line of the file that is not a
+  kind and a name is `CLI_109`. An app whose `Cargo.toml` is not valid TOML is refused instead
+  of read as mounting nothing. `fun new` and `fun add app` write the file with each app, and the project's README
+  names the check. Each `#[projection]` marker gains a `NAME` constant, its stored name.
+- The app's part surfaces, `SharedVerifier::verify` and the part hooks now say what they ran and
+  how long it took. `part_surfaces` runs in a span carrying `parts` and `has_state`;
+  `SharedVerifier::verify` runs in a span naming the verifier's type that never records the token; and a part's `probes`,
+  `metrics` and `verifier`, the builder's probe and verifier, and the opening of the SQL pools
+  each log one event with an `elapsed` field naming the part, probe or pools it ran for.
+- `AppError::PartFailed { part, hook, source }` (`SERVE_017`, status 500, not retryable) names
+  the part and the hook whenever a part's `install`, `surfaces`, `probes`, `metrics` or `check`
+  fails, with the part's own error as its source. Every hook of a part now runs in a span with
+  the part's name as its `part` field, so the line that says the app stopped says which part
+  failed. `PreparationFailed`, `BackgroundUnbuilt` and `VerifierUnbuilt` are unchanged. The rule
+  is recorded in `docs/adr/surfaces/0002-every-failure-from-a-part-hook-names-the-part.md`.
+- `Served::vault` hands an app's async state, and a probe, the vault client every surface
+  shares: the app logs in to the vault at most once per serve, on the first surface that needs
+  it (a pool that leases its credential, the worker, the sync server's CQL store or the state),
+  and the pools, the worker and the CQL store now take that client instead of logging in on
+  their own. It returns `None` when `[vault]` is disabled. An app with no leasing pool, no
+  worker and no CQL store still never logs in. The decision is recorded in
+  `docs/adr/surfaces/0001-an-app-process-holds-one-vault-session.md`.
+- The `App` docs show a production-shaped app, compiled and run as a doctest: its state
+  awaited with `async_state` (the default pool, opened through the vault the settings name, and
+  the session keys read from the vault), a readiness probe added through the builder, an app
+  part that attaches the session verifier for its cookie session, adds a readiness probe of its
+  own, prepares before the first request, runs a background surface over the state and adds a
+  metric to `/metrics`, and the runtime's thread stack and log directives. Every fallible step
+  has a span, and a session store error is logged with its whole chain. The README's
+  `fundamental_app` row and the crate's docs point to it. New apps start from it.
+- `App` takes runtime settings. `App::thread_stack_size` sets the stack, in bytes, each worker
+  thread of the runtime `run()` builds gets, so a deep render tree does not overflow the
+  default 2 MiB. `App::log_directives` adds log filter directives (such as `sqlx=warn`) the
+  telemetry `serve()` boots with, applied after `[observability] log_level` and `RUST_LOG`, so
+  production logs at the level the app chose; a directive that does not parse refuses the
+  start with `OBS_001`, naming it. When either is given, both are logged once telemetry is
+  installed, on a `the app's runtime settings` event whose `thread_stack_applied` says whether
+  the stack reached the runtime the app is served on. `serve()` still runs on a runtime the
+  caller owns, with the directives applied and the stack left to that runtime; `serve_until`
+  keeps the caller's telemetry, so the directives do not reach it. Without either setting,
+  `run()` behaves and logs exactly as before.
+- An app part runs background surfaces built from the app's state. The new
+  `AppPart::background` is handed what the app is served with and its state (the
+  `async_state` or `state`), and returns the surfaces it runs over that state: a worker, an
+  outbox pump, a sweeper. They are built once per serve, once the state is built and every part
+  is prepared, after the part's own `surfaces`, each part's in a `background` span naming it
+  with a `the part's background surfaces are built` event naming them and saying how long
+  building them took. They start with the app's other surfaces and stop on the same shutdown
+  signal, each logged as it starts and drains. One that fails to start stops the app with
+  `RUN_001`, its cause kept and logged once, on the line that says the app stopped; a part whose
+  background surfaces cannot be built stops the start with `SERVE_016`
+  (`AppError::BackgroundUnbuilt`, naming the part, its cause kept) before any listener opens.
+  Only a process that builds the state, one running the web or the API listener, builds them;
+  one that declares a state and parts but runs neither listener warns that the state is not
+  built and no part's background surfaces run, naming the parts. A check builds them over a `state` and starts none, and never over an `async_state`, which it
+  never builds. `AppPart::surfaces` is unchanged and still built in every process.
+  `background` returns none by default, so existing parts compile and behave unchanged.
+- An app part prepares asynchronously before the app serves. The new `AppPart::prepare` is
+  awaited once per serve, after the state is built and the web listener's router is built with
+  every part's `install`, and before the admin port, the session verifier and any surface are
+  built or any listener opens, so the first request sees what it prepared (an address registry
+  loaded over the network, a cache warmed from the database). It is handed what the app is
+  served with and that router (`None` when the process runs no web listener), and returns the
+  new `PrepareFuture`. Parts are prepared in the order they were added, each in a `prepare`
+  span naming the part, with a `the part is prepared` event saying how long it took. A failure
+  stops the start with `SERVE_015` (`AppError::PreparationFailed`, naming the part, its cause
+  kept), logged once on the line that says the app stopped, and nothing is served. A check
+  never prepares a part. `prepare` does nothing by default, so existing parts compile and
+  behave unchanged. The web listener's router, with the bundle, the dev tools and every part's
+  `install`, is now built before the admin port in both a serve and a check, so an app whose
+  part's `install` and admin settings both fail now reports the `install` error first.
+- An app attaches a session verifier to its web listener, so a cookie credential source signs
+  readers in. `App::verifier` takes a function that builds any `PrincipalVerifier` from what
+  the app is served with and its state; a part returns one from the new `AppPart::verifier`,
+  wrapped in the new `fundamental_auth::SharedVerifier`, any `PrincipalVerifier` with its type
+  erased (also what `ApiServer::with_verifier` keeps, so a `SharedVerifier` passed to it is
+  not wrapped twice). The verifier is built once per serve, once the state is built and before
+  any listener opens, and the `the web listener verifies sessions` event says whether the app
+  or which part gave it. A web listener that reads its session from a cookie with no verifier
+  attached was already refused by `WebServer::serve` (`API_014`, `CredentialSourceWithoutVerifier`)
+  as its listener was bound; the app now refuses it earlier, before any listener opens, with its
+  own `SERVE_012` (`AppError::SessionUnverified`, naming the cookie), logged once on the line
+  that says the app stopped. More than one verifier across the app and its parts is refused
+  with `SERVE_013` (`AppError::VerifierGivenTwice`, naming the app and each part by its type),
+  since which one verifies a session would otherwise depend on the order the parts were added
+  in. A verifier that cannot be built refuses the start with `SERVE_014`
+  (`AppError::VerifierUnbuilt`, naming the app or the part, its cause kept). A check builds
+  the verifier only when it builds the state, so never for an `async_state`, whose missing
+  verifier `serve` refuses. `AppPart::verifier` defaults to none, so existing parts compile
+  unchanged, and an app that reads no session cookie serves as before. `fundamental_auth` is
+  now a dependency of `fundamental_app` without the `sync` feature.
+- An app's admin port serves `/metrics` and readiness probes it and its parts register.
+  `/metrics` renders the process's metrics registry, which carries the framework's
+  `fundamental_app_info{app, version} 1`, followed by every renderer a part returns from the new
+  `AppPart::metrics`; a renderer that fails fails the scrape with its error logged once.
+  `App::probe` and the new `AppPart::probes` add named `ReadinessProbe`s beside the default
+  pool's `sql` probe: `/ready` answers not-ready (`ADMIN_001`, 503) while any fails, names every
+  failing probe in its answer and logs each in a `readiness probe failed` warning. Two probes
+  sharing a name, the default pool's `sql` among them, are refused at start-up with `ADMIN_004`,
+  since `/ready` reports each probe by its name; a probe or renderer that cannot be built
+  refuses the start with its own error. A metric the registry refuses is refused with
+  `SERVE_008`, and a registry that cannot be encoded fails the scrape with `SERVE_009`, or
+  `SERVE_010` when it encodes as bytes that are not UTF-8. Both `AppPart` methods default to
+  none, so existing parts compile unchanged, and `/health` and `/ready` answer as before for an
+  app that registers nothing. `/metrics` is always on: every app, one that registers nothing
+  included, now answers it with 200 and at least `fundamental_app_info`, where it answered 404
+  (`ADMIN_003`) before.
+- `App::async_state` builds an app's state with an async function that receives what the app
+  is served with (its settings, its SQL connections and its listed pages), so `main` can stay
+  `app().run()` for an app that awaits a vault, a database or a message bus before serving.
+  It runs once per serve, after the telemetry, the catalog, the SQL connections and the
+  registration of the app's pages (which it receives as the listed pages), and before the web
+  router is built over those pages (the shell, the address registry, the language and unlisted
+  middleware, the bundle, the dev tools and each part's `install`), before the admin surface is
+  declared and before any listener opens. The `the app's state is built` event, in
+  the `serve` span, says how long it took. A failure stops the start with `SERVE_006`
+  (`AppError::StateFailed`, not retryable, its cause's own flag kept in the chain), logged once
+  with its cause chain on the line that says the app stopped. A check never runs it, since it
+  does I/O, but still builds every router and listener setting, so a broken page or API
+  registration is still found. The synchronous `App::state` keeps working.
+
+- `App` opens an app's SQL pools through the credential source their settings name. A pool
+  whose `[database.sql.credentials]` (or a named pool's) says `source = "vault_dynamic"` now
+  connects on a credential leased from the `[vault]` the settings configure, renewed and rotated
+  while the app serves, where `App` used to open every pool without a vault and refuse such a
+  pool. The vault is logged in to only when a pool leases from it, so an app whose pools carry
+  their credential in their URL starts exactly as before. A vault that cannot be reached or
+  refuses the login or the lease stops the start with `SERVE_011`
+  (`AppError::CredentialSourceUnreachable`, 503, not retryable), logged once with its cause
+  chain on the line that says the app stopped.
+- Every SQL pool `App` opens reports its metrics on the admin port's `/metrics`:
+  `fundamental_sql_pool_connections{instance, state}`, `fundamental_sql_pool_connections_max`
+  and `fundamental_sql_pool_waiters` by `instance`, read at the scrape, and the
+  `fundamental_sql_*` counters and histograms the pools' queries, transactions and connection
+  acquires record. An app that declares no pool registers none of them.
+
+- `App::serve_until` serves an app under the telemetry its caller installed until a given
+  future completes, for a host that owns its runtime and its telemetry, such as a test driving
+  the app on loopback. The dev tools' log and trace drain is not mounted under it.
+
 - `fun new` scaffolds into a directory that already exists, including a git repository, so an
   existing repository can be brought onto the current scaffold with its remote and history. It
   writes every scaffold file and never overwrites one: when any of them exists already, it
@@ -860,8 +1091,73 @@ The first public release.
   forwards it as `BUILD_041` with that cause. `BUILD_038` remains for failures told in words:
   no pinned binary for the platform, no cache directory, a failed or refused download, and a
   stylesheet build that `tailwindcss` refuses.
+- `BuildError::TailwindSpawn` (`BUILD_042`): a program the pinned Tailwind needs could not be
+  started, either the `tailwindcss` binary that builds the stylesheet or the `curl` that
+  fetches it. It names the program and keeps the `io::Error` as its cause, so a missing binary
+  is told apart from a stylesheet `tailwindcss` refused without reading the text. `fun build`
+  forwards it as `BUILD_042` with that cause.
 
 ### Changed
+
+- Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
+  `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
+  span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.
+  Every error code, status and message is unchanged.
+- `fun messages check` now reports cargo's own standard error when `cargo metadata` exits
+  non-zero, as the `problems` of `MessagesUnreadable` (`CLI_076`), where it reported only that
+  the output could not be parsed. Its code is unchanged.
+- `fun migrate generate` now logs at `warn!`, with the cause, a workspace `cargo metadata` cannot
+  read before it falls back to running every package's migration test, where it fell back
+  without a word. The fallback itself is unchanged.
+- A failing `install`, `surfaces`, `probes`, `metrics` or `check` of an `AppPart` now comes
+  back from `App::serve` and `App::check` wrapped in `AppError::PartFailed`, where it came back
+  as the part's own error. Match `PartFailed`, then take the part's error from its `source`.
+- A `tailwindcss` or `curl` the pinned Tailwind cannot start now reports
+  `BuildError::TailwindSpawn` (`BUILD_042`, "Tailwind could not start '<program>'") with its
+  `io::Error` as the cause, where it was `BuildError::Tailwind` (`BUILD_038`) with the error
+  flattened into its text. Code that matched `BUILD_038` for these two failures matches
+  `BUILD_042` instead; `BUILD_038` remains for failures told in words.
+- `SERVE_011` (`AppError::CredentialSourceUnreachable`) now answers for the app's whole vault
+  session, not only the database pools: a login the vault refuses stops the start with it
+  whichever surface asked first (a leasing pool, the worker, the sync server's CQL store or the
+  state, which no longer wraps it in `SERVE_006`), logged once with its cause chain. Its
+  message no longer names only the database pools. A worker or CQL store whose login the vault
+  refuses used to report the secrets error's own code, or `RUN_001` once the runtime wrapped
+  it; it now ends the start as `SERVE_011`, and a warning names the surface that was starting.
+- The app's router build logs which step it was in. Registering the app's look and `pages`
+  runs in a `registered_pages` span naming the app, and installing the shell, the address
+  registry and the language and unlisted middleware over them in a `router_over` span naming
+  the app and whether it is in development, so an event a failed `pages` registration logs
+  shows the step it came from. The router built is unchanged.
+- A program `fun` cannot start now reports `CLI_032` ("Could not start <program>") with the
+  `io::Error` that says why kept as its cause and shown in the error's detail. `cargo build`,
+  `cargo tauri build` and `cargo tauri <platform> init` in `fun build`, `wasm-pack` in
+  `fun build wasm`, the `css_command` shell, the native runs of `fun dev`, `git` and a
+  `fun-<name>` command reported `CLI_007` ("Could not write project files"); `cargo nextest`
+  and `cargo metadata` in `fun test` reported `CLI_060`, `cargo bench` and the container engine
+  in `fun bench` `CLI_082`, and `cargo metadata` in `fun messages check` `CLI_076`, each with the
+  cause flattened into text. A seeder or migration binary that cannot start keeps `CLI_005` or
+  `CLI_017` and now keeps its cause too, its message naming the binary. `fun migrate rebase`
+  failing to read the current directory reports `CLI_102`. A script that matched one of the old
+  codes for a program that would not start matches `CLI_032` instead. `fun build` now opens a
+  `cargo_build` span carrying the app and whether it is a release build, as each native build
+  step does, and the native runs of `fun dev` open a `run_native` span carrying the same.
+- `cargo metadata` that starts but cannot say where the workspace builds, in `fun build`,
+  `fun dev` and `fun package`, now reports `CLI_106` (`CargoMetadataFailed`, "cargo metadata
+  could not say where the build goes: <reason>"), where it was `CLI_032`. The reason is cargo's
+  standard error, or a missing `target_directory`; an answer that is not JSON keeps the parser's
+  error as its cause. A script that matched `CLI_032` for these matches `CLI_106` instead.
+- **Breaking:** in `fundamental_sql`, a database credential the vault will not lease is now
+  `SQL_020` (`SqlError::CredentialUnleased`, 503, not retryable) with the vault's error kept as
+  its source, where it was `SQL_008` (`SqlError::Config`, 500) carrying only the vault's text.
+  Code that matched a lease failure as `SqlError::Config` matches `SqlError::CredentialUnleased`
+  instead, and reads the vault's own error from its `source`.
+
+- `App::state` now runs where `App::async_state` does: once the app's pages are registered, and
+  before the web router is built over them and the admin surface is declared, where it ran after
+  the web router and the admin surface. A start whose state fails beside its web router or its admin
+  declaration now reports the state's error. Each serve also logs `the app's state is built` with how long it took, and runs in one
+  `serve` span carrying the app and its environment.
 
 - **Breaking:** `fun generate model --db` refuses a database it does not know with `CLI_016`
   (`InvalidDatabase`, "Unknown database 'duckdb'; expected none, sql, or cql") and writes
@@ -1254,6 +1550,20 @@ The first public release.
   on in `fundamental_messages_build`.
 
 ### Fixed
+
+- `fun generate slice` writes a `pub` resolver, so the marker it emits can be listed in an
+  app's `mount_slices!`. The resolver was private, and the mount line `--app` adds did not
+  compile.
+- `fundamental_app` builds with feature `sync` and without `cql`.
+- A failed Tailwind download no longer leaves its partial file in the cache directory: one guard
+  removes it on every path out of the fetch that does not install it (a failed `curl`, a digest
+  mismatch or unreadable file, a failed `chmod`, a failed rename), and a removal that fails is
+  logged with the path and the error.
+- `#[derive(Messages)]`, `#[derive(Model)]`, `#[derive(Schema)]` and `#[derive(Validate)]` read
+  a field as an `Option` the way `#[derive(Error)]` already did: `Option<T>`, `option::Option<T>`,
+  `std::option::Option<T>` or `core::option::Option<T>`. A type named `Option` under another path,
+  such as `my::Option<T>`, is no longer taken for one. `#[derive(Model)]` used to recognise only a
+  bare `Option<T>` as a nullable column, so a `std::option::Option<T>` field is now nullable too.
 
 - The `CLI_105` (`ScaffoldFilesExist`) message agrees with the number of files in the way. With
   one, the usual case for `fun add app` and `fun add surface native`, it reads "<file> already

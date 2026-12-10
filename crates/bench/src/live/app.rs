@@ -13,10 +13,10 @@ use fundamental_db::{Filter, IsolationLevel, RepositoryTransaction};
 use fundamental_db_migrator::MigrateRunner;
 use fundamental_encryption::{KeyManager, SharedKeyManager};
 use fundamental_jobs::{
-    Fire, FiringJob, JOBS_MIGRATIONS, JobError, JobHandler, JobSubject, JobsDrain, JobsSettings,
-    ScheduleJobs,
+    Fire, FiringJob, JOBS_MIGRATIONS, JobContext, JobError, JobHandler, JobMounts, JobSubject,
+    JobsDrain, JobsSettings, ScheduleJobs,
 };
-use fundamental_macros::{action, mount_actions};
+use fundamental_macros::{action, job, mount_actions, mount_jobs};
 use fundamental_nats::{
     AckPolicy, Bytes, ConsumerConfig, DeliverPolicy, JetStream, NatsClient, NatsConfig,
     StreamConfig,
@@ -140,6 +140,22 @@ impl JobHandler<BenchJob> for Firing {
     }
 }
 
+/// What the worker's mounted job fires with: it needs no state.
+struct Worker;
+
+/// A worker tick's job, declared as a function and mounted beside the enum-based reminder, so
+/// the load and the soak fire through both styles.
+#[job]
+async fn tick(mut ctx: JobContext<'_, Worker>, job: &FiringJob<Tick>) -> Result<Fire, AnyError> {
+    let fired = Fired {
+        subject: job.subject.as_str().to_owned(),
+    };
+    RepositoryTransaction::insert_if_absent(ctx.tx(), &fired).await?;
+    Ok(Fire::Done)
+}
+
+mount_jobs! { Tick }
+
 /// The app a live run drives, served in this process.
 pub struct BenchApp {
     http: reqwest::Client,
@@ -183,7 +199,8 @@ impl BenchApp {
                 backoff_max_secs: 2,
                 ..JobsSettings::default()
             },
-        )?;
+        )?
+        .serving_mounted(register_jobs(JobMounts::new(Worker)))?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -270,9 +287,7 @@ impl BenchApp {
             .pool
             .transaction(
                 IsolationLevel::ReadCommitted,
-                async |tx: &mut SqlTransaction| {
-                    tx.schedule(BenchJob::Reminder, &subject, due_now()).await
-                },
+                async |tx: &mut SqlTransaction| tx.schedule(Tick, &subject, due_now()).await,
             )
             .await
             .map_err(|e| e.to_string())?;

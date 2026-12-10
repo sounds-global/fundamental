@@ -1,5 +1,6 @@
 //! `fun migrate rebase [<upstream>]`: the branch's migrations written again on top of main's.
 
+use std::env::current_dir;
 use std::path::Path;
 
 use super::MigrateRebaseArgs;
@@ -16,10 +17,7 @@ const UPSTREAM: &str = "origin/main";
 /// # Errors
 /// [`CliError::RebaseUpstreamUnresolved`] when it names no commit, and what [`generate::run`] fails with.
 pub(crate) fn run(args: MigrateRebaseArgs, ctx: CommandContext) -> CliResult<()> {
-    let here = std::env::current_dir().map_err(|error| CliError::Io {
-        path: ".".to_owned(),
-        reason: error.to_string(),
-    })?;
+    let here = current_dir().map_err(|source| CliError::file_io(Path::new("."), source))?;
     let commit = resolve_upstream(&here, args.upstream.as_deref())?;
     generate::run(args.package, &Writes::Rebase(commit), ctx)
 }

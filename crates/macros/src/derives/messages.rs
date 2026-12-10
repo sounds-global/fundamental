@@ -6,6 +6,7 @@ use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, Path, parse_macro_input};
 
 use crate::derives::case::to_snake_case;
+use crate::derives::option_inner::option_inner;
 
 pub(crate) fn derive(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -218,23 +219,6 @@ fn is_variant(field: &syn::Field) -> syn::Result<bool> {
         })?;
     }
     Ok(variant)
-}
-
-fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
-    let syn::Type::Path(path) = ty else {
-        return None;
-    };
-    let last = path.path.segments.last()?;
-    if last.ident != "Option" {
-        return None;
-    }
-    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
-        return None;
-    };
-    match args.args.first()? {
-        syn::GenericArgument::Type(inner) => Some(inner),
-        _ => None,
-    }
 }
 
 /// The messages runtime, as a direct dependency or through the umbrella.

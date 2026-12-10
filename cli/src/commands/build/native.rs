@@ -5,11 +5,13 @@ use std::path::Path;
 use std::process::Command;
 
 use clap::ValueEnum;
+use tracing::{debug, instrument};
 
-use crate::helpers::Project;
+use crate::helpers::{Project, capture_program};
 use crate::ui::Ui;
 use crate::{CliError, CliResult};
 
+use super::build_step;
 use super::web::build_bundle_into;
 
 /// Where a native app runs or packages: the host desktop OS, iOS, or Android
@@ -76,7 +78,9 @@ pub(crate) fn native_crate_name(app: &str) -> String {
 /// Compile the native host crate for desktop with `cargo build`.
 ///
 /// # Errors
-/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::Io`] if it cannot be launched.
+/// [`CliError::BuildFailed`] if it exits non-zero, [`CliError::CommandSpawn`] if it cannot be
+/// started.
+#[instrument(skip(project, ui))]
 pub(crate) fn cargo_build_native(
     project: &Project,
     app: &str,
@@ -100,22 +104,14 @@ pub(crate) fn cargo_build_native(
     if release {
         cargo.arg("--release");
     }
-    let status = cargo.status().map_err(|e| CliError::Io {
-        path: "cargo".to_string(),
-        reason: format!("could not run cargo build: {e}"),
-    })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
-    Ok(())
+    build_step("cargo build", &mut cargo)
 }
 
 /// Package through `cargo tauri build` or `cargo tauri ios|android build`, initialising `gen/` first.
 ///
 /// # Errors
-/// [`CliError::TauriCliMissing`], [`CliError::BuildFailed`] or [`CliError::Io`].
+/// [`CliError::TauriCliMissing`], [`CliError::BuildFailed`] or [`CliError::CommandSpawn`].
+#[instrument(skip(project, ui))]
 pub(crate) fn cargo_tauri_build(
     project: &Project,
     app: &str,
@@ -129,7 +125,7 @@ pub(crate) fn cargo_tauri_build(
     let mut args: Vec<&str> = vec!["tauri"];
     match platform.tauri_name() {
         Some(mobile) => {
-            ensure_mobile_project(&native_dir, mobile, ui)?;
+            ensure_mobile_project(&native_dir, app, mobile, release, ui)?;
             args.push(mobile);
             ui.section(format!("Packaging {app} for {mobile}"));
         }
@@ -144,32 +140,25 @@ pub(crate) fn cargo_tauri_build(
         if release { "release" } else { "debug" }
     ));
 
-    let status = Command::new("cargo")
-        .args(&args)
-        .current_dir(&native_dir)
-        .status()
-        .map_err(|e| CliError::Io {
-            path: "cargo tauri".to_string(),
-            reason: format!("could not run cargo tauri build: {e}"),
-        })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
-    Ok(())
+    build_step(
+        "cargo tauri build",
+        Command::new("cargo").args(&args).current_dir(&native_dir),
+    )
 }
 
 /// Ensure the Tauri CLI is installed (`cargo tauri`).
 ///
 /// # Errors
 /// [`CliError::TauriCliMissing`] with the install command when absent.
+#[instrument]
 pub(crate) fn ensure_tauri_cli() -> CliResult<()> {
-    let available = Command::new("cargo")
-        .args(["tauri", "--version"])
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false);
+    let available = capture_program(
+        "cargo tauri",
+        Command::new("cargo").args(["tauri", "--version"]),
+    )
+    .map(|out| out.status.success())
+    .inspect_err(|error| debug!(%error, "cargo could not start, so the Tauri CLI is absent"))
+    .unwrap_or(false);
     if available {
         Ok(())
     } else {
@@ -180,8 +169,16 @@ pub(crate) fn ensure_tauri_cli() -> CliResult<()> {
 /// Run `cargo tauri <platform> init` once, when `gen/` is absent.
 ///
 /// # Errors
-/// [`CliError::BuildFailed`] if the init exits non-zero, [`CliError::Io`] if it cannot be launched.
-pub(crate) fn ensure_mobile_project(native_dir: &Path, platform: &str, ui: &Ui) -> CliResult<()> {
+/// [`CliError::BuildFailed`] if the init exits non-zero, [`CliError::CommandSpawn`] if it cannot be
+/// started.
+#[instrument(skip(ui), fields(native_dir = %native_dir.display()))]
+pub(crate) fn ensure_mobile_project(
+    native_dir: &Path,
+    app: &str,
+    platform: &str,
+    release: bool,
+    ui: &Ui,
+) -> CliResult<()> {
     let gen_dir = match platform {
         "ios" => native_dir.join("gen").join("apple"),
         _ => native_dir.join("gen").join("android"),
@@ -191,20 +188,12 @@ pub(crate) fn ensure_mobile_project(native_dir: &Path, platform: &str, ui: &Ui) 
     }
     ui.section(format!("Initializing the {platform} project (gen/)"));
     ui.note("commit gen/ afterwards — signing config and plist/gradle edits live there");
-    let status = Command::new("cargo")
-        .args(["tauri", platform, "init"])
-        .current_dir(native_dir)
-        .status()
-        .map_err(|e| CliError::Io {
-            path: "cargo tauri".to_string(),
-            reason: format!("could not run cargo tauri {platform} init: {e}"),
-        })?;
-    if !status.success() {
-        return Err(CliError::BuildFailed {
-            code: status.code().unwrap_or(-1),
-        });
-    }
-    Ok(())
+    build_step(
+        &format!("cargo tauri {platform} init"),
+        Command::new("cargo")
+            .args(["tauri", platform, "init"])
+            .current_dir(native_dir),
+    )
 }
 
 #[cfg(test)]

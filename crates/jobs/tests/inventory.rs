@@ -4,25 +4,18 @@
 mod support;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use fundamental_db::{HeldCount, IsolationLevel};
-use fundamental_jobs::{JobsDrain, ScheduleJobs, Scheduled};
+use fundamental_db::HeldCount;
+use fundamental_jobs::JobsDrain;
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
     Deadline, OldDeadline, Recording, database_now, drain, drain_until_idle, effects, quick,
-    subject,
+    schedule_created_at, subject,
 };
 use tracing_test::traced_test;
 
 async fn schedule(pool: &SqlPool, kind: Deadline, name: &str, due: DateTime<Utc>) {
-    let subject = subject(name);
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, &subject, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule_created_at(pool, kind, &subject(name), due).await;
 }
 
 #[tokio::test]

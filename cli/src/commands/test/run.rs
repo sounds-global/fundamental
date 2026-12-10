@@ -12,7 +12,12 @@ use super::selection::Selection;
 use super::test_failure::TestFailure;
 use super::workspace::Workspace;
 
-use crate::helpers::Project;
+use serde_json::Value;
+
+use crate::helpers::{
+    MetadataFailure, Project, cargo_metadata, resolved_cargo_metadata, run_program,
+    target_directory,
+};
 use crate::{CliError, CliResult, CommandContext};
 
 /// Declared in `.config/nextest.toml` with `fail-fast = false` and a JUnit report.
@@ -23,7 +28,8 @@ pub(crate) const PROFILE: &str = "agent";
 /// Always `--workspace`, narrowed by filters (never `-p`), so every run reuses one build.
 ///
 /// # Errors
-/// [`CliError::TestsDidNotRun`] without a readable report, [`CliError::TestsFailed`] on a failure.
+/// [`CliError::TestsDidNotRun`] without a readable report, [`CliError::TestsFailed`] on a failure,
+/// [`CliError::CommandSpawn`] when `cargo` cannot be started.
 #[instrument(skip_all, fields(filters = ?args.filters))]
 pub(crate) fn run(args: TestArgs, ctx: CommandContext) -> CliResult<()> {
     let project = Project::discover()?;
@@ -31,10 +37,26 @@ pub(crate) fn run(args: TestArgs, ctx: CommandContext) -> CliResult<()> {
 }
 
 pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliResult<()> {
+    test_building_in(root, args, ctx, None)
+}
+
+/// As [`test()`], building under `target` instead of the directory cargo resolves, when given.
+///
+/// A run that sets `CARGO_TARGET_DIR` shares one report with every other run under it; a caller
+/// that must not (a test running on its own crate) names its own.
+fn test_building_in(
+    root: &Path,
+    args: &TestArgs,
+    ctx: &CommandContext,
+    target: Option<&Path>,
+) -> CliResult<()> {
     let Some(filters) = what_runs(root, &args.filters, args.all, ctx)? else {
         return Ok(());
     };
-    let report = report_path(root)?;
+    let report = match target {
+        Some(target) => report_under(target),
+        None => report_path(root)?,
+    };
     match fs::remove_file(&report) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             return Err(did_not_run(format!(
@@ -44,9 +66,11 @@ pub(crate) fn test(root: &Path, args: &TestArgs, ctx: &CommandContext) -> CliRes
         }
         _ => {}
     }
-    let status = nextest(root, &filters, args)
-        .status()
-        .map_err(|error| did_not_run(format!("cargo nextest cannot be run: {error}")))?;
+    let mut command = nextest(root, &filters, args);
+    if let Some(target) = target {
+        command.env("CARGO_TARGET_DIR", target);
+    }
+    let status = run_program("cargo nextest", &mut command)?;
     let text = fs::read_to_string(&report).map_err(|error| {
         warn!(%status, report = %report.display(), %error, "fun.test.no_report");
         did_not_run(format!(
@@ -112,7 +136,7 @@ fn what_runs(
 
 /// Filters for the packages the change reaches (none for everything); `None` when it reaches none.
 fn reached(root: &Path, ctx: &CommandContext) -> CliResult<Option<Vec<String>>> {
-    let workspace = Workspace::from_metadata(&metadata(root, &[])?)
+    let workspace = Workspace::from_metadata(&resolved_workspace_metadata(root)?)
         .ok_or_else(|| did_not_run("cargo metadata names no workspace and packages".to_owned()))?;
     match workspace.affected()? {
         Selection::Everything => {
@@ -145,31 +169,28 @@ fn reached(root: &Path, ctx: &CommandContext) -> CliResult<Option<Vec<String>>> 
 
 /// The JUnit report under the target directory cargo resolves.
 fn report_path(root: &Path) -> CliResult<PathBuf> {
-    let metadata = metadata(root, &["--no-deps"])?;
-    let target = metadata["target_directory"]
-        .as_str()
+    let target = target_directory(&metadata(root)?)
         .ok_or_else(|| did_not_run("cargo metadata names no target directory".to_owned()))?;
-    Ok(Path::new(target)
-        .join("nextest")
-        .join(PROFILE)
-        .join("junit.xml"))
+    Ok(report_under(&target))
 }
 
-pub(crate) fn metadata(root: &Path, extra: &[&str]) -> CliResult<serde_json::Value> {
-    let done = Command::new("cargo")
-        .current_dir(root)
-        .args(["metadata", "--format-version", "1"])
-        .args(extra)
-        .output()
-        .map_err(|error| did_not_run(format!("cargo metadata cannot be run: {error}")))?;
-    if !done.status.success() {
-        return Err(did_not_run(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&done.stderr).trim()
-        )));
-    }
-    serde_json::from_slice(&done.stdout)
-        .map_err(|error| did_not_run(format!("cargo metadata is unreadable: {error}")))
+fn report_under(target: &Path) -> PathBuf {
+    target.join("nextest").join(PROFILE).join("junit.xml")
+}
+
+/// What `cargo metadata` says of the workspace at `root`, without its dependencies; a failure after
+/// cargo started is [`CliError::TestsDidNotRun`].
+fn metadata(root: &Path) -> CliResult<Value> {
+    cargo_metadata(root).map_err(did_not_run_from)
+}
+
+/// As [`metadata`], with the resolved dependency graph.
+fn resolved_workspace_metadata(root: &Path) -> CliResult<Value> {
+    resolved_cargo_metadata(root).map_err(did_not_run_from)
+}
+
+fn did_not_run_from(failure: MetadataFailure) -> CliError {
+    failure.into_cli_error(|failure| did_not_run(failure.to_string()))
 }
 
 fn did_not_run(reason: String) -> CliError {
@@ -180,7 +201,21 @@ fn did_not_run(reason: String) -> CliError {
 mod tests {
     use std::fs::{create_dir_all, write};
 
+    use fundamental::Error as _;
+
     use super::*;
+
+    #[test]
+    fn a_workspace_cargo_cannot_read_is_a_test_run_with_no_verdict() {
+        let empty = tempfile::tempdir().expect("a directory");
+        let error = metadata(empty.path()).expect_err("no manifest, no answer");
+        assert!(
+            matches!(&error, CliError::TestsDidNotRun { reason } if reason.contains("Cargo.toml")),
+            "{error:?}"
+        );
+        assert_eq!(error.error_code(), "CLI_060");
+        assert_eq!(error.http_status_code(), 500);
+    }
 
     fn test_with(
         root: &Path,
@@ -193,7 +228,9 @@ mod tests {
             all,
             locked: false,
         };
-        test(root, &args, ctx)
+        // Each probe builds and reports in its own directory: an inherited `CARGO_TARGET_DIR` would
+        // make every test here read and remove the same report.
+        test_building_in(root, &args, ctx, Some(&root.join("target")))
     }
 
     fn crate_with(profile: &str) -> tempfile::TempDir {

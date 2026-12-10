@@ -2713,6 +2713,7 @@ dependencies = [
  "fundamental_core",
  "fundamental_cql",
  "fundamental_db",
+ "fundamental_encryption",
  "fundamental_i18n",
  "fundamental_introspect",
  "fundamental_macros",
@@ -2724,13 +2725,19 @@ dependencies = [
  "fundamental_sql",
  "fundamental_sync",
  "fundamental_sync_server",
+ "fundamental_test_containers",
  "fundamental_web",
  "fundamental_ws",
  "leptos",
+ "prometheus",
+ "reqwest",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-test",
+ "uuid",
 ]
 
 [[package]]
@@ -2888,13 +2895,18 @@ dependencies = [
  "dialoguer",
  "fundamental",
  "fundamental_bench",
+ "fundamental_db",
+ "fundamental_db_migrator",
  "fundamental_dev",
  "fundamental_encryption",
+ "fundamental_jobs",
  "fundamental_local",
  "fundamental_manifest",
  "fundamental_messages_build",
  "fundamental_observability",
  "fundamental_package",
+ "fundamental_stored_names",
+ "fundamental_test_containers",
  "roxmltree",
  "serde_json",
  "syn 2.0.117",
@@ -3146,6 +3158,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "chrono",
+ "fundamental_command",
  "fundamental_core",
  "fundamental_db",
  "fundamental_db_migrator",
@@ -3162,6 +3175,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-test",
+ "trybuild",
  "uuid",
 ]
 
@@ -3187,6 +3201,7 @@ dependencies = [
  "keyring",
  "p256",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3256,6 +3271,7 @@ dependencies = [
  "fundamental",
  "fundamental_core",
  "fundamental_i18n_keys",
+ "fundamental_stored_names",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
@@ -3643,6 +3659,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fundamental_stored_names"
+version = "0.1.0"
+dependencies = [
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "fundamental_sync"
 version = "0.1.0"
 dependencies = [
@@ -3723,6 +3746,7 @@ dependencies = [
  "fundamental_test_containers",
  "futures",
  "reqwest",
+ "rustix",
  "serde_json",
  "testcontainers",
  "tokio",

@@ -910,19 +910,45 @@ pub fn action(attr: TokenStream, item: TokenStream) -> TokenStream {
     attr::expand_action(attr, item)
 }
 
-/// Bind a server resolver to a syncable model and a slice name, emitting a marker type that
-/// implements `fundamental::sync::Slice` and, off wasm, `ServerSlice`.
+/// Bind a server resolver to a syncable model, emitting a marker type (the resolver's name in
+/// PascalCase) that implements `fundamental::sync::Slice` and, off wasm, `ServerSlice`.
+///
+/// The slice is known to devices by the resolver's name. `name = "…"` gives it another: when
+/// you rename the function, pin the old name so devices in the field still find the slice. The
+/// earlier form with the name alone, `#[slice(Animal, "mine")]`, means the same. The name must
+/// be a stored name: a lowercase letter, then at most 63 of `a-z`, `0-9`, `.`, `_` and `-`.
 ///
 /// Without a params argument the slice's `Params` is `fundamental::sync::NoParams`. List the
 /// marker in `mount_slices!` to serve it.
 ///
 /// # Example
-/// ```ignore
-/// #[slice(Animal, "mine")]
-/// async fn mine(ctx: SliceContext, _params: NoParams) -> Result<Filter, SliceError> {
+/// ```
+/// use fundamental::sync::Slice;
+/// use fundamental::{Model, slice};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "animals")]
+/// struct Animal {
+///     #[model(id)]
+///     id: String,
+///     owner_id: String,
+///     herd_id: String,
+/// }
+///
+/// #[slice(Animal)]
+/// async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
 ///     Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
 /// }
+///
+/// // Once `herd`; the name devices know is kept.
+/// #[slice(Animal, name = "herd")]
+/// async fn in_my_herd(ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("herd_id", ctx.user_id().as_str()))
+/// }
+///
 /// // generated: struct Mine; impl Slice for Mine; impl ServerSlice for Mine (off wasm).
+/// assert_eq!(<Mine as Slice>::NAME, "mine");
+/// assert_eq!(<InMyHerd as Slice>::NAME, "herd");
 /// ```
 #[proc_macro_attribute]
 pub fn slice(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -1003,11 +1029,64 @@ pub fn mount_workers(input: TokenStream) -> TokenStream {
 /// Mount a surface's slices: `register_slices(registry)` off wasm, and in a web crate a
 /// `pub mod slices` with a binder per slice.
 ///
+/// # Stored names
+/// Devices in the field know a slice by its name, so a name that has shipped must not vanish
+/// by accident. An app commits a `names.lock` beside its `Cargo.toml`, with a line
+/// `slice <name>` for each slice it has mounted; `fun dev` and `fun build` add new names to it,
+/// and `fun names check` fails while the committed file is behind. When the file holds a
+/// slice name that this list no longer mounts, the crate does not compile, and the error names
+/// the two ways on:
+///
+/// - the function was renamed: pin the old name on it, `#[slice(Animal, name = "mine")]`;
+/// - the slice is gone on purpose: list its name here, `retired = ["mine"]`.
+///
+/// A name that is not in the file yet compiles. One list per crate is checked against the
+/// file, the server's; `mount_device_slices!` is not. A macro sees its own list only, so a
+/// crate that has a `names.lock` and two `mount_slices!` lists does not compile, and the error
+/// names the files that hold them: mount every slice of the crate from one list. Lists are
+/// counted as written in the crate's `src`, not as compiled, which is how `fun` reads the
+/// names it records: a second list under a `#[cfg]`, in a test module or in the file of
+/// another target (`src/lib.rs` and `src/bin/worker.rs`, say) is a second list. The same
+/// holds for `mount_projections!` and `mount_jobs!`.
+///
+/// `fun` reads the names from the sources: it traces each marker listed here to its
+/// `#[slice]` function in the app or in a `domain/` or `crates/` crate of the project. A
+/// marker declared anywhere else, as in a crate taken from a registry or a git repository,
+/// cannot be traced, so its name is not recorded and `fun names check` fails with `CLI_108`.
+///
 /// # Example
-/// ```ignore
-/// mount_slices! { Mine, Channel }
+/// ```
+/// use fundamental::sync_server::SliceRegistry;
+/// use fundamental::{Model, mount_slices, slice};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "animals")]
+/// struct Animal {
+///     #[model(id)]
+///     id: String,
+///     owner_id: String,
+///     status: String,
+/// }
+///
+/// #[slice(Animal)]
+/// async fn mine(ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("owner_id", ctx.user_id().as_str()))
+/// }
+///
+/// #[slice(Animal)]
+/// async fn active(_ctx: SliceContext) -> Result<Filter, SliceError> {
+///     Ok(Filter::eq("status", "active"))
+/// }
+///
+/// // `theirs` was served once and is not any more.
+/// mount_slices! { Mine, Active, retired = ["theirs"] }
+///
 /// // generated (server): fn register_slices(SliceRegistry) -> SliceRegistry
-/// // generated (web):    mod slices { fn mine(..); fn channel(..); }
+/// // generated (web):    mod slices { fn mine(..); fn active(..); }
+/// let registry = register_slices(SliceRegistry::new());
+/// assert!(registry.contains("mine"));
+/// assert!(registry.contains("active"));
+/// assert!(!registry.contains("theirs"));
 /// ```
 #[proc_macro]
 pub fn mount_slices(input: TokenStream) -> TokenStream {
@@ -1027,17 +1106,62 @@ pub fn mount_device_slices(input: TokenStream) -> TokenStream {
     attr::expand_mount_device_slices(input)
 }
 
-/// Bind a recompute handler to a projection model, its source tables and a name, emitting a
-/// marker type (the handler's name in PascalCase) that implements `ServerProjection` off wasm.
+/// Bind a recompute handler to a projection model and its source tables, emitting a marker
+/// type (the handler's name in PascalCase) that implements `ServerProjection` off wasm.
+///
+/// The projection is known by the handler's name. `name = "…"` gives it another: when you
+/// rename the function, pin the old name. The earlier form with the name alone,
+/// `#[projection(ChannelSummary, sources(Message), "channel_summary")]`, means the same. The
+/// name must be a stored name: a lowercase letter, then at most 63 of `a-z`, `0-9`, `.`, `_`
+/// and `-`.
 ///
 /// List the marker in `mount_projections!`.
 ///
 /// # Example
-/// ```ignore
-/// #[projection(ChannelSummary, sources(Message), "channel_summary")]
-/// async fn summarize_channel(ctx: ProjectionContext, change: SyncChange)
-///     -> Result<Vec<ProjectionUpdate>, ProjectionError> { Ok(Vec::new()) }
+/// ```
+/// use fundamental::sync_server::{ProjectionRegistry, ServerProjection};
+/// use fundamental::{Model, projection};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "channel_summaries")]
+/// struct ChannelSummary {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+///     message_count: i64,
+/// }
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "messages")]
+/// struct Message {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+/// }
+///
+/// #[projection(ChannelSummary, sources(Message))]
+/// async fn summarize_channel(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
+///
+/// // Once `message_totals`; the name it was known by is kept.
+/// #[projection(ChannelSummary, sources(Message), name = "message_totals")]
+/// async fn count_messages(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
+///
 /// // generated: struct SummarizeChannel; impl ServerProjection for SummarizeChannel (off wasm).
+/// let registry = SummarizeChannel::register(ProjectionRegistry::new());
+/// let registry = CountMessages::register(registry);
+/// assert!(registry.watches("messages"));
 /// ```
 #[proc_macro_attribute]
 pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -1046,14 +1170,146 @@ pub fn projection(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Mount a surface's projections, emitting `register_projections(registry)` off wasm.
 ///
+/// # Stored names
+/// A projection's name is stored, as a slice's is. The app's committed `names.lock` holds a
+/// line `projection <name>` for each projection it has mounted, and a name in the file that
+/// this list no longer mounts does not compile: pin it on the renamed function with
+/// `name = "…"`, or list it here in `retired = ["…"]`. See [`mount_slices!`] for the file.
+///
 /// # Example
-/// ```ignore
-/// mount_projections! { SummarizeChannel }
+/// ```
+/// use fundamental::sync_server::ProjectionRegistry;
+/// use fundamental::{Model, mount_projections, projection};
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "channel_summaries")]
+/// struct ChannelSummary {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+///     message_count: i64,
+/// }
+///
+/// #[derive(Clone, Debug, Model)]
+/// #[model(offline, syncable, table = "messages")]
+/// struct Message {
+///     #[model(id)]
+///     id: String,
+///     #[model(owner)]
+///     channel_id: String,
+/// }
+///
+/// #[projection(ChannelSummary, sources(Message))]
+/// async fn summarize_channel(
+///     _ctx: ProjectionContext,
+///     _change: SyncChange,
+/// ) -> Result<Vec<ProjectionUpdate>, ProjectionError> {
+///     Ok(Vec::new())
+/// }
+///
+/// // `message_totals` was kept once and is not any more.
+/// mount_projections! { SummarizeChannel, retired = ["message_totals"] }
+///
 /// // generated (server): fn register_projections(ProjectionRegistry) -> ProjectionRegistry
+/// let registry = register_projections(ProjectionRegistry::new());
+/// assert!(registry.watches("messages"));
 /// ```
 #[proc_macro]
 pub fn mount_projections(input: TokenStream) -> TokenStream {
     attr::expand_mount_projections(input)
+}
+
+/// Declare a durable job as a function, emitting a marker type named after it in PascalCase:
+/// what a caller schedules, moves and cancels the job by, and what `mount_jobs!` lists to fire
+/// it.
+///
+/// The function is `async fn name(ctx: JobContext<'_, State>, job: &FiringJob<Name>) ->
+/// Result<Fire, AnyError>`. It runs inside the transaction that marks the job fired, reached
+/// through `ctx.tx()`, and may run again on a retry. `Fire::Done`, `Fire::NotBefore` and
+/// `Fire::Defer` mean what they do for a `JobHandler`, and an `Err` leaves the job pending, to
+/// be retried after a backoff. The function stays callable, so a test fires it with
+/// `JobContext::new`.
+///
+/// The marker implements `fundamental_jobs::JobFunction`, where the runnable examples are.
+///
+/// # Attributes
+/// - `name = "…"`: the job's stored name, the function's name when absent. It must be
+///   `[a-z][a-z0-9._-]{0,63}`; a name that is not fails to compile. Pin it before renaming the
+///   function, since pending jobs are stored under it.
+/// - `isolation = …`: the `IsolationLevel` the fire transaction runs at, `RepeatableRead` when
+///   absent.
+///
+/// # Example
+/// ```
+/// use fundamental::core::AnyError;
+/// use fundamental::jobs::{Fire, FiringJob, JobContext, JobFunction};
+/// use fundamental::job;
+///
+/// struct AppState;
+///
+/// #[job(name = "hold.lapse", isolation = Serializable)]
+/// async fn lapse_hold(
+///     _ctx: JobContext<'_, AppState>,
+///     _job: &FiringJob<LapseHold>,
+/// ) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+///
+/// assert_eq!(LapseHold::NAME, "hold.lapse");
+/// ```
+#[proc_macro_attribute]
+pub fn job(attr: TokenStream, item: TokenStream) -> TokenStream {
+    attr::expand_job(attr, item)
+}
+
+/// Mount an app's `#[job]` functions, emitting `register_jobs(JobMounts<S>) -> JobMounts<S>`.
+///
+/// The app passes the result to `JobsSurface::mounting`, or to `JobsSurface::serving_mounted`
+/// beside its enum-based kinds. A job listed twice, or two jobs of one name, are refused when
+/// the surface is built.
+///
+/// # Stored names
+/// Pending jobs are stored under their job's name, so a job that is renamed or removed strands
+/// them. The app's committed `names.lock`, beside its `Cargo.toml`, holds a line `job <name>`
+/// for each job it has mounted; `fun dev` and `fun build` add new names to it, and
+/// `fun names check` fails while the committed file is behind. A name in the file that this
+/// list no longer mounts does not compile, and the error names the two ways on: pin the old
+/// name on the renamed function with `#[job(name = "…")]`, or, when the job is gone on
+/// purpose, list its name as retired, as in
+/// `mount_jobs! { LapseHold, retired = ["send_reminder"] }`.
+///
+/// A name that is both mounted and retired does not compile either, and one that is not in
+/// the file yet does. Retire a job only once none is pending under its name: the jobs surface
+/// logs an error at start for pending jobs nothing serves.
+///
+/// # Example
+/// ```
+/// use fundamental::core::AnyError;
+/// use fundamental::jobs::{Fire, FiringJob, JobContext, JobMounts};
+/// use fundamental::{job, mount_jobs};
+///
+/// struct AppState;
+///
+/// #[job]
+/// async fn lapse_hold(
+///     _ctx: JobContext<'_, AppState>,
+///     _job: &FiringJob<LapseHold>,
+/// ) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+///
+/// mount_jobs! { LapseHold }
+///
+/// let mounts = register_jobs(JobMounts::new(AppState));
+/// assert_eq!(
+///     format!("{mounts:?}"),
+///     r#"JobMounts { jobs: ["lapse_hold"], .. }"#
+/// );
+/// ```
+#[proc_macro]
+pub fn mount_jobs(input: TokenStream) -> TokenStream {
+    attr::expand_mount_jobs(input)
 }
 
 /// Turn `async fn name(ctx: HttpContext<S>, body: Vec<u8>, next: Next<S>) -> MiddlewareResult`
@@ -1163,6 +1419,10 @@ pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Listing returns before `context` is built, so it needs no database. `context` runs in an
 /// `async` block. Requires a multi-thread `tokio`.
+///
+/// A framework command that serves a whole namespace is listed the same way, by the path of its
+/// `<name>_command` function without the suffix: `fundamental::jobs::jobs` serves
+/// `jobs:<name>` for every job the context mounts.
 ///
 /// # Example
 /// ```ignore

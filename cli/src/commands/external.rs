@@ -6,13 +6,14 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::helpers::run_program;
 use crate::{CliError, CliResult};
 
 /// Runs `fun-<name>` for `words`, `name` first, and exits as it exits.
 ///
 /// # Errors
-/// [`CliError::NoSuchCommand`] when no `fun-<name>` is on `PATH`, [`CliError::Io`] when it
-/// cannot be started.
+/// [`CliError::NoSuchCommand`] when no `fun-<name>` is on `PATH`, [`CliError::CommandSpawn`]
+/// when it cannot be started.
 pub(crate) fn run(words: Vec<OsString>) -> CliResult<()> {
     let Some((name, rest)) = words.split_first() else {
         return Err(CliError::NoSuchCommand {
@@ -24,13 +25,10 @@ pub(crate) fn run(words: Vec<OsString>) -> CliResult<()> {
     let Some(program) = find(&name, &path) else {
         return Err(CliError::NoSuchCommand { name });
     };
-    let status = Command::new(&program)
-        .args(rest)
-        .status()
-        .map_err(|e| CliError::Io {
-            path: program.display().to_string(),
-            reason: e.to_string(),
-        })?;
+    let status = run_program(
+        &program.display().to_string(),
+        Command::new(&program).args(rest),
+    )?;
     if status.success() {
         Ok(())
     } else {

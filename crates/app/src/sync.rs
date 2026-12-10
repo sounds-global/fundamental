@@ -11,10 +11,11 @@ use fundamental_sync_server::{LiveSyncServer, ProjectionRegistry, SliceRegistry}
 use fundamental_ws::{WsConfig, WsRouter, WsServer};
 
 use crate::deferred::{Built, Deferred};
+use crate::surface::Surface;
 use crate::{AppError, Served};
 
 /// The surface name, as `[apps.<name>.sync]` declares it.
-pub(crate) const SYNC: &str = "sync";
+pub(crate) const SYNC: &str = Surface::Sync.as_str();
 
 /// The database an app's sync server reads and writes its slices in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,7 +175,7 @@ impl Store {
             #[cfg(feature = "cql")]
             SyncStore::Cql => Ok(Self::Cql(Box::new(CqlStore {
                 database: database.clone(),
-                secrets: settings.config().secrets.clone(),
+                served: served.clone(),
                 environment: settings.environment(),
             }))),
         }
@@ -194,10 +195,10 @@ impl Store {
             Self::Cql(cql) => {
                 let CqlStore {
                     database,
-                    secrets,
+                    served,
                     environment,
                 } = *cql;
-                let vault = fundamental_secrets::VaultClient::from_settings(&secrets).await?;
+                let vault = served.credential_source().client(Surface::Sync).await?;
                 let connections = fundamental_cql::CqlConnections::from_settings(
                     &database,
                     environment,
@@ -221,7 +222,7 @@ impl Store {
 #[cfg(feature = "cql")]
 struct CqlStore {
     database: fundamental_config::settings::DatabaseSettings,
-    secrets: fundamental_config::settings::VaultSettings,
+    served: Served,
     environment: fundamental_core::Environment,
 }
 

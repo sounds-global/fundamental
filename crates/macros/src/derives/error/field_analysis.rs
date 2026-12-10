@@ -4,7 +4,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{Attribute, Fields, Ident, Type};
 
-use crate::derives::template::is_option;
+use crate::derives::option_inner::option_inner;
 
 /// A variant's fields, analysed.
 pub(super) struct FieldAnalysis {
@@ -147,7 +147,7 @@ impl FieldAnalysis {
 
                     bound_idents.push(quote! { #var_name });
                     bound_names.push(var_name.to_string());
-                    bound_is_option.push(is_option(&field.ty));
+                    bound_is_option.push(option_inner(&field.ty).is_some());
                     bound_types.push(field.ty.clone());
                     bound_skip_param.push(Self::has_skip_param_attr(&field.attrs));
 
@@ -177,7 +177,7 @@ impl FieldAnalysis {
                         .unnamed
                         .iter()
                         .nth(src)
-                        .is_some_and(|f| is_option(&f.ty))
+                        .is_some_and(|f| option_inner(&f.ty).is_some())
                 });
                 let pattern = quote! { ( #(#patterns),* ) };
                 let wildcard_pattern = pattern.clone();
@@ -234,13 +234,13 @@ impl FieldAnalysis {
 
                     bound_idents.push(quote! { #name });
                     bound_names.push(name.to_string());
-                    bound_is_option.push(is_option(&field.ty));
+                    bound_is_option.push(option_inner(&field.ty).is_some());
                     bound_types.push(field.ty.clone());
                     bound_skip_param.push(Self::has_skip_param_attr(&field.attrs));
 
                     if Self::has_source_attr(&field.attrs) {
                         source_field = Some(quote! { #name });
-                        source_is_option = is_option(&field.ty);
+                        source_is_option = option_inner(&field.ty).is_some();
                     }
 
                     if Self::has_from_attr(&field.attrs) || implicit_catch_all {

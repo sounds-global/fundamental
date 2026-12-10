@@ -1,6 +1,7 @@
 //! Two instances of one app served at once by their own pinned-Caddy edges, over HTTPS with
 //! the project's root as the only trust anchor, all on [`LoopbackPool::TESTS`].
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener};
@@ -29,6 +30,28 @@ fn one_at_a_time() -> fs::File {
         .expect("the lock file opens");
     file.lock().expect("the lock is granted");
     file
+}
+
+/// The platform this machine runs edges on, as `fun local up` picks it.
+///
+/// macOS has only `127.0.0.1` on loopback until more addresses are aliased, and an edge there
+/// is published on its instance's address, so the first of the tests' pool must be aliased.
+fn platform() -> Platform {
+    let platform = Platform::current().expect("a platform local origins run on");
+    if platform == Platform::MacOs {
+        let missing: Vec<String> = LoopbackPool::TESTS
+            .addresses()
+            .take(4)
+            .filter(|address| TcpListener::bind((address.ip(), 0)).is_err())
+            .map(|address| address.to_string())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the tests' pool is not on loopback; run `sudo ifconfig lo0 alias <address> up` for {}",
+            missing.join(", ")
+        );
+    }
+    platform
 }
 
 /// Removes the edges a test started, whatever the test's outcome.
@@ -181,7 +204,8 @@ fn two_instances_serve_one_app_at_their_own_names_over_https() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let platform = platform();
+    let machine = LocalMachine::with_edges(state.clone(), platform);
 
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
@@ -204,7 +228,14 @@ fn two_instances_serve_one_app_at_their_own_names_over_https() {
         facts.push(up_facts);
     }
     let _edges = Edges(keys);
-    let _apps: Vec<TcpListener> = facts.iter().map(|facts| app(facts.ip(), port)).collect();
+    // On macOS every app listens on loopback, so the two instances share one.
+    let _apps: Vec<TcpListener> = facts
+        .iter()
+        .map(|facts| platform.app_address(facts.address))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|address| app(address, port))
+        .collect();
     let root = facts[0].root.clone();
     let (main, lane) = (&facts[0], &facts[1]);
     assert_ne!(main.address, lane.address);
@@ -214,7 +245,7 @@ fn two_instances_serve_one_app_at_their_own_names_over_https() {
     let main_body = eventually(&root, main_name, main.ip());
     let lane_body = eventually(&root, lane_name, lane.ip());
     assert!(
-        main_body.starts_with(&format!("served by {}", main.address)),
+        main_body.starts_with(&format!("served by {}", platform.app_address(main.address))),
         "{main_body}"
     );
     assert!(
@@ -222,7 +253,7 @@ fn two_instances_serve_one_app_at_their_own_names_over_https() {
         "{main_body}"
     );
     assert!(
-        lane_body.starts_with(&format!("served by {}", lane.address)),
+        lane_body.starts_with(&format!("served by {}", platform.app_address(lane.address))),
         "{lane_body}"
     );
     assert!(
@@ -269,7 +300,8 @@ fn forwarded_headers_are_not_trusted_locally() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let platform = platform();
+    let machine = LocalMachine::with_edges(state.clone(), platform);
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -282,7 +314,7 @@ fn forwarded_headers_are_not_trusted_locally() {
     );
     let facts = up_in_the_tests_pool(&machine, &project, &checkout);
     let _edges = Edges(vec![facts.key.clone()]);
-    let _app = app(facts.ip(), port);
+    let _app = app(platform.app_address(facts.address), port);
     let name = "www.forged.edgeproof-lane.test";
     let clean = eventually(&facts.root, name, facts.ip());
     let (status, forged) = fetch(
@@ -312,7 +344,7 @@ fn forget_releases_every_claim() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let machine = LocalMachine::with_edges(state.clone(), platform());
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -393,7 +425,8 @@ fn the_edge_holds_only_its_port_and_its_own_files() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let platform = platform();
+    let machine = LocalMachine::with_edges(state.clone(), platform);
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -406,7 +439,7 @@ fn the_edge_holds_only_its_port_and_its_own_files() {
     );
     let facts = up_in_the_tests_pool(&machine, &project, &checkout);
     let _edges = Edges(vec![facts.key.clone()]);
-    let _app = app(facts.ip(), port);
+    let _app = app(platform.app_address(facts.address), port);
     let container = EDGE.container(&facts.key);
 
     let added = inspect(&container, "{{json .HostConfig.CapAdd}}");
@@ -449,7 +482,8 @@ fn an_interrupted_renewal_is_finished_by_the_next_up() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let platform = platform();
+    let machine = LocalMachine::with_edges(state.clone(), platform);
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -462,7 +496,7 @@ fn an_interrupted_renewal_is_finished_by_the_next_up() {
     );
     let facts = up_in_the_tests_pool(&machine, &project, &checkout);
     let _edges = Edges(vec![facts.key.clone()]);
-    let _app = app(facts.ip(), port);
+    let _app = app(platform.app_address(facts.address), port);
     let name = "www.renewed.edgeproof-lane.test";
     eventually(&facts.root, name, facts.ip());
     let first = served_fingerprint(name, facts.ip());
@@ -470,7 +504,7 @@ fn an_interrupted_renewal_is_finished_by_the_next_up() {
 
     // An `up` interrupted after writing the new leaf, before recreating the edge.
     fs::remove_file(&facts.tls).expect("the leaf is gone");
-    LocalMachine::unmanaged(state.clone(), Platform::Linux)
+    LocalMachine::unmanaged(state.clone(), platform)
         .up(&project, &checkout, OffsetDateTime::now_utc())
         .expect("a new leaf, and no edge recreated");
     let renewed = file_fingerprint(&facts.tls);
@@ -499,7 +533,7 @@ fn an_instance_given_up_takes_its_edge_and_nothing_else_holds_its_address() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let machine = LocalMachine::with_edges(state.clone(), platform());
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -560,7 +594,7 @@ fn the_machines_own_edges_are_left_as_they_were() {
     let before = the_machines_edges();
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));
-    let machine = LocalMachine::with_edges(state.clone(), Platform::Linux);
+    let machine = LocalMachine::with_edges(state.clone(), platform());
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -592,8 +626,7 @@ fn the_machines_own_edges_are_left_as_they_were() {
 fn an_edge_of_the_tests_pool_never_evicts_a_container_named_as_the_machines() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().expect("a directory");
-    let machine =
-        LocalMachine::with_edges(LocalState::at(dir.path().join("state")), Platform::Linux);
+    let machine = LocalMachine::with_edges(LocalState::at(dir.path().join("state")), platform());
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .expect("a free port")

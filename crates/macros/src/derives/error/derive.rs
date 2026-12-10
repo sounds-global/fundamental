@@ -4,7 +4,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Data, DeriveInput};
 
-use crate::derives::template::option_inner;
+use crate::derives::option_inner::option_inner;
 
 use super::{
     ErrorAttr, FieldAnalysis, FromFieldInfo, Interpolate, VariantInfo,

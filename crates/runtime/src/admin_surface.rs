@@ -1,6 +1,6 @@
 //! The operational surface every service exposes ([`AdminSurface`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 
 use fundamental_core::listen::Listen;
@@ -10,7 +10,7 @@ use fundamental_api::ApiServer;
 use fundamental_core::{AnyError, ReadinessProbe, ServiceDeclaration, ServiceState};
 use fundamental_server::{Method, Route, Router};
 use serde::Serialize;
-use tracing::{info, warn};
+use tracing::{info, instrument, warn};
 
 use crate::admin_error::AdminError;
 
@@ -132,14 +132,12 @@ impl AdminSurface {
     /// Builds the supervised surface, ready to hand to a [`Runtime`](crate::Runtime).
     ///
     /// # Errors
-    /// [`AnyError`] if a route cannot be registered.
+    /// [`AdminError::ProbeNamedTwice`] (`ADMIN_004`) if two probes share a name, since `/ready`
+    /// reports each probe by its name; [`AnyError`] if a route cannot be registered.
+    #[instrument(skip_all, fields(probes = self.probes.len()))]
     pub fn into_surface(self) -> Result<impl crate::Surface, AnyError> {
-        info!(
-            service = self.declaration.service(),
-            declaration = ?self.declaration.rendered(),
-            "service declaration bound to the admin surface"
-        );
-
+        refuse_probes_named_twice(&self.probes)?;
+        log_declaration_bound(self.declaration.as_ref());
         let state = AdminState {
             service: self.state,
             declaration: self.declaration,
@@ -147,18 +145,7 @@ impl AdminSurface {
             metrics: self.metrics,
         };
 
-        let router = Router::<AdminState>::new()
-            .route(Route::get(Self::HEALTH_PATH, health))
-            .and_then(|router| router.route(Route::get(Self::READY_PATH, ready)))
-            .and_then(|router| {
-                router.route(Route::action_raw(
-                    Method::Get,
-                    Self::METRICS_PATH,
-                    METRICS_CONTENT_TYPE,
-                    metrics,
-                ))
-            })
-            .map_err(AnyError::new)?;
+        let router = admin_router()?;
 
         // Not `Intake` like other `ApiServer`s: `/ready` must keep reporting the drain until the end.
         Ok(crate::PhasedSurface::new(
@@ -172,6 +159,47 @@ impl AdminSurface {
                 ),
             ),
         ))
+    }
+}
+
+/// Records which service declaration the admin surface now serves.
+fn log_declaration_bound(declaration: &dyn ServiceDeclaration) {
+    info!(
+        service = declaration.service(),
+        declaration = ?declaration.rendered(),
+        "service declaration bound to the admin surface"
+    );
+}
+
+/// The admin routes: `/health`, `/ready` and the metrics scrape.
+fn admin_router() -> Result<Router<AdminState>, AnyError> {
+    Router::<AdminState>::new()
+        .route(Route::get(AdminSurface::HEALTH_PATH, health))
+        .and_then(|router| router.route(Route::get(AdminSurface::READY_PATH, ready)))
+        .and_then(|router| {
+            router.route(Route::action_raw(
+                Method::Get,
+                AdminSurface::METRICS_PATH,
+                METRICS_CONTENT_TYPE,
+                metrics,
+            ))
+        })
+        .map_err(AnyError::new)
+}
+
+/// Refuses `probes` when two of them share a name; the error names the one that repeats.
+///
+/// The caller handles the error and logs it once, with the name it carries.
+#[instrument(skip_all, fields(probes = probes.len()))]
+fn refuse_probes_named_twice(probes: &[Box<dyn ReadinessProbe>]) -> Result<(), AnyError> {
+    let mut seen = HashSet::new();
+    match probes
+        .iter()
+        .map(|probe| probe.name())
+        .find(|name| !seen.insert(*name))
+    {
+        Some(probe) => Err(AnyError::new(AdminError::ProbeNamedTwice { probe })),
+        None => Ok(()),
     }
 }
 
@@ -466,6 +494,38 @@ mod tests {
             .expect("the renderer succeeds");
 
         assert_eq!(body, "acme_up 1\n");
+    }
+
+    #[test]
+    fn two_probes_sharing_a_name_are_refused() {
+        let addr = "127.0.0.1:0".parse().expect("valid addr");
+        let (first, _) = Probe::new("sql", true);
+        let (second, _) = Probe::new("sql", false);
+
+        let error = AdminSurface::new(addr, ServiceState::new(), Declaration)
+            .probe(first)
+            .probe(second)
+            .into_surface()
+            .err()
+            .expect("readiness could not tell the two apart");
+
+        assert_eq!(error.get().error_code(), "ADMIN_004");
+        assert_eq!(error.get().http_status_code(), 500);
+        assert!(error.get().display_message().contains("sql"));
+    }
+
+    #[test]
+    fn probes_with_distinct_names_are_accepted() {
+        let addr = "127.0.0.1:0".parse().expect("valid addr");
+        let (sql, _) = Probe::new("sql", true);
+        let (cql, _) = Probe::new("cql", true);
+
+        let built = AdminSurface::new(addr, ServiceState::new(), Declaration)
+            .probe(sql)
+            .probe(cql)
+            .into_surface();
+
+        assert!(built.is_ok());
     }
 
     #[test]
