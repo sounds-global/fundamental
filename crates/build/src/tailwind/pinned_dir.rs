@@ -65,7 +65,11 @@ pub fn pinned_dir() -> Result<PathBuf> {
         debug!(dir = %dir.display(), "using the installed tailwindcss");
         return Ok(dir);
     }
-    let dir = cache_root()?.join("tailwindcss").join(VERSION);
+    let xdg_cache_home = var_os("XDG_CACHE_HOME");
+    let home = var_os("HOME");
+    let dir = cache_root(xdg_cache_home.as_deref(), home.as_deref())?
+        .join("tailwindcss")
+        .join(VERSION);
     if cache_holds_pinned(&dir, digest)? {
         return Ok(dir);
     }
@@ -278,11 +282,13 @@ fn unsupported(os: &str, arch: &str) -> BuildError {
     )
 }
 
-#[instrument]
-fn cache_root() -> Result<PathBuf> {
-    var_os("XDG_CACHE_HOME")
+/// Fundamental's cache directory: under `XDG_CACHE_HOME` when it is set, otherwise under
+/// `HOME`'s `.cache`.
+#[instrument(skip_all)]
+fn cache_root(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
+    xdg_cache_home
         .map(PathBuf::from)
-        .or_else(|| var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".cache")))
         .map(|base| base.join("fundamental"))
         .ok_or_else(|| {
             BuildError::tailwind(
@@ -369,10 +375,86 @@ fn make_executable(_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::env::join_paths;
+    use std::fmt;
     use std::fs::{read_dir, write};
     use std::process::id;
+    use std::sync::{Arc, Mutex};
 
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id};
+    use tracing::{Event, Level, Subscriber};
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::{Context, SubscriberExt as _};
+    use tracing_subscriber::registry::Registry;
     use tracing_test::traced_test;
+
+    /// What `work` recorded: each span opened, by name with its fields as text, and the level of
+    /// each event.
+    #[derive(Default)]
+    struct Recorded {
+        spans: Vec<(&'static str, Vec<(String, String)>)>,
+        events: Vec<Level>,
+    }
+
+    impl Recorded {
+        /// The fields of the one span named `name`.
+        #[track_caller]
+        fn span(&self, name: &str) -> &[(String, String)] {
+            let named: Vec<_> = self.spans.iter().filter(|(n, _)| *n == name).collect();
+            assert_eq!(named.len(), 1, "one span `{name}`, got {:?}", self.spans);
+            &named[0].1
+        }
+    }
+
+    struct Recorder(Arc<Mutex<Recorded>>);
+
+    impl<S: Subscriber> Layer<S> for Recorder {
+        fn on_new_span(&self, attrs: &Attributes<'_>, _id: &Id, _ctx: Context<'_, S>) {
+            let mut fields = Fields(Vec::new());
+            attrs.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap()
+                .spans
+                .push((attrs.metadata().name(), fields.0));
+        }
+
+        fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
+            self.0
+                .lock()
+                .unwrap()
+                .events
+                .push(*event.metadata().level());
+        }
+    }
+
+    struct Fields(Vec<(String, String)>);
+
+    impl Visit for Fields {
+        fn record_str(&mut self, field: &Field, value: &str) {
+            self.0.push((field.name().to_owned(), value.to_owned()));
+        }
+
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    /// Runs `work` under a subscriber that records every span and event.
+    fn recording<T>(work: impl FnOnce() -> T) -> (T, Recorded) {
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let subscriber = Registry::default().with(Recorder(Arc::clone(&recorded)));
+        let out = tracing::subscriber::with_default(subscriber, work);
+        let recorded = std::mem::take(&mut *recorded.lock().unwrap());
+        (out, recorded)
+    }
+
+    fn pairs(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
 
     #[test]
     fn each_supported_platform_has_its_pinned_digest() {
@@ -390,18 +472,67 @@ mod tests {
         assert!(platform("linux", "riscv64").is_err());
     }
 
-    #[traced_test]
     #[test]
-    fn a_platform_error_is_returned_without_being_logged() {
-        assert!(platform("windows", "x86_64").is_err());
-        assert!(digest_for("windows-x64").is_err());
+    fn an_unsupported_platform_opens_its_span_and_logs_nothing() {
+        let (result, recorded) = recording(|| platform("windows", "x86_64"));
 
-        assert!(
-            !logs_contain("ERROR"),
-            "the build logs the error where it handles it"
+        assert!(result.is_err());
+        assert_eq!(
+            recorded.span("platform"),
+            pairs(&[("os", "windows"), ("arch", "x86_64")])
         );
-        assert!(!logs_contain("no standalone binary pinned"));
-        assert!(!logs_contain("no pinned"));
+        assert!(
+            recorded.events.is_empty(),
+            "the build logs the error where it handles it: {:?}",
+            recorded.events
+        );
+    }
+
+    #[test]
+    fn a_platform_without_a_pinned_digest_opens_its_span_and_logs_nothing() {
+        let (result, recorded) = recording(|| digest_for("windows-x64"));
+
+        assert!(result.is_err());
+        assert_eq!(
+            recorded.span("digest_for"),
+            pairs(&[("platform", "windows-x64")])
+        );
+        assert!(
+            recorded.events.is_empty(),
+            "the build logs the error where it handles it: {:?}",
+            recorded.events
+        );
+    }
+
+    #[test]
+    fn no_cache_directory_opens_its_span_and_logs_nothing() {
+        let (result, recorded) = recording(|| cache_root(None, None));
+
+        assert!(result.is_err());
+        assert!(
+            recorded.span("cache_root").is_empty(),
+            "the span carries no path"
+        );
+        assert!(
+            recorded.events.is_empty(),
+            "the build logs the error where it handles it: {:?}",
+            recorded.events
+        );
+    }
+
+    #[test]
+    fn the_cache_directory_is_under_xdg_cache_home_otherwise_home() {
+        let xdg = OsStr::new("/xdg");
+        let home = OsStr::new("/home/someone");
+
+        assert_eq!(
+            cache_root(Some(xdg), Some(home)).unwrap(),
+            Path::new("/xdg/fundamental")
+        );
+        assert_eq!(
+            cache_root(None, Some(home)).unwrap(),
+            Path::new("/home/someone/.cache/fundamental")
+        );
     }
 
     #[test]
