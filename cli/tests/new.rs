@@ -1032,7 +1032,10 @@ fn the_closing_note_names_the_url_the_workspace_was_written_with() {
         &root.join("Cargo.toml"),
         &["workspace", "dependencies", "fundamental"],
     );
-    assert!(url.starts_with("https://"), "the URL written is https: {url}");
+    assert!(
+        url.starts_with("https://"),
+        "the URL written is https: {url}"
+    );
     assert!(stdout.contains(&url), "the note names {url}: {stdout}");
     assert!(
         !stdout.contains("SSH") && !stdout.contains("key"),
