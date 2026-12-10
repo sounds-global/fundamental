@@ -107,7 +107,9 @@ mod site_icon;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod navigation_render;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
-pub use navigation_render::{BUILD_HEADER, BUILD_META, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
+pub use navigation_render::{
+    BUILD_HEADER, BUILD_META, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER,
+};
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_context;
