@@ -2,9 +2,19 @@
 //!
 //! Its page tree is the generated one: `build.rs` runs the same pages build an app runs, over
 //! `pages/`, and [`Fixture`] serves what it generated through the real router, with the real
-//! navigator script and the real island bootstrap in every document. The island bundle is a
-//! stand-in with the shape the bootstrap expects of one and no wasm: it records on the page, in
-//! `window.__standIn.hydrated`, the name of each island it was asked to bring to life, in order.
+//! navigator script and the real island bootstrap in every document.
+//!
+//! A test is served one of two island bundles, which it names as [`Islands`]:
+//!
+//! - **The stand-in**, with [`in_the_browser`]: the shape the bootstrap expects of a bundle and
+//!   no wasm. It records on the page, in `window.__standIn.hydrated`, the name of each island it
+//!   was asked to bring to life, in order. Most tests use it.
+//! - **The real bundle**, with [`in_the_browser_with`] and [`Islands::Real`]: the islands crate
+//!   in `islands/` compiled to wasm and bound by the framework's build engine, as `fun build`
+//!   builds an app's, with the `wasm-bindgen` the workspace's lockfile names. It is for what
+//!   only real islands prove. It is built once per test run into the target directory, before
+//!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
+//!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
 //! and the `ShellCounter` island, and two pages: `/` (`pages/index.rs`), with the
@@ -13,7 +23,8 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs` and `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/bundle.rs`, `src/real_bundle.rs` and
+//! `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -22,32 +33,37 @@
 //!   `pub fn layout(children: impl IntoView + 'static) -> impl IntoView`.
 //! - **A form**: a `<form>` in a page's view. What it posts to is a route of its own, added in
 //!   `src/routes.rs` beside the generated pages.
-//! - **An island**: an `#[island]` in a file of its own under `src/`, named after it, never in
-//!   `pages/`. It is re-exported from this file for the pages to `use crate::…`, and its name
-//!   and its render are added to `islands::components`, so the stand-in exports it.
-//! - **A test**: a file in `tests/` that calls [`in_the_browser`] with what a person does and
-//!   sees, naming `fundamental_test_browser::Page` for its page. [`in_the_browser`] bounds it by
-//!   [`BUDGET`] and ends its server and its browser context whether it passes or not. Its
-//!   binary is named in `.config/nextest.toml` in six places, beside
-//!   `a_fixture_page_comes_to_life`, so no default run starts a browser and every run that does
-//!   holds it to the `browsers` group: both forms of the `default-filter` of `[profile.default]`
-//!   (`package(…) and binary(…)`, and `binary_id(…)`), the same two in `[profile.agent]`, and the
-//!   `browsers` override of `[profile.default]` and of `[profile.ci]`.
+//! - **An island**: an `#[island]` in a file of its own under `islands/src/`, named after it,
+//!   never in `pages/`, and exported from `islands/src/lib.rs`. It is re-exported from this file
+//!   for the pages to `use crate::…`, and its name and its render are added to
+//!   `islands::components`, so the stand-in exports it; the real bundle has it by being built
+//!   from that crate.
+//! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
+//!   for the real bundle, with what a person does and sees, naming
+//!   `fundamental_test_browser::Page` for its page. Either bounds it by [`BUDGET`] and ends its
+//!   server and its browser context whether it passes or not. Its binary is named in
+//!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
+//!   run starts a browser and every run that does holds it to the `browsers` group: both forms
+//!   of the `default-filter` of `[profile.default]` (`package(…) and binary(…)`, and
+//!   `binary_id(…)`), the same two in `[profile.agent]`, and the `browsers` override of
+//!   `[profile.default]` and of `[profile.ci]`. A binary with a test on the real bundle is also
+//!   named in the `real-bundle` overrides of both, which give a cold build of the bundle its
+//!   time.
 
 #![forbid(unsafe_code)]
 
+mod bundle;
 mod fixture;
 mod in_the_browser;
 mod islands;
-mod page_counter;
+mod real_bundle;
 mod routes;
-mod shell_counter;
 mod stand_in;
 
+pub use bundle::Islands;
 pub use fixture::Fixture;
-pub use in_the_browser::{BUDGET, in_the_browser};
-pub(crate) use page_counter::PageCounter;
-pub(crate) use shell_counter::ShellCounter;
+pub(crate) use fundamental_navigator_fixture_islands::{PageCounter, ShellCounter};
+pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 
 /// The routes generated from `pages/`.
 mod pages {

@@ -2,13 +2,8 @@
 
 use fundamental::web::{Router, StaticAsset};
 
+use crate::bundle::{BUNDLE, WASM};
 use crate::islands::components;
-
-/// Where the bundle is served, and named by the document's island bootstrap.
-pub(crate) const BUNDLE: &str = "/_fundamental/app.js";
-
-/// Where the bundle's wasm is served; the bootstrap derives it from [`BUNDLE`].
-const WASM: &str = "/_fundamental/app_bg.wasm";
 
 /// The module, before the fixture's islands are appended.
 const MODULE: &str = include_str!("stand_in.js");

@@ -1,12 +1,11 @@
 //! The fixture's islands, by the name and component id the stand-in bundle exports each under.
 //!
-//! The islands themselves live in files of their own beside this one, not in `pages/`, as an
-//! app's do.
+//! The islands themselves live in the fixture's islands crate, `islands/`, not in `pages/`, as
+//! an app's do.
 
 use fundamental::web::prelude::*;
 
-use crate::page_counter::PageCounter;
-use crate::shell_counter::ShellCounter;
+use crate::{PageCounter, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.

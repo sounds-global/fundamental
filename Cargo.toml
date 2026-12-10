@@ -144,6 +144,7 @@ members = [
     "crates/messages/fixture",
     "crates/messages/app_fixture",
     "crates/web/navigator_fixture",
+    "crates/web/navigator_fixture/islands",
     "vendor/sqlx-sqlite-stub",
 ]
 

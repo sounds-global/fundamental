@@ -5,8 +5,8 @@ use fundamental::web::{Document, Router, ServerConfig, ServerListener, WebListen
 use tracing::field::Empty;
 use tracing::{Span, info, instrument};
 
+use crate::bundle::{BUNDLE, Bundle};
 use crate::routes::routes;
-use crate::stand_in;
 
 /// The fixture app, served by the real router on a loopback port the system picked.
 pub struct Fixture {
@@ -22,24 +22,26 @@ impl Fixture {
     /// When the fixture cannot be served, which no test can go on from.
     #[instrument]
     pub async fn start() -> Self {
-        Self::serve()
+        Self::serve(&Bundle::StandIn)
             .await
             .unwrap_or_else(|error| panic!("the fixture app is not served: {error}"))
     }
 
-    /// Serves the fixture, as [`Fixture::start`] does, answering why when it cannot.
+    /// Serves the fixture with `bundle`, as [`Fixture::start`] does with the stand-in, answering
+    /// why when it cannot.
     ///
     /// # Errors
     /// When a route cannot be registered or the server cannot listen.
     ///
     /// # Panics
-    /// When an island's server render carries no component id, which every `#[island]` writes.
-    #[instrument(fields(origin = Empty), err)]
-    pub(crate) async fn serve() -> Result<Self, AnyError> {
+    /// With the stand-in, when an island's server render carries no component id, which every
+    /// `#[island]` writes.
+    #[instrument(skip(bundle), fields(origin = Empty), err)]
+    pub(crate) async fn serve(bundle: &Bundle) -> Result<Self, AnyError> {
         let router = routes(Router::<()>::new())?;
         let router = Document::new()
-            .bundle(stand_in::BUNDLE)
-            .install(stand_in::serve(router))?;
+            .bundle(BUNDLE)
+            .install(bundle.serve(router))?;
         let config = ServerConfig::new(([127, 0, 0, 1], 0).into());
         let listener = WebServer::new(config, (), router).serve().await?;
         let origin = format!("http://{}", listener.local_addr());

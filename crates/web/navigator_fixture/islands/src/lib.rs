@@ -1,0 +1,18 @@
+//! The navigator fixture's islands, in a crate of their own as an app's are.
+//!
+//! The fixture app renders them on the server, with the default `ssr` feature. Its real island
+//! bundle is this crate compiled to wasm with the `hydrate` feature, by the framework's build
+//! engine, as `fun build` compiles an app's islands crate.
+
+mod page_counter;
+mod shell_counter;
+
+pub use page_counter::PageCounter;
+pub use shell_counter::ShellCounter;
+
+/// Sets up the hydration context; the island bootstrap calls it before it hydrates an island.
+#[cfg(feature = "hydrate")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn hydrate() {
+    fundamental::web::hydrate();
+}

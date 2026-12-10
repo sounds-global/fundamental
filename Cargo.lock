@@ -3435,12 +3435,23 @@ version = "0.1.0"
 dependencies = [
  "fundamental",
  "fundamental_build",
+ "fundamental_navigator_fixture_islands",
  "fundamental_test_browser",
  "futures",
  "leptos",
  "reqwest",
+ "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "fundamental_navigator_fixture_islands"
+version = "0.1.0"
+dependencies = [
+ "fundamental",
+ "leptos",
+ "wasm-bindgen",
 ]
 
 [[package]]
