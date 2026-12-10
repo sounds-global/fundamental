@@ -8,15 +8,74 @@
 /// and the captured logs.
 #[track_caller]
 pub(crate) fn assert_span(logs: &str, name: &str, fields: &[(&str, &str)]) {
-    let _ = (logs, name, fields);
-    unimplemented!()
+    let spans = spans_named(logs, name);
+    assert!(!spans.is_empty(), "no span `{name}` in the logs:\n{logs}");
+    let mut missing = spans.iter().map(|span| {
+        fields
+            .iter()
+            .find(|(field, value)| !has_field(span, field, value))
+    });
+    if let Some((field, value)) = missing.next().flatten()
+        && missing.all(|other| other.is_some())
+    {
+        panic!("span `{name}` has no field `{field}={value}` in the logs:\n{logs}");
+    }
+}
+
+/// The field lists, between their braces, of every span named `name` in `logs`.
+///
+/// A span is `name{...}` with `name` not the tail of a longer name, at the start of a span
+/// prefix or after the `:` that joins it to the span it is nested in.
+fn spans_named<'a>(logs: &'a str, name: &str) -> Vec<&'a str> {
+    let opening = format!("{name}{{");
+    logs.match_indices(&opening)
+        .filter(|&(at, _)| {
+            !logs[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|before| before.is_alphanumeric() || before == '_')
+        })
+        .filter_map(|(at, _)| braced(&logs[at + opening.len()..]))
+        .collect()
+}
+
+/// The text of `rest` up to the brace that closes the one just before it, skipping braces that
+/// are nested or inside a quoted value; `None` when the line ends first.
+fn braced(rest: &str) -> Option<&str> {
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (at, character) in rest.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '{' if !quoted => depth += 1,
+            '}' if !quoted && depth == 0 => return Some(&rest[..at]),
+            '}' if !quoted => depth -= 1,
+            '\n' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `span`, a span's field list, holds `field=value` as one whole field.
+fn has_field(span: &str, field: &str, value: &str) -> bool {
+    let pair = format!("{field}={value}");
+    span.match_indices(&pair).any(|(at, _)| {
+        let end = at + pair.len();
+        (at == 0 || span[..at].ends_with(' '))
+            && (end == span.len() || span[end..].starts_with(' '))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const LOGS: &str = "DEBUG outer{root=/work}:pick{index=2 domains=\"shop\"}: fun::helpers: picked\n";
+    const LOGS: &str =
+        "DEBUG outer{root=/work}:pick{index=2 domains=\"shop\"}: fun::helpers: picked\n";
 
     #[test]
     fn fields_in_any_order_pass() {

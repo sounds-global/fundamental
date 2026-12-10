@@ -218,8 +218,11 @@ mod tests {
             .lines()
             .find(|line| line.contains(" check{") && line.ends_with(": new"))
             .unwrap_or_else(|| panic!("no check span: {logs}"));
-        let root = format!("root={}", shop.project().root().display());
-        assert!(opened.contains(&root), "{logs}");
+        crate::helpers::assert_span(
+            opened,
+            "check",
+            &[("root", &shop.project().root().display().to_string())],
+        );
         assert!(!logs.contains(" ERROR "), "{logs}");
     }
 

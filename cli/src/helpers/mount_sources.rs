@@ -353,9 +353,10 @@ mod tests {
             .lines()
             .find(|line| line.contains("read_dir_of{") && line.ends_with(": new"))
             .unwrap_or_else(|| panic!("no read_dir_of span: {logs}"));
-        assert!(
-            opened.contains(&format!("dir={}", gone.display())),
-            "{logs}"
+        crate::helpers::assert_span(
+            opened,
+            "read_dir_of",
+            &[("dir", &gone.display().to_string())],
         );
         assert!(!logs.contains(" ERROR "), "{logs}");
     }

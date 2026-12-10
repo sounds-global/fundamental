@@ -315,7 +315,7 @@ mod tests {
     use super::super::MountKind;
     use super::*;
     use crate::CliError;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{ShopProject, assert_span, logged};
 
     const LIB_WITH_ACTIONS: &str = "fundamental::mount_actions! {}\n";
 
@@ -360,11 +360,18 @@ mod tests {
         let project = ShopProject::new();
         project.put("apps/www/src/lib.rs", LIB_WITH_ACTIONS);
         let (_result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
-        let span = format!(
-            "read_and_insert{{item=\"domain_shop::Mine\" path={} list=\"mount_actions\"}}",
-            project.path("apps/www/src/lib.rs").display()
+        assert_span(
+            &logs,
+            "read_and_insert",
+            &[
+                ("item", "\"domain_shop::Mine\""),
+                (
+                    "path",
+                    &project.path("apps/www/src/lib.rs").display().to_string(),
+                ),
+                ("list", "\"mount_actions\""),
+            ],
         );
-        assert!(logs.contains(&span), "{logs}");
     }
 
     #[test]
@@ -608,11 +615,21 @@ mod tests {
             &wiring(MountKind::Slice, &[MountList::DeviceSlices]),
             &project,
         );
-        let span = format!(
-            "depend_native_on_domain{{app=\"www\" path={} package=\"domain_shop\"",
-            project.path("apps/www/native/Cargo.toml").display()
+        assert_span(
+            &logs,
+            "depend_native_on_domain",
+            &[
+                ("app", "\"www\""),
+                (
+                    "path",
+                    &project
+                        .path("apps/www/native/Cargo.toml")
+                        .display()
+                        .to_string(),
+                ),
+                ("package", "\"domain_shop\""),
+            ],
         );
-        assert!(logs.contains(&span), "{logs}");
     }
 
     #[test]

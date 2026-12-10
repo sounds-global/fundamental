@@ -379,7 +379,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
-    use crate::helpers::{DomainsProject, logged};
+    use crate::helpers::{DomainsProject, assert_span, logged};
 
     fn acme() -> DomainName {
         DomainName::parse("acme").expect("a valid domain name")
@@ -457,10 +457,7 @@ mod tests {
     #[test]
     fn answering_the_prompt_is_a_span_naming_the_default() {
         let (_domain, logs) = logged(|| answered_domain_name(&acme(), |_| Ok("shop".to_owned())));
-        assert!(
-            logs.contains("answered_domain_name{default=\"acme\"}"),
-            "{logs}"
-        );
+        assert_span(&logs, "answered_domain_name", &[("default", "\"acme\"")]);
     }
 
     #[test]
@@ -511,9 +508,10 @@ mod tests {
         let err = selected.expect("a position outside the listing fails");
         assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
         assert_eq!(err.error_code(), "CLI_003");
-        assert!(
-            logs.contains("selected_domain{index=2 domains=2}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "selected_domain",
+            &[("index", "2"), ("domains", "2")],
         );
     }
 
@@ -539,9 +537,10 @@ mod tests {
         let err = selected.expect_err("a position outside the choices fails");
         assert!(matches!(err, CliError::PromptFailed { .. }), "{err:?}");
         assert_eq!(err.error_code(), "CLI_003");
-        assert!(
-            logs.contains("selected_engine{index=2 engines=2}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "selected_engine",
+            &[("index", "2"), ("engines", "2")],
         );
     }
 

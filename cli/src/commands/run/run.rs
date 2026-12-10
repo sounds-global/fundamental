@@ -599,8 +599,11 @@ mod tests {
             .lines()
             .find(|line| line.contains("namespace_app{") && line.contains(": close "))
             .unwrap_or_else(|| panic!("no namespace_app span: {logs}"));
-        assert!(closed.contains("namespace=\"jobs\""), "{logs}");
-        assert!(closed.contains("serving=\"api, worker\""), "{logs}");
+        crate::helpers::assert_span(
+            closed,
+            "namespace_app",
+            &[("namespace", "\"jobs\""), ("serving", "\"api, worker\"")],
+        );
         assert!(!logs.contains(" ERROR "), "{logs}");
     }
 

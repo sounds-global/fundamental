@@ -324,7 +324,7 @@ mod tests {
 
     use super::*;
     use crate::CliError;
-    use crate::helpers::{DomainsProject, ShopProject, logged};
+    use crate::helpers::{DomainsProject, ShopProject, assert_span, logged};
 
     fn prompts() -> ScaffoldPrompts {
         ScaffoldPrompts::new(CommandContext::new(true))
@@ -448,11 +448,14 @@ mod tests {
             .find(|line| line.contains("amend_app_cargo_toml{"))
             .unwrap_or_else(|| panic!("no amend_app_cargo_toml span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(
-            opened.contains(&format!("dir={}", tmp.path().display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "amend_app_cargo_toml",
+            &[
+                ("dir", &tmp.path().display().to_string()),
+                ("engine", "SqlDb"),
+            ],
         );
-        assert!(opened.contains("engine=SqlDb"), "{logs}");
     }
 
     #[test]
@@ -464,9 +467,10 @@ mod tests {
             "{amended:?}"
         );
         assert!(!logs.contains("ERROR"), "{logs}");
-        assert!(
-            logs.contains(&format!("dir={}", tmp.path().display())),
-            "{logs}"
+        assert_span(
+            &logs,
+            "amend_app_cargo_toml",
+            &[("dir", &tmp.path().display().to_string())],
         );
     }
 }

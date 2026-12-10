@@ -130,16 +130,17 @@ impl DbConfigValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     #[test]
     fn parsing_a_flag_opens_a_span_naming_the_value() {
         let (_, logs) = logged(|| Engine::parse_flag("Mongo"));
-        assert!(
-            logs.lines()
-                .any(|line| line.contains("parse_flag{value=\"Mongo\"}") && line.contains("DEBUG")),
-            "{logs}"
-        );
+        let debug = logs
+            .lines()
+            .filter(|line| line.contains("DEBUG"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_span(&debug, "parse_flag", &[("value", "\"Mongo\"")]);
     }
 
     #[test]
