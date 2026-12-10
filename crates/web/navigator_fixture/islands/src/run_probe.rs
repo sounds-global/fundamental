@@ -1,8 +1,14 @@
-//! [`watched`]: what a probe island runs in the browser, said in the console, so a test sees
+//! [`run_probe`]: what a probe island runs in the browser, said in the console, so a test sees
 //! it run and sees it stop.
 
 use fundamental::AnyError;
 use fundamental::web::prelude::*;
+use fundamental::web::use_query;
+use leptos::logging::log;
+#[cfg(feature = "hydrate")]
+use leptos::logging::warn;
+#[cfg(feature = "hydrate")]
+use wasm_bindgen_futures::JsFuture;
 
 use crate::Ticks;
 
@@ -17,22 +23,17 @@ pub const PROBE_PATH: &str = "/probe";
 /// - a query, which reads [`PROBE_PATH`]`?island=<name>` again after each write the page makes.
 ///
 /// Nothing on the server, which renders the island once and runs none of it.
-pub(crate) fn watched(name: &str) {
+pub(crate) fn run_probe(name: &str) {
     if !cfg!(feature = "hydrate") {
         return;
     }
     let cleaned = name.to_owned();
-    on_cleanup(move || leptos::logging::log!("{cleaned} cleaned up"));
+    on_cleanup(move || log!("{cleaned} cleaned up"));
 
-    let ticks = Ticks::current();
-    let seen = name.to_owned();
-    Effect::new(move |_| {
-        let tick = ticks.map_or(0, Ticks::get);
-        leptos::logging::log!("{seen} saw tick {tick}");
-    });
+    Ticks::log_seen_by(name);
 
     let island = name.to_owned();
-    let query = fundamental::web::use_query!(move || read(island.clone()));
+    let query = use_query!(move || read_probe(island.clone()));
     // Read, so the query has a reader that a write's refresh reaches.
     Effect::new(move |_| {
         query.track();
@@ -41,18 +42,20 @@ pub(crate) fn watched(name: &str) {
 
 /// Reads the probe's address for `island`; what it answers does not matter, only the request.
 #[cfg(feature = "hydrate")]
-async fn read(island: String) -> Result<(), AnyError> {
+async fn read_probe(island: String) -> Result<(), AnyError> {
     if let Some(window) = web_sys::window() {
         let reading = window.fetch_with_str(&format!("{PROBE_PATH}?island={island}"));
         // A failed read is no failure of the probe's: the request was made, which is all a
-        // test counts.
-        let _answer = wasm_bindgen_futures::JsFuture::from(reading).await;
+        // test counts. It is said, so it is not lost.
+        if let Err(error) = JsFuture::from(reading).await {
+            warn!("{island}'s probe read failed: {error:?}");
+        }
     }
     Ok(())
 }
 
 /// The server never reads: a query runs only in the browser.
 #[cfg(not(feature = "hydrate"))]
-async fn read(_island: String) -> Result<(), AnyError> {
+async fn read_probe(_island: String) -> Result<(), AnyError> {
     Ok(())
 }

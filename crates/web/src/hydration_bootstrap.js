@@ -77,17 +77,24 @@
       console.warn(`fundamental: the bundle exports no hydrate function for the island \`${id}\`.`);
       return;
     }
+    // Remembers the owner current before the children callback below, which makes a parent
+    // island's owner current and never puts the previous one back: `leave` puts this one back,
+    // so the islands the walk reaches after the parent's children are not owned by it.
+    const owner = new mod.FundamentalIslandOwner();
     const childrenCallback = childrenCallbacks[childrenCallbacks.length - 1];
     if (childrenCallback) childrenCallback();
-    // Made beneath the owner current now, which is a parent island's when this one sits in
-    // its children: disposing the parent disposes this one too.
-    const owner = new mod.FundamentalIslandOwner();
+    // The island's own owner is made beneath the one current now, which is a parent island's
+    // when this one sits in its children: disposing the parent disposes this one too.
     owners.set(el, owner);
     owner.enter();
     try {
       const hydrating = islandFn(el);
       // An island whose hydrate returns a promise — a split bundle's lazily-loaded one — is
       // awaited here, which is what makes the walk's own promise mean *every* island is live.
+      // Its owner stays current across the wait on purpose: the lazy island starts once its
+      // code arrives, beneath whatever owner is current then, so leaving first would start it
+      // beneath none of its own and nothing could dispose it. What else runs in that window
+      // starts beneath it too.
       if (hydrating && hydrating.then) await hydrating;
     } finally {
       owner.leave();
@@ -98,7 +105,10 @@
   // clean-up runs and its effects stop. An island already disposed, or a part with none, is
   // left as it is. It takes a node of the page and nothing else.
   function disposeWithin(part) {
-    if (!(part instanceof Element)) return;
+    if (!(part instanceof Element)) {
+      console.warn("fundamental: `__disposeWithin` takes an element of the page; nothing was disposed.", part);
+      return;
+    }
     const islands = [...part.querySelectorAll("leptos-island")];
     if (part.tagName.toLowerCase() === "leptos-island") islands.unshift(part);
     for (const el of islands.reverse()) {

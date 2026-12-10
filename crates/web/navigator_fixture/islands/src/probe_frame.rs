@@ -2,12 +2,12 @@
 
 use fundamental::web::prelude::*;
 
-use crate::watched::watched;
+use crate::run_probe::run_probe;
 
 /// A probe, as [`Probe`](crate::Probe), around `children`.
 #[island]
 pub fn ProbeFrame(name: String, children: Children) -> impl IntoView {
-    watched(&name);
+    run_probe(&name);
     view! {
         <div class="probe-frame">
             <p class="probe">{name}</p>

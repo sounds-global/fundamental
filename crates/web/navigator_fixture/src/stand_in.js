@@ -20,8 +20,11 @@ const island = (name) => () => {
 // The owner the bootstrap makes for each island, which a real bundle exports from
 // `fundamental_web`: it names the island it owns, and records it when disposed.
 export class FundamentalIslandOwner {
-  enter() {
+  constructor() {
     this.previous = entered;
+  }
+
+  enter() {
     entered = this;
   }
 

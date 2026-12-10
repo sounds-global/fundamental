@@ -2,8 +2,9 @@
 //! clean-up runs once, their effects and queries stop, and every island outside goes on.
 //!
 //! The page at `/disposal` holds the probe `outer` in `#part`, with the probe `inner` in its
-//! children, a part `#empty` with no island, and controls outside both. Each probe says in the
-//! console what it runs, and reads `/probe?island=<name>` again after each write.
+//! children, a part `#empty` with no island, controls before both and the probe `after` after
+//! them. Each probe says in the console what it runs, and reads `/probe?island=<name>` again
+//! after each write.
 
 use std::time::Duration;
 
@@ -22,6 +23,9 @@ const SOON: Duration = Duration::from_secs(5);
 /// The probes of `#part`, the outer one holding the inner one.
 const PROBES: [&str; 2] = ["outer", "inner"];
 
+/// The probe outside `#part`, which the walk reaches after `outer`'s children.
+const OUTSIDE: &str = "after";
+
 /// Opens the disposal page and waits until its islands are live and their queries have read
 /// once.
 async fn open(page: &Page, fixture: &Fixture) {
@@ -31,7 +35,7 @@ async fn open(page: &Page, fixture: &Fixture) {
     page.wait_for(HYDRATED, Duration::from_secs(15))
         .await
         .expect("hydration completes");
-    for probe in PROBES {
+    for probe in PROBES.into_iter().chain([OUTSIDE]) {
         until_read(page, probe, 1).await;
     }
 }
@@ -182,8 +186,11 @@ async fn islands_outside_a_disposed_part_still_work() {
         .expect("the shell's counter counts the click");
         page.click("button.tick").await.expect("ticks");
         until_said(page, "controls saw tick 1", 1).await;
+        until_said(page, &format!("{OUTSIDE} saw tick 1"), 1).await;
+        page.click("button.save").await.expect("saves");
+        until_read(page, OUTSIDE, 2).await;
 
-        assert_eq!(said(page, "controls cleaned up"), 0);
+        assert_eq!(said(page, &format!("{OUTSIDE} cleaned up")), 0);
         no_console_error(page);
     })
     .await;

@@ -12,12 +12,7 @@ use crate::Ticks;
 #[island]
 pub fn Controls() -> impl IntoView {
     let ticks = Ticks::current();
-    if cfg!(feature = "hydrate") {
-        Effect::new(move |_| {
-            let tick = ticks.map_or(0, Ticks::get);
-            leptos::logging::log!("controls saw tick {tick}");
-        });
-    }
+    Ticks::log_seen_by("controls");
     let save = Action::new(|(): &()| async { Ok::<_, AnyError>(Outcome::nothing()) });
     view! {
         <button class="tick" on:click=move |_| {

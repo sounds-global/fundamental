@@ -1,7 +1,7 @@
 use fundamental_server::{CspHash, ServerResult};
 
 /// The base64 SHA-256 of [`hydration_bootstrap`](crate::hydration_bootstrap); update it with every bootstrap edit.
-const HYDRATION_SCRIPT_SHA256: &str = "fYqpyKVluagrQzs2QmhR8pDywCMmF0hnGq/gAv6tZb0=";
+const HYDRATION_SCRIPT_SHA256: &str = "N0U0dvSfGenGaTY/Oh5XRG8VbEcAl1mkKduXg/aEnXA=";
 
 /// The `'sha256-…'` source that admits the island bootstrap under a strict Content Security Policy.
 ///

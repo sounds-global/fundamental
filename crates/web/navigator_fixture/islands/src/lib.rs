@@ -10,18 +10,20 @@ mod controls;
 mod page_counter;
 mod probe;
 mod probe_frame;
+mod run_probe;
 mod shell_counter;
 mod ticks;
-mod watched;
 
 pub use controls::Controls;
 pub use page_counter::PageCounter;
 pub use probe::Probe;
 pub use probe_frame::ProbeFrame;
+pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
 pub use ticks::Ticks;
-pub use watched::PROBE_PATH;
 
+#[cfg(feature = "hydrate")]
+use fundamental::web::{AsyncDefaultsConfig, hydrate_with};
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -31,8 +33,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen]
 pub fn hydrate() {
-    fundamental::web::hydrate_with(|| {
-        fundamental::web::AsyncDefaultsConfig::default().provide();
+    hydrate_with(|| {
+        AsyncDefaultsConfig::default().provide();
         Ticks::provide();
     });
 }

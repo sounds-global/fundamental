@@ -19,8 +19,8 @@
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
 //! and the `ShellCounter` island, and three pages: `/` (`pages/index.rs`), with the
 //! `PageCounter` island, `/second` (`pages/second.rs`), with none, and `/disposal`
-//! (`pages/disposal.rs`), with probe islands in a part a test disposes and the `Controls`
-//! island outside it. A probe says in the console what it runs and reads `/probe` with its
+//! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
+//! island and the probe `after` outside it. A probe says in the console what it runs and reads `/probe` with its
 //! query; the bundle's hydration set-up gives every island the async defaults and the page's
 //! `Ticks`.
 //!

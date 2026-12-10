@@ -1,6 +1,7 @@
 //! [`Ticks`], a count the whole page shares, which an island's effect can read.
 
 use fundamental::web::prelude::*;
+use leptos::logging::log;
 
 /// A count the whole page shares, provided by the bundle's hydration set-up beneath the root
 /// owner, so it lives outside every island: one island ticks it, another's effect reads it.
@@ -28,5 +29,20 @@ impl Ticks {
     /// Counts one more.
     pub fn tick(self) {
         self.0.update(|count| *count += 1);
+    }
+
+    /// Sets up, beneath the owner current now, an effect reading the count, which logs
+    /// `<name> saw tick <count>` each time it runs. Nothing on the server, which runs no
+    /// effect.
+    pub fn log_seen_by(name: &str) {
+        if !cfg!(feature = "hydrate") {
+            return;
+        }
+        let ticks = Self::current();
+        let name = name.to_owned();
+        Effect::new(move |_| {
+            let tick = ticks.map_or(0, Self::get);
+            log!("{name} saw tick {tick}");
+        });
     }
 }
