@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use fundamental_canonical::{ContextDigest, DigestContext};
 use fundamental_core::asset::AssetAddresses;
@@ -93,6 +93,13 @@ impl NamedAssets {
             addresses,
             name: OnceLock::new(),
         }
+    }
+
+    /// The one set with no asset, shared: every context starts from it and costs one reference
+    /// count for it, never an allocation that the router's own set replaces at once.
+    pub(crate) fn empty() -> Arc<Self> {
+        static EMPTY: LazyLock<Arc<NamedAssets>> = LazyLock::new(Arc::default);
+        Arc::clone(&EMPTY)
     }
 
     /// The version of every asset, by path.

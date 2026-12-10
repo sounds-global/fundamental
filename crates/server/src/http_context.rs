@@ -74,7 +74,7 @@ impl<S> HttpContext<S> {
             response_status: ResponseStatus::new(),
             response_redirect: ResponseRedirect::new(),
             address: None,
-            assets: Arc::default(),
+            assets: NamedAssets::empty(),
             route_template: None,
             method: None,
             peer: None,
