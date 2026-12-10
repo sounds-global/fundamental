@@ -1,5 +1,7 @@
 //! The apps one `fun dev` runs as servers, and the surfaces they run.
 
+use std::slice::from_ref;
+
 use super::surface_names::surface_names;
 use crate::Surface;
 
@@ -36,7 +38,7 @@ impl ServerRun {
     pub(crate) fn apps(&self) -> &[String] {
         match self {
             Self::Set(apps) => apps,
-            Self::One { app, .. } => std::slice::from_ref(app),
+            Self::One { app, .. } => from_ref(app),
         }
     }
 
