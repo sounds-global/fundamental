@@ -8,6 +8,8 @@ mod ask_app_feature;
 mod assert_file_io;
 #[cfg(test)]
 mod assert_not_a_table;
+#[cfg(test)]
+mod assert_span;
 mod cargo_metadata;
 mod cargo_target_dir;
 mod command_entry;
