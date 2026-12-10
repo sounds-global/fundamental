@@ -117,6 +117,7 @@ fundamental_sync.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # `live` for `tests/use_live_ssr.rs`, which is empty without it.
 fundamental_web = { path = ".", features = ["live"] }
+fundamental_canonical.workspace = true
 fundamental_test_browser.workspace = true
 fundamental_sync_server.workspace = true
 fundamental_db.workspace = true

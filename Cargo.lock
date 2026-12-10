@@ -3830,6 +3830,7 @@ dependencies = [
  "fundamental_api",
  "fundamental_auth",
  "fundamental_authz",
+ "fundamental_canonical",
  "fundamental_core",
  "fundamental_db",
  "fundamental_macros",
