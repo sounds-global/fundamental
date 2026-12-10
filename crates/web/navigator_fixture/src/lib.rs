@@ -17,8 +17,12 @@
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and two pages: `/` (`pages/index.rs`), with the
-//! `PageCounter` island, and `/second` (`pages/second.rs`), with none.
+//! and the `ShellCounter` island, and three pages: `/` (`pages/index.rs`), with the
+//! `PageCounter` island, `/second` (`pages/second.rs`), with none, and `/disposal`
+//! (`pages/disposal.rs`), with probe islands in a part a test disposes and the `Controls`
+//! island outside it. A probe says in the console what it runs and reads `/probe` with its
+//! query; the bundle's hydration set-up gives every island the async defaults and the page's
+//! `Ticks`.
 //!
 //! # Adding to it
 //!
@@ -63,7 +67,9 @@ mod stand_in;
 mod unbuilt;
 
 pub use fixture::Fixture;
-pub(crate) use fundamental_navigator_fixture_islands::{PageCounter, ShellCounter};
+pub(crate) use fundamental_navigator_fixture_islands::{
+    Controls, PROBE_PATH, PageCounter, Probe, ProbeFrame, ShellCounter,
+};
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 

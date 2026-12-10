@@ -4,9 +4,12 @@
 //! The islands themselves live in the fixture's islands crate, `islands/`, not in `pages/`, as
 //! an app's do.
 
-use fundamental::web::prelude::*;
+use std::sync::Arc;
 
-use crate::{PageCounter, ShellCounter};
+use fundamental::web::prelude::*;
+use hydration_context::SsrSharedContext;
+
+use crate::{Controls, PageCounter, Probe, ProbeFrame, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.
@@ -15,17 +18,29 @@ use crate::{PageCounter, ShellCounter};
 /// When an island's server render carries no component id, which every `#[island]` writes.
 pub(crate) fn components() -> Vec<(&'static str, String)> {
     vec![
-        ("ShellCounter", component(view! { <ShellCounter /> })),
-        ("PageCounter", component(view! { <PageCounter /> })),
+        ("ShellCounter", component(|| view! { <ShellCounter /> })),
+        ("PageCounter", component(|| view! { <PageCounter /> })),
+        ("Controls", component(|| view! { <Controls /> })),
+        (
+            "Probe",
+            component(|| view! { <Probe name=String::new() /> }),
+        ),
+        (
+            "ProbeFrame",
+            component(|| view! { <ProbeFrame name=String::new()>""</ProbeFrame> }),
+        ),
     ]
 }
 
-/// The component id of `island`, read from its server render.
+/// The component id of the island `island` builds, read from its server render.
 ///
 /// # Panics
 /// When the render carries no component id, which every `#[island]` writes.
-fn component(island: impl RenderHtml) -> String {
-    let html = Owner::new().with(|| island.to_html());
+fn component<V: RenderHtml>(island: impl FnOnce() -> V) -> String {
+    // Built and rendered beneath a root with a server's shared context, as a page is: an
+    // island with children asks for one.
+    let owner = Owner::new_root(Some(Arc::new(SsrSharedContext::new())));
+    let html = owner.with(|| island().to_html());
     component_id(&html)
         .unwrap_or_else(|| panic!("an island renders a component id: {html}"))
         .to_owned()
@@ -43,6 +58,8 @@ fn component_id(html: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::{component_id, components};
 
     #[test]
@@ -61,9 +78,18 @@ mod tests {
     fn every_island_is_listed_with_the_id_its_render_carries() {
         let components = components();
         let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["ShellCounter", "PageCounter"]);
-        let (shell, page) = (&components[0].1, &components[1].1);
-        assert!(!shell.is_empty() && !page.is_empty(), "{components:?}");
-        assert_ne!(shell, page);
+        assert_eq!(
+            names,
+            [
+                "ShellCounter",
+                "PageCounter",
+                "Controls",
+                "Probe",
+                "ProbeFrame"
+            ]
+        );
+        let ids: HashSet<&str> = components.iter().map(|(_, id)| id.as_str()).collect();
+        assert!(!ids.contains(""), "{components:?}");
+        assert_eq!(ids.len(), components.len(), "{components:?}");
     }
 }
