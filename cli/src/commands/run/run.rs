@@ -525,10 +525,11 @@ mod tests {
     use std::fs;
 
     use fundamental::Error as _;
+    use tempfile::TempDir;
 
     /// A project whose apps each have a `commands` binary with the given source.
-    fn project_with(apps: &[(&str, &str)]) -> (tempfile::TempDir, CommandIndex) {
-        let tmp = tempfile::TempDir::new().unwrap();
+    fn project_with(apps: &[(&str, &str)]) -> (TempDir, CommandIndex) {
+        let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
         for (app, source) in apps {
             let bin = tmp.path().join("apps").join(app).join("src").join("bin");
@@ -674,14 +675,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_succeeds_and_chains_with_and() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell("true && true", &[], tmp.path()).expect("chained commands succeed");
     }
 
     #[cfg(not(windows))]
     #[test]
     fn run_shell_forwards_a_non_zero_exit_code() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         let err = run_shell("exit 3", &[], tmp.path()).expect_err("non-zero exit");
         assert!(matches!(err, CliError::CommandFailed { code: 3 }));
     }
@@ -689,7 +690,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_appends_passthrough_arguments() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell("test ok =", &["ok".to_string()], tmp.path())
             .expect("the appended argument completes the shell line (exit 0)");
         let err = run_shell("test ok =", &["no".to_string()], tmp.path())
@@ -700,7 +701,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_keeps_a_passthrough_argument_with_spaces_whole() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell(r#"test "a b" ="#, &["a b".to_string()], tmp.path())
             .expect("the argument arrives as one word, spaces included");
         run_shell(r#"test '$HOME' ="#, &["$HOME".to_string()], tmp.path())
@@ -711,7 +712,7 @@ mod tests {
     #[test]
     fn run_shell_reports_a_spawn_failure_when_the_program_is_missing() {
         // A missing inner program exits 127 rather than failing to spawn.
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         let err =
             run_shell("command-that-does-not-exist", &[], tmp.path()).expect_err("missing program");
         assert!(matches!(err, CliError::CommandFailed { .. }));
