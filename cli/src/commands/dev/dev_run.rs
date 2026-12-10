@@ -3,7 +3,8 @@
 use clap::ValueEnum;
 use tracing::{debug, instrument};
 
-use super::server_run::{ServerRun, surface_names};
+use super::server_run::ServerRun;
+use super::surface_names::surface_names;
 use crate::helpers::Manifest;
 use crate::{CliError, CliResult, Surface};
 
@@ -118,6 +119,7 @@ mod tests {
 
     use super::{DevRun, split_targets};
     use crate::commands::dev::server_run::ServerRun;
+    use crate::commands::dev::targets::targets;
     use crate::helpers::{Manifest, logged};
     use crate::{CliError, Surface};
 
@@ -129,10 +131,6 @@ mod tests {
         write(&path, body).expect("fun.toml written");
         let manifest = Manifest::load(&path).expect("fun.toml loaded");
         (tmp, manifest)
-    }
-
-    fn targets(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
     }
 
     #[test]

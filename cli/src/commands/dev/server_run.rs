@@ -1,5 +1,6 @@
 //! The apps one `fun dev` runs as servers, and the surfaces they run.
 
+use super::surface_names::surface_names;
 use crate::Surface;
 
 /// The apps `fun dev` runs as servers: a set with every surface each declares, or one app with
@@ -58,6 +59,11 @@ impl ServerRun {
         self.subset().map(|surfaces| surface_names(surfaces, ","))
     }
 
+    /// The surfaces named, as the spans record them; empty when every declared surface runs.
+    pub(crate) fn surfaces(&self) -> &[Surface] {
+        self.subset().unwrap_or_default()
+    }
+
     /// The surfaces named; `None` when every declared surface runs.
     fn subset(&self) -> Option<&[Surface]> {
         match self {
@@ -73,23 +79,11 @@ impl ServerRun {
     }
 }
 
-/// The names of `surfaces`, in their order, joined by `separator`.
-pub(crate) fn surface_names(surfaces: &[Surface], separator: &str) -> String {
-    surfaces
-        .iter()
-        .map(|s| s.as_str())
-        .collect::<Vec<_>>()
-        .join(separator)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ServerRun, surface_names};
+    use super::ServerRun;
     use crate::Surface;
-
-    fn targets(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
+    use crate::commands::dev::targets::targets;
 
     #[test]
     fn a_set_builds_the_bundle_of_each_app_declaring_web() {
@@ -140,6 +134,24 @@ mod tests {
     }
 
     #[test]
+    fn the_surfaces_named_are_recorded_in_their_order() {
+        let run = ServerRun::one("main".to_owned(), vec![Surface::Web, Surface::Api]);
+        assert_eq!(run.surfaces(), [Surface::Web, Surface::Api]);
+    }
+
+    #[test]
+    fn one_app_running_every_declared_surface_records_none() {
+        let run = ServerRun::one("main".to_owned(), Vec::new());
+        assert!(run.surfaces().is_empty());
+    }
+
+    #[test]
+    fn a_set_records_no_surfaces() {
+        let run = ServerRun::set(targets(&["layer0", "main"]));
+        assert!(run.surfaces().is_empty());
+    }
+
+    #[test]
     fn one_app_is_the_only_app_run() {
         let run = ServerRun::one("main".to_owned(), vec![Surface::Web]);
         assert_eq!(run.apps(), targets(&["main"]));
@@ -149,13 +161,5 @@ mod tests {
     fn a_set_runs_its_apps_in_the_order_named() {
         let run = ServerRun::set(targets(&["main", "layer0"]));
         assert_eq!(run.apps(), targets(&["main", "layer0"]));
-    }
-
-    #[test]
-    fn surface_names_are_joined_by_the_separator_given() {
-        assert_eq!(
-            surface_names(&[Surface::Web, Surface::Api], ", "),
-            "web, api"
-        );
     }
 }

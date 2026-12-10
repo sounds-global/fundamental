@@ -50,7 +50,7 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?servers.apps(), surfaces = servers.surface_list())
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces())
 )]
 fn run_server_set(
     args: &DevArgs,
@@ -192,7 +192,7 @@ fn dev_error(error: CliError) -> DevError {
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?servers.apps(), surfaces = servers.surface_list(), instance = instance.is_some())
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces(), instance = instance.is_some())
 )]
 fn build_plan(
     args: &DevArgs,
@@ -655,7 +655,30 @@ mod tests {
 
         plan.expect("a plan");
         assert!(
-            logs.contains("build_plan{apps=[\"www\"] surfaces=\"web\" instance=false}"),
+            logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn planning_a_sets_build_is_a_span_naming_no_surfaces() {
+        let (_t, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (plan, logs) = logged(|| {
+            build_plan(
+                &args,
+                &project,
+                &manifest,
+                &ServerRun::set(vec!["www".to_owned()]),
+                None,
+            )
+        });
+
+        plan.expect("a plan");
+        assert!(
+            logs.contains("build_plan{apps=[\"www\"] surfaces=[] instance=false}"),
             "{logs}"
         );
     }
