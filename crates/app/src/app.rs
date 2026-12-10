@@ -137,7 +137,7 @@ type Drain = Option<()>;
 /// use fundamental_encryption::Keyring;
 /// use fundamental_macros::Error;
 /// use fundamental_runtime::{MetricsRenderer, SpawnedSurface, Surface};
-/// use fundamental_secrets::{KvPath, VaultClient};
+/// use fundamental_secrets::KvPath;
 /// use fundamental_server::{
 ///     CredentialSource, HttpContext, Route, Router, ServerConfig, ServerError,
 /// };
@@ -175,9 +175,7 @@ type Drain = Option<()>;
 /// async fn build_site(served: Served) -> Result<Site, AnyError> {
 ///     // Opened by the app through the credential source the settings name.
 ///     let pool = served.pool("default")?;
-///     let vault = VaultClient::from_settings(&served.settings().config().secrets)
-///         .await?
-///         .ok_or(SiteError::VaultOff)?;
+///     let vault = served.vault().await?.ok_or(SiteError::VaultOff)?;
 ///     let keys = Keyring::from_vault(&vault, &KvPath::new("secret", "www/session-keys")?).await?;
 ///     Ok(Site { pool, session_keys: Arc::new(keys) })
 /// }
