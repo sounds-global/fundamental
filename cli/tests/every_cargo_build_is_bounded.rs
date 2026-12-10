@@ -99,9 +99,9 @@ fn every_test_that_builds_a_generated_project_is_bounded_and_builds_in_its_own_d
         online.is_empty(),
         "these files drive the `fun` binary without pinning `{MUST_BE_OFFLINE}` on the \
          invocation: {online:?}\n\nA `fun` verb that ends in cargo will resolve the generated \
-         project's dependencies, and `fundamental` comes from git over SSH — so the test \
-         reaches the network, prompts for a key, and fails outright on a machine that has \
-         none. Set `.env(\"{MUST_BE_OFFLINE}\", \"true\")` on the helper that spawns `fun`; \
+         project's dependencies, and `fundamental` is a git dependency fetched over https — \
+         so the test reaches the network, and fails outright on a machine that is offline. \
+         Set `.env(\"{MUST_BE_OFFLINE}\", \"true\")` on the helper that spawns `fun`; \
          the real compiles go through `common::cargo_in_generated`, which is online on \
          purpose because its git dependencies are rewritten to local paths first."
     );
