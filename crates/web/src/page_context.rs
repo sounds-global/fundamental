@@ -7,6 +7,8 @@ use fundamental_core::asset::{AssetAddresses, AssetUrl};
 use fundamental_core::error::ShownError;
 use fundamental_core::i18n::Locale;
 use fundamental_core::identity::AuthenticatedPrincipal;
+#[cfg(feature = "ssr")]
+use fundamental_server::BuildName;
 use tracing::warn;
 
 use crate::page_head::PageHead;
@@ -51,6 +53,9 @@ pub struct PageContext {
     refusal: Arc<Mutex<Option<AnyError>>>,
     #[cfg(feature = "ssr")]
     document: Option<Arc<crate::Document>>,
+    // The router's build name, worked out once where its assets are settled.
+    #[cfg(feature = "ssr")]
+    build_name: Option<BuildName>,
 }
 
 impl PageContext {
@@ -75,6 +80,8 @@ impl PageContext {
             refusal: Arc::new(Mutex::new(None)),
             #[cfg(feature = "ssr")]
             document: None,
+            #[cfg(feature = "ssr")]
+            build_name: None,
         }
     }
 
@@ -150,6 +157,27 @@ impl PageContext {
     #[must_use]
     pub fn asset_url(&self, path: &str) -> AssetUrl {
         self.asset_addresses.url(path)
+    }
+
+    /// Attaches the name of the app's build, as the router worked it out from its assets.
+    #[cfg(feature = "ssr")]
+    #[must_use]
+    pub fn with_build_name(mut self, build_name: BuildName) -> Self {
+        self.build_name = Some(build_name);
+        self
+    }
+
+    /// The name of the app's build, taken from the versions of the router's assets.
+    ///
+    /// Every document carries it in its head, and a navigation render in a response header. A
+    /// context given no name by [`with_build_name`](Self::with_build_name) works it out from its
+    /// asset addresses.
+    #[cfg(feature = "ssr")]
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.build_name
+            .clone()
+            .unwrap_or_else(|| BuildName::of(&self.asset_addresses))
     }
 
     /// Attaches the error this page is answering — the router's error page only.

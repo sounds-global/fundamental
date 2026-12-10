@@ -3,6 +3,7 @@ use fundamental_server::NAVIGATOR_PATH;
 use tracing::warn;
 
 use crate::in_language::in_language;
+use crate::navigation_render::BUILD_META;
 use crate::page_context::PageContext;
 
 /// What [`render_page`](crate::render_page) produces: the page body and the [`PageContext`] it saw.
@@ -33,7 +34,9 @@ impl RenderedPage {
 
     /// Wraps the body in `shell`, inside the language the page rendered in.
     ///
-    /// The navigator script is loaded from the end of the shell's `<head>`, whatever the shell is.
+    /// The end of the shell's `<head>`, whatever the shell is, gets the build's name (a `<meta>`
+    /// named [`BUILD_META`](crate::BUILD_META)) and the navigator script, so a document of the
+    /// app's own carries both without being changed.
     #[must_use]
     pub fn into_document(self, shell: impl FnOnce(&PageContext, &str) -> String) -> String {
         let document = in_language(self.context.locale(), || shell(&self.context, &self.body));
@@ -47,7 +50,7 @@ impl RenderedPage {
     }
 }
 
-/// `document` with the navigator script loaded as a module at the end of its head.
+/// `document` with the build's name and the navigator script, a module, at the end of its head.
 ///
 /// The head's closing tag is found whatever its case. A document with no head has nowhere to load
 /// a script from: it is left as it is, and the miss is logged.
@@ -61,16 +64,31 @@ fn load_navigator(context: &PageContext, mut document: String) -> String {
         );
         return document;
     };
-    let url = escape(&context.asset_url(NAVIGATOR_PATH).to_string());
-    document.insert_str(
-        at,
-        &format!("<script type=\"module\" src=\"{url}\"></script>"),
+    let markup = navigator_markup(
+        context.build_name().as_str(),
+        &context.asset_url(NAVIGATOR_PATH).to_string(),
     );
+    document.insert_str(at, &markup);
     document
+}
+
+/// The head markup that names the build and loads the navigator from `navigator_url`, each value
+/// escaped for its attribute.
+fn navigator_markup(build_name: &str, navigator_url: &str) -> String {
+    format!(
+        "<meta name=\"{BUILD_META}\" content=\"{}\"><script type=\"module\" src=\"{}\"></script>",
+        escape(build_name),
+        escape(navigator_url)
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use fundamental_core::asset::{AssetAddresses, AssetVersion};
+    use fundamental_server::BuildName;
+
     use super::*;
 
     #[test]
@@ -81,7 +99,49 @@ mod tests {
         });
         assert_eq!(
             html,
-            "<html><head><title>x</title><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></head><body></body></html>"
+            "<html><head><title>x</title><meta name=\"fundamental-build\" content=\"unversioned\"><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></head><body></body></html>"
+        );
+    }
+
+    #[test]
+    fn a_document_of_the_apps_own_names_the_build_once() {
+        let version =
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA").expect("valid");
+        let mut addresses = AssetAddresses::default();
+        addresses.insert("/_f/app.css", version);
+        let name = BuildName::of(&addresses);
+        let context = PageContext::new(Vec::new(), "req").with_asset_addresses(Arc::new(addresses));
+        let html = RenderedPage::new(context, "<p>hi</p>".to_owned()).into_document(|_, body| {
+            format!(
+                "<!doctype html><html><head><title>Own</title></head><body>{body}</body></html>"
+            )
+        });
+        let meta = format!("<meta name=\"fundamental-build\" content=\"{name}\">");
+        assert_eq!(html.matches(&meta).count(), 1, "{html}");
+        assert_eq!(html.matches("fundamental-build").count(), 1, "{html}");
+        let (head, _) = html.split_once("</head>").expect("a head");
+        assert!(head.contains(&meta), "{html}");
+        assert!(
+            head.starts_with("<!doctype html><html><head><title>Own</title>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_head_value_cannot_break_out_of_its_attribute() {
+        let markup = navigator_markup(
+            "\"><script>alert(1)</script>",
+            "/n.js\"><script>alert(2)</script>",
+        );
+        assert!(!markup.contains("<script>"), "{markup}");
+        assert_eq!(markup.matches("<script").count(), 1, "{markup}");
+        assert!(
+            markup.contains("content=\"&quot;&gt;&lt;script&gt;"),
+            "{markup}"
+        );
+        assert!(
+            markup.contains("src=\"/n.js&quot;&gt;&lt;script&gt;"),
+            "{markup}"
         );
     }
 
@@ -91,7 +151,7 @@ mod tests {
         let html = page.into_document(|_, _| "<HTML><HEAD></HEAD><BODY></BODY></HTML>".to_owned());
         assert_eq!(
             html,
-            "<HTML><HEAD><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></HEAD><BODY></BODY></HTML>"
+            "<HTML><HEAD><meta name=\"fundamental-build\" content=\"unversioned\"><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></HEAD><BODY></BODY></HTML>"
         );
     }
 
