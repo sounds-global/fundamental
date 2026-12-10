@@ -18,7 +18,24 @@ const LOAD_BUDGET: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Record {
     requests: Vec<SeenRequest>,
+    /// The DevTools id of each of `requests`, at the same index; a redirect reuses its id.
+    request_ids: Vec<String>,
     console: Vec<ConsoleLine>,
+}
+
+impl Record {
+    /// The latest request sent under the DevTools id `id`.
+    fn request(&mut self, id: &str) -> Option<&mut SeenRequest> {
+        let at = self.request_ids.iter().rposition(|seen| seen == id)?;
+        self.requests.get_mut(at)
+    }
+}
+
+/// The status of a DevTools `Response`, when it has one an HTTP status fits in.
+fn status(response: &Value) -> Option<u16> {
+    response["status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok())
 }
 
 /// One page, in a browser context of its own, recording every request and console line.
@@ -518,12 +535,38 @@ fn listen(connection: &Connection, session: String, record: Arc<Mutex<Record>>) 
             };
             match event.method.as_str() {
                 "Network.requestWillBeSent" => {
+                    let id = event.params["requestId"].as_str().unwrap_or_default();
+                    // A redirect is the same id sent again, carrying the answer that redirected.
+                    let redirected = status(&event.params["redirectResponse"]);
+                    if let Some(earlier) = record.request(id) {
+                        earlier.status = earlier.status.or(redirected);
+                    }
                     let request = &event.params["request"];
                     record.requests.push(SeenRequest {
                         method: request["method"].as_str().unwrap_or_default().to_owned(),
                         url: request["url"].as_str().unwrap_or_default().to_owned(),
                         body: request["postData"].as_str().map(str::to_owned),
+                        status: None,
+                        failure: None,
                     });
+                    record.request_ids.push(id.to_owned());
+                }
+                "Network.responseReceived" => {
+                    let id = event.params["requestId"].as_str().unwrap_or_default();
+                    let answered = status(&event.params["response"]);
+                    if let Some(request) = record.request(id) {
+                        request.status = answered;
+                    }
+                }
+                "Network.loadingFailed" => {
+                    let id = event.params["requestId"].as_str().unwrap_or_default();
+                    let failure = event.params["errorText"]
+                        .as_str()
+                        .unwrap_or("failed")
+                        .to_owned();
+                    if let Some(request) = record.request(id) {
+                        request.failure = Some(failure);
+                    }
                 }
                 "Runtime.consoleAPICalled" => record.console.push(ConsoleLine {
                     level: event.params["type"].as_str().unwrap_or_default().to_owned(),
