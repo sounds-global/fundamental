@@ -79,6 +79,12 @@ impl Engine {
         }
     }
 
+    /// Whether this engine's backend pulls sqlx, and so needs the workspace's `sqlx-sqlite`
+    /// patch: every engine whose [`feature`](Self::feature) is `sql`.
+    pub(crate) fn brings_sqlx(&self) -> bool {
+        self.feature() == "sql"
+    }
+
     /// The `[apps.<app>.database.<key>]` table key for this engine.
     pub(crate) fn config_key(&self) -> &'static str {
         self.feature()
@@ -223,6 +229,13 @@ mod tests {
         );
         assert_eq!(err.error_code(), "CLI_016");
         assert_eq!(err.http_status_code(), 400);
+    }
+
+    #[test]
+    fn every_engine_but_cql_brings_sqlx() {
+        assert!(Engine::SqlDb.brings_sqlx());
+        assert!(Engine::Other("postgres".into()).brings_sqlx());
+        assert!(!Engine::CqlDb.brings_sqlx());
     }
 
     #[test]

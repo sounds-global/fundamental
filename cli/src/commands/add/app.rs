@@ -20,7 +20,8 @@ use tracing::{debug, instrument};
 /// failed prompt, or an unwritable file. No file of the app crate is ever replaced. A feature a
 /// domain lacks is added to it, and reported. A worker's sample message is written into the
 /// `events` module of the app's first domain, with the module and its feature when the domain
-/// lacks them; one the domain already has is kept.
+/// lacks them; one the domain already has is kept. A database that pulls sqlx adds the
+/// `sqlx-sqlite` patch to a workspace that lacks it, and reports it.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes)
@@ -81,6 +82,9 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     manifest.save()?;
 
     WorkspaceManifest::list_workspace_members(project.root(), &plan.workspace_members())?;
+    if plan.databases.iter().any(Engine::brings_sqlx) {
+        WorkspaceManifest::add_sqlx_sqlite_patch(project.root(), prompts.ui())?;
+    }
 
     print_success(prompts.ui(), &plan);
     Ok(())

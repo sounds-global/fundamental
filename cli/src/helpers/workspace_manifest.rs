@@ -3,14 +3,18 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Value, table, value};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value, table, value};
 use tracing::{debug, instrument, warn};
 
 use crate::CliError;
-use crate::helpers::not_a_table;
+use crate::helpers::{FUNDAMENTAL_GIT, not_a_table};
+use crate::ui::Ui;
 
 /// The file name of the manifest at the workspace root.
 const FILE: &str = "Cargo.toml";
+
+/// The crate whose `[patch.crates-io]` entry lets sqlx and rusqlite resolve together.
+const SQLX_SQLITE: &str = "sqlx-sqlite";
 
 /// A loaded, editable workspace root `Cargo.toml`, keeping comments, order and whitespace.
 ///
@@ -179,6 +183,72 @@ impl WorkspaceManifest {
         Ok(())
     }
 
+    /// Makes sure the `Cargo.toml` of the workspace rooted at `root` patches `sqlx-sqlite`, as
+    /// [`Self::ensure_sqlx_sqlite_patch`] does, writing it only when the line was added and then
+    /// reporting the edit on `ui`. A command that brings sqlx into a project calls it, since
+    /// sqlx and rusqlite resolve together only through that patch. Returns whether it was added.
+    ///
+    /// # Errors
+    /// [`CliError::FileIo`] if the manifest cannot be read or written, [`CliError::TomlSyntax`] if
+    /// it is not valid TOML, or [`CliError::TomlParse`] when `patch` or `patch.crates-io` is not
+    /// a table.
+    #[instrument(skip_all, fields(path = %Self::path_in(root).display()))]
+    pub(crate) fn add_sqlx_sqlite_patch(root: &Path, ui: &Ui) -> Result<bool, CliError> {
+        let mut workspace = Self::load(root)?;
+        let added = workspace.ensure_sqlx_sqlite_patch()?;
+        if added {
+            workspace.save()?;
+            ui.status(format!("added the `{SQLX_SQLITE}` patch to {FILE}"));
+        }
+        Ok(added)
+    }
+
+    /// Adds `sqlx-sqlite = { git = "<the framework's repository>" }` to `[patch.crates-io]`,
+    /// creating the table when absent and extending it when present. A `sqlx-sqlite` entry
+    /// already there, by git or by path, is left as it is, which is logged. Returns whether the
+    /// line was added.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when `patch` or `patch.crates-io` is not a table.
+    #[instrument(skip(self), fields(path = %self.path.display()))]
+    pub(crate) fn ensure_sqlx_sqlite_patch(&mut self) -> Result<bool, CliError> {
+        let crates_io = self.crates_io_patches()?;
+        let added = !crates_io.contains_key(SQLX_SQLITE);
+        if added {
+            let mut git = InlineTable::new();
+            git.insert("git", Value::from(FUNDAMENTAL_GIT));
+            crates_io.insert(SQLX_SQLITE, value(Value::InlineTable(git)));
+        }
+        log_sqlx_sqlite_patch(added);
+        Ok(added)
+    }
+
+    /// The `[patch.crates-io]` table, created after the others when absent, a blank line before
+    /// its header and with no `[patch]` header of its own.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when `patch` or `patch.crates-io` is not a table.
+    fn crates_io_patches(&mut self) -> Result<&mut Table, CliError> {
+        let path = self.path.clone();
+        self.doc
+            .entry("patch")
+            .or_insert_with(|| {
+                let mut patch = Table::new();
+                patch.set_implicit(true);
+                Item::Table(patch)
+            })
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("patch", &path))?
+            .entry("crates-io")
+            .or_insert_with(|| {
+                let mut crates_io = Table::new();
+                crates_io.decor_mut().set_prefix("\n");
+                Item::Table(crates_io)
+            })
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("patch.crates-io", &path))
+    }
+
     /// The manifest's text as [`Self::save`] would write it.
     #[cfg(test)]
     pub(crate) fn text(&self) -> String {
@@ -205,6 +275,11 @@ impl WorkspaceManifest {
             .map_err(|e| CliError::toml_syntax(&path, e))?;
         Ok(Self { path, doc })
     }
+}
+
+/// Logs whether the `sqlx-sqlite` line was added, or was already there and kept.
+fn log_sqlx_sqlite_patch(added: bool) {
+    debug!(added, "the workspace patches sqlx-sqlite");
 }
 
 /// Whether the workspace `members` entry `pattern` names `member`, segment by segment with
@@ -568,6 +643,107 @@ mod tests {
                 ("members", "2"),
             ],
         );
+    }
+
+    /// The `sqlx-sqlite` line a patched workspace carries, naming the framework's repository.
+    fn sqlx_sqlite_line() -> String {
+        format!("sqlx-sqlite = {{ git = \"{FUNDAMENTAL_GIT}\" }}\n")
+    }
+
+    #[test]
+    fn a_workspace_with_no_patch_table_gains_one_holding_the_sqlx_sqlite_line() {
+        let (_t, mut m) = root_with("[workspace]\nmembers = [\"apps/main\"]\n");
+        assert!(m.ensure_sqlx_sqlite_patch().unwrap());
+        assert_eq!(
+            m.text(),
+            format!(
+                "[workspace]\nmembers = [\"apps/main\"]\n\n[patch.crates-io]\n{}",
+                sqlx_sqlite_line()
+            )
+        );
+    }
+
+    #[test]
+    fn the_sqlx_sqlite_line_joins_a_patch_table_that_holds_other_patches() {
+        let (_t, mut m) = root_with(
+            "[patch.crates-io]\nserde = { path = \"../serde\" }\n\n[profile.dev]\nopt-level = 1\n",
+        );
+        assert!(m.ensure_sqlx_sqlite_patch().unwrap());
+        assert_eq!(
+            m.text(),
+            format!(
+                "[patch.crates-io]\nserde = {{ path = \"../serde\" }}\n{}\n[profile.dev]\nopt-level = 1\n",
+                sqlx_sqlite_line()
+            )
+        );
+    }
+
+    #[test]
+    fn a_workspace_patching_sqlx_sqlite_by_git_or_by_path_is_left_as_it_is() {
+        for body in [
+            format!("[workspace]\n\n[patch.crates-io]\n{}", sqlx_sqlite_line()),
+            "[patch.crates-io]\nsqlx-sqlite = { path = \"vendor/stub\" } # mine\n".to_owned(),
+        ] {
+            let (_t, mut m) = root_with(&body);
+            assert!(!m.ensure_sqlx_sqlite_patch().unwrap(), "{body}");
+            assert_eq!(m.text(), body);
+        }
+    }
+
+    #[test]
+    fn a_patch_entry_that_is_not_a_table_is_refused_as_the_sqlx_sqlite_home() {
+        let (_t, mut m) = root_with("patch = 1\n");
+        let error = m.ensure_sqlx_sqlite_patch().expect_err("patch is a number");
+        assert_not_a_table(&error, "patch");
+    }
+
+    #[test]
+    fn a_crates_io_patch_entry_that_is_not_a_table_is_refused_as_the_sqlx_sqlite_home() {
+        let (_t, mut m) = root_with("[patch]\ncrates-io = 1\n");
+        let error = m
+            .ensure_sqlx_sqlite_patch()
+            .expect_err("crates-io is a number");
+        assert_not_a_table(&error, "patch.crates-io");
+    }
+
+    #[test]
+    fn adding_the_sqlx_sqlite_patch_writes_it_to_the_root_manifest() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        fs::write(&path, "[workspace]\n").unwrap();
+        assert!(WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true)).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("[workspace]\n\n[patch.crates-io]\n{}", sqlx_sqlite_line())
+        );
+    }
+
+    #[test]
+    fn adding_the_sqlx_sqlite_patch_to_a_root_manifest_that_has_it_leaves_its_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let body = "[patch.crates-io]\nsqlx-sqlite={path=\"stub\"}\n";
+        fs::write(&path, body).unwrap();
+        assert!(!WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true)).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
+    #[test]
+    fn adding_the_sqlx_sqlite_patch_to_a_root_manifest_that_is_not_toml_is_refused() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("Cargo.toml"), "[workspace\n").unwrap();
+        let error = WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true))
+            .expect_err("not valid TOML");
+        assert!(matches!(&error, CliError::TomlSyntax { .. }), "{error:?}");
+        assert_eq!(error.error_code(), "CLI_103");
+    }
+
+    #[test]
+    fn adding_the_sqlx_sqlite_patch_to_a_missing_root_manifest_is_a_file_error() {
+        let tmp = TempDir::new().unwrap();
+        let error = WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true))
+            .expect_err("no file");
+        assert_file_io(&error, &tmp.path().join("Cargo.toml"));
     }
 
     #[test]

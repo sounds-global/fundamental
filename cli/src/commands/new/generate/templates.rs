@@ -176,7 +176,9 @@ pub(super) fn nextest_toml() -> String {
 
 /// Whether the plan pulls sqlx, and so needs the `sqlx-sqlite` patch; every server surface does.
 fn uses_sql(plan: &ProjectPlan) -> bool {
-    plan.databases.iter().any(|e| e.feature() != "cql")
+    plan.databases
+        .iter()
+        .any(crate::engine::Engine::brings_sqlx)
         || plan.web
         || plan.worker
         || plan.socket

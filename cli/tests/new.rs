@@ -1428,6 +1428,103 @@ fn a_new_project_with_an_app_added_is_a_graph_cargo_resolves() {
     assert_workspace_resolves(&root);
 }
 
+/// The `sqlx-sqlite` patch `fun` writes, naming the framework's repository.
+const SQLX_SQLITE_PATCH: &str =
+    "[patch.crates-io]\nsqlx-sqlite = { git = \"https://github.com/sounds-global/fundamental\" }\n";
+
+/// A worker project with no database whose `sqlx-sqlite` patch was removed by hand.
+fn unpatched_worker_project() -> (TempDir, PathBuf) {
+    let (tmp, root) = worker_project();
+    remove_the_sqlx_sqlite_patch(&root);
+    (tmp, root)
+}
+
+/// Removes the `sqlx-sqlite` patch from the workspace manifest at `root`, when it has one.
+fn remove_the_sqlx_sqlite_patch(root: &Path) {
+    let manifest = root.join("Cargo.toml");
+    fs::write(&manifest, read(&manifest).replace(SQLX_SQLITE_PATCH, "")).unwrap();
+    assert!(!read(&manifest).contains("sqlx-sqlite"));
+}
+
+/// Adds the worker app `billing` with the database `db` to the project at `root`; its stdout.
+fn add_billing_app_with_db(root: &Path, db: &str) -> String {
+    let out = fun_in(
+        root,
+        &[
+            "add",
+            "app",
+            "billing",
+            "--surfaces",
+            "worker",
+            "--db",
+            db,
+            "--yes",
+        ],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+    String::from_utf8(out.stdout).expect("stdout is utf-8")
+}
+
+#[test]
+fn adding_a_sql_database_to_a_workspace_without_the_patch_adds_it_and_says_so() {
+    let (_tmp, root) = unpatched_worker_project();
+
+    let stdout = add_billing_app_with_db(&root, "sql");
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(
+        manifest.matches("[patch.crates-io]").count(),
+        1,
+        "{manifest}"
+    );
+    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
+    assert!(
+        stdout.contains("added the `sqlx-sqlite` patch to Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn adding_a_sql_database_to_a_workspace_with_the_patch_keeps_its_one_line_quietly() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_billing_app_with_db(&root, "sql");
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn adding_a_cql_database_adds_no_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+
+    let stdout = add_billing_app_with_db(&root, "cql");
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(!manifest.contains("[patch.crates-io]"), "{manifest}");
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+/// rusqlite, which a native app pulls, and sqlx, which a SQL database pulls, resolve together
+/// only through the patch.
+#[test]
+fn a_project_whose_patch_was_removed_resolves_after_a_sql_database_is_added() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("app");
+    run_new("app", &root, &["--surfaces", "native", "--yes"]);
+    remove_the_sqlx_sqlite_patch(&root);
+    add_billing_app_with_db(&root, "sql");
+
+    assert_eq!(
+        read(&root.join("Cargo.toml"))
+            .matches("[patch.crates-io]")
+            .count(),
+        1
+    );
+    assert_workspace_resolves(&root);
+}
+
 /// Adds the app `billing`, a worker with an API, to the project at `root`.
 fn add_billing_api_app(root: &Path) {
     let out = fun_in(
