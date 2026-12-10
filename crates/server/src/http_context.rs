@@ -606,6 +606,17 @@ mod tests {
         assert!(ctx.headers().is_empty());
     }
 
+    #[test]
+    fn has_header_is_false_for_a_header_the_request_did_not_carry() {
+        let headers: RequestHeaders = [("Accept".to_owned(), "*/*".to_owned())]
+            .into_iter()
+            .collect();
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_headers(headers);
+        assert!(ctx.has_header("accept"));
+        assert!(!ctx.has_header("fundamental-navigate"));
+        assert!(!HttpContext::new(State { name: "db" }, "req-1").has_header("accept"));
+    }
+
     fn with_cookies(fields: &[&str]) -> HttpContext<State> {
         let headers: RequestHeaders = fields
             .iter()

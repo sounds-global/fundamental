@@ -919,6 +919,10 @@ fn neutral_headers(headers: &HeaderMap) -> RequestHeaders {
         .filter_map(|(name, value)| match value.to_str() {
             Ok(value) => Some((name.as_str().to_owned(), value.to_owned())),
             Err(_) => {
+                debug!(
+                    header = name.as_str(),
+                    "header value is not visible ASCII: kept as present only, its value unread"
+                );
                 unreadable.push(name.as_str());
                 None
             }

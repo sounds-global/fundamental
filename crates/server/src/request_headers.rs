@@ -122,6 +122,13 @@ mod tests {
     }
 
     #[test]
+    fn a_set_holding_only_an_unreadable_header_is_not_empty() {
+        let h = RequestHeaders::new().with_unreadable("x");
+        assert!(!h.is_empty());
+        assert_eq!(h.iter().count(), 0);
+    }
+
+    #[test]
     fn get_all_walks_backwards_from_the_last_value() {
         let headers: RequestHeaders = [
             ("X-Forwarded-For".to_owned(), "198.51.100.1".to_owned()),
