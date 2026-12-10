@@ -2824,6 +2824,7 @@ dependencies = [
  "fundamental_ws",
  "fundamental_ws_client",
  "fundamental_ws_wire",
+ "futures",
  "gungraun",
  "hdrhistogram",
  "jsonwebtoken",
