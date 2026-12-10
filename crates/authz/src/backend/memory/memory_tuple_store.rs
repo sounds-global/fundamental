@@ -22,7 +22,7 @@ use crate::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 /// An app's test builds its real authorizer over it (`NativeEngine` with the app's own schema),
 /// grants and revokes through the usual API, and gets the decisions production would give in
 /// milliseconds, with no container. It reads, writes and deletes as
-/// [`SqlTupleStore`] does, holding each tuple as a row of the SQL store's own tuple model in the
+/// [`SqlTupleStore`](crate::backend::sql::SqlTupleStore) does, holding each tuple as a row of the SQL store's own tuple model in the
 /// database the test passes in, so the tuples can sit beside the app's own rows.
 ///
 /// It forgets everything when the database's last clone is dropped, so it is never a
@@ -152,8 +152,7 @@ impl TupleStore for MemoryTupleStore {
         relation: &RelationName,
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
-        let tuples =
-            Self::query(scope, tuple_reads::edge_query(object, relation, subject)).await?;
+        let tuples = Self::query(scope, tuple_reads::edge_query(object, relation, subject)).await?;
         Ok(tuple_reads::edge_of(tuples))
     }
 
@@ -165,11 +164,7 @@ impl TupleStore for MemoryTupleStore {
         relation: &RelationName,
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
-        Self::query(
-            scope,
-            tuple_reads::usersets_query(object, relation, limit),
-        )
-        .await
+        Self::query(scope, tuple_reads::usersets_query(object, relation, limit)).await
     }
 
     #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
