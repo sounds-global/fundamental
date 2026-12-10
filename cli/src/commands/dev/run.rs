@@ -14,6 +14,7 @@ use tracing::{info, instrument};
 use super::DevArgs;
 use super::dev_instance::DevInstance;
 use super::dev_run::DevRun;
+use super::server_run::ServerRun;
 use crate::commands::build::native::{
     NativePlatform, build_native_bundle, ensure_mobile_project, ensure_tauri_cli,
     native_crate_name, native_dir,
@@ -40,32 +41,31 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let manifest = Manifest::load(&project.manifest_path())?;
 
     match DevRun::resolve(&manifest, &args.targets)? {
-        // A set runs every declared surface of each of its apps.
-        DevRun::Set(apps) => run_server_set(&args, &project, &manifest, apps, &[], ctx),
-        DevRun::Servers { app, surfaces } => {
-            run_server_set(&args, &project, &manifest, vec![app], &surfaces, ctx)
-        }
+        DevRun::Servers(servers) => run_server_set(&args, &project, &manifest, &servers, ctx),
         DevRun::Native { app } => run_native(&args, &project, &manifest, &app, ctx.ui()),
     }
 }
 
 /// One cargo invocation, so the set shares one feature resolution and its artifacts.
-#[instrument(level = "debug", skip_all, fields(apps = ?apps, surfaces = ?surfaces))]
-#[expect(clippy::too_many_arguments, reason = "readability baseline")]
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces())
+)]
 fn run_server_set(
     args: &DevArgs,
     project: &Project,
     manifest: &Manifest,
-    apps: Vec<String>,
-    surfaces: &[Surface],
+    servers: &ServerRun,
     ctx: CommandContext,
 ) -> CliResult<()> {
     let ui = ctx.ui();
+    let apps = servers.apps();
 
-    let web_apps = web_apps(manifest, &apps, surfaces);
+    let web_apps = servers.web_apps(|app| manifest.has_surface(app, Surface::Web));
 
     if args.print_cargo_args {
-        let plan = build_plan(args, project, manifest, &apps, surfaces, None)?;
+        let plan = build_plan(args, project, manifest, servers, None)?;
         // The only output, so the line can be captured verbatim.
         println!("cargo {}", plan.cargo_args().join(" "));
         return Ok(());
@@ -73,15 +73,15 @@ fn run_server_set(
 
     // Before anything starts, so a names file that cannot be read or written stops here as
     // the error it is. The step before every build records again, for what is mounted later.
-    let named = manifest.built_from(&apps);
+    let named = manifest.built_from(apps);
     for app in &named {
         record_names(project, app, ui)?;
     }
 
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;
-    let plan = build_plan(args, project, manifest, &apps, surfaces, instance.as_ref())?;
+    let plan = build_plan(args, project, manifest, servers, instance.as_ref())?;
 
-    ui.section(match surface_list(surfaces) {
+    ui.section(match servers.surface_list() {
         Some(list) => format!("Running {} [{list}] (Ctrl-C to stop)", apps.join(", ")),
         None => format!("Running {} (Ctrl-C to stop)", apps.join(", ")),
     });
@@ -188,34 +188,24 @@ fn dev_error(error: CliError) -> DevError {
     DevError::Other(AnyError::new(error))
 }
 
-fn web_apps(manifest: &Manifest, apps: &[String], surfaces: &[Surface]) -> Vec<String> {
-    apps.iter()
-        .filter(|app| {
-            manifest.has_surface(app, Surface::Web)
-                && (surfaces.is_empty() || surfaces.contains(&Surface::Web))
-        })
-        .cloned()
-        .collect()
-}
-
 /// One `DevApp` per app, with `[dev] features` when declared, else `introspect` for HTTP apps.
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?apps, surfaces = ?surfaces, instance = instance.is_some())
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces(), instance = instance.is_some())
 )]
-#[expect(clippy::too_many_arguments, reason = "readability baseline")]
 fn build_plan(
     args: &DevArgs,
     project: &Project,
     manifest: &Manifest,
-    apps: &[String],
-    surfaces: &[Surface],
+    servers: &ServerRun,
     instance: Option<&DevInstance>,
 ) -> CliResult<BuildPlan> {
     let declared = manifest.dev_features();
+    let surface_list = servers.surface_list();
 
-    let dev_apps = apps
+    let dev_apps = servers
+        .apps()
         .iter()
         .map(|app| {
             // An instance runs its base's binary, keeping its own name for its variables and origins.
@@ -248,8 +238,8 @@ fn build_plan(
                 dev_app = dev_app.feature(feature);
             }
 
-            if let Some(list) = surface_list(surfaces) {
-                dev_app = dev_app.env("FUNDAMENTAL_SURFACES", list);
+            if let Some(list) = &surface_list {
+                dev_app = dev_app.env("FUNDAMENTAL_SURFACES", list.clone());
             }
             // For apps scaffolded before the template defaulted to `info`.
             if var_os("RUST_LOG").is_none() {
@@ -401,20 +391,6 @@ fn default_dev_log(cargo: &mut Command) {
     }
 }
 
-/// `None` when none were named, meaning every declared surface runs.
-fn surface_list(surfaces: &[Surface]) -> Option<String> {
-    if surfaces.is_empty() {
-        return None;
-    }
-    Some(
-        surfaces
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join(","),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs::{create_dir_all, metadata, write};
@@ -431,6 +407,7 @@ mod tests {
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
+    use crate::commands::dev::server_run::ServerRun;
     use crate::helpers::{Manifest, NamesFile, Project, ShopProject, assert_span, logged};
     use crate::ui::Ui;
     use crate::{CliError, Surface};
@@ -670,8 +647,7 @@ mod tests {
             &args,
             &project,
             &manifest,
-            &["www".to_owned(), "www_days".to_owned()],
-            &[],
+            &ServerRun::set(vec!["www".to_owned(), "www_days".to_owned()]),
             None,
         )
         .expect("a plan");
@@ -717,8 +693,7 @@ mod tests {
                 &args,
                 &project,
                 &manifest,
-                &["www".to_owned()],
-                &[Surface::Web],
+                &ServerRun::one("www".to_owned(), vec![Surface::Web]),
                 None,
             )
         });
@@ -726,6 +701,29 @@ mod tests {
         plan.expect("a plan");
         assert!(
             logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn planning_a_sets_build_is_a_span_naming_no_surfaces() {
+        let (_t, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (plan, logs) = logged(|| {
+            build_plan(
+                &args,
+                &project,
+                &manifest,
+                &ServerRun::set(vec!["www".to_owned()]),
+                None,
+            )
+        });
+
+        plan.expect("a plan");
+        assert!(
+            logs.contains("build_plan{apps=[\"www\"] surfaces=[] instance=false}"),
             "{logs}"
         );
     }

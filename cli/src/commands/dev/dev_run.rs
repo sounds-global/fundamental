@@ -3,16 +3,16 @@
 use clap::ValueEnum;
 use tracing::{debug, instrument};
 
+use super::server_run::ServerRun;
+use super::surface_names::surface_names;
 use crate::helpers::Manifest;
 use crate::{CliError, CliResult, Surface};
 
 /// The one thing `fun dev` runs for its targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DevRun {
-    /// Several apps, each with every surface it declares, from one cargo invocation.
-    Set(Vec<String>),
-    /// One app's server surfaces; an empty `surfaces` runs every surface it declares.
-    Servers { app: String, surfaces: Vec<Surface> },
+    /// One app's or a set's server surfaces, from one cargo invocation.
+    Servers(ServerRun),
     /// One app's native surface, which runs alone under its own tooling's dev loop.
     Native { app: String },
 }
@@ -46,15 +46,11 @@ fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
     if !surfaces.is_empty() {
         return Err(CliError::SurfaceSubsetNeedsOneApp {
             apps: apps.join(", "),
-            surfaces: surfaces
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            surfaces: surface_names(surfaces, ", "),
         });
     }
     debug!(apps = ?apps, "fun dev: running a set of apps with every declared surface");
-    Ok(DevRun::Set(apps))
+    Ok(DevRun::Servers(ServerRun::set(apps)))
 }
 
 /// One app: every named surface must be declared, and native runs alone.
@@ -85,7 +81,7 @@ fn one_app(
         return Ok(DevRun::Native { app });
     }
     debug!(app = %app, defaulted, surfaces = ?surfaces, "fun dev: running the app's servers");
-    Ok(DevRun::Servers { app, surfaces })
+    Ok(DevRun::Servers(ServerRun::one(app, surfaces)))
 }
 
 /// Split targets into apps and surfaces; a declared app wins over a same-named surface.
@@ -122,6 +118,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{DevRun, split_targets};
+    use crate::commands::dev::server_run::ServerRun;
+    use crate::commands::dev::targets::targets;
     use crate::helpers::{Manifest, logged};
     use crate::{CliError, Surface};
 
@@ -135,15 +133,14 @@ mod tests {
         (tmp, manifest)
     }
 
-    fn targets(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
     #[test]
     fn several_apps_run_as_a_set() {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let run = DevRun::resolve(&manifest, &targets(&["layer0", "main"])).expect("a run");
-        assert_eq!(run, DevRun::Set(targets(&["layer0", "main"])));
+        assert_eq!(
+            run,
+            DevRun::Servers(ServerRun::set(targets(&["layer0", "main"])))
+        );
     }
 
     #[test]
@@ -152,10 +149,10 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["main", "web", "api"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: vec![Surface::Web, Surface::Api],
-            }
+            DevRun::Servers(ServerRun::one(
+                "main".to_owned(),
+                vec![Surface::Web, Surface::Api]
+            ))
         );
     }
 
@@ -165,10 +162,7 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["main"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: Vec::new(),
-            }
+            DevRun::Servers(ServerRun::one("main".to_owned(), Vec::new()))
         );
     }
 
@@ -179,10 +173,7 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["web"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: vec![Surface::Web],
-            }
+            DevRun::Servers(ServerRun::one("main".to_owned(), vec![Surface::Web]))
         );
     }
 
