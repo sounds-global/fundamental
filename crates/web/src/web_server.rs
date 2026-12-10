@@ -163,6 +163,106 @@ mod tests {
         listener.stop().await.expect("stops cleanly");
     }
 
+    fn document_router(document: crate::Document) -> Router<State> {
+        let router = Router::new()
+            .route(Route::html("/", |ctx: HttpContext<State>| async move {
+                Ok(crate::render_page(&ctx, || view! { <main>"home"</main> })
+                    .into_document(crate::default_document))
+            }))
+            .expect("unique route");
+        document.install(router).expect("installs")
+    }
+
+    async fn page_and_script(router: Router<State>) -> (String, reqwest::Response, WebListener) {
+        let listener = WebServer::new(
+            ServerConfig::new("127.0.0.1:0".parse().expect("addr")),
+            State { title: "Home" },
+            router,
+        )
+        .serve()
+        .await
+        .expect("binds an ephemeral port");
+        let base = format!("http://{}", listener.local_addr());
+        let html = reqwest::get(format!("{base}/"))
+            .await
+            .expect("page")
+            .text()
+            .await
+            .expect("text body");
+        let marker = "<script type=\"module\" src=\"";
+        assert_eq!(html.matches(marker).count(), 1, "{html}");
+        let start = html.find(marker).expect("the tag") + marker.len();
+        let src = &html[start..start + html[start..].find('"').expect("closed")];
+        assert!(src.starts_with("/_fundamental/navigator.js"), "{src}");
+        let script = reqwest::get(format!("{base}{src}")).await.expect("script");
+        (html, script, listener)
+    }
+
+    #[tokio::test]
+    async fn a_page_without_an_island_bundle_loads_the_navigator() {
+        let (html, script, listener) =
+            page_and_script(document_router(crate::Document::new())).await;
+        assert!(html.find("<script").expect("a script") < html.find("</head>").expect("a head"));
+        assert_eq!(script.status(), 200);
+        assert_eq!(
+            script
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("text/javascript; charset=utf-8"),
+        );
+        assert_eq!(
+            script
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff"),
+            "the script is not sniffable"
+        );
+        listener.stop().await.expect("stops cleanly");
+    }
+
+    #[tokio::test]
+    async fn a_page_with_an_island_bundle_loads_the_navigator_once_and_keeps_its_policy() {
+        let (html, script, listener) = page_and_script(document_router(
+            crate::Document::new().bundle("/_fundamental/app.js"),
+        ))
+        .await;
+        assert!(
+            html.contains("data-wasm=\"/_fundamental/app_bg.wasm\""),
+            "{html}"
+        );
+        let csp = script
+            .headers()
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .expect("a csp");
+        let hash = crate::hydration_script_csp_hash()
+            .expect("well formed")
+            .source();
+        assert!(
+            csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
+            "the policy is the strict default, unchanged by the navigator: {csp}"
+        );
+        listener.stop().await.expect("stops cleanly");
+    }
+
+    #[tokio::test]
+    async fn the_navigator_is_served_without_a_session_to_get_and_head_only() {
+        let (_, _, listener) = page_and_script(document_router(crate::Document::new())).await;
+        let url = format!("http://{}/_fundamental/navigator.js", listener.local_addr());
+        let client = reqwest::Client::new();
+        assert_eq!(client.head(&url).send().await.expect("head").status(), 200);
+        let write = client
+            .post(&url)
+            .header("origin", format!("http://{}", listener.local_addr()))
+            .send()
+            .await
+            .expect("post");
+        assert_ne!(write.status(), 200);
+        listener.stop().await.expect("stops cleanly");
+    }
+
     use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
     use fundamental_core::secrets::SecretString;
     use fundamental_server::CredentialSource;
