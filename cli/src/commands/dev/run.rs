@@ -371,24 +371,25 @@ mod tests {
     use crate::helpers::{Manifest, Project, logged};
 
     fn project() -> (TempDir, Project) {
-        let tmp = TempDir::new().unwrap();
-        write(tmp.path().join("fun.toml"), "[project]\nname = \"acme\"\n").unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
+        let tmp = TempDir::new().expect("a temporary directory");
+        write(tmp.path().join("fun.toml"), "[project]\nname = \"acme\"\n")
+            .expect("fun.toml written");
+        let project = Project::discover_from(tmp.path()).expect("the project discovered");
         (tmp, project)
     }
 
     /// A project declaring `fun_toml`, with `apps/www` a crate whose binary is `www`.
     fn www_project(fun_toml: &str) -> (TempDir, Project, Manifest) {
-        let tmp = TempDir::new().unwrap();
-        write(tmp.path().join("fun.toml"), fun_toml).unwrap();
-        create_dir_all(tmp.path().join("apps/www")).unwrap();
+        let tmp = TempDir::new().expect("a temporary directory");
+        write(tmp.path().join("fun.toml"), fun_toml).expect("fun.toml written");
+        create_dir_all(tmp.path().join("apps/www")).expect("apps/www created");
         write(
             tmp.path().join("apps/www/Cargo.toml"),
             "[package]\nname = \"www\"\n\n[[bin]]\nname = \"www\"\n",
         )
-        .unwrap();
-        let project = Project::discover_from(tmp.path()).unwrap();
-        let manifest = Manifest::load(&tmp.path().join("fun.toml")).unwrap();
+        .expect("apps/www/Cargo.toml written");
+        let project = Project::discover_from(tmp.path()).expect("the project discovered");
+        let manifest = Manifest::load(&tmp.path().join("fun.toml")).expect("fun.toml loaded");
         (tmp, project, manifest)
     }
 
@@ -427,14 +428,15 @@ mod tests {
         let (_t, project, manifest) = www_project(
             "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000, css_command = \"true\" }\n\n[apps.www_days]\ninstance_of = \"www\"\nweb = { port = 3001 }\n",
         );
-        write(project.root().join(".dev.vars.www"), "WHO=www\n").unwrap();
-        write(project.root().join(".dev.vars.www_days"), "WHO=www_days\n").unwrap();
+        write(project.root().join(".dev.vars.www"), "WHO=www\n").expect(".dev.vars.www written");
+        write(project.root().join(".dev.vars.www_days"), "WHO=www_days\n")
+            .expect(".dev.vars.www_days written");
         assert!(manifest.has_surface("www_days", Surface::Web));
         assert_eq!(
             manifest.web_css_command("www_days").as_deref(),
             Some("true")
         );
-        let args = parse_dev_args(&[]).unwrap();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
         let plan = build_plan(
             &args,
             &project,
@@ -479,7 +481,7 @@ mod tests {
     fn planning_the_build_is_a_span_naming_the_apps() {
         let (_t, project, manifest) =
             www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
-        let args = parse_dev_args(&[]).unwrap();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
 
         let (plan, logs) = logged(|| {
             build_plan(
@@ -502,7 +504,7 @@ mod tests {
     #[test]
     fn dev_watches_every_settings_file() {
         let (_t, project) = project();
-        write(project.root().join("fun.local.toml"), "").unwrap();
+        write(project.root().join("fun.local.toml"), "").expect("fun.local.toml written");
         let roots = watch_roots(&project, &[]);
         for file in ["fun.toml", "fun.local.toml"] {
             assert!(roots.iter().any(|r| r.ends_with(file)), "{file}: {roots:?}");
@@ -521,11 +523,9 @@ mod tests {
     #[test]
     fn watch_roots_are_the_source_trees_that_exist() {
         let (_t, project) = project();
-        create_dir_all(project.root().join("domain")).unwrap();
-        create_dir_all(project.root().join("apps")).unwrap();
-        create_dir_all(project.root().join("assets")).unwrap();
-        create_dir_all(project.root().join("styles")).unwrap();
-        create_dir_all(project.root().join("volumes/sql")).unwrap();
+        for dir in ["domain", "apps", "assets", "styles", "volumes/sql"] {
+            create_dir_all(project.root().join(dir)).expect("a source tree created");
+        }
 
         let roots = watch_roots(&project, &[]);
         assert!(roots.iter().any(|r| r.ends_with("domain")));

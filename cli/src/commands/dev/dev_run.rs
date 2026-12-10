@@ -128,10 +128,10 @@ mod tests {
     const TWO_APPS: &str = "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\napi = { port = 11002 }\nnative = {}\n";
 
     fn manifest_with(body: &str) -> (TempDir, Manifest) {
-        let tmp = TempDir::new().unwrap();
+        let tmp = TempDir::new().expect("a temporary directory");
         let path = tmp.path().join("fun.toml");
-        write(&path, body).unwrap();
-        let manifest = Manifest::load(&path).unwrap();
+        write(&path, body).expect("fun.toml written");
+        let manifest = Manifest::load(&path).expect("fun.toml loaded");
         (tmp, manifest)
     }
 
