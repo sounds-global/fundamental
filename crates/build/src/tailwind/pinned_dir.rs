@@ -284,7 +284,12 @@ fn unsupported(os: &str, arch: &str) -> BuildError {
 
 /// Fundamental's cache directory: under `XDG_CACHE_HOME` when it is set, otherwise under
 /// `HOME`'s `.cache`.
-#[instrument(skip_all)]
+///
+/// The span says which variables are set, not their paths: `HOME` names the user.
+#[instrument(
+    skip_all,
+    fields(xdg_cache_home_set = xdg_cache_home.is_some(), home_set = home.is_some())
+)]
 fn cache_root(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf> {
     xdg_cache_home
         .map(PathBuf::from)
@@ -377,11 +382,13 @@ mod tests {
     use std::env::join_paths;
     use std::fmt;
     use std::fs::{read_dir, write};
+    use std::mem::take;
     use std::process::id;
     use std::sync::{Arc, Mutex};
 
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id};
+    use tracing::subscriber::with_default;
     use tracing::{Event, Level, Subscriber};
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::{Context, SubscriberExt as _};
@@ -444,8 +451,8 @@ mod tests {
     fn recording<T>(work: impl FnOnce() -> T) -> (T, Recorded) {
         let recorded = Arc::new(Mutex::new(Recorded::default()));
         let subscriber = Registry::default().with(Recorder(Arc::clone(&recorded)));
-        let out = tracing::subscriber::with_default(subscriber, work);
-        let recorded = std::mem::take(&mut *recorded.lock().unwrap());
+        let out = with_default(subscriber, work);
+        let recorded = take(&mut *recorded.lock().unwrap());
         (out, recorded)
     }
 
@@ -509,14 +516,26 @@ mod tests {
         let (result, recorded) = recording(|| cache_root(None, None));
 
         assert!(result.is_err());
-        assert!(
-            recorded.span("cache_root").is_empty(),
-            "the span carries no path"
+        assert_eq!(
+            recorded.span("cache_root"),
+            pairs(&[("xdg_cache_home_set", "false"), ("home_set", "false")]),
+            "the span says which variables are set, never their paths"
         );
         assert!(
             recorded.events.is_empty(),
             "the build logs the error where it handles it: {:?}",
             recorded.events
+        );
+    }
+
+    #[test]
+    fn the_cache_root_span_says_which_variables_are_set_without_their_paths() {
+        let (result, recorded) = recording(|| cache_root(None, Some(OsStr::new("/home/someone"))));
+
+        assert!(result.is_ok());
+        assert_eq!(
+            recorded.span("cache_root"),
+            pairs(&[("xdg_cache_home_set", "false"), ("home_set", "true")])
         );
     }
 
