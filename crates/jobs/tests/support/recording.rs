@@ -1,17 +1,17 @@
-//! A handler that records each fire as an [`Effect`], and can refuse or park on the way.
+//! A handler that records each fire as an [`Effect`](super::Effect), and can refuse or park on
+//! the way.
 
 use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
 use fundamental_core::AnyError;
-use fundamental_db::RepositoryTransaction;
 use fundamental_jobs::{Fire, FiringJob, JobHandler, JobKind};
 use fundamental_macros::Error;
 use fundamental_sql::SqlTransaction;
-use uuid::Uuid;
 
-use super::{Effect, Parking};
+use super::Parking;
+use super::effects::record;
 
 /// What a [`Recording`] handler answers while it has refusals left.
 #[derive(Debug, Error)]
@@ -24,8 +24,8 @@ pub enum HandlerRefused {
     Refused,
 }
 
-/// Writes one [`Effect`] per fire; parks after writing it when told to, refuses while it has
-/// refusals left.
+/// Writes one [`Effect`](super::Effect) per fire; parks after writing it when told to, refuses
+/// while it has refusals left.
 pub struct Recording {
     sequence: AtomicI64,
     refusals: AtomicU32,
@@ -60,17 +60,7 @@ impl<K: JobKind> JobHandler<K> for Recording {
         {
             return Err(AnyError::new(HandlerRefused::Refused));
         }
-        let effect = Effect {
-            id: Uuid::new_v4(),
-            kind: job.kind.value().to_owned(),
-            subject: job.subject.as_str().to_owned(),
-            due_at: job.due_at,
-            fired_at: job.fired_at,
-            sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
-        };
-        RepositoryTransaction::insert(tx, &effect)
-            .await
-            .map_err(AnyError::new)?;
+        record(tx, job, self.sequence.fetch_add(1, Ordering::SeqCst)).await?;
         if let Some(park) = &self.park {
             park.reached.notify_one();
             pending::<()>().await;

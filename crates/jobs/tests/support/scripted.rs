@@ -1,4 +1,5 @@
-//! A handler that records each attempt as an [`Effect`] and answers the verdicts it was given.
+//! A handler that records each attempt as an [`Effect`](super::Effect) and answers the verdicts
+//! it was given.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -7,13 +8,11 @@ use std::time::Duration;
 
 use chrono::TimeDelta;
 use fundamental_core::AnyError;
-use fundamental_db::RepositoryTransaction;
 use fundamental_jobs::{Fire, FiringJob, JobHandler, JobKind};
 use fundamental_sql::SqlTransaction;
 use tokio::time::sleep;
-use uuid::Uuid;
 
-use super::Effect;
+use super::effects::record;
 
 /// One verdict a [`Scripted`] handler answers, decided from the job it is asked about.
 #[derive(Clone, Copy, Debug)]
@@ -30,8 +29,8 @@ pub enum Step {
     DeferAfter(Duration),
 }
 
-/// Records every attempt as an [`Effect`], then answers the next scripted verdict; `Done` once the
-/// script runs out.
+/// Records every attempt as an [`Effect`](super::Effect), then answers the next scripted verdict;
+/// `Done` once the script runs out.
 pub struct Scripted {
     sequence: AtomicI64,
     steps: Mutex<VecDeque<Step>>,
@@ -57,17 +56,7 @@ impl Scripted {
 
 impl<K: JobKind> JobHandler<K> for Scripted {
     async fn fire(&self, tx: &mut SqlTransaction, job: &FiringJob<K>) -> Result<Fire, AnyError> {
-        let effect = Effect {
-            id: Uuid::new_v4(),
-            kind: job.kind.value().to_owned(),
-            subject: job.subject.as_str().to_owned(),
-            due_at: job.due_at,
-            fired_at: job.fired_at,
-            sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
-        };
-        RepositoryTransaction::insert(tx, &effect)
-            .await
-            .map_err(AnyError::new)?;
+        record(tx, job, self.sequence.fetch_add(1, Ordering::SeqCst)).await?;
         Ok(match self.next_step() {
             Step::Done => Fire::Done,
             Step::PostponeBy(span) => Fire::NotBefore(job.fired_at + span),
