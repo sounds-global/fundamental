@@ -242,11 +242,7 @@ fn matches_digest(binary: &Path, digest: &str) -> bool {
     }
 }
 
-#[instrument(err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "two matches; the span's expansion is counted"
-)]
+#[instrument]
 fn platform(os: &str, arch: &str) -> Result<String> {
     let os = match os {
         "linux" => "linux",
@@ -261,11 +257,7 @@ fn platform(os: &str, arch: &str) -> Result<String> {
     Ok(format!("{os}-{arch}"))
 }
 
-#[instrument(err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "one lookup; the span's expansion is counted"
-)]
+#[instrument]
 fn digest_for(platform: &str) -> Result<&'static str> {
     DIGESTS
         .iter()
@@ -286,11 +278,7 @@ fn unsupported(os: &str, arch: &str) -> BuildError {
     )
 }
 
-#[instrument(err(Debug))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "one lookup; the span's expansion is counted"
-)]
+#[instrument]
 fn cache_root() -> Result<PathBuf> {
     var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -400,6 +388,20 @@ mod tests {
         }
         assert!(platform("windows", "x86_64").is_err());
         assert!(platform("linux", "riscv64").is_err());
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_platform_error_is_returned_without_being_logged() {
+        assert!(platform("windows", "x86_64").is_err());
+        assert!(digest_for("windows-x64").is_err());
+
+        assert!(
+            !logs_contain("ERROR"),
+            "the build logs the error where it handles it"
+        );
+        assert!(!logs_contain("no standalone binary pinned"));
+        assert!(!logs_contain("no pinned"));
     }
 
     #[test]
