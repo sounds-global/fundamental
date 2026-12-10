@@ -1667,6 +1667,10 @@ The first public release.
   build carries the apps, the surfaces and whether a local instance is set; running a set of
   servers carries its apps and surfaces; and running a native app carries the app and platform.
   What `fun dev` runs and prints is unchanged.
+- `fun dev <app> native` logs a native program that cannot start, or that exits non-zero, once,
+  from the dispatch, under the `run_and_check` span naming the platform and the program. It used
+  to log a second error line for the same failure from inside that span. Nothing else about
+  `fun dev` changed.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,
