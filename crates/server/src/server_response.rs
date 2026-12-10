@@ -133,6 +133,41 @@ impl ServerResponse {
         self
     }
 
+    /// This response, never stored by a shared cache: a `Cache-Control` that would let one store
+    /// it, or none at all, becomes `private, no-cache`; `no-store` and `private` stay as they are.
+    #[must_use]
+    pub(crate) fn kept_from_shared_caches(self) -> Self {
+        let kept_out = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+            .flat_map(|(_, value)| value.split(','))
+            .map(str::trim)
+            .any(|directive| {
+                directive.eq_ignore_ascii_case("no-store")
+                    || directive.eq_ignore_ascii_case("private")
+            });
+        match kept_out {
+            true => self,
+            false => self.with_replaced_header("cache-control", "private, no-cache"),
+        }
+    }
+
+    /// This response with `request_header` named in `Vary`, unless a `Vary` line already names it.
+    #[must_use]
+    pub(crate) fn varied_on(self, request_header: &str) -> Self {
+        let named = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .any(|varied| varied.trim().eq_ignore_ascii_case(request_header));
+        match named {
+            true => self,
+            false => self.with_header("vary", request_header),
+        }
+    }
+
     /// The extra response headers a backend should stamp on the response.
     #[must_use]
     pub fn headers(&self) -> &[(String, String)] {
@@ -210,13 +245,22 @@ impl ServerResponse {
     }
 
     /// This error envelope answered with `page`: the error's status and headers, the page's body, type and headers.
+    ///
+    /// A header the envelope already carries with the same value is not repeated.
     #[must_use]
     pub(crate) fn answered_with(mut self, page: ServerResponse) -> Self {
         self.shown = None;
         self.body = page.body;
         self.content_type = page.content_type;
         self.stream = page.stream;
-        self.headers.extend(page.headers);
+        for (name, value) in page.headers {
+            let carried = self.headers.iter().any(|(recorded, recorded_value)| {
+                recorded.eq_ignore_ascii_case(&name) && *recorded_value == value
+            });
+            if !carried {
+                self.headers.push((name, value));
+            }
+        }
         self
     }
 
@@ -263,6 +307,86 @@ mod tests {
         assert_eq!(response.status(), 200);
         assert_eq!(response.body(), b"{}");
         assert_eq!(response.content_type(), "application/json");
+    }
+
+    fn cache_control(response: &ServerResponse) -> Vec<&str> {
+        response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_response_a_shared_cache_could_store_is_kept_from_it() {
+        for stored in [
+            Some("public, max-age=600"),
+            Some("max-age=60"),
+            Some("no-cache"),
+            Some("private=\"set-cookie\""),
+            None,
+        ] {
+            let response = ServerResponse::html(200, Vec::new());
+            let response = match stored {
+                Some(value) => response.with_header("Cache-Control", value),
+                None => response,
+            };
+            assert_eq!(
+                cache_control(&response.kept_from_shared_caches()),
+                ["private, no-cache"],
+                "{stored:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_response_already_kept_from_shared_caches_is_left_as_it_is() {
+        for kept in [
+            "no-store",
+            "private, no-cache",
+            "PRIVATE",
+            "max-age=0, No-Store",
+        ] {
+            let response = ServerResponse::html(200, Vec::new())
+                .with_header("cache-control", kept)
+                .kept_from_shared_caches();
+            assert_eq!(cache_control(&response), [kept]);
+        }
+    }
+
+    fn vary(response: &ServerResponse) -> Vec<&str> {
+        response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_page_header_the_envelope_carries_is_not_repeated() {
+        let envelope = ServerResponse::new(503, Vec::new()).with_header("Vary", "Accept");
+        let page = ServerResponse::html(200, Vec::new()).with_header("vary", "Accept");
+        assert_eq!(vary(&envelope.answered_with(page)), ["Accept"]);
+    }
+
+    #[test]
+    fn a_page_header_with_another_value_is_kept() {
+        let envelope = ServerResponse::new(503, Vec::new()).with_header("vary", "Accept");
+        let page = ServerResponse::html(200, Vec::new()).with_header("vary", "Cookie");
+        assert_eq!(vary(&envelope.answered_with(page)), ["Accept", "Cookie"]);
+    }
+
+    #[test]
+    fn a_response_is_varied_on_a_request_header_once() {
+        let unvaried = ServerResponse::html(200, Vec::new()).varied_on("Fundamental-Navigate");
+        assert_eq!(vary(&unvaried), ["Fundamental-Navigate"]);
+
+        let named = ServerResponse::html(200, Vec::new())
+            .with_header("Vary", "cookie, fundamental-navigate")
+            .varied_on("Fundamental-Navigate");
+        assert_eq!(vary(&named), ["cookie, fundamental-navigate"]);
     }
 
     #[test]
