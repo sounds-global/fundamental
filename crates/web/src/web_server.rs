@@ -74,6 +74,7 @@ mod tests {
     use fundamental_server::{HttpContext, Route, ServerListener};
     use leptos::prelude::*;
     use reqwest::{Client, Response, get};
+    use serde_json::Value;
 
     use crate::{Document, default_document, render_page, render_to_html};
 
@@ -358,7 +359,7 @@ mod tests {
             .await
             .expect("request sent");
         assert_eq!(response.status(), 403);
-        let value: serde_json::Value = response.json().await.expect("json body");
+        let value: Value = response.json().await.expect("json body");
         assert_eq!(value["error"], "API_015");
 
         listener.stop().await.expect("stops cleanly");
