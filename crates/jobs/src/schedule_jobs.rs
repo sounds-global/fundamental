@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use chrono::{DateTime, SubsecRound, TimeZone, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::model::{HasLeadingKey, SqlDb};
 use fundamental_db::{
     Filter, FilterValue, KeyedRepositoryTransaction, QueryBuilder, RepositoryTransaction,
@@ -9,6 +9,7 @@ use fundamental_db::{
 use fundamental_sql::{ClusterTime, SqlQuery, SqlTransaction};
 use tracing::{Span, debug, field::Empty, instrument};
 
+use crate::supported_years::{OUTSIDE_SUPPORTED_YEARS, in_supported_years};
 use crate::{
     Cancelled, Held, JobError, JobId, JobKind, JobSubject, JobsSettings, Rescheduled, Scheduled,
     ScheduledJob,
@@ -256,16 +257,15 @@ async fn after_the_retention_floor<K: JobKind>(
 
 /// `due` to whole microseconds, refused outside the years 2000 to 2200.
 pub(crate) fn in_range<K: JobKind>(kind: K, due: DateTime<Utc>) -> Result<DateTime<Utc>, JobError> {
-    let earliest = Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).single();
-    let latest = Utc.with_ymd_and_hms(2200, 1, 1, 0, 0, 0).single();
     let due = due.trunc_subsecs(6);
-    match (earliest, latest) {
-        (Some(earliest), Some(latest)) if due >= earliest && due < latest => Ok(due),
-        _ => Err(JobError::DueOutOfRange {
+    if in_supported_years(due) {
+        Ok(due)
+    } else {
+        Err(JobError::DueOutOfRange {
             kind: kind.value().to_owned(),
             due: due.to_rfc3339(),
-            reason: "outside the years 2000 to 2200",
-        }),
+            reason: OUTSIDE_SUPPORTED_YEARS,
+        })
     }
 }
 
@@ -282,7 +282,7 @@ fn answered(outcome: Scheduled) -> Scheduled {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
+    use chrono::{TimeDelta, TimeZone};
     use fundamental_core::Error as _;
     use fundamental_macros::Variant;
 
