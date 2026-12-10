@@ -25,7 +25,8 @@ The first public release.
 - Every app serves the navigator script at `/_fundamental/navigator.js`, linked by version
   and cached like the island bundle, and every document loads it as a module from the end of its
   head: a page with an island bundle, a page without one, and an app's own document, which is not
-  changed. A router holds it once it has a page route. The script is not inline, so the content
+  changed. A router holds it once it has a page: a page route, or a not-found, gate or error
+  page. The script is not inline, so the content
   security policy is unchanged. For now it only declares `data-navigation="idle"` on `<html>`.
   `NAVIGATOR_PATH` names its address.
 - Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:

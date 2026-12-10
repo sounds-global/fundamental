@@ -114,6 +114,7 @@ where
     /// router's middleware.
     #[must_use]
     pub fn error_page(mut self, route: Route<S>) -> Self {
+        self.hold_navigator();
         self.error_page = Some(ErrorPage {
             route,
             request_for: ServerRequest::for_error_page,
@@ -164,15 +165,8 @@ where
                 existing: existing.pattern().raw().to_owned(),
             });
         }
-        // A router that serves a page serves the script every page loads.
-        if route.is_page() && !self.assets.contains_key(NAVIGATOR_PATH) {
-            self.hold_asset(
-                NAVIGATOR_PATH.to_owned(),
-                StaticAsset::typed(
-                    NAVIGATOR_SCRIPT.as_bytes().to_vec(),
-                    "text/javascript; charset=utf-8",
-                ),
-            );
+        if route.is_page() {
+            self.hold_navigator();
         }
         // The most specific template wins whatever the registration order; equal ranks keep it.
         let key = route.pattern().specificity();
@@ -450,6 +444,7 @@ where
     /// [`RequestAddress::alternates`](fundamental_core::address::RequestAddress::alternates).
     #[must_use]
     pub fn not_found(mut self, route: Route<S>) -> Self {
+        self.hold_navigator();
         self.not_found = Some(route);
         self
     }
@@ -457,6 +452,7 @@ where
     /// Registers the page that answers a person's navigation refused with `401` or `403`.
     #[must_use]
     pub fn gate_page(mut self, route: Route<S>) -> Self {
+        self.hold_navigator();
         self.gate = Some(route);
         self
     }
@@ -819,6 +815,21 @@ where
     #[must_use]
     pub fn asset_addresses(&self) -> Arc<AssetAddresses> {
         Arc::clone(&self.asset_addresses)
+    }
+
+    /// Holds the navigator script, which every document a router's pages render loads.
+    ///
+    /// Called for every page a router gets: a routed page, its not-found, gate and error pages.
+    fn hold_navigator(&mut self) {
+        if !self.assets.contains_key(NAVIGATOR_PATH) {
+            self.hold_asset(
+                NAVIGATOR_PATH.to_owned(),
+                StaticAsset::typed(
+                    NAVIGATOR_SCRIPT.as_bytes().to_vec(),
+                    "text/javascript; charset=utf-8",
+                ),
+            );
+        }
     }
 
     /// Holds `asset` at `key`, linked by its version unless a document is served there.
@@ -2479,6 +2490,28 @@ mod tests {
             .expect("unique route");
         let script = router.dispatch(request(Method::Get, NAVIGATOR_PATH)).await;
         assert_eq!(script.status(), 404);
+    }
+
+    /// A page that renders nothing, for a router's not-found, gate or error page.
+    fn blank_page() -> Route<State> {
+        Route::html("__page", |_: HttpContext<State>| async {
+            Ok(String::new())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_router_whose_only_page_is_a_not_found_gate_or_error_page_serves_the_navigator() {
+        for router in [
+            Router::<State>::new().not_found(blank_page()),
+            Router::<State>::new().gate_page(blank_page()),
+            Router::<State>::new().error_page(blank_page()),
+        ] {
+            let version = version_of(&router, NAVIGATOR_PATH);
+            let script = router
+                .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
+                .await;
+            assert_eq!(script.status(), 200);
+        }
     }
 
     #[tokio::test]
