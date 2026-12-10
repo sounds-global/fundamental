@@ -42,6 +42,11 @@ impl DevRun {
 }
 
 /// Several apps: a surface subset is a property of one app, so a set runs every declared surface.
+#[instrument(level = "debug")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
     if !surfaces.is_empty() {
         return Err(CliError::SurfaceSubsetNeedsOneApp {
@@ -58,6 +63,11 @@ fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
 }
 
 /// One app: every named surface must be declared, and native runs alone.
+#[instrument(level = "debug", skip(manifest))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn one_app(
     manifest: &Manifest,
     app: String,
@@ -121,8 +131,8 @@ mod tests {
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 
-    use super::{DevRun, split_targets};
-    use crate::helpers::{Manifest, logged};
+    use super::{DevRun, one_app, set_of, split_targets};
+    use crate::helpers::{Manifest, assert_span, logged};
     use crate::{CliError, Surface};
 
     const TWO_APPS: &str = "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\napi = { port = 11002 }\nnative = {}\n";
@@ -259,6 +269,36 @@ mod tests {
             logs.contains("resolve_targets{targets=[\"main\", \"web\"]}"),
             "{logs}"
         );
+    }
+
+    #[test]
+    fn a_set_is_a_span_naming_its_apps_and_surfaces() {
+        let (run, logs) = logged(|| set_of(targets(&["layer0", "main"]), &[Surface::Api]));
+        run.expect_err("a subset of a set");
+        assert_span(
+            &logs,
+            "set_of",
+            &[("apps", "[\"layer0\", \"main\"]"), ("surfaces", "[Api]")],
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
+    }
+
+    #[test]
+    fn one_app_is_a_span_naming_the_app_its_surfaces_and_whether_it_was_defaulted() {
+        let (_t, manifest) = manifest_with(TWO_APPS);
+        let (run, logs) =
+            logged(|| one_app(&manifest, "layer0".to_owned(), false, vec![Surface::Web]));
+        run.expect_err("undeclared");
+        assert_span(
+            &logs,
+            "one_app",
+            &[
+                ("app", "\"layer0\""),
+                ("defaulted", "false"),
+                ("surfaces", "[Web]"),
+            ],
+        );
+        assert!(!logs.contains("ERROR"), "{logs}");
     }
 
     #[test]

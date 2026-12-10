@@ -425,13 +425,13 @@ mod tests {
 
     use super::{
         build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, run_and_check,
-        watch_roots,
+        run_native, run_server_set, watch_roots,
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, logged};
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, assert_span, logged};
     use crate::ui::Ui;
-    use crate::{CliError, Surface};
+    use crate::{CliError, CommandContext, Surface};
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("a temporary directory");
@@ -480,6 +480,61 @@ mod tests {
             Ui::new(true),
         );
         (shop, step)
+    }
+
+    /// The shop project declaring its app `www` with a web surface, whose `names.lock` holds a
+    /// line that is not `<kind> <name>`, so recording its names is refused.
+    fn shop_whose_names_cannot_be_recorded() -> (ShopProject, Manifest) {
+        let shop = ShopProject::new();
+        shop.put(
+            "fun.toml",
+            "[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n",
+        );
+        shop.put("apps/www/names.lock", "not a name\n");
+        let manifest = Manifest::load(&shop.path("fun.toml")).expect("fun.toml loaded");
+        (shop, manifest)
+    }
+
+    #[test]
+    fn running_a_set_of_servers_is_a_span_naming_its_apps_and_surfaces() {
+        let (shop, manifest) = shop_whose_names_cannot_be_recorded();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) = logged(|| {
+            run_server_set(
+                &args,
+                shop.project(),
+                &manifest,
+                vec!["www".to_owned()],
+                &[Surface::Web],
+                CommandContext::new(true),
+            )
+        });
+
+        let err = run.expect_err("the names cannot be recorded");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_server_set",
+            &[("apps", "[\"www\"]"), ("surfaces", "[Web]")],
+        );
+    }
+
+    #[test]
+    fn running_a_native_app_is_a_span_naming_the_app_and_its_platform() {
+        let (shop, manifest) = shop_whose_names_cannot_be_recorded();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) =
+            logged(|| run_native(&args, shop.project(), &manifest, "www", &Ui::new(true)));
+
+        let err = run.expect_err("the names cannot be recorded");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_native",
+            &[("app", "\"www\""), ("platform", "Desktop")],
+        );
     }
 
     #[test]
