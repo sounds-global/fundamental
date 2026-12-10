@@ -14,6 +14,7 @@ use tracing::{Span, info, instrument};
 
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::schedule_jobs::{due_assignments, in_range, key};
+use crate::supported_years::OUTSIDE_SUPPORTED_YEARS;
 use crate::{
     Fire, FireOutcome, FiringJob, JobError, JobHandler, JobId, JobKind, JobSubject, JobsSettings,
     ScheduledJob,
@@ -277,8 +278,8 @@ fn postponed_to<K: JobKind>(
     } else {
         Some(whole)
     }
-    .ok_or_else(|| refused("outside the years 2000 to 2200"))?;
-    let at = in_range(kind, at).map_err(|_| refused("outside the years 2000 to 2200"))?;
+    .ok_or_else(|| refused(OUTSIDE_SUPPORTED_YEARS))?;
+    let at = in_range(kind, at).map_err(|_| refused(OUTSIDE_SUPPORTED_YEARS))?;
     if at <= now {
         return Err(refused("not after the database's clock"));
     }
