@@ -7,6 +7,7 @@ use tracing::{Span, info, instrument};
 
 use crate::bundle::{BUNDLE, Bundle};
 use crate::routes::routes;
+use crate::stand_in::stand_in;
 
 /// The fixture app, served by the real router on a loopback port the system picked.
 pub struct Fixture {
@@ -19,10 +20,11 @@ impl Fixture {
     /// bootstrap that every document loads, and the stand-in bundle.
     ///
     /// # Panics
-    /// When the fixture cannot be served, which no test can go on from.
+    /// When the fixture cannot be served, which no test can go on from, and when an island's
+    /// server render carries no component id, which every `#[island]` writes.
     #[instrument]
     pub async fn start() -> Self {
-        Self::serve(&Bundle::StandIn)
+        Self::serve(&stand_in())
             .await
             .unwrap_or_else(|error| panic!("the fixture app is not served: {error}"))
     }
@@ -32,10 +34,6 @@ impl Fixture {
     ///
     /// # Errors
     /// When a route cannot be registered or the server cannot listen.
-    ///
-    /// # Panics
-    /// With the stand-in, when an island's server render carries no component id, which every
-    /// `#[island]` writes.
     #[instrument(skip(bundle), fields(origin = Empty), err)]
     pub(crate) async fn serve(bundle: &Bundle) -> Result<Self, AnyError> {
         let router = routes(Router::<()>::new())?;

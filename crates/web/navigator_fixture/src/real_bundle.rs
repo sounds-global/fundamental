@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::{Arc, OnceLock};
 
-use fundamental::web::{Router, StaticAsset};
 use fundamental_build::{BuildError, IslandsCrate, WasmBuild, locked_bindgen_cli};
 use tracing::{info, instrument, warn};
 
-use crate::bundle::{BUNDLE, WASM};
+use crate::bundle::Bundle;
 use crate::unbuilt::Unbuilt;
 
 /// The target the browser bundle is compiled for.
@@ -21,10 +20,11 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// The fixture's package; its islands crate is `<package>_islands`, in `islands/`.
 const FIXTURE: &str = "fundamental_navigator_fixture";
 
-/// The bundle's name, which puts its module at [`BUNDLE`] and its wasm at [`WASM`].
+/// The bundle's name: wasm-bindgen writes its module to `<name>.js` and its wasm to
+/// `<name>_bg.wasm`.
 const OUT_NAME: &str = "app";
 
-/// The real bundle's module and wasm, as they are served.
+/// The real bundle's module and wasm, as they were read once built.
 pub(crate) struct RealBundle {
     js: Vec<u8>,
     wasm: Vec<u8>,
@@ -44,20 +44,9 @@ impl RealBundle {
             .map_err(Arc::clone)
     }
 
-    /// `router`, serving the module at [`BUNDLE`] and the wasm at [`WASM`].
-    pub(crate) fn serve<S>(&self, router: Router<S>) -> Router<S>
-    where
-        S: Clone + Send + Sync + 'static,
-    {
-        router
-            .static_asset(
-                BUNDLE,
-                StaticAsset::typed(self.js.clone(), "text/javascript; charset=utf-8"),
-            )
-            .static_asset(
-                WASM,
-                StaticAsset::typed(self.wasm.clone(), "application/wasm"),
-            )
+    /// The bundle to serve: this module and this wasm, borrowed rather than copied.
+    pub(crate) fn bundle(&'static self) -> Bundle {
+        Bundle::new(self.js.as_slice(), self.wasm.as_slice())
     }
 
     /// Builds the bundle into the target directory, unless a test of this run already did.

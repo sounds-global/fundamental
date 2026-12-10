@@ -5,6 +5,7 @@ use tracing::instrument;
 
 use crate::bundle::Bundle;
 use crate::real_bundle::RealBundle;
+use crate::stand_in::stand_in;
 
 /// The island bundle a test asks the fixture to be served with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,20 +22,24 @@ impl Islands {
     /// The bundle, ready to be served; the real one is built first if this run has not yet.
     ///
     /// # Panics
-    /// When the real bundle cannot be built, naming what is missing or what failed.
+    /// When the real bundle cannot be built, naming what is missing or what failed, and for the
+    /// stand-in when an island's server render carries no component id, which every `#[island]`
+    /// writes.
     #[instrument]
     pub(crate) async fn ready(self) -> Bundle {
         match self {
-            Self::StandIn => Bundle::StandIn,
+            Self::StandIn => stand_in(),
             Self::Real => {
                 let built = spawn_blocking(RealBundle::built)
                     .await
                     .unwrap_or_else(|error| {
                         panic!("the real island bundle's build ended: {error}")
                     });
-                Bundle::Real(built.unwrap_or_else(|unbuilt| {
-                    panic!("the fixture's real island bundle is not built: {unbuilt}")
-                }))
+                built
+                    .unwrap_or_else(|unbuilt| {
+                        panic!("the fixture's real island bundle is not built: {unbuilt}")
+                    })
+                    .bundle()
             }
         }
     }
