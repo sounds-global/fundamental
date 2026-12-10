@@ -16,6 +16,9 @@ profiles run what needs nothing but the machine; `ci` and `release` run everythi
   once, for YugabyteDB catalog writes) in the `[[profile.default.overrides]]` and
   `[[profile.ci.overrides]]` entries, named by the same `binary_id(...)`. A container-free binary
   stays out of the group so it runs at full parallelism.
+- So a new container-bound store binary is one `binary_id(...)` term added in four places: both
+  `default-filter` lines and both `store-fixtures` override filters. Nextest has no shared filter
+  alias, so the four lists stay in step by hand.
 
 ```toml
 default-filter = 'not (... or binary_id(fundamental_authz::sql_tuple_store) or ...)'
@@ -36,5 +39,5 @@ test-group = 'store-fixtures'
 
 ## Source
 
-`.config/nextest.toml` and the guard test above, checked 2026-12-10;
-filter syntax: <https://nexte.st/docs/filtersets/>.
+`.config/nextest.toml` and the guard test above, checked 2026-12-10 against cargo-nextest
+0.9.143; filter syntax: <https://nexte.st/docs/filtersets/> (the docs as of nextest 0.9.143).
