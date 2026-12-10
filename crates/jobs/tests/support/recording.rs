@@ -1,5 +1,6 @@
 //! A handler that records each fire as an [`Effect`], and can refuse or park on the way.
 
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 
@@ -8,11 +9,11 @@ use fundamental_db::RepositoryTransaction;
 use fundamental_jobs::{Fire, FiringJob, JobHandler, JobKind};
 use fundamental_macros::Error;
 use fundamental_sql::SqlTransaction;
-use tokio::sync::Notify;
 use uuid::Uuid;
 
-use super::Effect;
+use super::{Effect, Parking};
 
+/// What a [`Recording`] handler answers while it has refusals left.
 #[derive(Debug, Error)]
 pub enum HandlerRefused {
     #[error(
@@ -31,34 +32,20 @@ pub struct Recording {
     park: Option<Arc<Parking>>,
 }
 
-/// Where a parked handler says it has written its effect, and waits forever.
-pub struct Parking {
-    pub reached: Notify,
-}
-
 impl Recording {
+    /// A handler that writes every fire and never refuses or parks.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            sequence: AtomicI64::new(0),
-            refusals: AtomicU32::new(0),
-            park: None,
-        })
+        with(0, None)
     }
 
+    /// A handler that refuses its first `times` fires, then writes every fire.
     pub fn refusing(times: u32) -> Arc<Self> {
-        Arc::new(Self {
-            sequence: AtomicI64::new(0),
-            refusals: AtomicU32::new(times),
-            park: None,
-        })
+        with(times, None)
     }
 
+    /// A handler that parks at `parking` after writing each fire, inside the fire transaction.
     pub fn parking(parking: Arc<Parking>) -> Arc<Self> {
-        Arc::new(Self {
-            sequence: AtomicI64::new(0),
-            refusals: AtomicU32::new(0),
-            park: Some(parking),
-        })
+        with(0, Some(parking))
     }
 }
 
@@ -86,8 +73,16 @@ impl<K: JobKind> JobHandler<K> for Recording {
             .map_err(AnyError::new)?;
         if let Some(park) = &self.park {
             park.reached.notify_one();
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         }
         Ok(Fire::Done)
     }
+}
+
+fn with(refusals: u32, park: Option<Arc<Parking>>) -> Arc<Recording> {
+    Arc::new(Recording {
+        sequence: AtomicI64::new(0),
+        refusals: AtomicU32::new(refusals),
+        park,
+    })
 }

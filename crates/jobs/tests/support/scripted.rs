@@ -10,6 +10,7 @@ use fundamental_core::AnyError;
 use fundamental_db::RepositoryTransaction;
 use fundamental_jobs::{Fire, FiringJob, JobHandler, JobKind};
 use fundamental_sql::SqlTransaction;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::Effect;
@@ -17,11 +18,13 @@ use super::Effect;
 /// One verdict a [`Scripted`] handler answers, decided from the job it is asked about.
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
+    /// Fired, and done.
     Done,
     /// Postponed this long after the database's clock in the fire transaction.
     PostponeBy(TimeDelta),
     /// Postponed this long after the job's due time — before the clock for a job already due.
     PostponeFromDue(TimeDelta),
+    /// Deferred, to be tried again after the backoff.
     Defer,
     /// Deferred after holding the fire transaction this long — a handler slower than the cadence.
     DeferAfter(Duration),
@@ -35,6 +38,7 @@ pub struct Scripted {
 }
 
 impl Scripted {
+    /// A handler that answers `steps` in order, one per attempt.
     pub fn new(steps: impl IntoIterator<Item = Step>) -> Arc<Self> {
         Arc::new(Self {
             sequence: AtomicI64::new(0),
@@ -70,7 +74,7 @@ impl<K: JobKind> JobHandler<K> for Scripted {
             Step::PostponeFromDue(span) => Fire::NotBefore(job.due_at + span),
             Step::Defer => Fire::Defer,
             Step::DeferAfter(held) => {
-                tokio::time::sleep(held).await;
+                sleep(held).await;
                 Fire::Defer
             }
         })

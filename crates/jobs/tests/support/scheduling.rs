@@ -5,6 +5,7 @@ use fundamental_db::IsolationLevel;
 use fundamental_jobs::{JobError, JobKind, JobSubject, ScheduleJobs, Scheduled};
 use fundamental_sql::{ClusterTime, SqlPool};
 
+/// A job subject named `name`.
 pub fn subject(name: &str) -> JobSubject {
     JobSubject::new(name).expect("a subject")
 }

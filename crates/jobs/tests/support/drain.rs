@@ -19,6 +19,8 @@ pub fn quick() -> JobsSettings {
     }
 }
 
+/// A drain of the [`Deadline`] jobs on `pool` that fires them with `handler`, on [`quick`]
+/// settings.
 pub fn drain<H: JobHandler<Deadline>>(pool: &SqlPool, handler: Arc<H>) -> JobsDrain<Deadline, H> {
     JobsDrain::new(pool.clone(), handler, quick()).expect("a drain")
 }

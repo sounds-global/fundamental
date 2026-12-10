@@ -1,22 +1,13 @@
 //! Fresh test schemas, with or without the job table, and pools that seal outbox rows.
 
-use std::sync::Arc;
-
 use fundamental_db::migration::{Lints, MigrationConfig, MigrationGuard};
 use fundamental_db_migrator::MigrateRunner;
-use fundamental_encryption::{KeyManager, SharedKeyManager};
 use fundamental_jobs::JOBS_MIGRATIONS;
 use fundamental_sql::SqlPool;
 use fundamental_test_containers::sql::SqlSchema;
+use tempfile::tempdir;
 
-pub fn sealing() -> SharedKeyManager {
-    Arc::new(
-        KeyManager::builder()
-            .with_local_key(KeyManager::OUTBOX_SEAL_KEY, &[0x51; 32])
-            .build()
-            .expect("an outbox seal key"),
-    )
-}
+use super::sealing;
 
 /// A fresh schema that has no job table, and a pool that seals outbox rows.
 pub async fn schema_without_jobs() -> (SqlSchema, SqlPool) {
@@ -29,7 +20,7 @@ pub async fn schema_without_jobs() -> (SqlSchema, SqlPool) {
 /// and a pool that seals outbox rows.
 pub async fn schema_with_jobs() -> (SqlSchema, SqlPool) {
     let schema = SqlSchema::mint().await.expect("a test schema");
-    let dir = tempfile::tempdir().expect("a temporary directory");
+    let dir = tempdir().expect("a temporary directory");
     MigrateRunner::new(
         MigrationConfig {
             migrations_dir: dir.path().to_path_buf(),

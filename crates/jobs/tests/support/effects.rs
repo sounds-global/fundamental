@@ -19,6 +19,7 @@ pub struct Effect {
     pub sequence: i64,
 }
 
+/// Every committed effect, in the order the handler wrote them.
 pub async fn effects(pool: &SqlPool) -> Vec<Effect> {
     let mut effects = pool
         .query_executor::<Effect>()
@@ -29,6 +30,7 @@ pub async fn effects(pool: &SqlPool) -> Vec<Effect> {
     effects
 }
 
+/// How many committed effects there are about `subject`.
 pub async fn effects_for(pool: &SqlPool, subject: &str) -> usize {
     pool.query_executor::<Effect>()
         .execute(
