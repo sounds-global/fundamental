@@ -9,6 +9,9 @@ The first public release.
 
 ### Added
 
+- `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
+  error it shares, so an `#[error(transparent)]` variant can forward an error held by two
+  owners with its code, message, status, retryable flag, exit code and cause.
 - Slots. `slot(identity, prefix, children)` wraps rendered content in a pair of HTML comments
   that carry a key, and adds no element, so selectors see the same tree as before. The key is
   an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix
@@ -1099,6 +1102,22 @@ The first public release.
 
 ### Changed
 
+- `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
+  `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
+  `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
+  `JobError::HandlerFailed` with the job's error code, as from `JobRelay::fire`. Code that passed
+  the error on with `?` into an `AnyError` compiles unchanged; code that downcast it matches the
+  `JobError` instead. `fun run jobs:<name>` prints the same outcomes, refusals and error codes.
+  The `jobs.fire_by_hand` span no longer logs the error it returns, and a refused mount
+  (`JOBS_002` from `JobsSurface::mounting`, `serving_mounted`, `JobsDrain::mounting` or
+  `ManualJobs::mounting`) is no longer logged at `error!` by the jobs crate: the application that
+  handles the returned `JobError` logs it, once. Inside the framework, a job that fails is
+  logged once, by the outbox drain's `warn!` as it records the failure on the row and defers the
+  job, now with the error's whole source chain where it logged only the top error: the `jobs.fire`
+  span no longer logs its error at `error!`, and the separate "job handler failed" `warn!` is
+  gone. On a running surface that is the only log of the failure. A job fired by hand also
+  returns the failure from `ManualJobs::fire`, which the application logs as it handles it:
+  `fun run jobs:<name>` logs it at `error!`, as it does any failed command.
 - Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
   `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
   span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.
