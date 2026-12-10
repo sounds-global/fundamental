@@ -9,7 +9,7 @@ use fundamental::config::dev_vars_for_app;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
 use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
-use tracing::{error, info, instrument};
+use tracing::{info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
@@ -331,15 +331,14 @@ fn run_mobile(
     run_and_check(cargo, args.platform)
 }
 
-/// Run `command` to its end; a program that cannot start or exits non-zero is an error.
+/// Run `command` to its end; a program that cannot start or exits non-zero is an error, which
+/// the dispatch logs.
 ///
 /// `platform` and the `program` it runs are recorded on the span, the error and the events.
 #[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
 fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
     let program = program_label(platform);
-    let status = run_program(&program, &mut command).inspect_err(|error| {
-        error!(program = %program, %error, "fun dev: the native program could not start");
-    })?;
+    let status = run_program(&program, &mut command)?;
     check_exit(status, &program)
 }
 
@@ -351,15 +350,15 @@ fn program_label(platform: NativePlatform) -> String {
     }
 }
 
-/// Ok on a zero exit; the exit code is logged and carried by the error otherwise.
+/// Ok on a zero exit; the exit code is carried by the error otherwise.
 fn check_exit(status: ExitStatus, program: &str) -> CliResult<()> {
     if status.success() {
         info!(program, "fun dev: the native program exited cleanly");
         return Ok(());
     }
-    let code = status.code().unwrap_or(-1);
-    error!(program, code, "fun dev: the native program exited non-zero");
-    Err(CliError::DevServerFailed { code })
+    Err(CliError::DevServerFailed {
+        code: status.code().unwrap_or(-1),
+    })
 }
 
 /// `cargo tauri <platform> dev` in `dir`, with `--release` when asked and the `device` when named.
@@ -429,7 +428,7 @@ mod tests {
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, logged};
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, assert_span, logged};
     use crate::ui::Ui;
     use crate::{CliError, Surface};
 
@@ -579,32 +578,61 @@ mod tests {
         assert_eq!(args(&cargo).last().map(String::as_str), Some("iPhone 15"));
     }
 
+    /// The `run_and_check` span opened naming the platform and its program, and no error
+    /// logged: the dispatch in `Cli::run` logs it.
+    fn assert_checked_under_its_span_and_nothing_logged_as_an_error(
+        logs: &str,
+        platform: &str,
+        program: &str,
+    ) {
+        assert_span(
+            logs,
+            "run_and_check",
+            &[("platform", platform), ("program", program)],
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code() {
+    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code_left_to_the_dispatch_to_log() {
         use fundamental::core::Error as _;
         let mut command = Command::new("sh");
         command.args(["-c", "exit 3"]);
-        let err = run_and_check(command, NativePlatform::Desktop).expect_err("non-zero exit");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Desktop));
+        let err = answer.expect_err("non-zero exit");
         assert!(matches!(err, CliError::DevServerFailed { code: 3 }));
         assert_eq!(err.error_code(), "CLI_022");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(&logs, "Desktop", "cargo run");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_zero_exit_is_ok() {
+    fn a_zero_exit_is_ok_and_logged_as_a_clean_exit() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 0"]);
-        run_and_check(command, NativePlatform::Desktop).expect("zero exit");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Desktop));
+        answer.expect("zero exit");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(&logs, "Desktop", "cargo run");
+        assert!(
+            logs.contains("fun dev: the native program exited cleanly"),
+            "{logs}"
+        );
     }
 
     #[test]
-    fn a_program_that_cannot_start_is_a_spawn_error() {
+    fn a_program_that_cannot_start_is_a_spawn_error_left_to_the_dispatch_to_log() {
         use fundamental::core::Error as _;
         let command = Command::new("/nonexistent/fun-test-program");
-        let err = run_and_check(command, NativePlatform::Ios).expect_err("cannot start");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Ios));
+        let err = answer.expect_err("cannot start");
         assert!(matches!(err, CliError::CommandSpawn { .. }));
         assert_eq!(err.error_code(), "CLI_032");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(
+            &logs,
+            "Ios",
+            "cargo tauri ios dev",
+        );
     }
 
     #[test]
