@@ -1,18 +1,19 @@
 //! The fixture's real island bundle: its islands crate compiled to wasm by the framework's build
 //! engine, bound by the `wasm-bindgen` the workspace's lockfile names, once per test run.
 
-use std::fmt;
+use std::env::{current_exe, var};
 use std::fs::{self, File};
-use std::io;
+use std::io::{Error as IoError, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{self, Command};
+use std::sync::{Arc, OnceLock};
 
 use fundamental::web::{Router, StaticAsset};
 use fundamental_build::{BuildError, IslandsCrate, WasmBuild, locked_bindgen_cli};
-use tracing::{info, instrument};
+use tracing::{info, instrument, warn};
 
 use crate::bundle::{BUNDLE, WASM};
+use crate::unbuilt::Unbuilt;
 
 /// The target the browser bundle is compiled for.
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
@@ -33,13 +34,14 @@ impl RealBundle {
     /// The bundle, built the first time this process asks, and compiled at most once per run.
     ///
     /// # Errors
-    /// What is missing from the toolchain, or why the build failed, in words.
-    pub(crate) fn built() -> Result<&'static Self, &'static str> {
-        static BUILT: OnceLock<Result<RealBundle, String>> = OnceLock::new();
+    /// What is missing from the toolchain, or why the build failed, shared by every ask of this
+    /// process.
+    pub(crate) fn built() -> Result<&'static Self, Arc<Unbuilt>> {
+        static BUILT: OnceLock<Result<RealBundle, Arc<Unbuilt>>> = OnceLock::new();
         BUILT
-            .get_or_init(|| Self::build().map_err(|unbuilt| unbuilt.to_string()))
+            .get_or_init(|| Self::build().map_err(Arc::new))
             .as_ref()
-            .map_err(String::as_str)
+            .map_err(Arc::clone)
     }
 
     /// `router`, serving the module at [`BUNDLE`] and the wasm at [`WASM`].
@@ -62,7 +64,11 @@ impl RealBundle {
     ///
     /// Nextest runs each test in a process of its own; a lock beside the bundle lets one of them
     /// build while the others wait, and a stamp naming the run lets the others take what it built.
-    #[instrument]
+    #[instrument(err)]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's expansion and each tracing event's are counted"
+    )]
     fn build() -> Result<Self, Unbuilt> {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
         let workspace = fixture.join("../../..");
@@ -79,6 +85,11 @@ impl RealBundle {
     ///
     /// # Errors
     /// [`Unbuilt::Io`] when its module or its wasm cannot be read.
+    #[instrument(skip_all, fields(out = %out.display()), err)]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the span's expansion and each tracing event's are counted"
+    )]
     fn read(out: &Path) -> Result<Self, Unbuilt> {
         let read = |name: String| {
             let path = out.join(name);
@@ -96,6 +107,11 @@ impl RealBundle {
 ///
 /// # Errors
 /// [`Unbuilt::Io`] when the directory or its lock file cannot be made or locked.
+#[instrument(skip_all, fields(out = %out.display()), err)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn hold(out: &Path) -> Result<File, Unbuilt> {
     fs::create_dir_all(out).map_err(|source| Unbuilt::io(out, source))?;
     let path = out.join("build.lock");
@@ -108,6 +124,11 @@ fn hold(out: &Path) -> Result<File, Unbuilt> {
 ///
 /// # Errors
 /// What `compile` fails with, and [`Unbuilt::Io`] when the stamp cannot be written.
+#[instrument(skip_all, fields(out = %out.display()), err)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn once_per_run(out: &Path, compile: impl FnOnce() -> Result<(), Unbuilt>) -> Result<(), Unbuilt> {
     let stamp = out.join("built-for-run");
     let run = run_id();
@@ -125,8 +146,23 @@ fn once_per_run(out: &Path, compile: impl FnOnce() -> Result<(), Unbuilt>) -> Re
 /// with the framework's build engine, as `fun build` builds an app's.
 ///
 /// # Errors
-/// [`Unbuilt::Missing`] naming a missing piece of the toolchain, before anything is compiled;
-/// [`Unbuilt::Failed`] when the build fails.
+/// [`Unbuilt::WasmTarget`], [`Unbuilt::Bindgen`] or [`Unbuilt::IslandsCrate`] naming a missing
+/// piece, before anything is compiled; [`Unbuilt::RustcLaunch`] or [`Unbuilt::RustcFailed`]
+/// when the toolchain cannot be asked for its sysroot; [`Unbuilt::Failed`] when the build fails.
+#[instrument(
+    skip_all,
+    fields(
+        fixture = %fixture.display(),
+        workspace = %workspace.display(),
+        wasm_target_dir = %wasm_target_dir.display(),
+        out = %out.display(),
+    ),
+    err
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn compile(
     fixture: &Path,
     workspace: &Path,
@@ -134,18 +170,15 @@ fn compile(
     out: &Path,
 ) -> Result<(), Unbuilt> {
     if let Some(missing) = missing_wasm_target(&sysroot(workspace)?) {
-        return Err(Unbuilt::Missing(missing));
+        return Err(missing);
     }
     let bindgen =
-        locked_bindgen_cli(&workspace.join("Cargo.lock")).map_err(|error| match error {
-            BuildError::BindgenUnlocked { .. } => Unbuilt::Missing(error.to_string()),
-            other => Unbuilt::Failed(other),
+        locked_bindgen_cli(&workspace.join("Cargo.lock")).map_err(|source| match source {
+            BuildError::BindgenUnlocked { .. } => Unbuilt::Bindgen { source },
+            other => Unbuilt::Failed { source: other },
         })?;
-    let islands = IslandsCrate::of_app(fixture, FIXTURE).ok_or_else(|| {
-        Unbuilt::Missing(format!(
-            "the fixture's islands crate, {}",
-            fixture.join("islands/Cargo.toml").display()
-        ))
+    let islands = IslandsCrate::of_app(fixture, FIXTURE).ok_or_else(|| Unbuilt::IslandsCrate {
+        manifest: fixture.join("islands/Cargo.toml"),
     })?;
     WasmBuild::new(
         islands.manifest_path(),
@@ -157,38 +190,55 @@ fn compile(
     .feature("hydrate")
     .bindgen(bindgen)
     .build()
-    .map_err(Unbuilt::Failed)?;
+    .map_err(|source| Unbuilt::Failed { source })?;
     Ok(())
 }
 
 /// The sysroot of the toolchain the workspace builds with.
 ///
 /// # Errors
-/// [`Unbuilt::Missing`] when `rustc` cannot be run.
+/// [`Unbuilt::RustcLaunch`] when `rustc` cannot be started, and [`Unbuilt::RustcFailed`],
+/// with its exit status and stderr, when it fails.
+#[instrument(skip_all, fields(workspace = %workspace.display()), err)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn sysroot(workspace: &Path) -> Result<PathBuf, Unbuilt> {
-    let output = Command::new("rustc")
-        .args(["--print", "sysroot"])
-        .current_dir(workspace)
-        .output()
-        .map_err(|error| Unbuilt::Missing(format!("rustc, which could not be run: {error}")))?;
-    Ok(PathBuf::from(
-        String::from_utf8_lossy(&output.stdout).trim(),
-    ))
+    rustc(workspace, &["--print", "sysroot"]).map(PathBuf::from)
 }
 
-/// What to say when the toolchain at `sysroot` has no standard library for [`WASM_TARGET`].
-fn missing_wasm_target(sysroot: &Path) -> Option<String> {
+/// What `rustc` with `args`, run in `workspace`, writes to stdout, trimmed.
+///
+/// # Errors
+/// [`Unbuilt::RustcLaunch`] when it cannot be started, and [`Unbuilt::RustcFailed`], with its
+/// exit status and stderr, when it exits with a failure.
+fn rustc(workspace: &Path, args: &[&str]) -> Result<String, Unbuilt> {
+    let output = Command::new("rustc")
+        .args(args)
+        .current_dir(workspace)
+        .output()
+        .map_err(|source| Unbuilt::RustcLaunch { source })?;
+    if !output.status.success() {
+        return Err(Unbuilt::RustcFailed {
+            args: args.join(" "),
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// [`Unbuilt::WasmTarget`] when the toolchain at `sysroot` has no standard library for
+/// [`WASM_TARGET`].
+fn missing_wasm_target(sysroot: &Path) -> Option<Unbuilt> {
     let libraries = sysroot
         .join("lib")
         .join("rustlib")
         .join(WASM_TARGET)
         .join("lib");
-    (!libraries.is_dir()).then(|| {
-        format!(
-            "the {WASM_TARGET} target, which the toolchain at {} does not have; \
-             `rustup target add {WASM_TARGET}` installs it",
-            sysroot.display()
-        )
+    (!libraries.is_dir()).then(|| Unbuilt::WasmTarget {
+        sysroot: sysroot.to_path_buf(),
     })
 }
 
@@ -196,13 +246,17 @@ fn missing_wasm_target(sysroot: &Path) -> Option<String> {
 ///
 /// # Errors
 /// [`Unbuilt::Io`] when the binary's own path cannot be read, or is in no target directory.
+#[instrument(err)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn target_dir() -> Result<PathBuf, Unbuilt> {
-    let binary =
-        std::env::current_exe().map_err(|source| Unbuilt::io("the test binary", source))?;
+    let binary = current_exe().map_err(|source| Unbuilt::io("the test binary", source))?;
     target_of(&binary).ok_or_else(|| {
         Unbuilt::io(
             &binary,
-            io::Error::other("the test binary is in no cargo target directory"),
+            IoError::other("the test binary is in no cargo target directory"),
         )
     })
 }
@@ -214,47 +268,30 @@ fn target_of(binary: &Path) -> Option<PathBuf> {
 
 /// The test run this process belongs to: nextest's run, or under `cargo test` this process.
 fn run_id() -> String {
-    std::env::var("NEXTEST_RUN_ID").unwrap_or_else(|_| format!("process {}", std::process::id()))
+    var("NEXTEST_RUN_ID").unwrap_or_else(|error| {
+        let run = format!("process {}", process::id());
+        info!(
+            %error,
+            %run,
+            "NEXTEST_RUN_ID is not set; the real island bundle is built once for this process"
+        );
+        run
+    })
 }
 
-/// Whether the bundle beside `stamp` was built in `run`.
+/// Whether the bundle beside `stamp` was built in `run`; a stamp that is there but cannot be
+/// read counts as not built, and is logged.
 fn built_for(stamp: &Path, run: &str) -> bool {
-    fs::read_to_string(stamp).is_ok_and(|built| built == run)
-}
-
-/// Why the real bundle was not built.
-#[derive(Debug)]
-enum Unbuilt {
-    /// A piece of the toolchain is missing; it is named.
-    Missing(String),
-    /// The build engine failed.
-    Failed(BuildError),
-    /// A file beside the bundle could not be read or written.
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// Why.
-        source: io::Error,
-    },
-}
-
-impl Unbuilt {
-    fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
-        Self::Io {
-            path: path.into(),
-            source,
-        }
-    }
-}
-
-impl fmt::Display for Unbuilt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing(what) => {
-                write!(formatter, "a piece of the toolchain is missing: {what}")
-            }
-            Self::Failed(error) => write!(formatter, "the build failed: {error}"),
-            Self::Io { path, source } => write!(formatter, "{}: {source}", path.display()),
+    match fs::read_to_string(stamp) {
+        Ok(built) => built == run,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => {
+            warn!(
+                stamp = %stamp.display(),
+                %error,
+                "the real island bundle's stamp cannot be read; it is built again"
+            );
+            false
         }
     }
 }
@@ -264,21 +301,32 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{Unbuilt, WASM_TARGET, built_for, missing_wasm_target, once_per_run, target_of};
+    use super::{
+        Unbuilt, WASM_TARGET, built_for, missing_wasm_target, once_per_run, rustc, target_of,
+    };
 
     #[test]
     fn a_toolchain_without_the_wasm_target_is_told_which_target_and_how_to_add_it() {
         let sysroot = tempfile::tempdir().expect("a toolchain");
         let missing = missing_wasm_target(sysroot.path()).expect("the target is missing");
-        assert!(missing.contains(WASM_TARGET), "{missing}");
         assert!(
-            missing.contains(&format!("rustup target add {WASM_TARGET}")),
+            matches!(&missing, Unbuilt::WasmTarget { sysroot: at } if at == sysroot.path()),
             "{missing}"
         );
+        let message = missing.to_string();
         assert!(
-            Unbuilt::Missing(missing).to_string().starts_with(
+            message.starts_with(
                 "a piece of the toolchain is missing: the wasm32-unknown-unknown target"
-            )
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("rustup target add {WASM_TARGET}")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&sysroot.path().display().to_string()),
+            "{message}"
         );
     }
 
@@ -291,7 +339,25 @@ mod tests {
             .join(WASM_TARGET)
             .join("lib");
         fs::create_dir_all(&libraries).expect("the target's libraries");
-        assert_eq!(missing_wasm_target(sysroot.path()), None);
+        assert!(missing_wasm_target(sysroot.path()).is_none());
+    }
+
+    #[test]
+    fn a_failing_rustc_is_told_with_its_status_and_its_own_error() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let failed = rustc(workspace, &["--print", "no-such-thing"]).expect_err("rustc fails");
+        let Unbuilt::RustcFailed {
+            args,
+            status,
+            stderr,
+        } = &failed
+        else {
+            panic!("a failure of rustc's own: {failed}");
+        };
+        assert_eq!(args, "--print no-such-thing");
+        assert!(!status.success());
+        assert!(stderr.contains("no-such-thing"), "{stderr}");
+        assert!(failed.to_string().contains(stderr.as_str()), "{failed}");
     }
 
     #[test]
@@ -302,6 +368,14 @@ mod tests {
         fs::write(&stamp, "run a").expect("the stamp");
         assert!(built_for(&stamp, "run a"));
         assert!(!built_for(&stamp, "run b"));
+    }
+
+    #[test]
+    fn an_unreadable_stamp_counts_as_not_built() {
+        let out = tempfile::tempdir().expect("the bundle's directory");
+        let stamp = out.path().join("built-for-run");
+        fs::create_dir(&stamp).expect("a stamp that cannot be read as a file");
+        assert!(!built_for(&stamp, "run a"));
     }
 
     #[test]
@@ -321,7 +395,11 @@ mod tests {
     #[test]
     fn a_failed_compile_is_compiled_again_on_the_next_ask() {
         let out = tempfile::tempdir().expect("the bundle's directory");
-        let failed = once_per_run(out.path(), || Err(Unbuilt::Missing("a tool".to_owned())));
+        let failed = once_per_run(out.path(), || {
+            Err(Unbuilt::IslandsCrate {
+                manifest: out.path().join("islands/Cargo.toml"),
+            })
+        });
         assert!(failed.is_err());
         let mut compiled = 0;
         once_per_run(out.path(), || {

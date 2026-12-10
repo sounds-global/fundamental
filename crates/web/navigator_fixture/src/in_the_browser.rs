@@ -9,8 +9,8 @@ use futures::FutureExt;
 use tokio::time::timeout;
 use tracing::{error, instrument, warn};
 
-use crate::bundle::Islands;
 use crate::fixture::Fixture;
+use crate::islands::Islands;
 
 /// How long one browser test may take, from its first step to its last.
 pub const BUDGET: Duration = Duration::from_secs(60);

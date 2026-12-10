@@ -23,8 +23,8 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/bundle.rs`, `src/real_bundle.rs` and
-//! `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/islands.rs`, `src/bundle.rs`,
+//! `src/real_bundle.rs`, `src/unbuilt.rs` and `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -36,7 +36,7 @@
 //! - **An island**: an `#[island]` in a file of its own under `islands/src/`, named after it,
 //!   never in `pages/`, and exported from `islands/src/lib.rs`. It is re-exported from this file
 //!   for the pages to `use crate::…`, and its name and its render are added to
-//!   `islands::components`, so the stand-in exports it; the real bundle has it by being built
+//!   `components` in `src/components.rs`, so the stand-in exports it; the real bundle has it by being built
 //!   from that crate.
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
@@ -53,17 +53,19 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod components;
 mod fixture;
 mod in_the_browser;
 mod islands;
 mod real_bundle;
 mod routes;
 mod stand_in;
+mod unbuilt;
 
-pub use bundle::Islands;
 pub use fixture::Fixture;
 pub(crate) use fundamental_navigator_fixture_islands::{PageCounter, ShellCounter};
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
+pub use islands::Islands;
 
 /// The routes generated from `pages/`.
 mod pages {

@@ -3,7 +3,7 @@
 use fundamental::web::{Router, StaticAsset};
 
 use crate::bundle::{BUNDLE, WASM};
-use crate::islands::components;
+use crate::components::components;
 
 /// The module, before the fixture's islands are appended.
 const MODULE: &str = include_str!("stand_in.js");
