@@ -3430,6 +3430,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "fundamental_navigator_fixture"
+version = "0.1.0"
+dependencies = [
+ "fundamental",
+ "fundamental_build",
+ "fundamental_navigator_fixture_islands",
+ "fundamental_test_browser",
+ "futures",
+ "hydration_context",
+ "leptos",
+ "reqwest",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "fundamental_navigator_fixture_islands"
+version = "0.1.0"
+dependencies = [
+ "fundamental",
+ "leptos",
+ "serde",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "fundamental_observability"
 version = "0.1.0"
 dependencies = [

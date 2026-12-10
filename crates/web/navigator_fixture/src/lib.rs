@@ -1,0 +1,86 @@
+//! A small app with real pages and layouts, served to the test browser for the navigator's tests.
+//!
+//! Its page tree is the generated one: `build.rs` runs the same pages build an app runs, over
+//! `pages/`, and [`Fixture`] serves what it generated through the real router, with the real
+//! navigator script and the real island bootstrap in every document.
+//!
+//! A test is served one of two island bundles, which it names as [`Islands`]:
+//!
+//! - **The stand-in**, with [`in_the_browser`]: the shape the bootstrap expects of a bundle and
+//!   no wasm. It records on the page, in `window.__standIn.hydrated`, the name of each island it
+//!   was asked to bring to life, in order. Most tests use it.
+//! - **The real bundle**, with [`in_the_browser_with`] and [`Islands::Real`]: the islands crate
+//!   in `islands/` compiled to wasm and bound by the framework's build engine, as `fun build`
+//!   builds an app's, with the `wasm-bindgen` the workspace's lockfile names. It is for what
+//!   only real islands prove. It is built once per test run into the target directory, before
+//!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
+//!   `wasm-bindgen`; a missing one fails the test by name.
+//!
+//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
+//! and the `ShellCounter` island, and three pages: `/` (`pages/index.rs`), with the
+//! `PageCounter` island, `/second` (`pages/second.rs`), with none, and `/disposal`
+//! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
+//! island and the probe `after` outside it. A probe says in the console what it runs and reads `/probe` with its
+//! query; the bundle's hydration set-up gives every island the async defaults and the page's
+//! `Ticks`.
+//!
+//! # Adding to it
+//!
+//! A later test that needs more of an app adds it here, and changes nothing in the harness
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
+//! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
+//! `src/stand_in.rs`):
+//!
+//! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
+//!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
+//!   `layout.rs` above it.
+//! - **A layout**: a `layout.rs` beside the pages it wraps, with a
+//!   `pub fn layout(children: impl IntoView + 'static) -> impl IntoView`.
+//! - **A form**: a `<form>` in a page's view. What it posts to is a route of its own, added in
+//!   `src/routes.rs` beside the generated pages.
+//! - **An island**: an `#[island]` in a file of its own under `islands/src/`, named after it,
+//!   never in `pages/`, and exported from `islands/src/lib.rs`. It is re-exported from this file
+//!   for the pages to `use crate::…`, and its name and its render are added to
+//!   `components` in `src/components.rs`, so the stand-in exports it; the real bundle has it by being built
+//!   from that crate.
+//! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
+//!   for the real bundle, with what a person does and sees, naming
+//!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
+//!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   Either bounds it by [`BUDGET`] and ends its
+//!   server and its browser context whether it passes or not. Its binary is named in
+//!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
+//!   run starts a browser and every run that does holds it to the `browsers` group: both forms
+//!   of the `default-filter` of `[profile.default]` (`package(…) and binary(…)`, and
+//!   `binary_id(…)`), the same two in `[profile.agent]`, and the `browsers` override of
+//!   `[profile.default]` and of `[profile.ci]`. A binary with a test on the real bundle is also
+//!   named in the `real-bundle` overrides of both, which give a cold build of the bundle its
+//!   time.
+
+#![forbid(unsafe_code)]
+
+mod assert_no_console_error;
+mod bundle;
+mod components;
+mod fixture;
+mod in_the_browser;
+mod islands;
+mod open;
+mod real_bundle;
+mod routes;
+mod stand_in;
+mod unbuilt;
+
+pub use assert_no_console_error::assert_no_console_error;
+pub use fixture::Fixture;
+pub(crate) use fundamental_navigator_fixture_islands::{
+    Controls, PROBE_PATH, PageCounter, Probe, ProbeFrame, ShellCounter,
+};
+pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
+pub use islands::Islands;
+pub use open::open;
+
+/// The routes generated from `pages/`.
+mod pages {
+    include!(concat!(env!("OUT_DIR"), "/pages.rs"));
+}

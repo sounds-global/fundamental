@@ -48,6 +48,9 @@ mod document_locale;
 mod hydrate;
 #[cfg(feature = "hydrate")]
 mod hydrate_with;
+// Exported to the island bootstrap by `wasm-bindgen`, not to Rust.
+#[cfg(feature = "hydrate")]
+mod island_owner;
 #[cfg(feature = "hydrate")]
 mod prefetch;
 #[cfg(feature = "hydrate")]

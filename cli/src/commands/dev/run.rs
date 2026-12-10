@@ -9,11 +9,12 @@ use fundamental::config::dev_vars_for_app;
 use fundamental::config::loader::INSTANCE_ENV;
 use fundamental::core::AnyError;
 use fundamental_dev::{BuildPlan, DevApp, DevError, DevLoop};
-use tracing::{error, info, instrument};
+use tracing::{info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
 use super::dev_run::DevRun;
+use super::server_run::ServerRun;
 use crate::commands::build::native::{
     NativePlatform, build_native_bundle, ensure_mobile_project, ensure_tauri_cli,
     native_crate_name, native_dir,
@@ -40,32 +41,31 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
     let manifest = Manifest::load(&project.manifest_path())?;
 
     match DevRun::resolve(&manifest, &args.targets)? {
-        // A set runs every declared surface of each of its apps.
-        DevRun::Set(apps) => run_server_set(&args, &project, &manifest, apps, &[], ctx),
-        DevRun::Servers { app, surfaces } => {
-            run_server_set(&args, &project, &manifest, vec![app], &surfaces, ctx)
-        }
+        DevRun::Servers(servers) => run_server_set(&args, &project, &manifest, &servers, ctx),
         DevRun::Native { app } => run_native(&args, &project, &manifest, &app, ctx.ui()),
     }
 }
 
 /// One cargo invocation, so the set shares one feature resolution and its artifacts.
-#[instrument(level = "debug", skip_all, fields(apps = ?apps, surfaces = ?surfaces))]
-#[expect(clippy::too_many_arguments, reason = "readability baseline")]
+#[instrument(
+    level = "debug",
+    skip_all,
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces())
+)]
 fn run_server_set(
     args: &DevArgs,
     project: &Project,
     manifest: &Manifest,
-    apps: Vec<String>,
-    surfaces: &[Surface],
+    servers: &ServerRun,
     ctx: CommandContext,
 ) -> CliResult<()> {
     let ui = ctx.ui();
+    let apps = servers.apps();
 
-    let web_apps = web_apps(manifest, &apps, surfaces);
+    let web_apps = servers.web_apps(|app| manifest.has_surface(app, Surface::Web));
 
     if args.print_cargo_args {
-        let plan = build_plan(args, project, manifest, &apps, surfaces, None)?;
+        let plan = build_plan(args, project, manifest, servers, None)?;
         // The only output, so the line can be captured verbatim.
         println!("cargo {}", plan.cargo_args().join(" "));
         return Ok(());
@@ -73,15 +73,15 @@ fn run_server_set(
 
     // Before anything starts, so a names file that cannot be read or written stops here as
     // the error it is. The step before every build records again, for what is mounted later.
-    let named = manifest.built_from(&apps);
+    let named = manifest.built_from(apps);
     for app in &named {
         record_names(project, app, ui)?;
     }
 
     let instance = DevInstance::up(project.root(), args.local_label.as_deref(), ui)?;
-    let plan = build_plan(args, project, manifest, &apps, surfaces, instance.as_ref())?;
+    let plan = build_plan(args, project, manifest, servers, instance.as_ref())?;
 
-    ui.section(match surface_list(surfaces) {
+    ui.section(match servers.surface_list() {
         Some(list) => format!("Running {} [{list}] (Ctrl-C to stop)", apps.join(", ")),
         None => format!("Running {} (Ctrl-C to stop)", apps.join(", ")),
     });
@@ -188,34 +188,24 @@ fn dev_error(error: CliError) -> DevError {
     DevError::Other(AnyError::new(error))
 }
 
-fn web_apps(manifest: &Manifest, apps: &[String], surfaces: &[Surface]) -> Vec<String> {
-    apps.iter()
-        .filter(|app| {
-            manifest.has_surface(app, Surface::Web)
-                && (surfaces.is_empty() || surfaces.contains(&Surface::Web))
-        })
-        .cloned()
-        .collect()
-}
-
 /// One `DevApp` per app, with `[dev] features` when declared, else `introspect` for HTTP apps.
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?apps, surfaces = ?surfaces, instance = instance.is_some())
+    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces(), instance = instance.is_some())
 )]
-#[expect(clippy::too_many_arguments, reason = "readability baseline")]
 fn build_plan(
     args: &DevArgs,
     project: &Project,
     manifest: &Manifest,
-    apps: &[String],
-    surfaces: &[Surface],
+    servers: &ServerRun,
     instance: Option<&DevInstance>,
 ) -> CliResult<BuildPlan> {
     let declared = manifest.dev_features();
+    let surface_list = servers.surface_list();
 
-    let dev_apps = apps
+    let dev_apps = servers
+        .apps()
         .iter()
         .map(|app| {
             // An instance runs its base's binary, keeping its own name for its variables and origins.
@@ -248,8 +238,8 @@ fn build_plan(
                 dev_app = dev_app.feature(feature);
             }
 
-            if let Some(list) = surface_list(surfaces) {
-                dev_app = dev_app.env("FUNDAMENTAL_SURFACES", list);
+            if let Some(list) = &surface_list {
+                dev_app = dev_app.env("FUNDAMENTAL_SURFACES", list.clone());
             }
             // For apps scaffolded before the template defaulted to `info`.
             if var_os("RUST_LOG").is_none() {
@@ -302,18 +292,20 @@ fn run_native(
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
 
-    match args.platform {
-        NativePlatform::Desktop => {
+    // The Tauri name comes from the platform, as the label `run_and_check` logs does, so the
+    // command that runs and the program its span names cannot disagree.
+    match args.platform.tauri_name() {
+        None => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
             let cargo = cargo_run(project, &native_crate_name(app), args.release);
             run_and_check(cargo, args.platform)
         }
-        NativePlatform::Ios => run_mobile(args, project, app, "ios", ui),
-        NativePlatform::Android => run_mobile(args, project, app, "android", ui),
+        Some(platform) => run_mobile(args, project, app, platform, ui),
     }
 }
 
-/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is missing.
+/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is
+/// missing; `platform` is the Tauri name of `args.platform`.
 #[instrument(skip(args, project, ui), fields(release = args.release))]
 fn run_mobile(
     args: &DevArgs,
@@ -331,19 +323,19 @@ fn run_mobile(
     run_and_check(cargo, args.platform)
 }
 
-/// Run `command` to its end; a program that cannot start or exits non-zero is an error.
+/// Run `command` to its end; a program that cannot start or exits non-zero is an error, which
+/// the dispatch logs.
 ///
-/// `platform` and the `program` it runs are recorded on the span, the error and the events.
+/// `platform` and the `program` it runs are recorded on the span, so the error the dispatch
+/// logs, and the event of a clean exit, follow it.
 #[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
 fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
     let program = program_label(platform);
-    let status = run_program(&program, &mut command).inspect_err(|error| {
-        error!(program = %program, %error, "fun dev: the native program could not start");
-    })?;
+    let status = run_program(&program, &mut command)?;
     check_exit(status, &program)
 }
 
-/// The command a platform runs, as the error and the events name it.
+/// The command a platform runs, as the span and the event of a clean exit name it.
 fn program_label(platform: NativePlatform) -> String {
     match platform.tauri_name() {
         Some(name) => format!("cargo tauri {name} dev"),
@@ -351,15 +343,15 @@ fn program_label(platform: NativePlatform) -> String {
     }
 }
 
-/// Ok on a zero exit; the exit code is logged and carried by the error otherwise.
+/// Ok on a zero exit; the exit code is carried by the error otherwise.
 fn check_exit(status: ExitStatus, program: &str) -> CliResult<()> {
     if status.success() {
         info!(program, "fun dev: the native program exited cleanly");
         return Ok(());
     }
-    let code = status.code().unwrap_or(-1);
-    error!(program, code, "fun dev: the native program exited non-zero");
-    Err(CliError::DevServerFailed { code })
+    Err(CliError::DevServerFailed {
+        code: status.code().unwrap_or(-1),
+    })
 }
 
 /// `cargo tauri <platform> dev` in `dir`, with `--release` when asked and the `device` when named.
@@ -399,20 +391,6 @@ fn default_dev_log(cargo: &mut Command) {
     }
 }
 
-/// `None` when none were named, meaning every declared surface runs.
-fn surface_list(surfaces: &[Surface]) -> Option<String> {
-    if surfaces.is_empty() {
-        return None;
-    }
-    Some(
-        surfaces
-            .iter()
-            .map(|s| s.as_str())
-            .collect::<Vec<_>>()
-            .join(","),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs::{create_dir_all, metadata, write};
@@ -424,14 +402,28 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, run_and_check,
-        watch_roots,
+        build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, program_label,
+        run_and_check, run_native, run_server_set, watch_roots,
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, logged};
+    use crate::commands::dev::server_run::ServerRun;
+    use crate::helpers::{Manifest, NamesFile, Project, ShopProject, assert_span, logged};
     use crate::ui::Ui;
-    use crate::{CliError, Surface};
+    use crate::{CliError, CommandContext, Surface};
+
+    /// The `www` project with a `names.lock` that is not `<kind> <name>` lines, so the names
+    /// it mounts cannot be recorded and `fun dev` stops before anything builds.
+    fn www_with_a_broken_names_file() -> (TempDir, Project, Manifest) {
+        let (tmp, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
+        write(
+            project.root().join("apps/www/names.lock"),
+            "not a name line\n",
+        )
+        .expect("names.lock written");
+        (tmp, project, manifest)
+    }
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("a temporary directory");
@@ -554,6 +546,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mobile_platform_runs_the_program_its_label_names() {
+        for platform in [NativePlatform::Ios, NativePlatform::Android] {
+            let name = platform
+                .tauri_name()
+                .expect("a mobile platform has a Tauri name");
+            let cargo = cargo_tauri_dev(Path::new("/tmp/native"), name, false, None);
+            assert_eq!(
+                format!("cargo {}", args(&cargo).join(" ")),
+                program_label(platform)
+            );
+        }
+    }
+
+    #[test]
     fn cargo_tauri_dev_runs_in_the_native_dir() {
         let dir = Path::new("/tmp/native");
         let cargo = cargo_tauri_dev(dir, "android", false, None);
@@ -579,32 +585,61 @@ mod tests {
         assert_eq!(args(&cargo).last().map(String::as_str), Some("iPhone 15"));
     }
 
+    /// The `run_and_check` span opened naming the platform and its program, and no error
+    /// logged: the dispatch in `Cli::run` logs it.
+    fn assert_checked_under_its_span_and_nothing_logged_as_an_error(
+        logs: &str,
+        platform: &str,
+        program: &str,
+    ) {
+        assert_span(
+            logs,
+            "run_and_check",
+            &[("platform", platform), ("program", program)],
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code() {
+    fn a_non_zero_exit_is_a_dev_server_failure_with_its_code_left_to_the_dispatch_to_log() {
         use fundamental::core::Error as _;
         let mut command = Command::new("sh");
         command.args(["-c", "exit 3"]);
-        let err = run_and_check(command, NativePlatform::Desktop).expect_err("non-zero exit");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Desktop));
+        let err = answer.expect_err("non-zero exit");
         assert!(matches!(err, CliError::DevServerFailed { code: 3 }));
         assert_eq!(err.error_code(), "CLI_022");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(&logs, "Desktop", "cargo run");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_zero_exit_is_ok() {
+    fn a_zero_exit_is_ok_and_logged_as_a_clean_exit() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 0"]);
-        run_and_check(command, NativePlatform::Desktop).expect("zero exit");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Desktop));
+        answer.expect("zero exit");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(&logs, "Desktop", "cargo run");
+        assert!(
+            logs.contains("fun dev: the native program exited cleanly"),
+            "{logs}"
+        );
     }
 
     #[test]
-    fn a_program_that_cannot_start_is_a_spawn_error() {
+    fn a_program_that_cannot_start_is_a_spawn_error_left_to_the_dispatch_to_log() {
         use fundamental::core::Error as _;
         let command = Command::new("/nonexistent/fun-test-program");
-        let err = run_and_check(command, NativePlatform::Ios).expect_err("cannot start");
+        let (answer, logs) = logged(|| run_and_check(command, NativePlatform::Ios));
+        let err = answer.expect_err("cannot start");
         assert!(matches!(err, CliError::CommandSpawn { .. }));
         assert_eq!(err.error_code(), "CLI_032");
+        assert_checked_under_its_span_and_nothing_logged_as_an_error(
+            &logs,
+            "Ios",
+            "cargo tauri ios dev",
+        );
     }
 
     #[test]
@@ -625,8 +660,7 @@ mod tests {
             &args,
             &project,
             &manifest,
-            &["www".to_owned(), "www_days".to_owned()],
-            &[],
+            &ServerRun::set(vec!["www".to_owned(), "www_days".to_owned()]),
             None,
         )
         .expect("a plan");
@@ -672,8 +706,7 @@ mod tests {
                 &args,
                 &project,
                 &manifest,
-                &["www".to_owned()],
-                &[Surface::Web],
+                &ServerRun::one("www".to_owned(), vec![Surface::Web]),
                 None,
             )
         });
@@ -682,6 +715,69 @@ mod tests {
         assert!(
             logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
             "{logs}"
+        );
+    }
+
+    #[test]
+    fn planning_a_sets_build_is_a_span_naming_no_surfaces() {
+        let (_t, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (plan, logs) = logged(|| {
+            build_plan(
+                &args,
+                &project,
+                &manifest,
+                &ServerRun::set(vec!["www".to_owned()]),
+                None,
+            )
+        });
+
+        plan.expect("a plan");
+        assert!(
+            logs.contains("build_plan{apps=[\"www\"] surfaces=[] instance=false}"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn running_a_set_of_servers_is_a_span_naming_its_apps_and_surfaces() {
+        let (_t, project, manifest) = www_with_a_broken_names_file();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) = logged(|| {
+            run_server_set(
+                &args,
+                &project,
+                &manifest,
+                &ServerRun::one("www".to_owned(), vec![Surface::Web]),
+                CommandContext::new(true),
+            )
+        });
+
+        let err = run.expect_err("a names file that cannot be read");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_server_set",
+            &[("apps", "[\"www\"]"), ("surfaces", "[Web]")],
+        );
+    }
+
+    #[test]
+    fn running_a_native_app_is_a_span_naming_the_app_and_its_platform() {
+        let (_t, project, manifest) = www_with_a_broken_names_file();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) = logged(|| run_native(&args, &project, &manifest, "www", &Ui::new(true)));
+
+        let err = run.expect_err("a names file that cannot be read");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_native",
+            &[("app", "\"www\""), ("platform", "Desktop")],
         );
     }
 

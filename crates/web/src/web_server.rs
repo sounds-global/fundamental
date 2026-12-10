@@ -71,10 +71,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fundamental_server::{HttpContext, Route, ServerListener};
+    use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
+    use fundamental_core::secrets::SecretString;
+    use fundamental_server::{CredentialSource, HttpContext, Route, ServerListener, auth};
     use leptos::prelude::*;
+    use reqwest::{Client, Response, get};
+    use serde_json::Value;
 
-    use crate::render_to_html;
+    use crate::{Document, default_document, render_page, render_to_html};
 
     #[derive(Clone)]
     struct State {
@@ -92,26 +96,41 @@ mod tests {
             .expect("unique route")
     }
 
+    /// Serves `router` over the test [`State`] on an ephemeral loopback port.
+    ///
+    /// With a `verifier`, the server also reads the [`SESSION`] cookie as its credential.
+    async fn start(router: Router<State>, verifier: Option<StubVerifier>) -> WebListener {
+        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
+        let state = State { title: "Home" };
+        let server = match verifier {
+            Some(verifier) => WebServer::new(
+                config.with_credential_source(CredentialSource::cookie(SESSION)),
+                state,
+                router,
+            )
+            .with_verifier(verifier),
+            None => WebServer::new(config, state, router),
+        };
+        server.serve().await.expect("binds an ephemeral port")
+    }
+
+    /// The value of the `name` header, if it is present and visible ASCII.
+    fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
     #[tokio::test]
     async fn serves_a_server_rendered_page() {
-        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
-        let listener = WebServer::new(config, State { title: "Home" }, router())
-            .serve()
-            .await
-            .expect("binds an ephemeral port");
+        let listener = start(router(), None).await;
         let url = format!("http://{}/", listener.local_addr());
 
-        let response = reqwest::Client::new()
-            .get(&url)
-            .send()
-            .await
-            .expect("request sent");
+        let response = Client::new().get(&url).send().await.expect("request sent");
         assert_eq!(response.status(), 200);
         assert_eq!(
-            response
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok()),
+            header(&response, "content-type"),
             Some("text/html; charset=utf-8"),
         );
         let body = response.text().await.expect("text body");
@@ -123,49 +142,112 @@ mod tests {
 
     #[tokio::test]
     async fn a_default_web_server_is_strict() {
-        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
-        let listener = WebServer::new(config, State { title: "Home" }, router())
-            .serve()
-            .await
-            .expect("binds an ephemeral port");
-        let response = reqwest::Client::new()
+        let listener = start(router(), None).await;
+        let response = Client::new()
             .get(format!("http://{}/", listener.local_addr()))
             .send()
             .await
             .expect("request sent");
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
-        let hash = crate::hydration_script_csp_hash()
-            .expect("well formed")
-            .source();
-        let csp = header("content-security-policy").expect("a csp");
+        let hash = hydration_script_csp_hash().expect("well formed").source();
+        let csp = header(&response, "content-security-policy").expect("a csp");
         assert!(
             csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
             "{csp}"
         );
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-        assert_eq!(header("x-frame-options").as_deref(), Some("DENY"));
-        assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
+        assert_eq!(header(&response, "x-frame-options"), Some("DENY"));
+        assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
         assert_eq!(
-            header("cross-origin-opener-policy").as_deref(),
+            header(&response, "cross-origin-opener-policy"),
             Some("same-origin")
         );
         assert_eq!(
-            header("strict-transport-security"),
+            header(&response, "strict-transport-security"),
             None,
             "HSTS is configured, not assumed"
         );
         listener.stop().await.expect("stops cleanly");
     }
 
-    use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
-    use fundamental_core::secrets::SecretString;
-    use fundamental_server::CredentialSource;
+    fn document_router(document: Document) -> Router<State> {
+        let router = Router::new()
+            .route(Route::html("/", |ctx: HttpContext<State>| async move {
+                Ok(render_page(&ctx, || view! { <main>"home"</main> })
+                    .into_document(default_document))
+            }))
+            .expect("unique route");
+        document.install(router).expect("installs")
+    }
+
+    async fn page_and_script(router: Router<State>) -> (String, Response, WebListener) {
+        let listener = start(router, None).await;
+        let base = format!("http://{}", listener.local_addr());
+        let html = get(format!("{base}/"))
+            .await
+            .expect("page")
+            .text()
+            .await
+            .expect("text body");
+        let marker = "<script type=\"module\" src=\"";
+        assert_eq!(html.matches(marker).count(), 1, "{html}");
+        let start = html.find(marker).expect("the tag") + marker.len();
+        let src = &html[start..start + html[start..].find('"').expect("closed")];
+        assert!(src.starts_with("/_fundamental/navigator.js"), "{src}");
+        let script = get(format!("{base}{src}")).await.expect("script");
+        (html, script, listener)
+    }
+
+    #[tokio::test]
+    async fn a_page_without_an_island_bundle_loads_the_navigator() {
+        let (html, script, listener) = page_and_script(document_router(Document::new())).await;
+        assert!(html.find("<script").expect("a script") < html.find("</head>").expect("a head"));
+        assert_eq!(script.status(), 200);
+        assert_eq!(
+            header(&script, "content-type"),
+            Some("text/javascript; charset=utf-8"),
+        );
+        assert_eq!(
+            header(&script, "x-content-type-options"),
+            Some("nosniff"),
+            "the script is not sniffable"
+        );
+        listener.stop().await.expect("stops cleanly");
+    }
+
+    #[tokio::test]
+    async fn a_page_with_an_island_bundle_loads_the_navigator_once_and_keeps_its_policy() {
+        let (html, script, listener) = page_and_script(document_router(
+            Document::new().bundle("/_fundamental/app.js"),
+        ))
+        .await;
+        assert!(
+            html.contains("data-wasm=\"/_fundamental/app_bg.wasm\""),
+            "{html}"
+        );
+        let csp = header(&script, "content-security-policy").expect("a csp");
+        let hash = hydration_script_csp_hash().expect("well formed").source();
+        assert!(
+            csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
+            "the policy is the strict default, unchanged by the navigator: {csp}"
+        );
+        listener.stop().await.expect("stops cleanly");
+    }
+
+    #[tokio::test]
+    async fn the_navigator_is_served_without_a_session_to_get_and_head_only() {
+        let (_, _, listener) = page_and_script(document_router(Document::new())).await;
+        let url = format!("http://{}/_fundamental/navigator.js", listener.local_addr());
+        let client = Client::new();
+        assert_eq!(client.head(&url).send().await.expect("head").status(), 200);
+        let write = client
+            .post(&url)
+            .header("origin", format!("http://{}", listener.local_addr()))
+            .send()
+            .await
+            .expect("post");
+        assert_ne!(write.status(), 200);
+        listener.stop().await.expect("stops cleanly");
+    }
 
     const SESSION: &str = "__Host-session";
 
@@ -193,22 +275,13 @@ mod tests {
                     let principal = ctx.principal()?;
                     Ok(format!("saved for {}", principal.user_id))
                 })
-                .middleware(fundamental_server::auth),
+                .middleware(auth),
             )
             .expect("unique route")
     }
 
     async fn start_signed_in() -> WebListener {
-        WebServer::new(
-            ServerConfig::new("127.0.0.1:0".parse().expect("addr"))
-                .with_credential_source(CredentialSource::cookie(SESSION)),
-            State { title: "Home" },
-            signed_in_router(),
-        )
-        .with_verifier(StubVerifier)
-        .serve()
-        .await
-        .expect("binds an ephemeral port")
+        start(signed_in_router(), Some(StubVerifier)).await
     }
 
     #[tokio::test]
@@ -230,7 +303,7 @@ mod tests {
         let listener = start_signed_in().await;
         let addr = listener.local_addr();
 
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .post(format!("http://{addr}/save"))
             .header("cookie", format!("{SESSION}=good-token"))
             .header("origin", format!("http://{addr}"))
@@ -256,7 +329,7 @@ mod tests {
         let listener = start_signed_in().await;
         let addr = listener.local_addr();
 
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .post(format!("http://{addr}/save"))
             .header("cookie", format!("{SESSION}=good-token"))
             .header("origin", "https://evil.test")
@@ -266,7 +339,7 @@ mod tests {
             .await
             .expect("request sent");
         assert_eq!(response.status(), 403);
-        let value: serde_json::Value = response.json().await.expect("json body");
+        let value: Value = response.json().await.expect("json body");
         assert_eq!(value["error"], "API_015");
 
         listener.stop().await.expect("stops cleanly");
@@ -275,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_is_still_served_to_a_signed_out_visitor() {
         let listener = start_signed_in().await;
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .get(format!("http://{}/", listener.local_addr()))
             .send()
             .await

@@ -17,17 +17,17 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-mod given_name;
+mod given_name_case;
 mod given_name_cases;
-mod kind;
-mod marker;
+mod marker_name;
 mod mount_list;
 pub mod names_lock;
+mod stored_name_kind;
 
 #[doc(hidden)]
-pub use given_name::GivenNameCase;
+pub use given_name_case::GivenNameCase;
 #[doc(hidden)]
 pub use given_name_cases::GIVEN_NAME_CASES;
-pub use kind::StoredNameKind;
-pub use marker::marker_name;
+pub use marker_name::marker_name;
 pub use mount_list::MountList;
+pub use stored_name_kind::StoredNameKind;

@@ -1,0 +1,35 @@
+[package]
+name = "fundamental_navigator_fixture_islands"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The navigator fixture's islands: rendered by the fixture on the server, and compiled to its real island bundle."
+
+[lints]
+workspace = true
+
+[dependencies]
+fundamental.workspace = true
+leptos = { workspace = true, features = ["islands"] }
+# An island's props travel to the browser as JSON, which the island macro writes with it.
+serde.workspace = true
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Window"] }
+
+[features]
+default = ["ssr"]
+# The server render, which the fixture app serves.
+ssr = ["fundamental/web", "leptos/ssr"]
+# The browser build: the fixture's real island bundle is this crate compiled to wasm with it.
+hydrate = [
+    "fundamental/web-hydrate",
+    "leptos/hydrate",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]

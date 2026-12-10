@@ -9,17 +9,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, instrument, warn};
 
 use crate::connection::Connection;
-use crate::{AxNode, ConsoleLine, ImageFormat, SeenRequest, TestBrowserError};
+use crate::{AxNode, CdpEvent, ConsoleLine, ImageFormat, SeenRequest, TestBrowserError};
 
 /// How long a page may take to load.
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
-
-/// What the page made while it existed.
-#[derive(Default)]
-struct Record {
-    requests: Vec<SeenRequest>,
-    console: Vec<ConsoleLine>,
-}
 
 /// One page, in a browser context of its own, recording every request and console line.
 pub struct Page {
@@ -414,7 +407,7 @@ impl Page {
     pub fn requests(&self) -> Vec<SeenRequest> {
         self.record
             .lock()
-            .map(|record| record.requests.clone())
+            .map(|record| record.requests())
             .unwrap_or_default()
     }
 
@@ -518,12 +511,33 @@ fn listen(connection: &Connection, session: String, record: Arc<Mutex<Record>>) 
             };
             match event.method.as_str() {
                 "Network.requestWillBeSent" => {
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
                     let request = &event.params["request"];
-                    record.requests.push(SeenRequest {
-                        method: request["method"].as_str().unwrap_or_default().to_owned(),
-                        url: request["url"].as_str().unwrap_or_default().to_owned(),
-                        body: request["postData"].as_str().map(str::to_owned),
-                    });
+                    record.sent(
+                        id,
+                        SeenRequest {
+                            method: request["method"].as_str().unwrap_or_default().to_owned(),
+                            url: request["url"].as_str().unwrap_or_default().to_owned(),
+                            body: request["postData"].as_str().map(str::to_owned),
+                            status: None,
+                            failure: None,
+                        },
+                        status(&event.params["redirectResponse"]),
+                    );
+                }
+                "Network.responseReceived" => {
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
+                    record.answered(id, status(&event.params["response"]));
+                }
+                "Network.loadingFailed" => {
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
+                    record.failed(id, loading_failure(&event.params));
                 }
                 "Runtime.consoleAPICalled" => record.console.push(ConsoleLine {
                     level: event.params["type"].as_str().unwrap_or_default().to_owned(),
@@ -597,4 +611,174 @@ fn navigated(detail: &str) -> bool {
     ]
     .iter()
     .any(|sign| detail.contains(sign))
+}
+
+/// What the page made while it existed.
+#[derive(Default)]
+struct Record {
+    /// Each request, in the order it was sent, with the DevTools id it was sent under.
+    requests: Vec<(String, SeenRequest)>,
+    console: Vec<ConsoleLine>,
+}
+
+impl Record {
+    /// Every request so far, in the order it was sent.
+    fn requests(&self) -> Vec<SeenRequest> {
+        self.requests
+            .iter()
+            .map(|(_, request)| request.clone())
+            .collect()
+    }
+
+    /// `request` was sent under the DevTools id `id`.
+    ///
+    /// A redirect is the same id sent again, carrying the answer that redirected:
+    /// `redirected` is its status, which the earlier request under `id` keeps as its own.
+    fn sent(&mut self, id: &str, request: SeenRequest, redirected: Option<u16>) {
+        if let Some(earlier) = self.latest(id) {
+            earlier.status = earlier.status.or(redirected);
+        }
+        self.requests.push((id.to_owned(), request));
+    }
+
+    /// The latest request sent under `id` was answered with `status`.
+    fn answered(&mut self, id: &str, status: Option<u16>) {
+        if let Some(request) = self.latest(id) {
+            request.status = status;
+        }
+    }
+
+    /// The latest request sent under `id` got no answer, for `failure`.
+    fn failed(&mut self, id: &str, failure: String) {
+        if let Some(request) = self.latest(id) {
+            request.failure = Some(failure);
+        }
+    }
+
+    /// The latest request sent under `id`, when one was.
+    fn latest(&mut self, id: &str) -> Option<&mut SeenRequest> {
+        self.requests
+            .iter_mut()
+            .rev()
+            .find(|(seen, _)| seen == id)
+            .map(|(_, request)| request)
+    }
+}
+
+/// The status of a DevTools `Response`, when it has one an HTTP status fits in.
+fn status(response: &Value) -> Option<u16> {
+    response["status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok())
+}
+
+/// The DevTools id of the request a `Network` event is about.
+///
+/// An event that names none can be matched to no request, so it is logged and skipped.
+fn request_id(event: &CdpEvent) -> Option<&str> {
+    let id = event.params["requestId"].as_str();
+    if id.is_none() {
+        warn!(
+            method = %event.method,
+            "DevTools: a network event names no request, so the page's record skips it"
+        );
+    }
+    id
+}
+
+/// Why a request failed, as a `Network.loadingFailed` event words it.
+///
+/// An event that gives no reason is recorded as `failed`, and the fallback is logged.
+fn loading_failure(params: &Value) -> String {
+    params["errorText"].as_str().map_or_else(
+        || {
+            warn!("DevTools: a failed request came with no reason; it is recorded as `failed`");
+            "failed".to_owned()
+        },
+        str::to_owned,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Record;
+    use crate::SeenRequest;
+
+    fn get(url: &str) -> SeenRequest {
+        SeenRequest {
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            body: None,
+            status: None,
+            failure: None,
+        }
+    }
+
+    fn statuses(record: &Record) -> Vec<Option<u16>> {
+        record
+            .requests()
+            .iter()
+            .map(|request| request.status)
+            .collect()
+    }
+
+    #[test]
+    fn a_redirect_chain_keeps_each_redirects_own_status_on_the_earlier_request() {
+        let mut record = Record::default();
+        record.sent("1", get("http://127.0.0.1/old"), None);
+        record.sent("1", get("http://127.0.0.1/moved"), Some(301));
+        record.sent("1", get("http://127.0.0.1/new"), Some(302));
+        record.answered("1", Some(200));
+        let urls: Vec<String> = record
+            .requests()
+            .into_iter()
+            .map(|request| request.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "http://127.0.0.1/old",
+                "http://127.0.0.1/moved",
+                "http://127.0.0.1/new"
+            ]
+        );
+        assert_eq!(statuses(&record), [Some(301), Some(302), Some(200)]);
+    }
+
+    #[test]
+    fn a_late_answer_goes_to_the_latest_request_with_that_id() {
+        let mut record = Record::default();
+        record.sent("1", get("http://127.0.0.1/old"), None);
+        record.sent("2", get("http://127.0.0.1/other"), None);
+        record.sent("1", get("http://127.0.0.1/new"), Some(307));
+        record.answered("1", Some(404));
+        assert_eq!(statuses(&record), [Some(307), None, Some(404)]);
+    }
+
+    #[test]
+    fn a_failed_load_marks_only_that_request() {
+        let mut record = Record::default();
+        record.sent("1", get("http://127.0.0.1/"), None);
+        record.sent("2", get("http://127.0.0.1:9/refused.png"), None);
+        record.failed("2", "net::ERR_CONNECTION_REFUSED".to_owned());
+        let failures: Vec<Option<String>> = record
+            .requests()
+            .into_iter()
+            .map(|request| request.failure)
+            .collect();
+        assert_eq!(
+            failures,
+            [None, Some("net::ERR_CONNECTION_REFUSED".to_owned())]
+        );
+    }
+
+    #[test]
+    fn an_unknown_id_changes_nothing() {
+        let mut record = Record::default();
+        record.sent("1", get("http://127.0.0.1/"), None);
+        let before = record.requests();
+        record.answered("9", Some(500));
+        record.failed("9", "net::ERR_FAILED".to_owned());
+        assert_eq!(record.requests(), before);
+    }
 }

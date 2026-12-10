@@ -63,18 +63,60 @@
   // how Leptos orders a parent island's children against the parent itself.
   const childrenCallbacks = [];
 
+  // Each live island's reactive owner, by the island's element.
+  //
+  // Stands in for Leptos 0.9's own island disposal, and goes at that upgrade: Leptos 0.8
+  // never disposes an island, so each one starts beneath an owner made here, which
+  // `__disposeWithin` cleans up. Known limit: Leptos 0.8 forgets the island's view state,
+  // which is not freed until the next full page load.
+  const owners = new WeakMap();
+
   async function hydrateIsland(el, id, mod) {
     const islandFn = mod[id];
     if (!islandFn) {
       console.warn(`fundamental: the bundle exports no hydrate function for the island \`${id}\`.`);
       return;
     }
+    // Remembers the owner current before the children callback below, which makes a parent
+    // island's owner current and never puts the previous one back: `leave` puts this one back,
+    // so the islands the walk reaches after the parent's children are not owned by it.
+    const owner = new mod.FundamentalIslandOwner();
     const childrenCallback = childrenCallbacks[childrenCallbacks.length - 1];
     if (childrenCallback) childrenCallback();
-    const hydrating = islandFn(el);
-    // An island whose hydrate returns a promise — a split bundle's lazily-loaded one — is
-    // awaited here, which is what makes the walk's own promise mean *every* island is live.
-    if (hydrating && hydrating.then) await hydrating;
+    // The island's own owner is made beneath the one current now, which is a parent island's
+    // when this one sits in its children: disposing the parent disposes this one too.
+    owners.set(el, owner);
+    owner.enter();
+    try {
+      const hydrating = islandFn(el);
+      // An island whose hydrate returns a promise — a split bundle's lazily-loaded one — is
+      // awaited here, which is what makes the walk's own promise mean *every* island is live.
+      // Its owner stays current across the wait on purpose: the lazy island starts once its
+      // code arrives, beneath whatever owner is current then, so leaving first would start it
+      // beneath none of its own and nothing could dispose it. What else runs in that window
+      // starts beneath it too.
+      if (hydrating && hydrating.then) await hydrating;
+    } finally {
+      owner.leave();
+    }
+  }
+
+  // Disposes every island in `part`, `part` itself included, innermost first: each one's
+  // clean-up runs and its effects stop. An island already disposed, or a part with none, is
+  // left as it is. It takes a node of the page and nothing else.
+  function disposeWithin(part) {
+    if (!(part instanceof Element)) {
+      console.warn("fundamental: `__disposeWithin` takes an element of the page; nothing was disposed.", part);
+      return;
+    }
+    const islands = [...part.querySelectorAll("leptos-island")];
+    if (part.tagName.toLowerCase() === "leptos-island") islands.unshift(part);
+    for (const el of islands.reverse()) {
+      const owner = owners.get(el);
+      if (!owner) continue;
+      owners.delete(el);
+      owner.dispose();
+    }
   }
 
   async function traverse(node, mod) {
@@ -107,6 +149,8 @@
       // A part of the page swapped in place by script brings islands this walk never saw: it is
       // walked as the body is, parents before their children. Published once the root owner is.
       window.__hydrateWithin = (root) => traverse(root, mod);
+      // Its counterpart, for a part of the page about to be swapped out.
+      window.__disposeWithin = disposeWithin;
       await traverse(document.body, mod);
       declare("complete");
     })

@@ -3,16 +3,16 @@
 use clap::ValueEnum;
 use tracing::{debug, instrument};
 
+use super::server_run::ServerRun;
+use super::surface_names::surface_names;
 use crate::helpers::Manifest;
 use crate::{CliError, CliResult, Surface};
 
 /// The one thing `fun dev` runs for its targets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DevRun {
-    /// Several apps, each with every surface it declares, from one cargo invocation.
-    Set(Vec<String>),
-    /// One app's server surfaces; an empty `surfaces` runs every surface it declares.
-    Servers { app: String, surfaces: Vec<Surface> },
+    /// One app's or a set's server surfaces, from one cargo invocation.
+    Servers(ServerRun),
     /// One app's native surface, which runs alone under its own tooling's dev loop.
     Native { app: String },
 }
@@ -42,22 +42,28 @@ impl DevRun {
 }
 
 /// Several apps: a surface subset is a property of one app, so a set runs every declared surface.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span and events expand into branches"
+)]
+#[instrument(level = "debug")]
 fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
     if !surfaces.is_empty() {
         return Err(CliError::SurfaceSubsetNeedsOneApp {
             apps: apps.join(", "),
-            surfaces: surfaces
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            surfaces: surface_names(surfaces, ", "),
         });
     }
     debug!(apps = ?apps, "fun dev: running a set of apps with every declared surface");
-    Ok(DevRun::Set(apps))
+    Ok(DevRun::Servers(ServerRun::set(apps)))
 }
 
 /// One app: every named surface must be declared, and native runs alone.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span and events expand into branches"
+)]
+#[instrument(level = "debug", skip(manifest))]
 fn one_app(
     manifest: &Manifest,
     app: String,
@@ -85,7 +91,7 @@ fn one_app(
         return Ok(DevRun::Native { app });
     }
     debug!(app = %app, defaulted, surfaces = ?surfaces, "fun dev: running the app's servers");
-    Ok(DevRun::Servers { app, surfaces })
+    Ok(DevRun::Servers(ServerRun::one(app, surfaces)))
 }
 
 /// Split targets into apps and surfaces; a declared app wins over a same-named surface.
@@ -122,7 +128,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{DevRun, split_targets};
-    use crate::helpers::{Manifest, logged};
+    use crate::commands::dev::server_run::ServerRun;
+    use crate::commands::dev::targets::targets;
+    use crate::helpers::{Manifest, assert_span, logged};
     use crate::{CliError, Surface};
 
     const TWO_APPS: &str = "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\napi = { port = 11002 }\nnative = {}\n";
@@ -135,15 +143,14 @@ mod tests {
         (tmp, manifest)
     }
 
-    fn targets(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
     #[test]
     fn several_apps_run_as_a_set() {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let run = DevRun::resolve(&manifest, &targets(&["layer0", "main"])).expect("a run");
-        assert_eq!(run, DevRun::Set(targets(&["layer0", "main"])));
+        assert_eq!(
+            run,
+            DevRun::Servers(ServerRun::set(targets(&["layer0", "main"])))
+        );
     }
 
     #[test]
@@ -152,10 +159,10 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["main", "web", "api"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: vec![Surface::Web, Surface::Api],
-            }
+            DevRun::Servers(ServerRun::one(
+                "main".to_owned(),
+                vec![Surface::Web, Surface::Api]
+            ))
         );
     }
 
@@ -165,10 +172,7 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["main"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: Vec::new(),
-            }
+            DevRun::Servers(ServerRun::one("main".to_owned(), Vec::new()))
         );
     }
 
@@ -179,10 +183,7 @@ mod tests {
         let run = DevRun::resolve(&manifest, &targets(&["web"])).expect("a run");
         assert_eq!(
             run,
-            DevRun::Servers {
-                app: "main".to_owned(),
-                surfaces: vec![Surface::Web],
-            }
+            DevRun::Servers(ServerRun::one("main".to_owned(), vec![Surface::Web]))
         );
     }
 
@@ -255,9 +256,66 @@ mod tests {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let (run, logs) = logged(|| DevRun::resolve(&manifest, &targets(&["main", "web"])));
         run.expect("a run");
+        assert_span(
+            &logs,
+            "resolve_targets",
+            &[("targets", "[\"main\", \"web\"]")],
+        );
+    }
+
+    #[test]
+    fn a_set_refused_for_its_surfaces_is_a_span_naming_its_apps_and_surfaces() {
+        let (_t, manifest) = manifest_with(TWO_APPS);
+        let (run, logs) =
+            logged(|| DevRun::resolve(&manifest, &targets(&["layer0", "main", "api"])));
+        let err = run.expect_err("a subset of a set");
         assert!(
-            logs.contains("resolve_targets{targets=[\"main\", \"web\"]}"),
-            "{logs}"
+            matches!(err, CliError::SurfaceSubsetNeedsOneApp { .. }),
+            "{err:?}"
+        );
+        assert_span(
+            &logs,
+            "set_of",
+            &[("apps", "[\"layer0\", \"main\"]"), ("surfaces", "[Api]")],
+        );
+    }
+
+    #[test]
+    fn one_app_refused_for_its_surfaces_is_a_span_naming_the_app_and_its_surfaces() {
+        let (_t, manifest) = manifest_with(TWO_APPS);
+        let (run, logs) =
+            logged(|| DevRun::resolve(&manifest, &targets(&["main", "native", "web"])));
+        let err = run.expect_err("native runs alone");
+        assert!(matches!(err, CliError::SurfaceRunsAlone { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "one_app",
+            &[
+                ("app", "\"main\""),
+                ("defaulted", "false"),
+                ("surfaces", "[Native, Web]"),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_sole_app_taken_by_default_is_a_span_saying_so() {
+        let (_t, manifest) =
+            manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
+        let (run, logs) = logged(|| DevRun::resolve(&manifest, &targets(&["api"])));
+        let err = run.expect_err("undeclared");
+        assert!(
+            matches!(err, CliError::SurfaceNotDeclared { .. }),
+            "{err:?}"
+        );
+        assert_span(
+            &logs,
+            "one_app",
+            &[
+                ("app", "\"main\""),
+                ("defaulted", "true"),
+                ("surfaces", "[Api]"),
+            ],
         );
     }
 
@@ -280,9 +338,10 @@ mod tests {
             manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
         let (split, logs) = logged(|| split_targets(&manifest, &targets(&["main", "web"])));
         split.expect("split");
-        assert!(
-            logs.contains("split_targets{targets=[\"main\", \"web\"]}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "split_targets",
+            &[("targets", "[\"main\", \"web\"]")],
         );
     }
 

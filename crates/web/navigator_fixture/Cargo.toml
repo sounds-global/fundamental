@@ -1,0 +1,32 @@
+[package]
+name = "fundamental_navigator_fixture"
+version.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A small app with real pages and layouts, served to the test browser, for the navigator's own tests."
+
+[lints]
+workspace = true
+
+[dependencies]
+fundamental = { workspace = true, features = ["web"] }
+fundamental_build.workspace = true
+fundamental_navigator_fixture_islands = { path = "islands" }
+fundamental_test_browser.workspace = true
+futures.workspace = true
+hydration_context.workspace = true
+leptos = { workspace = true, features = ["islands", "ssr"] }
+tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[build-dependencies]
+fundamental_build.workspace = true
