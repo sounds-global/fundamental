@@ -12,9 +12,11 @@ cannot name anything written there.
   through the islands crate's link.
 - The crate holding an island needs three things:
   - a direct `leptos` dependency with the `islands` feature;
-  - an `ssr` feature, enabled by the server build, under which the island renders to HTML;
-  - a `hydrate` feature, enabled by the islands crate's own `hydrate`, under which `#[island]`
-    emits the browser's hydration entry for that island.
+  - an `ssr` feature, under which the island renders to HTML;
+  - a `hydrate` feature, under which `#[island]` emits the browser's hydration entry for that
+    island.
+- `fun` turns on neither feature. Add the crate's `ssr` to the app crate's `ssr` and its
+  `hydrate` to the islands crate's `hydrate`, after what `fun` wrote there:
 
 ```toml
 # domain/Cargo.toml
@@ -24,6 +26,12 @@ leptos = { version = "0.8", default-features = false, features = ["islands"] }
 [features]
 ssr = ["leptos/ssr"]
 hydrate = ["leptos/hydrate"]
+
+# apps/<app>/Cargo.toml: add the domain's `ssr` to the list `fun` wrote
+ssr = [..., "leptos/ssr", "<domain_crate>/ssr"]
+
+# apps/<app>/islands/Cargo.toml
+hydrate = ["fundamental/web-hydrate", "dep:leptos", "leptos/hydrate", "dep:wasm-bindgen", "<domain_crate>/hydrate"]
 ```
 
 ```rust
@@ -47,6 +55,7 @@ pub fn Counter() -> impl IntoView {
 
 ## Source
 
-`cli/src/commands/new/generate/islands_templates.rs` (the islands crate `fun` writes) with
-Leptos 0.8, and the Leptos book, "Islands" (<https://book.leptos.dev/islands.html>), checked
-2026-12-10.
+`cli/src/commands/new/generate/islands_templates.rs` (`islands_cargo_toml`, the islands crate
+`fun` writes) and `cli/src/commands/new/generate/templates.rs` (`web_app_cargo_toml`, the app
+crate's features) with Leptos 0.8, and the Leptos book, "Islands"
+(<https://book.leptos.dev/islands.html>), checked 2026-12-11.
