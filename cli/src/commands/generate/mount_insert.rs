@@ -5,6 +5,9 @@
 pub(crate) enum MountInsert {
     /// The source with the item added to the list.
     Added(String),
+    /// The source with the item's import added beside its other imports and the item added to
+    /// the list by its bare name, as an action is listed.
+    Imported(String),
     /// The list already names the item; the source is left as it is.
     AlreadyListed,
     /// The source declares no such list.

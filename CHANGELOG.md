@@ -1638,6 +1638,18 @@ The first public release.
 
 ### Fixed
 
+- `fun generate action <name> --app <app>` leaves a web app compiling. It imports the action's
+  marker by name in the app's `src/lib.rs` and lists it by its bare name:
+  `use domain_acme::CreateInvoice;` and `fundamental::mount_actions! { CreateInvoice }`, written
+  in one edit of the file, with the import and the list entry each printed. The form is the
+  same for an API, a web and a native app, for every app `--app main,admin` names and for the
+  apps chosen at a terminal; a project made by an older `fun` imports `domain::<Marker>`. This
+  replaces the earlier statement that `--app` writes
+  `fundamental::mount_actions! { domain_acme::CreateInvoice }`: in a web app `mount_actions!`
+  reaches each marker from its generated `actions` module, where a crate name is not found, so
+  that line failed to build. The bare name also puts the client stub at `actions::<name>`, the
+  call `fun generate action` prints for an island. Entries already in a list are left as they
+  are, and the slice, projection, message and namespace lists are written as before.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong

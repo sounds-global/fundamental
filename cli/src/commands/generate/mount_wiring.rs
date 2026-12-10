@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tracing::{debug, info, instrument, warn};
 
-use super::{MountInsert, MountList, MountedItem};
+use super::{MountInsert, MountList, MountedItem, added_import};
 use crate::CliResult;
 use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
@@ -166,7 +166,12 @@ impl MountWiring {
     fn settle(&self, dir: &Path, app: &str, list: MountList, ui: &Ui) -> CliResult<()> {
         let path = dir.join(list.file());
         let shown = format!("apps/{app}/{}", list.file());
-        match read_and_insert(&path, list, self.item.path())? {
+        match read_and_insert(&path, list, &self.item)? {
+            MountInsert::Imported(source) => {
+                write_file(&path, &source)?;
+                self.report_imported(ui, &shown);
+                self.report_added(ui, list, &shown);
+            }
             MountInsert::Added(source) => {
                 write_file(&path, &source)?;
                 self.report_added(ui, list, &shown);
@@ -184,12 +189,19 @@ impl MountWiring {
         Ok(())
     }
 
+    /// Reports that the file `shown` now imports the item, for its list to name it bare.
+    fn report_imported(&self, ui: &Ui, shown: &str) {
+        let import = self.item.import().unwrap_or_default();
+        info!(file = shown, import, "added the item's import to the file");
+        ui.status(format!("added `{import}` to {shown}"));
+    }
+
     /// Reports that `list` in the file `shown` now names the item.
     fn report_added(&self, ui: &Ui, list: MountList, shown: &str) {
         info!(file = shown, "added the item to the mount list");
         ui.status(format!(
             "added {} to `{}!` in {shown}",
-            self.item.path(),
+            self.item.entry(),
             list.macro_name()
         ));
     }
@@ -293,18 +305,42 @@ fn names_the_item(dir: &Path, lists: &[MountList]) -> bool {
 ///
 /// # Errors
 /// [`CliError::FileIo`](crate::CliError::FileIo) when the file exists and cannot be read.
-#[instrument(fields(path = %path.display(), list = list.macro_name()), skip(path, list))]
+#[instrument(
+    fields(path = %path.display(), list = list.macro_name(), item = item.path()),
+    skip(path, list, item)
+)]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
-fn read_and_insert(path: &Path, list: MountList, item: &str) -> CliResult<MountInsert> {
+fn read_and_insert(path: &Path, list: MountList, item: &MountedItem) -> CliResult<MountInsert> {
     match read_if_present(path)? {
-        Some(source) => Ok(list.insert(&source, item)),
+        Some(source) => Ok(insert_item(list, &source, item)),
         None => {
             debug!(path = %path.display(), "the file of the list does not exist");
             Ok(MountInsert::Absent)
         }
+    }
+}
+
+/// What adding `item` to `list` in `source` comes to. An item its list names by its path is
+/// added by its path. An action is imported beside the file's other imports and added by its
+/// bare name, both in the one edited source; a list that names it already by its path counts as
+/// naming it.
+fn insert_item(list: MountList, source: &str, item: &MountedItem) -> MountInsert {
+    let Some(import) = item.import() else {
+        return list.insert(source, item.path());
+    };
+    match list.insert(source, item.path()) {
+        MountInsert::Added(_) => {}
+        settled => return settled,
+    }
+    match list.insert(source, item.entry()) {
+        MountInsert::Added(listed) => match added_import(&listed, &import) {
+            Some(imported) => MountInsert::Imported(imported),
+            None => MountInsert::Added(listed),
+        },
+        settled => settled,
     }
 }
 
@@ -346,11 +382,58 @@ mod tests {
         result.unwrap();
         assert_eq!(
             project.read("apps/www/src/lib.rs"),
-            "fundamental::mount_actions! { domain_shop::Mine }\n"
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n"
         );
         assert!(
-            logs.contains("added the item to the mount list")
+            logs.contains("added the item's import to the file")
+                && logs.contains("added the item to the mount list")
                 && logs.contains("file=\"apps/www/src/lib.rs\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_slice_is_added_by_its_path_with_no_import() {
+        let project = ShopProject::new();
+        project.put("apps/www/src/lib.rs", "fundamental::mount_slices! {}\n");
+        let (result, logs) = applied(&wiring(MountKind::Slice, &[MountList::Slices]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "fundamental::mount_slices! { domain_shop::slices::Mine }\n"
+        );
+        assert!(!logs.contains("import"), "{logs}");
+    }
+
+    #[test]
+    fn an_action_imported_and_listed_by_its_bare_name_is_left_as_listed() {
+        let project = ShopProject::new();
+        let listed = "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n";
+        project.put("apps/www/src/lib.rs", listed);
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/lib.rs"), listed);
+        assert!(
+            logs.contains("the mount list already names the item; left as it is"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_already_imported_is_only_added_to_the_list() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! {}\n",
+        );
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n"
+        );
+        assert!(
+            !logs.contains("added the item's import to the file"),
             "{logs}"
         );
     }

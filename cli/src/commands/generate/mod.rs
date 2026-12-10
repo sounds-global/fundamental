@@ -2,6 +2,7 @@
 
 mod action;
 mod action_template;
+mod added_import;
 mod domain_module_file;
 mod event;
 mod event_subject;
@@ -50,6 +51,7 @@ pub(crate) use generate_projection_args::GenerateProjectionArgs;
 pub(crate) use generate_slice_args::GenerateSliceArgs;
 pub(crate) use run::run;
 
+pub(super) use added_import::added_import;
 pub(super) use domain_module_file::DomainModuleFile;
 pub(super) use event_subject::EventSubject;
 pub(super) use field::Field;
