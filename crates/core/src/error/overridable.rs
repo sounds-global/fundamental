@@ -201,6 +201,7 @@ impl<T: ErrorOverride + ?Sized> ErrorOverride for Arc<T> {
 
 #[cfg(test)]
 mod tests {
+    use core::fmt::{self, Display, Formatter};
     use std::borrow::Cow;
     use std::sync::Arc;
 
@@ -210,8 +211,8 @@ mod tests {
     #[derive(Debug)]
     struct Refused;
 
-    impl core::fmt::Display for Refused {
-        fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    impl Display for Refused {
+        fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
             formatter.write_str("refused")
         }
     }
