@@ -21,7 +21,7 @@ const REACHES_A_BUILD: [&str; 3] = [
     "run_in(&root, &[\"build\"",
 ];
 
-/// A test driving `fun` must be offline: a generated project's git-over-SSH dependency would be fetched.
+/// A test driving `fun` must be offline: a generated project's https git dependency would be fetched.
 const DRIVES_THE_CLI: &str = "CARGO_BIN_EXE_fun";
 
 const MUST_BE_OFFLINE: &str = "CARGO_NET_OFFLINE";
