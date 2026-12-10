@@ -1594,6 +1594,16 @@ The first public release.
 
 ### Fixed
 
+- An island brought to life after the page's first walk (in content put into the page by
+  script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
+  resource value, error or pending chunk the server serialised into the first page: those belong
+  to the first page's islands and may be for another record. Leptos 0.8 matches a value to an
+  island by a counter that runs on for the life of the page and never ends its first hydration
+  in islands mode, so an island hydrated later could show another island's record whenever the
+  first load left a value unread (an island its bundle lacked, or one that failed to start).
+  `fundamental::web::hydrate` now serves that data to the first walk only, and the bootstrap ends
+  the first hydration once the walk is done. The islands of the first load still use their
+  serialised values and make no extra request. This stands in for what Leptos 0.9 does itself.
 - `fun generate slice` writes a `pub` resolver, so the marker it emits can be listed in an
   app's `mount_slices!`. The resolver was private, and the mount line `--app` adds did not
   compile.

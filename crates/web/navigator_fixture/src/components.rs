@@ -6,10 +6,12 @@
 
 use std::sync::Arc;
 
+use any_spawner::Executor;
 use fundamental::web::prelude::*;
 use hydration_context::SsrSharedContext;
+use tracing::debug;
 
-use crate::{Controls, PageCounter, Probe, ProbeFrame, ShellCounter};
+use crate::{Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.
@@ -20,6 +22,11 @@ pub(crate) fn components() -> Vec<(&'static str, String)> {
     vec![
         ("ShellCounter", component(|| view! { <ShellCounter /> })),
         ("PageCounter", component(|| view! { <PageCounter /> })),
+        (
+            "RecordName",
+            component(|| view! { <RecordName record="ada".to_owned() /> }),
+        ),
+        ("FailingIsland", component(|| view! { <FailingIsland /> })),
         ("Controls", component(|| view! { <Controls /> })),
         (
             "Probe",
@@ -37,6 +44,11 @@ pub(crate) fn components() -> Vec<(&'static str, String)> {
 /// # Panics
 /// When the render carries no component id, which every `#[island]` writes.
 fn component<V: RenderHtml>(island: impl FnOnce() -> V) -> String {
+    // An island with a resource starts loading it as it renders, on the executor the server's
+    // own render starts; an error only says it is already running.
+    if let Err(error) = Executor::init_tokio() {
+        debug!(%error, "the executor the islands' resources load on is already running");
+    }
     // Built and rendered beneath a root with a server's shared context, as a page is: an
     // island with children asks for one.
     let owner = Owner::new_root(Some(Arc::new(SsrSharedContext::new())));
@@ -74,8 +86,8 @@ mod tests {
         assert_eq!(component_id(r#"<div data-component="unclosed"#), None);
     }
 
-    #[test]
-    fn every_island_is_listed_with_the_id_its_render_carries() {
+    #[tokio::test]
+    async fn every_island_is_listed_with_the_id_its_render_carries() {
         let components = components();
         let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -83,6 +95,8 @@ mod tests {
             [
                 "ShellCounter",
                 "PageCounter",
+                "RecordName",
+                "FailingIsland",
                 "Controls",
                 "Probe",
                 "ProbeFrame"
