@@ -444,7 +444,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{DomainDependency, ShopProject, logged};
+    use crate::helpers::{DomainDependency, ShopProject, assert_span, logged};
     use fundamental_manifest::Manifest as ProjectManifest;
 
     #[test]
@@ -514,11 +514,14 @@ mod tests {
             .find(|line| line.contains("save{"))
             .unwrap_or_else(|| panic!("no save span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(opened.contains("app=www"), "{logs}");
-        assert!(opened.contains("package=\"domain_billing\""), "{logs}");
-        assert!(
-            opened.contains(&format!("path={}", manifest.display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "save",
+            &[
+                ("app", "www"),
+                ("package", "\"domain_billing\""),
+                ("path", &manifest.display().to_string()),
+            ],
         );
     }
 

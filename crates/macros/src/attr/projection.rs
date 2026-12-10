@@ -8,9 +8,9 @@ use syn::punctuated::Punctuated;
 use syn::{Ident, ItemFn, Token, Type, Visibility, parenthesized, parse_macro_input};
 
 use super::marker_name::marker_name;
-use super::named_declaration::NamedDeclaration;
 use super::stored_name::StoredName;
 use crate::derives::{sync_path, sync_server_path};
+use fundamental_stored_names::StoredNameKind;
 
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as ProjectionArgs);
@@ -83,7 +83,7 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
     let marker = marker_name(handler);
     let model = &args.model;
     let sources = &args.sources;
-    let name = args.name.resolve(handler, NamedDeclaration::Projection)?;
+    let name = args.name.resolve(handler, StoredNameKind::Projection)?;
 
     let mut handler_item = item.clone();
     handler_item.vis = Visibility::Inherited;
@@ -123,6 +123,8 @@ fn build(args: ProjectionArgs, item: ItemFn) -> syn::Result<TokenStream2> {
 
 #[cfg(test)]
 mod tests {
+    use fundamental_stored_names::GIVEN_NAME_CASES;
+
     use super::*;
     use proc_macro2::Span;
     use syn::{LitStr, parse_quote};
@@ -132,6 +134,22 @@ mod tests {
             model,
             sources,
             name: StoredName(Some(LitStr::new(name, Span::call_site()))),
+        }
+    }
+
+    #[test]
+    fn each_attribute_of_the_shared_cases_gives_the_name_the_cli_reads_from_it() {
+        let cases = GIVEN_NAME_CASES
+            .iter()
+            .filter(|case| case.kind == StoredNameKind::Projection);
+        for case in cases {
+            let args: ProjectionArgs = case
+                .parsed()
+                .expect(case.attribute)
+                .parse_args()
+                .expect(case.attribute);
+            let given = args.name.0.map(|name| name.value());
+            assert_eq!(given.as_deref(), case.given, "{}", case.attribute);
         }
     }
 

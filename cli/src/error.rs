@@ -700,6 +700,19 @@ pub(crate) enum CliError {
         count: usize,
     },
 
+    /// `fun run <namespace>:<name>` named a namespace several apps' `commands` binaries serve
+    /// whole, without saying which app.
+    #[error(
+        code = "CLI_110",
+        message = "Several apps serve `{namespace}:`: {apps}. Pass `--app <name>` to choose one.",
+        status = 400
+    )]
+    NamespaceServedBySeveralApps {
+        namespace: String,
+        /// The comma-separated apps that serve it.
+        apps: String,
+    },
+
     /// A schema definition file for `fun authz schema-validate` could not be read.
     #[error(
         code = "CLI_037",

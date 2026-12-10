@@ -1,18 +1,21 @@
-//! What `mount_jobs!`, `mount_slices!` and `mount_projections!` take: the markers to mount, and
-//! the stored names retired on purpose.
+//! The list a mount macro takes: markers, and the stored names retired on purpose.
 
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Error, Ident, LitStr, Path, Token, bracketed};
 
-/// `Marker, other::Marker, retired = ["old_name", …]`, the key anywhere in the list and at
-/// most once.
-pub(crate) struct NamedMounts {
-    pub(crate) markers: Vec<Path>,
-    pub(crate) retired: Vec<LitStr>,
+/// What `mount_jobs!`, `mount_slices!` and `mount_projections!` take:
+/// `Marker, other::Marker, retired = ["old_name", …]`, the key anywhere in the list and at most
+/// once.
+#[derive(Debug)]
+pub struct MountList {
+    /// The paths of the markers to mount, in order.
+    pub markers: Vec<Path>,
+    /// The stored names retired on purpose.
+    pub retired: Vec<LitStr>,
 }
 
-impl Parse for NamedMounts {
+impl Parse for MountList {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut markers = Vec::new();
         let mut retired: Option<Vec<LitStr>> = None;
@@ -55,40 +58,48 @@ fn retired_names(input: ParseStream, given: bool) -> syn::Result<Vec<LitStr>> {
 
 #[cfg(test)]
 mod tests {
-    use quote::quote;
-    use syn::{parse_quote, parse2};
+    use syn::parse_str;
 
     use super::*;
 
-    fn retired(mounts: &NamedMounts) -> Vec<String> {
-        mounts.retired.iter().map(LitStr::value).collect()
+    fn list(text: &str) -> MountList {
+        parse_str(text).expect("a mount list")
+    }
+
+    fn refusal(text: &str) -> String {
+        parse_str::<MountList>(text)
+            .expect_err("no mount list")
+            .to_string()
+    }
+
+    fn retired(list: &MountList) -> Vec<String> {
+        list.retired.iter().map(LitStr::value).collect()
     }
 
     #[test]
     fn a_list_of_markers_retires_nothing() {
-        let mounts: NamedMounts = parse_quote!(domain::jobs::LapseHold, SendReminder,);
+        let mounts = list("domain::jobs::LapseHold, SendReminder,");
         assert_eq!(mounts.markers.len(), 2);
         assert!(mounts.retired.is_empty());
     }
 
     #[test]
     fn an_empty_list_mounts_and_retires_nothing() {
-        let mounts: NamedMounts = parse_quote!();
+        let mounts = list("");
         assert!(mounts.markers.is_empty());
         assert!(mounts.retired.is_empty());
     }
 
     #[test]
     fn retired_names_follow_the_markers() {
-        let mounts: NamedMounts =
-            parse_quote!(LapseHold, retired = ["send_reminder", "invoice.reminder"]);
+        let mounts = list("LapseHold, retired = [\"send_reminder\", \"invoice.reminder\"]");
         assert_eq!(mounts.markers.len(), 1);
         assert_eq!(retired(&mounts), ["send_reminder", "invoice.reminder"]);
     }
 
     #[test]
     fn retired_names_may_come_before_the_markers() {
-        let mounts: NamedMounts = parse_quote!(retired = ["send_reminder"], LapseHold);
+        let mounts = list("retired = [\"send_reminder\"], LapseHold");
         assert_eq!(
             (mounts.markers.len(), retired(&mounts)),
             (1, vec!["send_reminder".to_owned()])
@@ -97,7 +108,7 @@ mod tests {
 
     #[test]
     fn retired_names_may_stand_alone() {
-        let alone: NamedMounts = parse_quote!(retired = ["send_reminder",]);
+        let alone = list("retired = [\"send_reminder\",]");
         assert_eq!(
             (alone.markers.len(), retired(&alone)),
             (0, vec!["send_reminder".to_owned()])
@@ -106,26 +117,20 @@ mod tests {
 
     #[test]
     fn a_marker_named_retired_is_still_a_marker() {
-        let mounts: NamedMounts = parse_quote!(retired, Other);
+        let mounts = list("retired, Other");
         assert_eq!(mounts.markers.len(), 2);
         assert!(mounts.retired.is_empty());
     }
 
     #[test]
     fn another_key_is_refused() {
-        let other = parse2::<NamedMounts>(quote!(LapseHold, gone = ["a"]))
-            .err()
-            .expect("`gone` is no key")
-            .to_string();
+        let other = refusal("LapseHold, gone = [\"a\"]");
         assert!(other.contains("retired = ["), "{other}");
     }
 
     #[test]
     fn a_second_retired_is_refused() {
-        let twice = parse2::<NamedMounts>(quote!(retired = ["a"], retired = ["b"]))
-            .err()
-            .expect("`retired` twice")
-            .to_string();
+        let twice = refusal("retired = [\"a\"], retired = [\"b\"]");
         assert!(twice.contains("given twice"), "{twice}");
     }
 }

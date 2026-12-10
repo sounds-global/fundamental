@@ -1,4 +1,4 @@
-//! The process's resident memory, read from `/proc` with no unsafe code.
+//! The process's resident memory, read from `/proc` or `ps` with no unsafe code.
 
 use fundamental_bench::Rss;
 use fundamental_core::Error as _;
@@ -18,7 +18,17 @@ fn a_status_without_a_resident_set_is_refused() {
     assert_eq!(error.error_code(), "BENCH_005");
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn the_resident_set_ps_states_is_read_in_bytes() {
+    assert_eq!(
+        Rss::from_ps("  2048\n").expect("a size").bytes(),
+        2048 * 1024
+    );
+    let error = Rss::from_ps("\n").expect_err("no number");
+    assert_eq!(error.error_code(), "BENCH_005");
+}
+
+#[cfg(unix)]
 #[test]
 fn this_process_has_a_resident_set() {
     assert!(Rss::now().expect("read").bytes() > 0);

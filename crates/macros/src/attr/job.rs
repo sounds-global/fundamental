@@ -2,7 +2,7 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
@@ -10,10 +10,10 @@ use syn::{
     Signature, Token, Type, parse_macro_input,
 };
 
-use super::named_declaration::NamedDeclaration;
+use super::marker_name::marker_name;
 use super::stored_name::StoredName;
-use crate::derives::case::to_pascal_case;
 use crate::derives::jobs_path;
+use fundamental_stored_names::StoredNameKind;
 
 /// What a job function looks like, quoted by every signature error.
 const EXPECTED: &str = "a `#[job]` function is `async fn name(ctx: JobContext<'_, State>, \
@@ -98,7 +98,7 @@ fn build(args: &JobArgs, item: &ItemFn) -> TokenStream2 {
 /// The state type and stored name a well-formed job function declares.
 fn declaration<'a>(args: &JobArgs, item: &'a ItemFn) -> syn::Result<(&'a Type, LitStr)> {
     let state = state_type(item)?;
-    let name = StoredName(args.name.clone()).resolve(&item.sig.ident, NamedDeclaration::Job)?;
+    let name = StoredName(args.name.clone()).resolve(&item.sig.ident, StoredNameKind::Job)?;
     Ok((state, name))
 }
 
@@ -136,7 +136,7 @@ fn marker_arm(item: &ItemFn, name: &LitStr) -> TokenStream2 {
 }
 
 fn marker_ident(item: &ItemFn) -> Ident {
-    format_ident!("{}", to_pascal_case(&item.sig.ident.to_string()))
+    marker_name(&item.sig.ident)
 }
 
 /// The marker's `JobFunction` impl, which calls the function.
@@ -313,6 +313,8 @@ fn expected(span: Span, found: &str) -> syn::Error {
 mod tests {
     use syn::parse_quote;
 
+    use fundamental_stored_names::GIVEN_NAME_CASES;
+
     use super::*;
 
     fn lapse_hold() -> ItemFn {
@@ -390,7 +392,7 @@ mod tests {
             }
         };
         let name = StoredName(None)
-            .resolve(&item.sig.ident, NamedDeclaration::Job)
+            .resolve(&item.sig.ident, StoredNameKind::Job)
             .expect("a stored name");
         assert_eq!(name.value(), "type");
     }
@@ -518,6 +520,22 @@ mod tests {
                 "it does not return `Result<Fire, AnyError>`",
             ),
         ]);
+    }
+
+    #[test]
+    fn each_attribute_of_the_shared_cases_gives_the_name_the_cli_reads_from_it() {
+        let cases = GIVEN_NAME_CASES
+            .iter()
+            .filter(|case| case.kind == StoredNameKind::Job);
+        for case in cases {
+            let attribute = case.parsed().expect(case.attribute);
+            let args = match &attribute.meta {
+                syn::Meta::Path(_) => JobArgs::default(),
+                _ => attribute.parse_args::<JobArgs>().expect(case.attribute),
+            };
+            let given = args.name.map(|name| name.value());
+            assert_eq!(given.as_deref(), case.given, "{}", case.attribute);
+        }
     }
 
     #[test]

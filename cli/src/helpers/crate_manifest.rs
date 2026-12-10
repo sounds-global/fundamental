@@ -833,7 +833,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{FUNDAMENTAL_GIT, ShopProject, assert_not_a_table, logged};
+    use crate::helpers::{FUNDAMENTAL_GIT, ShopProject, assert_not_a_table, assert_span, logged};
 
     fn manifest_with(body: &str) -> (TempDir, CrateManifest) {
         let tmp = TempDir::new().unwrap();
@@ -1463,9 +1463,10 @@ mod tests {
         let (result, logs) =
             logged(|| m.insert_domain_dependency(DomainDependency::Fundamental, true));
         assert!(result.is_err());
-        assert!(
-            logs.contains("insert_domain_dependency{") && logs.contains("dependency=Fundamental"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "insert_domain_dependency",
+            &[("dependency", "Fundamental")],
         );
     }
 

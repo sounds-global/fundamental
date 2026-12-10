@@ -1,0 +1,9 @@
+# Codex refuses native reads and apply_patch here: this repository's code is reached through Gortex.
+[[hooks.PreToolUse]]
+matcher = '.*'
+
+[[hooks.PreToolUse.hooks]]
+command = 'gortex hook --agent=codex --mode=deny'
+statusMessage = 'Enforcing Gortex graph access policy...'
+timeout = 5
+type = 'command'

@@ -7,20 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::Variant as _;
-use fundamental_db::IsolationLevel;
-use fundamental_jobs::{ScheduleJobs, Scheduled};
 use fundamental_sql::SqlPool;
-use support::{Deadline, Recording, database_now, drain, drain_until_idle, effects, subject};
+use support::{
+    Deadline, Recording, database_now, drain, drain_until_idle, effects, schedule_created_at,
+    subject,
+};
 
 async fn schedule(pool: &SqlPool, kind: Deadline, name: &str, due: DateTime<Utc>) {
-    let subject = subject(name);
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, &subject, due).await
-        })
-        .await
-        .expect("scheduled");
-    assert_eq!(outcome, Scheduled::Created);
+    schedule_created_at(pool, kind, &subject(name), due).await;
 }
 
 #[tokio::test]

@@ -2852,6 +2852,7 @@ dependencies = [
  "tempfile",
  "toml 1.2.2+spec-1.1.0",
  "tracing",
+ "tracing-subscriber",
  "tracing-test",
 ]
 
@@ -2895,13 +2896,18 @@ dependencies = [
  "dialoguer",
  "fundamental",
  "fundamental_bench",
+ "fundamental_db",
+ "fundamental_db_migrator",
  "fundamental_dev",
  "fundamental_encryption",
+ "fundamental_jobs",
  "fundamental_local",
  "fundamental_manifest",
  "fundamental_messages_build",
  "fundamental_observability",
  "fundamental_package",
+ "fundamental_stored_names",
+ "fundamental_test_containers",
  "roxmltree",
  "serde_json",
  "syn 2.0.117",
@@ -3153,6 +3159,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "chrono",
+ "fundamental_command",
  "fundamental_core",
  "fundamental_db",
  "fundamental_db_migrator",
@@ -3195,6 +3202,7 @@ dependencies = [
  "keyring",
  "p256",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3264,6 +3272,7 @@ dependencies = [
  "fundamental",
  "fundamental_core",
  "fundamental_i18n_keys",
+ "fundamental_stored_names",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
@@ -3651,6 +3660,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fundamental_stored_names"
+version = "0.1.0"
+dependencies = [
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "fundamental_sync"
 version = "0.1.0"
 dependencies = [
@@ -3731,6 +3747,7 @@ dependencies = [
  "fundamental_test_containers",
  "futures",
  "reqwest",
+ "rustix",
  "serde_json",
  "testcontainers",
  "tokio",

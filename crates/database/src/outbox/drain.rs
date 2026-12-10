@@ -14,7 +14,8 @@ use super::{OutboxClaimer, OutboxRow, Relay, RetryPolicy};
 /// no transaction is held across the relay's I/O, and a dead worker's rows return when its
 /// lease expires. A row that fails is recorded ([`OutboxRow::note_failure`]) and deferred by
 /// `policy` through [`OutboxClaimer::record_failure`], only while it still carries this
-/// claim's lease, so one poison row cannot starve the queue. A row that cannot be decoded is
+/// claim's lease, so one poison row cannot starve the queue. The failure is logged here, once, at
+/// `warn!` with its code and its whole source chain. A row that cannot be decoded is
 /// never relayed. [`Relay`] performs the effect and marks the row, so a crash never marks a
 /// row whose effect did not commit.
 ///
@@ -61,7 +62,7 @@ where
                     code,
                     attempts = row.attempts(),
                     %retry_at,
-                    %error,
+                    error = ?error,
                     "outbox relay failed; deferred to its next attempt"
                 );
                 match claimer.record_failure(scope, &row, leased_until).await {
@@ -76,7 +77,7 @@ where
                         msg_id = %msg_id,
                         code = update_error.get().error_code(),
                         relay_code = code,
-                        %update_error,
+                        update_error = ?update_error,
                         "failed to record outbox relay failure; row stays claimable",
                     ),
                 }

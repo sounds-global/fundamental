@@ -20,8 +20,6 @@ mod mount_responders;
 mod mount_slices;
 mod mount_workers;
 mod name_arg;
-mod named_declaration;
-mod named_mounts;
 mod projection;
 mod recorded_names;
 mod respond;

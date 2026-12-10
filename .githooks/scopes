@@ -48,6 +48,7 @@ site
 sql
 sql_memory
 storage
+stored_names
 sync
 sync_server
 test
@@ -61,3 +62,9 @@ web
 ws
 ws_client
 ws_wire
+db
+db_migrator
+fundamental
+messages_app_fixture
+messages_fixture
+sqlx_sqlite

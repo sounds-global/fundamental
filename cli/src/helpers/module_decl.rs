@@ -103,7 +103,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
     use tempfile::TempDir;
 
     #[test]
@@ -492,10 +492,13 @@ mod tests {
             .find(|line| line.contains("ensure_lines{"))
             .unwrap_or_else(|| panic!("no ensure_lines span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(
-            opened.contains(&format!("path={}", path.display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "ensure_lines",
+            &[
+                ("path", &path.display().to_string()),
+                ("decl", "\"pub mod slices;\""),
+            ],
         );
-        assert!(opened.contains("decl=\"pub mod slices;\""), "{logs}");
     }
 }

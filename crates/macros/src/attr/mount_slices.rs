@@ -5,16 +5,15 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 
 use super::mount_expansion::expand_mounts;
-use super::named_declaration::NamedDeclaration;
-use super::named_mounts::NamedMounts;
 use super::recorded_names::RecordedNames;
 use crate::derives::{sync_path, sync_server_path};
+use fundamental_stored_names::{MountList, StoredNameKind};
 
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    expand_mounts(input, NamedDeclaration::Slice, build)
+    expand_mounts(input, StoredNameKind::Slice, build)
 }
 
-fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
+fn build(parsed: &MountList, recorded: &RecordedNames) -> TokenStream2 {
     let markers = &parsed.markers;
 
     let sync = sync_path();
@@ -37,7 +36,7 @@ fn build(parsed: &NamedMounts, recorded: &RecordedNames) -> TokenStream2 {
         .iter()
         .map(|marker| quote! { <#marker as #sync::Slice>::NAME })
         .collect();
-    let check = recorded.check(NamedDeclaration::Slice, &names, &parsed.retired);
+    let check = recorded.check(&names, &parsed.retired);
 
     quote! {
         #[cfg(not(target_arch = "wasm32"))]
@@ -63,12 +62,12 @@ mod tests {
 
     /// What a list of two slices and one retired name expands to.
     fn expanded() -> String {
-        let parsed: NamedMounts = parse_quote!(
+        let parsed: MountList = parse_quote!(
             domain::sync::Mine,
             domain::sync::MySummary,
             retired = ["theirs"]
         );
-        build(&parsed, &RecordedNames::default()).to_string()
+        build(&parsed, &RecordedNames::empty(StoredNameKind::Slice)).to_string()
     }
 
     #[test]

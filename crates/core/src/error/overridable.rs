@@ -3,9 +3,13 @@
 #[cfg(not(feature = "std"))]
 use alloc::borrow::Cow;
 #[cfg(not(feature = "std"))]
+use alloc::sync::Arc;
+#[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 #[cfg(feature = "std")]
 use std::borrow::Cow;
+#[cfg(feature = "std")]
+use std::sync::Arc;
 
 use super::Error;
 use crate::validate::ValidationError;
@@ -152,5 +156,110 @@ impl<T: ErrorOverride> ErrorOverride for Option<T> {
 
     fn override_exit_code(&self) -> Option<i32> {
         self.as_ref().and_then(ErrorOverride::override_exit_code)
+    }
+}
+
+/// `Arc<T>` delegates to the source it shares, so one error can be held by two owners and an
+/// `#[error(transparent)]` variant can forward it whole.
+impl<T: ErrorOverride + ?Sized> ErrorOverride for Arc<T> {
+    fn override_error_code(&self) -> Option<&'static str> {
+        T::override_error_code(self)
+    }
+
+    fn override_display_message(&self) -> Option<Cow<'_, str>> {
+        T::override_display_message(self)
+    }
+
+    fn override_developer_message(&self) -> Option<Cow<'_, str>> {
+        T::override_developer_message(self)
+    }
+
+    fn override_http_status_code(&self) -> Option<u16> {
+        T::override_http_status_code(self)
+    }
+
+    fn override_is_retryable(&self) -> Option<bool> {
+        T::override_is_retryable(self)
+    }
+
+    fn override_retry_after_secs(&self) -> Option<Option<u64>> {
+        T::override_retry_after_secs(self)
+    }
+
+    fn override_message_numbers(&self) -> Option<Vec<(&'static str, i64)>> {
+        T::override_message_numbers(self)
+    }
+
+    fn override_field_errors(&self) -> Option<Vec<ValidationError>> {
+        T::override_field_errors(self)
+    }
+
+    fn override_exit_code(&self) -> Option<i32> {
+        T::override_exit_code(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::fmt::{self, Display, Formatter};
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use super::ErrorOverride;
+    use crate::Error;
+
+    #[derive(Debug)]
+    struct Refused;
+
+    impl Display for Refused {
+        fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+            formatter.write_str("refused")
+        }
+    }
+
+    impl core::error::Error for Refused {}
+
+    impl Error for Refused {
+        fn error_code(&self) -> &'static str {
+            "TEST_001"
+        }
+
+        fn display_message(&self) -> Cow<'_, str> {
+            Cow::Borrowed("refused")
+        }
+
+        fn http_status_code(&self) -> u16 {
+            409
+        }
+
+        fn is_retryable(&self) -> bool {
+            true
+        }
+
+        fn exit_code(&self) -> i32 {
+            75
+        }
+    }
+
+    #[test]
+    fn a_shared_error_overrides_as_the_error_it_shares() {
+        let shared = Arc::new(Refused);
+
+        assert_eq!(
+            (
+                shared.override_error_code(),
+                shared.override_display_message(),
+                shared.override_http_status_code(),
+                shared.override_is_retryable(),
+                shared.override_exit_code(),
+            ),
+            (
+                Some("TEST_001"),
+                Some(Cow::Borrowed("refused")),
+                Some(409),
+                Some(true),
+                Some(75),
+            )
+        );
     }
 }

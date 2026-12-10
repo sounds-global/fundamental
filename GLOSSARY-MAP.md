@@ -35,7 +35,7 @@ below may point at a file that does not exist yet. Decisions that span contexts 
   Crates: `i18n`, `i18n_keys`, `messages`, `messages_build`.
 - [Build and tooling](./docs/glossary/build-and-tooling.md): the `fun` tool and what it drives:
   the build engine, the development loop, local origins, commands, packages and benchmarks.
-  Crates: `cli`, `build`, `dev`, `local`, `command`, `package`, `bench`.
+  Crates: `cli`, `build`, `dev`, `local`, `command`, `package`, `bench`, `stored_names`.
 - [Test support](./docs/glossary/test-support.md): what a workspace's tests run on: the
   headless browser, container fixtures, isolation guards and render snapshots.
   Crates: `test_browser`, `test_containers`, `test_isolation`, `test_render`.

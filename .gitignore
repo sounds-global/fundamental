@@ -12,3 +12,7 @@ target/
 .pi/
 .rules
 opencode.json
+
+# The per-machine Claude settings and the files `gortex init` writes for other assistants.
+.gemini/
+GEMINI.md

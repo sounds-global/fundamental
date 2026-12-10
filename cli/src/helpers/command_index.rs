@@ -5,10 +5,13 @@ use std::fs::{read_dir, read_to_string};
 use std::path::{Path, PathBuf};
 
 use fundamental::CommandAddress;
+use syn::parse::{ParseStream, Parser as _};
+use syn::punctuated::Punctuated;
+use syn::{Expr, File, Ident, Item, ItemFn, LitStr, Macro, Token, bracketed, parse_file};
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::helpers::{CommandEntry, CommandSource, Manifest, Project};
+use crate::helpers::{CommandEntry, CommandSource, Manifest, NamespaceCommand, Project};
 
 /// Every command a project can run, keyed by address, read from sources so listing builds nothing.
 ///
@@ -16,6 +19,8 @@ use crate::helpers::{CommandEntry, CommandSource, Manifest, Project};
 #[derive(Debug, Default)]
 pub(crate) struct CommandIndex {
     entries: BTreeMap<String, CommandEntry>,
+    /// The namespaces an app's `commands` binary serves whole, in app then source order.
+    namespaces: Vec<NamespaceCommand>,
 }
 
 impl CommandIndex {
@@ -44,12 +49,18 @@ impl CommandIndex {
         }
 
         for app in project.apps_with_commands() {
-            for entry in scan_app(project.root(), &app)? {
+            let scanned = scan_app(project.root(), &app)?;
+            for entry in scanned.commands {
                 index.insert(entry)?;
             }
+            index.namespaces.extend(scanned.namespaces);
         }
 
-        debug!(addresses = index.entries.len(), "built the command index");
+        debug!(
+            addresses = index.entries.len(),
+            namespaces = index.namespaces.len(),
+            "built the command index"
+        );
         Ok(index)
     }
 
@@ -74,8 +85,9 @@ impl CommandIndex {
         self.entries.values()
     }
 
+    /// How many addresses the project lists: each command, and each namespace served whole.
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.namespaces.len()
     }
 
     pub(crate) fn by_namespace(&self) -> BTreeMap<&str, Vec<&CommandEntry>> {
@@ -89,13 +101,36 @@ impl CommandIndex {
         grouped
     }
 
-    /// The addresses declared by `app`'s `commands` binary, sorted, for the drift gate.
+    /// The namespaces an app's `commands` binary serves whole.
+    pub(crate) fn namespaces(&self) -> impl Iterator<Item = &NamespaceCommand> {
+        self.namespaces.iter()
+    }
+
+    /// The apps' commands that serve `namespace` whole, one for each app that lists one.
+    pub(crate) fn serving(&self, namespace: &str) -> Vec<&NamespaceCommand> {
+        self.namespaces
+            .iter()
+            .filter(|served| served.namespace == namespace)
+            .collect()
+    }
+
+    /// The addresses declared by `app`'s `commands` binary, sorted, for the drift gate: each
+    /// `#[command]`, and `<namespace>:*` for each namespace it serves whole.
     pub(crate) fn addresses_for_app(&self, app: &str) -> Vec<String> {
-        self.entries
+        let mut addresses: Vec<String> = self
+            .entries
             .values()
             .filter(|e| e.source.app() == Some(app))
             .map(CommandEntry::address_string)
-            .collect()
+            .chain(
+                self.namespaces
+                    .iter()
+                    .filter(|served| served.app == app)
+                    .map(NamespaceCommand::address),
+            )
+            .collect();
+        addresses.sort_unstable();
+        addresses
     }
 
     /// The address closest to `requested`, within a third of its length.
@@ -110,14 +145,22 @@ impl CommandIndex {
     }
 }
 
-/// The `#[command]`s of `app`: its `src/bin/commands.rs` and every `.rs` file in
+/// What an app's command sources declare: its `#[command]`s, and the namespaces its
+/// `commands_main!` serves whole.
+#[derive(Debug, Default)]
+struct Scanned {
+    commands: Vec<CommandEntry>,
+    namespaces: Vec<NamespaceCommand>,
+}
+
+/// The commands of `app`: its `src/bin/commands.rs` and every `.rs` file in
 /// `src/bin/commands/`, in path order.
 ///
 /// # Errors
 /// [`CliError::FileIo`] naming the `commands` directory when it or one of its entries cannot be
 /// listed, or naming a source file that cannot be read.
 #[instrument(level = "debug", skip(root), fields(root = %root.display()))]
-fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
+fn scan_app(root: &Path, app: &str) -> Result<Scanned, CliError> {
     let bin = root.join("apps").join(app).join("src").join("bin");
     let mut sources = Vec::new();
     let single = bin.join("commands.rs");
@@ -137,26 +180,25 @@ fn scan_app(root: &Path, app: &str) -> Result<Vec<CommandEntry>, CliError> {
         sources.extend(listing);
     }
 
-    let mut entries = Vec::new();
+    let mut scanned = Scanned::default();
     for path in sources {
-        entries.extend(scan_file(root, app, &path)?);
+        let file = scan_file(root, app, &path)?;
+        scanned.commands.extend(file.commands);
+        scanned.namespaces.extend(file.namespaces);
     }
-    Ok(entries)
+    Ok(scanned)
 }
 
-/// The `#[command]`s declared in the source file at `path`, one of `app`'s; a file that does not
-/// parse, or a `#[command]` it cannot read, is skipped with a `debug` event.
+/// The `#[command]`s declared in the source file at `path`, one of `app`'s, and the namespaces
+/// its `commands_main!` serves whole; a file that does not parse, or a `#[command]` or a
+/// `commands_main!` it cannot read, is skipped with a `debug` event.
 ///
 /// # Errors
 /// [`CliError::FileIo`] naming `path` when the file cannot be read.
 #[instrument(level = "debug", skip(root), fields(path = %path.display()))]
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Vec<CommandEntry>, CliError> {
-    let text = read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
-    // An unparseable file is cargo's to report; listing must not fail on unrelated mid-edit sources.
-    let Ok(file) = syn::parse_file(&text) else {
-        debug!(path = %path.display(), "skipped a file that does not parse");
-        return Ok(Vec::new());
+fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Scanned, CliError> {
+    let Some(file) = parsed_source(path)? else {
+        return Ok(Scanned::default());
     };
     let declared_in = path
         .strip_prefix(root)
@@ -165,56 +207,141 @@ fn scan_file(root: &Path, app: &str, path: &PathBuf) -> Result<Vec<CommandEntry>
         .to_string();
 
     let mut entries = Vec::new();
+    let mut namespaces = Vec::new();
     for item in file.items {
-        let syn::Item::Fn(function) = item else {
-            continue;
-        };
-        let Some(attribute) = function.attrs.iter().find(|a| a.path().is_ident("command")) else {
-            continue;
-        };
-        let mut namespace: Option<String> = None;
-        let mut name: Option<String> = None;
-        let mut description: Option<String> = None;
-        // Skipped rather than refused: the compiler reports it better, and the drift gate proves agreement.
-        let parsed = attribute.parse_nested_meta(|meta| {
-            let target = if meta.path.is_ident("namespace") {
-                &mut namespace
-            } else if meta.path.is_ident("name") {
-                &mut name
-            } else if meta.path.is_ident("description") {
-                &mut description
-            } else {
-                return Ok(());
-            };
-            let literal: syn::LitStr = meta.value()?.parse()?;
-            *target = Some(literal.value());
-            Ok(())
-        });
-        if parsed.is_err() {
-            debug!(path = %declared_in, "skipped an unparsable #[command] attribute");
-            continue;
+        match item {
+            Item::Fn(function) => {
+                entries.extend(declared_command(&function, app, &declared_in));
+            }
+            Item::Macro(invocation) => {
+                namespaces.extend(served_namespaces(&invocation.mac, app, &declared_in));
+            }
+            _ => {}
         }
-
-        let Some(namespace) = namespace else {
-            debug!(path = %declared_in, "skipped a #[command] with no namespace");
-            continue;
-        };
-        // The same fallback the macro applies.
-        let name = name.unwrap_or_else(|| function.sig.ident.to_string().replace('_', "-"));
-        let Ok(address) = CommandAddress::new(&namespace, &name) else {
-            debug!(path = %declared_in, "skipped a #[command] whose address is not legal");
-            continue;
-        };
-        entries.push(CommandEntry {
-            address,
-            description,
-            source: CommandSource::Rust {
-                app: app.to_owned(),
-                declared_in: declared_in.clone(),
-            },
-        });
     }
-    Ok(entries)
+    Ok(Scanned {
+        commands: entries,
+        namespaces,
+    })
+}
+
+/// The source file at `path`, parsed; `None`, with a `debug` event, for one that does not parse.
+///
+/// # Errors
+/// [`CliError::FileIo`] naming `path` when the file cannot be read.
+fn parsed_source(path: &PathBuf) -> Result<Option<File>, CliError> {
+    let text = read_to_string(path).map_err(|e| CliError::file_io(path, e))?;
+    // An unparseable file is cargo's to report; listing must not fail on unrelated mid-edit sources.
+    let Ok(file) = parse_file(&text) else {
+        debug!(path = %path.display(), "skipped a file that does not parse");
+        return Ok(None);
+    };
+    Ok(Some(file))
+}
+
+/// The command `function` declares with `#[command]`, one of `app`'s in the file `declared_in`.
+/// `None` for a function that is no command, or one whose `#[command]` cannot be read, which
+/// is skipped with a `debug` event.
+#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
+fn declared_command(function: &ItemFn, app: &str, declared_in: &str) -> Option<CommandEntry> {
+    let attribute = function
+        .attrs
+        .iter()
+        .find(|a| a.path().is_ident("command"))?;
+    let mut namespace: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut description: Option<String> = None;
+    // Skipped rather than refused: the compiler reports it better, and the drift gate proves agreement.
+    let parsed = attribute.parse_nested_meta(|meta| {
+        let target = if meta.path.is_ident("namespace") {
+            &mut namespace
+        } else if meta.path.is_ident("name") {
+            &mut name
+        } else if meta.path.is_ident("description") {
+            &mut description
+        } else {
+            return Ok(());
+        };
+        let literal: LitStr = meta.value()?.parse()?;
+        *target = Some(literal.value());
+        Ok(())
+    });
+    if parsed.is_err() {
+        debug!(path = %declared_in, "skipped an unparsable #[command] attribute");
+        return None;
+    }
+
+    let Some(namespace) = namespace else {
+        debug!(path = %declared_in, "skipped a #[command] with no namespace");
+        return None;
+    };
+    // The same fallback the macro applies.
+    let name = name.unwrap_or_else(|| function.sig.ident.to_string().replace('_', "-"));
+    let Ok(address) = CommandAddress::new(&namespace, &name) else {
+        debug!(path = %declared_in, "skipped a #[command] whose address is not legal");
+        return None;
+    };
+    Some(CommandEntry {
+        address,
+        description,
+        source: CommandSource::Rust {
+            app: app.to_owned(),
+            declared_in: declared_in.to_owned(),
+        },
+    })
+}
+
+/// The namespaces a `commands_main!` invocation serves whole: one for each framework command
+/// in its `commands` list that serves a namespace. Any other macro serves none.
+fn served_namespaces(invocation: &Macro, app: &str, declared_in: &str) -> Vec<NamespaceCommand> {
+    let is_commands_main = invocation
+        .path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "commands_main");
+    if !is_commands_main {
+        return Vec::new();
+    }
+    // Skipped rather than refused: the compiler reports it better, and the drift gate proves agreement.
+    let Ok(listed) = listed_commands.parse2(invocation.tokens.clone()) else {
+        debug!(path = %declared_in, "skipped an unparsable commands_main!");
+        return Vec::new();
+    };
+    listed
+        .iter()
+        .filter_map(|path| {
+            let segments: Vec<String> = path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            NamespaceCommand::listed_as(&segments, app, declared_in)
+        })
+        .collect()
+}
+
+/// The paths in the `commands = [..]` list of a `commands_main!` invocation.
+fn listed_commands(input: ParseStream<'_>) -> syn::Result<Vec<syn::Path>> {
+    let mut listed = Vec::new();
+    while !input.is_empty() {
+        let key: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        if key == "commands" {
+            let content;
+            bracketed!(content in input);
+            listed.extend(Punctuated::<syn::Path, Token![,]>::parse_terminated(
+                &content,
+            )?);
+        } else {
+            input.parse::<Expr>()?;
+        }
+        if input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        } else {
+            break;
+        }
+    }
+    Ok(listed)
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {
@@ -330,6 +457,59 @@ mod tests {
             index.addresses_for_app("layer0"),
             vec!["mint:operator-token"]
         );
+    }
+
+    const JOBS_MAIN: &str = r"
+        struct Commands;
+
+        fundamental::commands_main! {
+            context = Commands::connect().await,
+            commands = [hello, fundamental::jobs::jobs],
+        }
+    ";
+
+    #[test]
+    fn a_framework_command_listed_in_commands_main_serves_its_namespace() {
+        let (_t, p, m) = project("[project]\n", Some(("worker", JOBS_MAIN)));
+        let index = CommandIndex::build(&p, &m).expect("builds");
+
+        let serving = index.serving("jobs");
+        assert_eq!(serving.len(), 1);
+        assert_eq!(serving[0].app, "worker");
+        assert_eq!(
+            serving[0].declared_in,
+            "apps/worker/src/bin/commands/thing.rs"
+        );
+        assert!(index.get("jobs:lapse_hold").is_none(), "no address per job");
+        assert!(index.serving("inbox").is_empty());
+    }
+
+    #[test]
+    fn a_served_namespace_is_one_address_of_its_app_for_the_drift_gate() {
+        let source = format!(
+            "{JOBS_MAIN}\n#[command(namespace = \"app\")]\nasync fn hello(_c: &Commands, _a: CommandArgs) -> Result<(), CommandError> {{ Ok(()) }}"
+        );
+        let (_t, p, m) = project("[project]\n", Some(("worker", &source)));
+        let index = CommandIndex::build(&p, &m).expect("builds");
+
+        assert_eq!(index.addresses_for_app("worker"), ["app:hello", "jobs:*"]);
+        assert_eq!(index.len(), 2);
+    }
+
+    #[test]
+    fn a_commands_main_listing_only_the_apps_own_commands_serves_no_namespace() {
+        let source = "commands_main! { context = Commands, commands = [hello, jobs] }";
+        let (_t, p, m) = project("[project]\n", Some(("worker", source)));
+        let index = CommandIndex::build(&p, &m).expect("builds");
+        assert_eq!(index.namespaces().count(), 0);
+    }
+
+    #[test]
+    fn a_commands_main_that_does_not_parse_is_skipped() {
+        let source = "commands_main! { context = , commands = [fundamental::jobs::jobs] }";
+        let (_t, p, m) = project("[project]\n", Some(("worker", source)));
+        let index = CommandIndex::build(&p, &m).expect("builds");
+        assert_eq!(index.namespaces().count(), 0);
     }
 
     #[test]

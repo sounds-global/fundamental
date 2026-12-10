@@ -299,7 +299,7 @@ fn only_crate<T>(crates: Vec<T>) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::{DomainsProject, ShopProject, logged};
+    use crate::helpers::{DomainsProject, ShopProject, assert_span, logged};
     use std::fs;
     use tempfile::TempDir;
 
@@ -375,10 +375,10 @@ mod tests {
         let ((), text) = logged(|| {
             fixture.project().domain_crates();
         });
-        assert!(text.contains("domain_crates{"), "{text}");
-        assert!(
-            text.contains(&format!("root={}", fixture.project().root().display())),
-            "{text}"
+        assert_span(
+            &text,
+            "domain_crates",
+            &[("root", &fixture.project().root().display().to_string())],
         );
     }
 
@@ -420,9 +420,10 @@ mod tests {
             .find(|line| line.contains("domain_chosen{"))
             .unwrap_or_else(|| panic!("no domain_chosen span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(
-            opened.contains(&format!("root={}", shop.project().root().display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "domain_chosen",
+            &[("root", &shop.project().root().display().to_string())],
         );
         assert!(!logs.contains("ERROR"), "{logs}");
     }
@@ -724,9 +725,10 @@ mod tests {
             .find(|line| line.contains("domains_chosen{"))
             .unwrap_or_else(|| panic!("no domains_chosen span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(
-            opened.contains(&format!("root={}", shop.project().root().display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "domains_chosen",
+            &[("root", &shop.project().root().display().to_string())],
         );
         assert!(!logs.contains("ERROR"), "{logs}");
     }
@@ -787,7 +789,7 @@ mod tests {
         let shop = ShopProject::new();
         let project = shop.project();
         let (_domain, logs) = logged(|| project.app_domains("www"));
-        assert!(logs.contains("app_domains{app=\"www\""), "{logs}");
+        assert_span(&logs, "app_domains", &[("app", "\"www\"")]);
     }
 
     #[test]

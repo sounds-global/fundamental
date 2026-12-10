@@ -292,6 +292,8 @@ async fn a_job_is_scheduled_moved_and_cancelled_by_its_marker_in_the_callers_tra
     let due = database_now(&pool).await + TimeDelta::hours(1);
     let later = due + TimeDelta::hours(1);
 
+    // Opens its own transaction: the test is about scheduling by marker in the caller's
+    // transaction, so it does not go through the support helper.
     let scheduled = pool
         .transaction(IsolationLevel::Serializable, async |tx| {
             tx.schedule(Remind, &invoice, due).await
@@ -329,6 +331,7 @@ async fn a_job_scheduled_in_a_transaction_that_rolls_back_is_never_pending() {
     let invoice = subject("invoice/1");
     let due = database_now(&pool).await + TimeDelta::hours(1);
 
+    // Opens its own transaction: the test makes the caller's transaction fail after it schedules.
     let abandoned: Result<(), JobError> = pool
         .transaction(IsolationLevel::Serializable, async |tx| {
             assert_eq!(
@@ -430,19 +433,15 @@ async fn a_drain_refuses_a_mounted_job_named_as_a_kind_it_serves() {
 
 #[tokio::test]
 #[traced_test]
-async fn a_refused_mount_is_logged_with_the_surface_and_the_names_being_mounted() {
+async fn a_refused_mount_is_left_to_the_application_to_log() {
     let (_schema, pool) = schema_with_jobs().await;
     let two_functions = JobMounts::new(App::done())
         .mount::<LapseHold>()
         .mount::<LapseHoldAgain>();
 
-    let refused = JobsSurface::mounting("jobs", pool, two_functions, JobsSettings::default());
+    let _refused = JobsSurface::mounting("jobs", pool, two_functions, JobsSettings::default());
 
-    assert!(refused.is_err());
-    assert!(logs_contain(
-        "jobs.mount{surface=\"jobs\" jobs=[\"lapse_hold\", \"lapse_hold\"]}"
-    ));
-    assert!(logs_contain("served_twice"));
+    assert!(!logs_contain("served_twice"));
 }
 
 #[tokio::test]

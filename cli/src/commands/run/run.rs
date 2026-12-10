@@ -2,20 +2,21 @@
 //!
 //! Two sources claiming one address are refused, so a script never shadows a Rust command.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::{Command, ExitStatus};
 
 use serde_json::{Value, json};
 
-use tracing::{debug, instrument};
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 use super::RunArgs;
 use crate::emit::emit;
 use crate::helpers::{
-    CommandEntry, CommandIndex, CommandSource, Manifest, Project, capture_program, resolve_app_bin,
-    run_program,
+    CommandEntry, CommandIndex, CommandSource, Manifest, NamespaceCommand, Project,
+    capture_program, resolve_app_bin, run_program,
 };
 use crate::{CliError, CliResult, CommandContext};
 
@@ -37,6 +38,11 @@ pub(crate) fn run(args: RunArgs, ctx: CommandContext) -> CliResult<()> {
     let ui = ctx.ui();
     let address = args.name.clone().expect("checked above");
     let Some(entry) = index.get(&address) else {
+        // A name of a namespace an app serves whole is known only to that app's binary.
+        if let Some(app) = namespace_app(&index, &address, args.app.as_deref())? {
+            debug!(command = %address, source = "namespace", package = %app, "dispatching to the commands bin");
+            return run_in_commands_bin(&project, &app, &address, &args, &ctx);
+        }
         let suggestion = index
             .nearest(&address)
             .map(|near| format!(" Did you mean `{near}`?"))
@@ -59,18 +65,61 @@ pub(crate) fn run(args: RunArgs, ctx: CommandContext) -> CliResult<()> {
             // `--app` matters only for a second binary built from the same sources.
             let package = args.app.clone().unwrap_or_else(|| app.clone());
             debug!(command = %address, source = "rust", package = %package, "dispatching to the commands bin");
-            let bin = resolve_bin(&project, &package, args.bin.as_deref())?;
-            let cargo_args = cargo_args(
-                Some(&package),
-                &bin,
-                Some(&address),
-                &args.args,
-                args.release,
-            );
-            ui.section(format!("Run {address}"));
-            ui.detail(format!("cargo {}", cargo_args.join(" ")));
-            cargo_run(&cargo_args)
+            run_in_commands_bin(&project, &package, &address, &args, &ctx)
         }
+    }
+}
+
+/// Runs `address` in `package`'s `commands` binary, with the passthrough arguments.
+fn run_in_commands_bin(
+    project: &Project,
+    package: &str,
+    address: &str,
+    args: &RunArgs,
+    ctx: &CommandContext,
+) -> CliResult<()> {
+    let ui = ctx.ui();
+    let bin = resolve_bin(project, package, args.bin.as_deref())?;
+    let cargo_args = cargo_args(Some(package), &bin, Some(address), &args.args, args.release);
+    ui.section(format!("Run {address}"));
+    ui.detail(format!("cargo {}", cargo_args.join(" ")));
+    cargo_run(&cargo_args)
+}
+
+/// The app whose `commands` binary serves the whole namespace of `address`: the one `--app`
+/// names, else the only one that serves it. `None` when no app does.
+///
+/// # Errors
+/// [`CliError::NamespaceServedBySeveralApps`] when several apps serve it and `--app` names none.
+#[instrument(skip(index), fields(namespace = Empty, serving = Empty))]
+fn namespace_app(
+    index: &CommandIndex,
+    address: &str,
+    app: Option<&str>,
+) -> CliResult<Option<String>> {
+    let Some((namespace, _)) = address.split_once(':') else {
+        return Ok(None);
+    };
+    let serving = index.serving(namespace);
+    let apps = serving
+        .iter()
+        .map(|served| served.app.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let span = Span::current();
+    span.record("namespace", namespace);
+    span.record("serving", apps.as_str());
+    match (app, serving.as_slice()) {
+        (Some(app), _) => Ok(serving
+            .iter()
+            .find(|served| served.app == app)
+            .map(|served| served.app.clone())),
+        (None, []) => Ok(None),
+        (None, [only]) => Ok(Some(only.app.clone())),
+        (None, _several) => Err(CliError::NamespaceServedBySeveralApps {
+            namespace: namespace.to_owned(),
+            apps,
+        }),
     }
 }
 
@@ -93,11 +142,11 @@ fn list(
         return Ok(());
     }
 
-    let grouped = index.by_namespace();
-    let shown: Vec<(&str, &Vec<&CommandEntry>)> = grouped
+    let grouped = listed(index);
+    let shown: Vec<(&str, &Listed<'_>)> = grouped
         .iter()
         .filter(|(namespace, _)| filter.as_deref().is_none_or(|f| **namespace == f))
-        .map(|(namespace, entries)| (*namespace, entries))
+        .map(|(namespace, listed)| (*namespace, listed))
         .collect();
 
     if shown.is_empty() {
@@ -111,7 +160,7 @@ fn list(
         return Ok(());
     }
 
-    let total: usize = shown.iter().map(|(_, e)| e.len()).sum();
+    let total: usize = shown.iter().map(|(_, listed)| listed.len()).sum();
     ui.section(format!(
         "fun run — {total} address{} in {} namespace{}",
         if total == 1 { "" } else { "es" },
@@ -121,27 +170,22 @@ fn list(
     ui.blank();
 
     // The whole, copyable address, in one column width across namespaces (`CommandAddress` is ASCII).
-    let addresses: Vec<String> = shown
+    let width = shown
         .iter()
-        .flat_map(|(_, entries)| entries.iter())
-        .map(|e| e.address.to_string())
-        .collect();
-    let width = addresses
-        .iter()
-        .map(|a| a.chars().count())
+        .flat_map(|(_, listed)| listed.rows())
+        .map(|(address, _)| address.chars().count())
         .max()
         .unwrap_or(0);
 
     let room = description_room(width);
 
-    for (index, (namespace, entries)) in shown.iter().enumerate() {
+    for (index, (namespace, listed)) in shown.iter().enumerate() {
         if index > 0 {
             ui.blank();
         }
-        ui.note(format!("{namespace} — {}", owners(entries)));
-        for entry in *entries {
-            let address = entry.address.to_string();
-            let description = entry.description.as_deref().map(|d| clamp(d, room));
+        ui.note(format!("{namespace} — {}", listed.owners()));
+        for (address, description) in listed.rows() {
+            let description = description.map(|d| clamp(d, room));
             ui.entry(&address, width, description.as_deref());
         }
     }
@@ -174,16 +218,66 @@ fn clamp(text: &str, room: Option<usize>) -> String {
     format!("{}…", kept.trim_end())
 }
 
-fn owners(entries: &[&CommandEntry]) -> String {
-    let apps: BTreeSet<&str> = entries.iter().filter_map(|e| e.source.app()).collect();
-    let files: BTreeSet<String> = entries
-        .iter()
-        .filter(|e| e.source.app().is_none())
-        .map(|e| e.source.to_string())
-        .collect();
-    let mut parts: Vec<String> = files.into_iter().collect();
-    parts.extend(apps.into_iter().map(str::to_string));
-    parts.join(" · ")
+/// What `fun run --list` shows under one namespace: its commands, then the commands that serve
+/// it whole.
+#[derive(Default)]
+struct Listed<'a> {
+    entries: Vec<&'a CommandEntry>,
+    served: Vec<&'a NamespaceCommand>,
+}
+
+impl Listed<'_> {
+    fn len(&self) -> usize {
+        self.entries.len() + self.served.len()
+    }
+
+    /// Each row's copyable address and its description: a command's own address, and
+    /// `<namespace>:<name>` for a namespace served whole.
+    fn rows(&self) -> impl Iterator<Item = (String, Option<&str>)> {
+        let commands = self
+            .entries
+            .iter()
+            .map(|entry| (entry.address.to_string(), entry.description.as_deref()));
+        let served = self
+            .served
+            .iter()
+            .map(|served| (served.usage(), Some(served.description)));
+        commands.chain(served)
+    }
+
+    fn owners(&self) -> String {
+        let apps: BTreeSet<&str> = self
+            .entries
+            .iter()
+            .filter_map(|e| e.source.app())
+            .chain(self.served.iter().map(|served| served.app.as_str()))
+            .collect();
+        let files: BTreeSet<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.source.app().is_none())
+            .map(|e| e.source.to_string())
+            .collect();
+        let mut parts: Vec<String> = files.into_iter().collect();
+        parts.extend(apps.into_iter().map(str::to_string));
+        parts.join(" · ")
+    }
+}
+
+/// The index by namespace, sorted: each namespace's commands and the commands serving it whole.
+fn listed(index: &CommandIndex) -> BTreeMap<&str, Listed<'_>> {
+    let mut grouped: BTreeMap<&str, Listed<'_>> = BTreeMap::new();
+    for (namespace, entries) in index.by_namespace() {
+        grouped.entry(namespace).or_default().entries = entries;
+    }
+    for served in index.namespaces() {
+        grouped
+            .entry(served.namespace)
+            .or_default()
+            .served
+            .push(served);
+    }
+    grouped
 }
 
 /// The index as JSON.
@@ -203,6 +297,20 @@ fn render_json(index: &CommandIndex, filter: Option<&str>) -> CliResult<String> 
                 "app": entry.source.app(),
             })
         })
+        .chain(
+            index
+                .namespaces()
+                .filter(|served| filter.is_none_or(|f| served.namespace == f))
+                .map(|served| {
+                    json!({
+                        "address": served.address(),
+                        "namespace": served.namespace,
+                        "name": served.name(),
+                        "description": served.description,
+                        "app": served.app,
+                    })
+                }),
+        )
         .collect();
     serde_json::to_string_pretty(&rows).map_err(|cause| CliError::Serialize {
         what: "the command index".to_string(),
@@ -414,6 +522,117 @@ mod tests {
 
     use super::*;
 
+    use std::fs;
+
+    use fundamental::Error as _;
+    use tempfile::TempDir;
+
+    use crate::helpers::{assert_span, logged};
+
+    /// A project whose apps each have a `commands` binary with the given source.
+    fn project_with(apps: &[(&str, &str)]) -> (TempDir, CommandIndex) {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("fun.toml"), "[project]\n").unwrap();
+        for (app, source) in apps {
+            let bin = tmp.path().join("apps").join(app).join("src").join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            fs::write(bin.join("commands.rs"), source).unwrap();
+        }
+        let project = Project::discover_from(tmp.path()).unwrap();
+        let manifest = Manifest::load(&project.manifest_path()).unwrap();
+        let index = CommandIndex::build(&project, &manifest).expect("builds");
+        (tmp, index)
+    }
+
+    const SERVES_JOBS: &str =
+        "fundamental::commands_main! { context = Commands, commands = [fundamental::jobs::jobs] }";
+
+    #[test]
+    fn a_job_name_is_forwarded_to_the_app_that_serves_the_jobs_namespace() {
+        let (_tmp, index) = project_with(&[("worker", SERVES_JOBS)]);
+        assert_eq!(
+            namespace_app(&index, "jobs:lapse_hold", None).expect("one app"),
+            Some("worker".to_string())
+        );
+        assert_eq!(
+            namespace_app(&index, "jobs:invoice.reminder", None).expect("one app"),
+            Some("worker".to_string())
+        );
+    }
+
+    #[test]
+    fn a_namespace_no_app_serves_is_forwarded_nowhere() {
+        let (_tmp, index) = project_with(&[("worker", SERVES_JOBS)]);
+        assert_eq!(namespace_app(&index, "inbox:parked", None).unwrap(), None);
+        assert_eq!(namespace_app(&index, "jobs", None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_namespace_several_apps_serve_needs_the_app_named() {
+        let (_tmp, index) = project_with(&[("api", SERVES_JOBS), ("worker", SERVES_JOBS)]);
+
+        let err = namespace_app(&index, "jobs:lapse_hold", None).expect_err("ambiguous");
+        assert_eq!(err.error_code(), "CLI_110");
+        assert!(
+            matches!(&err, CliError::NamespaceServedBySeveralApps { namespace, apps }
+                if namespace == "jobs" && apps == "api, worker"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("--app <name>"), "{err}");
+
+        assert_eq!(
+            namespace_app(&index, "jobs:lapse_hold", Some("worker")).unwrap(),
+            Some("worker".to_string())
+        );
+        assert_eq!(
+            namespace_app(&index, "jobs:lapse_hold", Some("web")).unwrap(),
+            None,
+            "an app that does not serve it"
+        );
+    }
+
+    #[test]
+    fn the_namespace_and_the_apps_serving_it_are_on_the_span_and_the_refusal_is_not_logged() {
+        let (_tmp, index) = project_with(&[("api", SERVES_JOBS), ("worker", SERVES_JOBS)]);
+        let (refused, logs) = logged(|| namespace_app(&index, "jobs:lapse_hold", None));
+        refused.expect_err("ambiguous");
+        let closed = logs
+            .lines()
+            .find(|line| line.contains("namespace_app{") && line.contains(": close "))
+            .unwrap_or_else(|| panic!("no namespace_app span: {logs}"));
+        assert_span(
+            closed,
+            "namespace_app",
+            &[("namespace", "\"jobs\""), ("serving", "\"api, worker\"")],
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
+    }
+
+    #[test]
+    fn a_served_namespace_is_listed_as_one_row_under_its_app() {
+        let (_tmp, index) = project_with(&[("worker", SERVES_JOBS)]);
+        let grouped = listed(&index);
+        let jobs = grouped.get("jobs").expect("the namespace is listed");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs.owners(), "worker");
+        let rows: Vec<(String, Option<&str>)> = jobs.rows().collect();
+        assert_eq!(rows[0].0, "jobs:<name>");
+        assert!(rows[0].1.is_some_and(|d| d.contains("--subject <id>")));
+    }
+
+    #[test]
+    fn a_served_namespace_is_in_the_json_listing_as_the_binary_lists_it() {
+        let (_tmp, index) = project_with(&[("worker", SERVES_JOBS)]);
+        let rows: Value = serde_json::from_str(&render_json(&index, None).unwrap()).unwrap();
+        assert_eq!(rows[0]["address"], "jobs:*");
+        assert_eq!(rows[0]["namespace"], "jobs");
+        assert_eq!(rows[0]["name"], "*");
+        assert_eq!(rows[0]["app"], "worker");
+        let other: Value =
+            serde_json::from_str(&render_json(&index, Some("app")).unwrap()).unwrap();
+        assert_eq!(other, json!([]));
+    }
+
     #[test]
     fn cargo_args_run_an_addressed_command_with_passthrough() {
         let args = cargo_args(
@@ -460,14 +679,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_succeeds_and_chains_with_and() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell("true && true", &[], tmp.path()).expect("chained commands succeed");
     }
 
     #[cfg(not(windows))]
     #[test]
     fn run_shell_forwards_a_non_zero_exit_code() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         let err = run_shell("exit 3", &[], tmp.path()).expect_err("non-zero exit");
         assert!(matches!(err, CliError::CommandFailed { code: 3 }));
     }
@@ -475,7 +694,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_appends_passthrough_arguments() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell("test ok =", &["ok".to_string()], tmp.path())
             .expect("the appended argument completes the shell line (exit 0)");
         let err = run_shell("test ok =", &["no".to_string()], tmp.path())
@@ -486,7 +705,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn run_shell_keeps_a_passthrough_argument_with_spaces_whole() {
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         run_shell(r#"test "a b" ="#, &["a b".to_string()], tmp.path())
             .expect("the argument arrives as one word, spaces included");
         run_shell(r#"test '$HOME' ="#, &["$HOME".to_string()], tmp.path())
@@ -497,7 +716,7 @@ mod tests {
     #[test]
     fn run_shell_reports_a_spawn_failure_when_the_program_is_missing() {
         // A missing inner program exits 127 rather than failing to spawn.
-        let tmp = tempfile::TempDir::new().unwrap();
+        let tmp = TempDir::new().unwrap();
         let err =
             run_shell("command-that-does-not-exist", &[], tmp.path()).expect_err("missing program");
         assert!(matches!(err, CliError::CommandFailed { .. }));

@@ -226,7 +226,7 @@ mod tests {
     use fundamental::core::Error as _;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     fn parsed(values: &[&str]) -> Result<Vec<DomainContent>, CliError> {
         let values: Vec<String> = values.iter().map(|v| (*v).to_owned()).collect();
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn parsing_is_logged_in_a_span_with_the_values() {
         let (_parsed, logs) = logged(|| parsed(&["none"]));
-        assert!(logs.contains("parse_list{"), "{logs}");
+        assert_span(&logs, "parse_list", &[]);
         assert!(
             logs.contains("a --with item that names no choice"),
             "{logs}"

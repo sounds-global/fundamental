@@ -21,7 +21,7 @@ use fundamental_db::{
 use fundamental_db_migrator::MigrateRunner;
 use fundamental_encryption::{KeyManager, SharedKeyManager};
 use fundamental_jobs::{
-    Fire, FiringJob, JOBS_MIGRATIONS, JobHandler, JobId, JobKind, JobSubject, JobsDrain,
+    Fire, FiringJob, JOBS_MIGRATIONS, JobError, JobHandler, JobId, JobKind, JobSubject, JobsDrain,
     JobsSettings, ScheduleJobs, Scheduled, ScheduledJob,
 };
 use fundamental_macros::{Error, Model, Variant};
@@ -310,13 +310,34 @@ pub async fn schedule<K: JobKind>(
     due_in: TimeDelta,
 ) {
     let due = database_now(pool).await + due_in;
-    let outcome = pool
-        .transaction(IsolationLevel::Serializable, async |tx| {
-            tx.schedule(kind, subject, due).await
-        })
+    schedule_created_at(pool, kind, subject, due).await;
+}
+
+/// Schedules a job of `kind` about `subject`, due at `due`, and asserts it was newly created.
+pub async fn schedule_created_at<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due: DateTime<Utc>,
+) {
+    let outcome = schedule_at(pool, kind, subject, due)
         .await
         .expect("scheduled");
     assert_eq!(outcome, Scheduled::Created);
+}
+
+/// Schedules a job of `kind` about `subject`, due at `due`, in a transaction of its own, and
+/// returns what scheduling did.
+pub async fn schedule_at<K: JobKind>(
+    pool: &SqlPool,
+    kind: K,
+    subject: &JobSubject,
+    due: DateTime<Utc>,
+) -> Result<Scheduled, JobError> {
+    pool.transaction(IsolationLevel::Serializable, async |tx| {
+        tx.schedule(kind, subject, due).await
+    })
+    .await
 }
 
 pub async fn effects(pool: &SqlPool) -> Vec<Effect> {

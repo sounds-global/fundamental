@@ -9,6 +9,19 @@ The first public release.
 
 ### Added
 
+- `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
+  error it shares, so an `#[error(transparent)]` variant can forward an error held by two
+  owners with its code, message, status, retryable flag, exit code and cause.
+- Slots. `slot(identity, prefix, children)` wraps rendered content in a pair of HTML comments
+  that carry a key, and adds no element, so selectors see the same tree as before. The key is
+  an opaque hash of `identity` (a layout or a route) and `prefix`, the route template's prefix
+  with each captured segment (`[team]`) filled in from the request: the same layout under
+  `/teams/acme` and `/teams/zen` gets two keys, and the query string never changes one. A key
+  holds no source path and no path segment in the clear. Every page now carries slot comments:
+  the generated page tree wraps each layout's children in the layout's slot and the page in the
+  innermost one, so the slots of a page mirror its layout chain, outermost first. The not-found
+  page, the error page and the gate carry the root layout's slot only. No element is added and
+  the app writes nothing.
 - Every app serves the navigator script at `/_fundamental/navigator.js`, linked by version
   and cached like the island bundle, and every document loads it as a module from the end of its
   head: a page with an island bundle, a page without one, and an app's own document, which is not
@@ -30,6 +43,32 @@ The first public release.
   builds the context in a test, so a job function is called directly. Each call of a job function
   runs in a `jobs.function` span carrying `job`, its name. `JobKind`, `JobHandler` and the
   surface's existing constructors are unchanged.
+- `fun run jobs:<name> --subject <id>` fires a mounted job once by hand. It runs in the
+  command's own process, so no app has to be running, and prints what the attempt found
+  (`fired`, `postponed`, `deferred`, `already_fired`). The job is made due now, created if it
+  was not pending and pulled forward if it was, then claimed and fired through the claim and the
+  fire the surface uses: the same isolation, fired mark, `jobs.fire` span and events, and a job
+  that fails stays pending with its failure recorded and is retried by a running surface. An app
+  writes no command per job. Its `commands` binary lists one entry, `commands = […,
+  fundamental::jobs::jobs]`, over a context that implements `JobsContext` and holds a
+  `ManualJobs`, built with `ManualJobs::mounting(pool, register_jobs(JobMounts::new(state)),
+  settings)` or, for enum-based kinds too, `JobsDrain::by_hand`. `ManualJobs::fire(name,
+  subject)` is the same operation from code, in a `jobs.fire_by_hand` span. A name that is not
+  mounted is refused with `JOBS_016` (`NotMounted`), which lists the mounted jobs; no
+  `--subject` with `JOBS_017` (`SubjectRequired`); a claim that failed with `JOBS_018`
+  (`ClaimFailed`); a job another process claimed first, or one set aside, with `JOBS_019`
+  (`NotClaimed`). A job that fails exits non-zero with `JOBS_011` and the job's own error code.
+  A job that already fired for that subject answers `already_fired` and does not fire again.
+  `fun run --list` shows the entry as `jobs:<name>` without building anything, and `--list
+  --verify` expects the binary to register `jobs:*`. When several apps serve `jobs:`, `fun run`
+  refuses with the new `CLI_110` (`NamespaceServedBySeveralApps`) until `--app <name>` picks
+  one. The `jobs` feature of `fundamental` now enables `command`.
+- `Command::for_namespace` in `fundamental_command` makes a command that serves every name of
+  its namespace no other command is registered under, for names only the context knows. Its
+  function receives the name asked for (`NamespaceFn`). `CommandRunner` lists it as
+  `<namespace>:*` and runs it for any `<namespace>:<name>`; a command registered under the
+  exact address still wins. `Command::serves_namespace` and `Command::ANY_NAME` tell the two
+  apart.
 - A `JobsSurface` reports at start the pending jobs nothing in it serves. When jobs are pending
   under a kind the surface does not serve, which is what a job renamed or removed too early
   leaves behind, it logs one error in a `jobs.unserved_kinds` span with `surface`, `counts` (each
@@ -1069,6 +1108,22 @@ The first public release.
 
 ### Changed
 
+- `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
+  `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
+  `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
+  `JobError::HandlerFailed` with the job's error code, as from `JobRelay::fire`. Code that passed
+  the error on with `?` into an `AnyError` compiles unchanged; code that downcast it matches the
+  `JobError` instead. `fun run jobs:<name>` prints the same outcomes, refusals and error codes.
+  The `jobs.fire_by_hand` span no longer logs the error it returns, and a refused mount
+  (`JOBS_002` from `JobsSurface::mounting`, `serving_mounted`, `JobsDrain::mounting` or
+  `ManualJobs::mounting`) is no longer logged at `error!` by the jobs crate: the application that
+  handles the returned `JobError` logs it, once. Inside the framework, a job that fails is
+  logged once, by the outbox drain's `warn!` as it records the failure on the row and defers the
+  job, now with the error's whole source chain where it logged only the top error: the `jobs.fire`
+  span no longer logs its error at `error!`, and the separate "job handler failed" `warn!` is
+  gone. On a running surface that is the only log of the failure. A job fired by hand also
+  returns the failure from `ManualJobs::fire`, which the application logs as it handles it:
+  `fun run jobs:<name>` logs it at `error!`, as it does any failed command.
 - Every program `fun` starts (`fun run`, `fun bench`, `fun test`, the styles shell of
   `fun build web`, `fun seed`, `fun migrate`, `fun-<name>`, git and the build steps) now opens a
   span carrying the program and its arguments, and logs a non-zero exit at `debug!` with its code.
@@ -1606,6 +1661,11 @@ The first public release.
   picking a domain or engine from a prompt carries how many there were to choose from; and
   adding a surface's or a domain's feature to an app's manifest carries the app, surface kind,
   domain package and feature. Nothing else about these steps changed.
+- `fun dev`'s steps now open a `debug` span naming their inputs, so a failure in `fun dev` is
+  logged with the step it came from. Splitting the targets carries the targets; planning the
+  build carries the apps, the surfaces and whether a local instance is set; running a set of
+  servers carries its apps and surfaces; and running a native app carries the app and platform.
+  What `fun dev` runs and prints is unchanged.
 - The generators no longer add a second `mod` declaration when the module is already declared
   in another form. `fun generate action`, `slice`, `projection`, `event`, `namespace` and
   `model` used to append `mod <name>;` to a `mod.rs` that held `pub mod <name>;`,

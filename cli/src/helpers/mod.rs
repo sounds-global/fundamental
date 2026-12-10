@@ -8,6 +8,8 @@ mod ask_app_feature;
 mod assert_file_io;
 #[cfg(test)]
 mod assert_not_a_table;
+#[cfg(test)]
+mod assert_span;
 mod cargo_metadata;
 mod cargo_target_dir;
 mod command_entry;
@@ -44,6 +46,8 @@ mod git_command;
 mod glob_of;
 mod init_git;
 #[cfg(test)]
+mod lines_at_level;
+#[cfg(test)]
 mod logged;
 mod main_bin;
 mod manifest;
@@ -59,6 +63,7 @@ mod mount;
 mod mount_sources;
 mod mounted_names;
 mod names_file;
+mod namespace_command;
 mod not_a_table;
 mod pinned_cargo_metadata;
 mod program;
@@ -76,7 +81,6 @@ mod serving_apps;
 mod shop_project;
 mod staged_domains;
 mod stored_name;
-mod stored_name_kind;
 mod target_directory;
 mod unknown_mount;
 mod worker_sample;
@@ -92,6 +96,8 @@ pub(crate) use ask_app_feature::ask_app_feature;
 pub(crate) use assert_file_io::assert_file_io;
 #[cfg(test)]
 pub(crate) use assert_not_a_table::assert_not_a_table;
+#[cfg(test)]
+pub(crate) use assert_span::assert_span;
 pub(crate) use cargo_metadata::cargo_metadata;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
@@ -123,10 +129,13 @@ pub(crate) use existing_domain::ExistingDomain;
 pub(crate) use existing_file_refusal::ExistingFileRefusal;
 pub(crate) use feature_list_edit::FeatureListEdit;
 pub(crate) use feature_list_growth::FeatureListGrowth;
+pub(crate) use fundamental_stored_names::StoredNameKind;
 pub(crate) use git::git;
 pub(crate) use git_command::git_command;
 pub(crate) use glob_of::glob_of;
 pub(crate) use init_git::init_git;
+#[cfg(test)]
+pub(crate) use lines_at_level::lines_at_level;
 #[cfg(test)]
 pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;
@@ -141,6 +150,7 @@ pub(crate) use module_scan::ModuleScan;
 pub(crate) use module_source::ModuleSource;
 pub(crate) use mounted_names::MountedNames;
 pub(crate) use names_file::NamesFile;
+pub(crate) use namespace_command::NamespaceCommand;
 pub(crate) use not_a_table::not_a_table;
 pub(crate) use pinned_cargo_metadata::pinned_cargo_metadata;
 pub(crate) use program::{capture_program, run_program, spawn_failure_as};
@@ -157,7 +167,6 @@ pub(crate) use serving_apps::ServingApps;
 pub(crate) use shop_project::ShopProject;
 pub(crate) use staged_domains::StagedDomains;
 pub(crate) use stored_name::StoredName;
-pub(crate) use stored_name_kind::StoredNameKind;
 pub(crate) use target_directory::target_directory;
 pub(crate) use unknown_mount::UnknownMount;
 pub(crate) use worker_sample::WorkerSample;

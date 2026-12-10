@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs::{read_dir, read_to_string};
 use std::path::Path;
 
+use fundamental_stored_names::marker_name;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::{
@@ -133,6 +134,7 @@ impl MountSources {
     }
 
     /// Reads `dir`, which lies in `krate` unless it holds a crate of its own.
+    #[instrument(level = "debug", skip(self, dir), fields(dir = %dir.display()))]
     fn read_dir_of(&mut self, dir: &Path, krate: Option<&str>) -> Result<(), CliError> {
         let own = crate_in_tree(dir);
         let krate = own.as_deref().or(krate);
@@ -250,7 +252,7 @@ fn declaration(function: &ItemFn, krate: &str) -> Option<Declaration> {
     Some(Declaration {
         kind,
         krate: krate.to_owned(),
-        marker: marker_of(&function_name),
+        marker: marker_name(&function_name),
         name: given.unwrap_or(function_name),
     })
 }
@@ -292,29 +294,15 @@ fn string_of(expr: &Expr) -> Option<String> {
     }
 }
 
-/// The marker type a function macro names after `function`, as the macros do: each word
-/// between underscores capitalised.
-fn marker_of(function: &str) -> String {
-    function
-        .split('_')
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut letters = word.chars();
-            match letters.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + letters.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
+    use fundamental_stored_names::GIVEN_NAME_CASES;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::helpers::{assert_span, logged};
 
     fn crate_dir(manifest: Option<&str>) -> TempDir {
         let dir = TempDir::new().expect("tempdir");
@@ -325,8 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_is_named_after_its_function_in_pascal_case() {
-        assert_eq!(marker_of("summarize_channel"), "SummarizeChannel");
+    fn each_attribute_of_the_shared_cases_gives_the_name_the_macros_read_from_it() {
+        for case in GIVEN_NAME_CASES {
+            let attribute = case.parsed().expect(case.attribute);
+            let given = given_name(&attribute).expect(case.attribute);
+            assert_eq!(given.as_deref(), case.given, "{}", case.attribute);
+        }
     }
 
     #[test]
@@ -348,6 +340,25 @@ mod tests {
     fn a_manifest_that_names_no_package_is_no_crate() {
         let dir = crate_dir(Some("[workspace]\nmembers = []\n"));
         assert_eq!(MountSources::crate_at(dir.path()).expect("readable"), None);
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_read_is_refused_in_its_span_and_not_logged() {
+        let dir = crate_dir(None);
+        let gone = dir.path().join("gone");
+        let (refused, logs) = logged(|| MountSources::default().read_dir_of(&gone, None));
+        let err = refused.expect_err("there is no such directory");
+        assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
+        let opened = logs
+            .lines()
+            .find(|line| line.contains("read_dir_of{") && line.ends_with(": new"))
+            .unwrap_or_else(|| panic!("no read_dir_of span: {logs}"));
+        assert_span(
+            opened,
+            "read_dir_of",
+            &[("dir", &gone.display().to_string())],
+        );
+        assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
     #[test]

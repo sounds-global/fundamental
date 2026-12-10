@@ -1,12 +1,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use fundamental_core::Error as _;
-use fundamental_core::validate::ValidationErrors;
-use tracing::{debug, error, instrument};
+use tracing::debug;
 
 use crate::job_function_handler::JobFunctionHandler;
-use crate::job_kind::{refuse_no_kind, validate_kinds, validate_unserved};
+use crate::job_kind::validate_kinds;
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::{JobError, JobFunction};
 
@@ -85,30 +83,14 @@ impl<S> JobMounts<S> {
         self.mounted.iter().map(|mounted| mounted.name).collect()
     }
 
-    /// The mounted jobs' sets, to serve beside the kinds `served` already names.
-    ///
-    /// # Errors
-    ///
-    /// [`JobError::InvalidKinds`] for a malformed name, or one `served` or an earlier mount
-    /// already declares.
-    #[instrument(
-        name = "jobs.mount.sets",
-        skip_all,
-        fields(jobs = ?self.names(), served = ?served)
-    )]
-    pub(crate) fn into_sets(
-        self,
-        served: &[&'static str],
-    ) -> Result<Vec<Arc<dyn KindSet>>, JobError> {
-        let mut served = served.to_vec();
-        let mut sets = Vec::with_capacity(self.mounted.len());
-        for mounted in self.mounted {
-            (mounted.check)().map_err(refused)?;
-            validate_unserved(mounted.set.kinds(), &served).map_err(refused)?;
-            served.extend_from_slice(mounted.set.kinds());
-            sets.push(mounted.set);
-        }
-        Ok(sets)
+    /// Whether no job is mounted.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.mounted.is_empty()
+    }
+
+    /// The mounted jobs, in mounting order.
+    pub(crate) fn into_mounted(self) -> Vec<Mounted> {
+        self.mounted
     }
 }
 
@@ -121,33 +103,8 @@ impl<S> fmt::Debug for JobMounts<S> {
 }
 
 /// One mounted job: its name, the set that fires it, and the check of its declaration.
-struct Mounted {
-    name: &'static str,
-    set: Arc<dyn KindSet>,
-    check: fn() -> Result<(), JobError>,
-}
-
-/// The sets of `mounts` alone, for a surface or drain that serves nothing else.
-///
-/// # Errors
-///
-/// [`JobError::InvalidKinds`] when `mounts` is empty, or as [`JobMounts::into_sets`].
-pub(crate) fn mounted_sets<S>(mounts: JobMounts<S>) -> Result<Vec<Arc<dyn KindSet>>, JobError> {
-    if mounts.mounted.is_empty() {
-        let mut problems = ValidationErrors::new();
-        refuse_no_kind(&mut problems);
-        return Err(refused(JobError::InvalidKinds { problems }));
-    }
-    mounts.into_sets(&[])
-}
-
-/// Reports a refused mount in the span of the operation that asked for it, which names the
-/// jobs being mounted.
-fn refused(error: JobError) -> JobError {
-    error!(
-        code = error.error_code(),
-        ?error,
-        "jobs not mounted: the surface or drain is refused"
-    );
-    error
+pub(crate) struct Mounted {
+    pub(crate) name: &'static str,
+    pub(crate) set: Arc<dyn KindSet>,
+    pub(crate) check: fn() -> Result<(), JobError>,
 }

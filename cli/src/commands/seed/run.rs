@@ -119,7 +119,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     fn project_seeding(apps: &[&str]) -> (TempDir, Project) {
         let tmp = TempDir::new().expect("tempdir");
@@ -187,12 +187,12 @@ mod tests {
     }
 
     /// The `run` span opened, and no error logged: the dispatch in `Cli::run` logs it.
-    fn assert_run_span_opened_and_nothing_logged_as_an_error(logs: &str, field: &str) {
+    fn assert_run_span_opened_and_nothing_logged_as_an_error(logs: &str, field: (&str, &str)) {
         let opened = logs
             .lines()
             .find(|line| line.contains(" run{") && line.ends_with("fun::commands::seed::run: new"))
             .unwrap_or_else(|| panic!("no run span: {logs}"));
-        assert!(opened.contains(field), "{logs}");
+        assert_span(opened, "run", &[field]);
         assert!(!logs.contains(" ERROR "), "{logs}");
     }
 
@@ -215,7 +215,7 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, "release=false");
+        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, ("release", "false"));
     }
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
             matches!(error, CliError::AmbiguousSeedApp { .. }),
             "{error:?}"
         );
-        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, "bin=seed");
+        assert_run_span_opened_and_nothing_logged_as_an_error(&logs, ("bin", "seed"));
     }
 
     #[test]
