@@ -23,10 +23,12 @@ chrono.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
 
 [dev-dependencies]
 fundamental_macros.workspace = true
 fundamental_encryption.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 uuid = { workspace = true, features = ["v4"] }
 fundamental_test_containers = { workspace = true, features = ["sql"] }

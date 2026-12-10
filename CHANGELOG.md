@@ -9,6 +9,18 @@ The first public release.
 
 ### Added
 
+- `MemoryDatabase` has transactions. It implements `Transactional<SqlDb>`, and its
+  `MemoryTransaction` implements `RepositoryTransaction` and `KeyedRepositoryTransaction`, so a
+  test inserts, updates, upserts, finds and deletes rows of any held model inside one as it does
+  inside a SQL transaction. A read inside it sees its own writes; nothing it writes is seen
+  outside until its commit, which publishes every write at once; a rollback, or dropping it
+  uncommitted, leaves none of them. `unique` indexes and the primary key are enforced inside it,
+  against committed rows and its own writes. One memory transaction runs at a time and a second
+  one begun meanwhile waits; every isolation level is accepted, and no conflict or retry is
+  simulated. A write made outside it while it is open is kept beside its own, and a `unique`
+  clash between them fails the commit with nothing published. Savepoints are refused with
+  `DatabaseError::Transaction`, as is any write in a read-only transaction. The cases run against
+  memory and against YugabyteDB in the crate's conformance set.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.

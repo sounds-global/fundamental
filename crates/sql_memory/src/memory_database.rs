@@ -2,19 +2,28 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fundamental_db::{DatabaseResult, FilterValue};
+use fundamental_core::model::SqlDb;
+use fundamental_db::{DatabaseResult, FilterValue, TransactionOptions, Transactional};
 use parking_lot::Mutex;
+use tracing::{debug, instrument};
 
 use chrono::{DateTime, Utc};
 
 use crate::cells::cells_of;
-use crate::{Held, MemoryRepository};
+use crate::{Held, MemoryRepository, MemoryTransaction};
 
 /// Every model's rows, held in memory and shared by each clone.
+///
+/// A [`MemoryTransaction`] is begun on it through [`Transactional<SqlDb>`], as on a pool.
 #[derive(Clone, Default)]
 pub struct MemoryDatabase {
-    tables: Arc<Mutex<HashMap<TypeId, Box<dyn Any + Send>>>>,
+    tables: Arc<Mutex<Tables>>,
+    /// Held by the one open transaction; a second one begun waits for it.
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// Each model's rows, a `Vec<Row<M>>` keyed by `M`'s type.
+pub(crate) type Tables = HashMap<TypeId, Box<dyn Any + Send>>;
 
 /// A row as held: the model, its cells in column order, then when it was deleted for a soft-deleted model.
 #[derive(Clone)]
@@ -91,6 +100,33 @@ impl MemoryDatabase {
             // Each table is keyed by its own model's type, so the downcast always holds.
             None => work(&mut Vec::new()),
         }
+    }
+
+    /// Runs `work` over every table at once, as a commit publishes a transaction's writes.
+    pub(crate) fn with_tables<R>(&self, work: impl FnOnce(&mut Tables) -> R) -> R {
+        work(&mut self.tables.lock())
+    }
+}
+
+impl Transactional<SqlDb> for MemoryDatabase {
+    type Transaction = MemoryTransaction;
+
+    /// Begins a transaction once the open one, if any, has ended.
+    ///
+    /// Every isolation level is accepted: one transaction at a time satisfies each.
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(isolation = ?options.isolation_level, read_only = options.read_only)
+    )]
+    async fn begin_with(&self, options: TransactionOptions) -> DatabaseResult<MemoryTransaction> {
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        debug!("memory transaction begun");
+        Ok(MemoryTransaction::new(
+            self.clone(),
+            turn,
+            options.read_only,
+        ))
     }
 }
 

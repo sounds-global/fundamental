@@ -181,3 +181,50 @@ async fn a_checked_translation_reads_back_as_written() {
     let (_schema, pieces) = on_ysql::<Piece>().await;
     support::a_checked_translation_reads_back_as_written(pieces).await;
 }
+
+#[tokio::test]
+async fn a_transaction_is_begun_at_every_isolation_level() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_is_begun_at_every_isolation_level(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_reads_its_own_writes_and_publishes_them_at_its_commit() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_reads_its_own_writes_and_publishes_them_at_its_commit(
+        schema.pool().clone(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_transaction_rolled_back_leaves_nothing_of_its_writes() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_rolled_back_leaves_nothing_of_its_writes(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes(schema.pool().clone())
+        .await;
+}
+
+#[tokio::test]
+async fn a_unique_index_holds_inside_a_transaction() {
+    let (schema, _) = on_ysql::<Slugged>().await;
+    support::a_unique_index_holds_inside_a_transaction(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn a_write_outside_an_open_transaction_is_kept_beside_its_own() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_write_outside_an_open_transaction_is_kept_beside_its_own(schema.pool().clone())
+        .await;
+}
+
+#[tokio::test]
+async fn a_read_only_transaction_refuses_a_write() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_read_only_transaction_refuses_a_write(schema.pool().clone()).await;
+}

@@ -3666,6 +3666,7 @@ dependencies = [
  "parking_lot",
  "serde_json",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

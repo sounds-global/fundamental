@@ -4,7 +4,9 @@ use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
 use fundamental_db::{
-    Filter, KeyedRepository, OrderBy, QueryBuilder, QueryExecutor, Repository, RepositorySoftDelete,
+    Filter, IsolationLevel, KeyedRepository, KeyedRepositoryTransaction, OrderBy, QueryBuilder,
+    QueryExecutor, Repository, RepositorySoftDelete, RepositoryTransaction as _, Transaction as _,
+    TransactionOptions, Transactional,
 };
 use fundamental_macros::{Model, Variant};
 use fundamental_sql::{Repositories, ViolatedConstraint};
@@ -810,4 +812,250 @@ pub async fn a_checked_translation_reads_back_as_written(pieces: impl Pieces) {
         written,
         "nothing of it is cut"
     );
+}
+
+/// A database whose transactions write notes, and whose repositories read them from outside.
+pub trait NoteTransactions:
+    Repositories + Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+{
+}
+
+impl<D> NoteTransactions for D where
+    D: Repositories
+        + Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+{
+}
+
+/// A database whose transactions write slugged rows.
+pub trait SlugTransactions:
+    Repositories
+    + Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Slugged, SqlDb, Id = Uuid>>
+{
+}
+
+impl<D> SlugTransactions for D where
+    D: Repositories
+        + Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Slugged, SqlDb, Id = Uuid>>
+{
+}
+
+/// The titles of every note a reader outside any transaction sees, sorted.
+pub async fn on_record(database: &impl Repositories) -> Vec<String> {
+    let notes = database.repository::<Note>();
+    let found = notes.execute(&notes.query()).await.expect("execute");
+    let mut titles: Vec<String> = found.into_iter().map(|note| note.title).collect();
+    titles.sort();
+    titles
+}
+
+pub async fn a_transaction_is_begun_at_every_isolation_level(database: impl NoteTransactions) {
+    let levels = [
+        IsolationLevel::ReadUncommitted,
+        IsolationLevel::ReadCommitted,
+        IsolationLevel::RepeatableRead,
+        IsolationLevel::Serializable,
+    ];
+    for (rank, level) in (1..).zip(levels) {
+        let mut tx = database.begin(level).await.expect("begin");
+        let note = Note::new(&format!("{level:?}"), rank);
+        tx.insert(&note).await.expect("insert");
+        tx.commit().await.expect("commit");
+    }
+    assert_eq!(
+        on_record(&database).await,
+        [
+            "ReadCommitted",
+            "ReadUncommitted",
+            "RepeatableRead",
+            "Serializable"
+        ]
+    );
+}
+
+pub async fn a_transaction_reads_its_own_writes_and_publishes_them_at_its_commit(
+    database: impl NoteTransactions,
+) {
+    let [kept, doomed] = holding(
+        &database.repository::<Note>(),
+        [Note::new("kept", 1), Note::new("doomed", 2)],
+    )
+    .await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let added = Note::new("added", 3);
+    let upserted = Note::new("upserted", 4);
+    let changed = Note {
+        title: "changed".to_owned(),
+        ..kept.clone()
+    };
+    each_written_in(&mut tx, [&added, &upserted, &changed], doomed.id).await;
+
+    assert_eq!(tx.find(&added.id).await.expect("find"), Some(added));
+    assert_eq!(tx.find_required(&kept.id).await.expect("find"), changed);
+    seen_present_and_gone(&mut tx, upserted.id, doomed.id).await;
+    assert_eq!(
+        on_record(&database).await,
+        ["doomed", "kept"],
+        "nothing of it before the commit"
+    );
+
+    tx.commit().await.expect("commit");
+    assert_eq!(on_record(&database).await, ["added", "changed", "upserted"]);
+}
+
+/// Inserts `added`, upserts `upserted`, updates to `changed` and deletes `doomed`, inside `tx`.
+async fn each_written_in<T>(tx: &mut T, [added, upserted, changed]: [&Note; 3], doomed: Uuid)
+where
+    T: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+{
+    tx.insert(added).await.expect("insert");
+    tx.upsert(upserted).await.expect("upsert");
+    tx.update(changed).await.expect("update");
+    assert!(tx.delete(&doomed).await.expect("delete"));
+}
+
+/// Whether `tx` sees the row `present` and no longer the row `gone` it deleted.
+async fn seen_present_and_gone<T>(tx: &mut T, present: Uuid, gone: Uuid)
+where
+    T: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+{
+    assert!(tx.exists(&present).await.expect("exists"));
+    assert!(!tx.exists(&gone).await.expect("exists"));
+    assert!(tx.find_required(&gone).await.is_err(), "deleted in it");
+}
+
+async fn holding_one(database: &impl Repositories) -> Note {
+    let [note] = holding(&database.repository::<Note>(), [Note::new("held", 1)]).await;
+    note
+}
+
+/// Writes a row, changes the held one, upserts another and deletes the held one, all inside `tx`.
+async fn written_in<T>(tx: &mut T, held: &Note)
+where
+    T: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+{
+    tx.insert(&Note::new("added", 2)).await.expect("insert");
+    let changed = Note {
+        title: "changed".to_owned(),
+        ..held.clone()
+    };
+    tx.update(&changed).await.expect("update");
+    tx.upsert(&Note::new("upserted", 3)).await.expect("upsert");
+    assert!(tx.delete(&held.id).await.expect("delete"));
+}
+
+pub async fn a_transaction_rolled_back_leaves_nothing_of_its_writes(
+    database: impl NoteTransactions,
+) {
+    let held = holding_one(&database).await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    written_in(&mut tx, &held).await;
+    tx.rollback().await.expect("rollback");
+    assert_eq!(on_record(&database).await, ["held"]);
+}
+
+pub async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes(
+    database: impl NoteTransactions,
+) {
+    let held = holding_one(&database).await;
+    {
+        let mut tx = database
+            .begin(IsolationLevel::Serializable)
+            .await
+            .expect("begin");
+        written_in(&mut tx, &held).await;
+    }
+    assert_eq!(on_record(&database).await, ["held"]);
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("a later transaction begins");
+    assert_eq!(tx.find(&held.id).await.expect("find"), Some(held));
+    tx.rollback().await.expect("rollback");
+}
+
+pub async fn a_unique_index_holds_inside_a_transaction(database: impl SlugTransactions) {
+    let ours = Uuid::new_v4();
+    let [acme] = holding(
+        &database.repository::<Slugged>(),
+        [Slugged::new(ours, "acme")],
+    )
+    .await;
+    let by_slug = "conformance_slugs_by_slug";
+
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    refused_by(tx.insert(&Slugged::new(ours, "acme")).await, by_slug);
+    tx.rollback().await.expect("rollback");
+
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    tx.insert(&Slugged::new(ours, "shop"))
+        .await
+        .expect("insert");
+    refused_by(tx.insert(&Slugged::new(ours, "shop")).await, by_slug);
+    tx.rollback().await.expect("rollback");
+
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let again = Slugged {
+        slug: "again".to_owned(),
+        ..acme.clone()
+    };
+    let error = tx.insert(&again).await.expect_err("one row a key");
+    let violated = ViolatedConstraint::of(&error).expect("a violated constraint");
+    assert!(violated.is_unique("conformance_slugs_pkey"), "{violated:?}");
+    tx.rollback().await.expect("rollback");
+
+    let slugs = database.repository::<Slugged>();
+    let held = slugs.execute(&slugs.query()).await.expect("execute");
+    assert_eq!(held, [acme]);
+}
+
+pub async fn a_write_outside_an_open_transaction_is_kept_beside_its_own(
+    database: impl NoteTransactions,
+) {
+    let held = holding_one(&database).await;
+    let mut tx = database
+        .begin(IsolationLevel::ReadCommitted)
+        .await
+        .expect("begin");
+    tx.insert(&Note::new("inside", 2)).await.expect("insert");
+
+    let outside = database.repository::<Note>();
+    outside
+        .insert(&Note::new("outside", 3))
+        .await
+        .expect("insert");
+    let changed = Note {
+        title: "changed outside".to_owned(),
+        ..held
+    };
+    outside.update(&changed).await.expect("update");
+
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        on_record(&database).await,
+        ["changed outside", "inside", "outside"]
+    );
+}
+
+pub async fn a_read_only_transaction_refuses_a_write(database: impl NoteTransactions) {
+    let options = TransactionOptions::new(IsolationLevel::Serializable).read_only();
+    let mut tx = database.begin_with(options).await.expect("begin");
+    let refused = tx.insert(&Note::new("written", 1)).await;
+    assert!(refused.is_err(), "a read-only transaction writes nothing");
+    tx.rollback().await.expect("rollback");
+    assert!(on_record(&database).await.is_empty());
 }

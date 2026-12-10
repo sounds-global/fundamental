@@ -11,11 +11,9 @@ use fundamental_sql::ToRow;
 use fundamental_sql::sqlx::{Encode, Postgres, Type};
 
 use crate::MemoryDatabase;
-use crate::cells::{cell_of, column};
-use crate::compare::same;
 use crate::memory_database::Row;
 use crate::reading::{Deleted, chosen, key, ordered, paged, same_key, selected};
-use crate::unique::{refuse_clash, unique_indexes};
+use crate::writing::{ById, Shape};
 
 /// One model's rows in a [`MemoryDatabase`].
 pub struct MemoryRepository<M> {
@@ -75,12 +73,9 @@ impl<M: Held> MemoryRepository<M> {
     where
         Id: for<'q> Encode<'q, Postgres> + Type<Postgres>,
     {
-        let id = cell_of(id)?;
-        let key = column::<M>(M::PRIMARY_KEY)?;
+        let id = ById::of::<M, _>(id)?;
         Ok(self.database.with_rows(|rows: &mut Vec<Row<M>>| {
-            let at = rows
-                .iter()
-                .position(|row| row.cells.get(key).is_some_and(|cell| same(cell, &id)));
+            let at = id.at(rows);
             work(rows, at)
         }))
     }
@@ -95,57 +90,28 @@ where
     async fn insert(&self, model: &M) -> DatabaseResult<M> {
         let row = Row::of(model)?;
         let stored = row.model.clone();
-        let key = key::<M>()?;
-        let unique = unique_indexes::<M>()?;
-        self.database.with_rows(|rows: &mut Vec<Row<M>>| {
-            if rows
-                .iter()
-                .any(|held| same_key(&key, &held.cells, &row.cells))
-            {
-                return Err(DatabaseError::unique_violation(format!(
-                    "{}_pkey",
-                    M::TABLE
-                )));
-            }
-            refuse_clash::<M>(&unique, &row.cells, others(rows, None))?;
-            rows.push(row);
-            Ok(stored)
-        })
+        let shape = Shape::of::<M>()?;
+        self.database
+            .with_rows(|rows: &mut Vec<Row<M>>| shape.insert(rows, row))?;
+        Ok(stored)
     }
 
     async fn update(&self, model: &M) -> DatabaseResult<M> {
         let row = Row::of(model)?;
         let stored = row.model.clone();
-        let key = key::<M>()?;
-        let unique = unique_indexes::<M>()?;
-        self.database.with_rows(|rows: &mut Vec<Row<M>>| {
-            let at = rows
-                .iter()
-                .position(|held| same_key(&key, &held.cells, &row.cells))
-                .ok_or_else(|| DatabaseError::not_found(M::TYPE_NAME, "<key>"))?;
-            replace(rows, at, row, &unique)?;
-            Ok(stored)
-        })
+        let shape = Shape::of::<M>()?;
+        self.database
+            .with_rows(|rows: &mut Vec<Row<M>>| shape.update(rows, row))?;
+        Ok(stored)
     }
 
     async fn upsert(&self, model: &M) -> DatabaseResult<M> {
         let row = Row::of(model)?;
         let stored = row.model.clone();
-        let key = key::<M>()?;
-        let unique = unique_indexes::<M>()?;
-        self.database.with_rows(|rows: &mut Vec<Row<M>>| {
-            match rows
-                .iter()
-                .position(|held| same_key(&key, &held.cells, &row.cells))
-            {
-                Some(at) => replace(rows, at, row, &unique)?,
-                None => {
-                    refuse_clash::<M>(&unique, &row.cells, others(rows, None))?;
-                    rows.push(row);
-                }
-            }
-            Ok(stored)
-        })
+        let shape = Shape::of::<M>()?;
+        self.database
+            .with_rows(|rows: &mut Vec<Row<M>>| shape.upsert(rows, row))?;
+        Ok(stored)
     }
 
     fn query(&self) -> QueryBuilder<M, SqlDb> {
@@ -200,14 +166,14 @@ where
 
     async fn restore(&self, id: &M::Id) -> DatabaseResult<bool> {
         refuse_unless_soft::<M>()?;
-        let unique = unique_indexes::<M>()?;
+        let shape = Shape::of::<M>()?;
         self.by_id(id, |rows, at| {
             let Some((at, held)) = at.and_then(|at| Some((at, rows.get(at)?))) else {
                 return Ok(false);
             };
             let mut restored = held.clone();
             restored.delete_softly(None);
-            refuse_clash::<M>(&unique, &restored.cells, others(rows, Some(at)))?;
+            shape.refuse_clash::<M>(rows, &restored.cells, Some(at))?;
             if let Some(row) = rows.get_mut(at) {
                 *row = restored;
             }
@@ -224,34 +190,6 @@ where
     async fn purge(&self, id: &M::Id) -> DatabaseResult<bool> {
         self.delete(id).await
     }
-}
-
-fn others<M>(
-    rows: &[Row<M>],
-    except: Option<usize>,
-) -> impl Iterator<Item = &[FilterValue]> + Clone {
-    rows.iter()
-        .enumerate()
-        .filter(move |(at, _)| Some(*at) != except)
-        .map(|(_, row)| row.cells.as_slice())
-}
-
-/// Puts `row` at `at`, still deleted as it was, unless it clashes on a `unique` index.
-fn replace<M: Held>(
-    rows: &mut [Row<M>],
-    at: usize,
-    row: Row<M>,
-    unique: &[crate::unique::Unique],
-) -> DatabaseResult<()> {
-    let Some(held) = rows.get(at) else {
-        return Ok(());
-    };
-    let row = held.replaced(row);
-    refuse_clash::<M>(unique, &row.cells, others(rows, Some(at)))?;
-    if let Some(held) = rows.get_mut(at) {
-        *held = row;
-    }
-    Ok(())
 }
 
 fn refuse_unless_soft<M: Held>() -> DatabaseResult<()> {
