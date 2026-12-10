@@ -37,6 +37,9 @@ pub async fn in_the_browser(test: impl AsyncFnOnce(&Page, &Fixture)) {
     let ending = bounded(BUDGET, test(&page, &fixture)).await;
     let closed = page.close().await;
     fixture.stop().await;
+    if let Err(error) = &closed {
+        warn!(%error, "the page's browser context did not close");
+    }
     raise(ending);
     closed.expect("the page's browser context closes");
 }
