@@ -1,7 +1,9 @@
+use std::fmt::Debug;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use fundamental_macros::Error;
+use tracing::{error, instrument};
 
 use crate::schedule_jobs::in_supported_years;
 
@@ -23,18 +25,12 @@ const MAX_SECS: u32 = 366 * 24 * 60 * 60;
 /// assert!(JobInterval::new(Duration::from_millis(500)).is_err());
 /// # Ok::<(), fundamental_jobs::JobIntervalError>(())
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JobInterval {
     secs: u32,
 }
 
 impl JobInterval {
-    /// The shortest interval: one second.
-    pub const MIN: Self = Self { secs: 1 };
-
-    /// The longest interval: 366 days.
-    pub const MAX: Self = Self { secs: MAX_SECS };
-
     /// The interval `interval` is, when it is a whole number of seconds from one second up to
     /// 366 days.
     ///
@@ -43,35 +39,17 @@ impl JobInterval {
     /// [`JobIntervalError::Zero`] for a zero `interval`, [`JobIntervalError::BelowOneSecond`]
     /// for one shorter than a second, [`JobIntervalError::NotWholeSeconds`] for one with a
     /// fraction of a second, and [`JobIntervalError::AboveMaximum`] for one longer than 366 days.
+    #[instrument(name = "jobs.interval", skip_all, fields(?interval))]
     pub fn new(interval: Duration) -> Result<Self, JobIntervalError> {
-        if interval.is_zero() {
-            return Err(JobIntervalError::Zero);
-        }
-        let nanos = interval.as_nanos();
-        if interval < Duration::from_secs(1) {
-            return Err(JobIntervalError::BelowOneSecond { nanos });
-        }
-        if interval.subsec_nanos() != 0 {
-            return Err(JobIntervalError::NotWholeSeconds { nanos });
-        }
-        match u32::try_from(interval.as_secs()) {
-            Ok(secs) if secs <= MAX_SECS => Ok(Self { secs }),
-            _ => Err(JobIntervalError::AboveMaximum {
-                secs: interval.as_secs(),
-            }),
-        }
+        whole_secs_in_bounds(interval)
+            .map(|secs| Self { secs })
+            .inspect_err(log_refusal)
     }
 
     /// The interval in seconds.
     #[must_use]
     pub const fn as_secs(self) -> u64 {
         self.secs as u64
-    }
-
-    /// The interval as a [`Duration`].
-    #[must_use]
-    pub const fn as_duration(self) -> Duration {
-        Duration::from_secs(self.as_secs())
     }
 
     /// The next occurrence after `instant`: the smallest whole multiple of this interval since
@@ -92,41 +70,77 @@ impl JobInterval {
     /// let instant = Utc.with_ymd_and_hms(2026, 12, 10, 16, 35, 22).unwrap();
     /// let next = every_quarter_hour.next_occurrence(instant)?;
     /// assert_eq!(next, Utc.with_ymd_and_hms(2026, 12, 10, 16, 45, 0).unwrap());
-    /// # Ok::<(), fundamental_jobs::JobIntervalError>(())
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// [`JobIntervalError::OccurrenceOutOfRange`] when the next occurrence lies outside the years
-    /// 2000 to 2200 the job table holds.
+    /// [`JobOccurrenceError::OutOfRange`] when the next occurrence lies outside the years 2000
+    /// to 2200 the job table holds.
+    #[instrument(name = "jobs.next_occurrence", skip(self), fields(secs = self.secs, %instant))]
     pub fn next_occurrence(
         self,
         instant: DateTime<Utc>,
-    ) -> Result<DateTime<Utc>, JobIntervalError> {
-        // `timestamp` counts whole seconds toward negative infinity, so an instant inside a
-        // second shares that second's grid position and is still followed by the next instant.
-        let every = i64::from(self.secs);
-        instant
-            .timestamp()
-            .div_euclid(every)
-            .checked_add(1)
-            .and_then(|count| count.checked_mul(every))
-            .and_then(|secs| DateTime::from_timestamp(secs, 0))
+    ) -> Result<DateTime<Utc>, JobOccurrenceError> {
+        next_grid_instant(self.secs, instant)
             .filter(|next| in_supported_years(*next))
-            .ok_or_else(|| JobIntervalError::OccurrenceOutOfRange {
+            .ok_or_else(|| JobOccurrenceError::OutOfRange {
                 secs: self.as_secs(),
                 instant: instant.to_rfc3339(),
             })
+            .inspect_err(log_refusal)
     }
 }
 
-/// Why a duration is not a [`JobInterval`].
+/// Logs a refusal as an error event of the current span, as `#[instrument(err(Debug))]` would.
+///
+/// Kept out of the instrumented operations: the `err` expansion alone pushes a synchronous
+/// function past the cognitive complexity limit.
+fn log_refusal(refusal: &impl Debug) {
+    error!(error = ?refusal);
+}
+
+/// The whole seconds `interval` is, when it lies from one second up to 366 days.
+fn whole_secs_in_bounds(interval: Duration) -> Result<u32, JobIntervalError> {
+    if interval.is_zero() {
+        return Err(JobIntervalError::Zero);
+    }
+    let nanos = interval.as_nanos();
+    if interval < Duration::from_secs(1) {
+        return Err(JobIntervalError::BelowOneSecond { nanos });
+    }
+    if interval.subsec_nanos() != 0 {
+        return Err(JobIntervalError::NotWholeSeconds { nanos });
+    }
+    match u32::try_from(interval.as_secs()) {
+        Ok(secs) if secs <= MAX_SECS => Ok(secs),
+        _ => Err(JobIntervalError::AboveMaximum {
+            secs: interval.as_secs(),
+        }),
+    }
+}
+
+/// The smallest whole multiple of `secs` seconds since the Unix epoch strictly after `instant`,
+/// or `None` when it overflows what a [`DateTime`] holds.
+fn next_grid_instant(secs: u32, instant: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    // `timestamp` counts whole seconds toward negative infinity, so an instant inside a second
+    // shares that second's grid position and is still followed by the next instant.
+    let every = i64::from(secs);
+    instant
+        .timestamp()
+        .div_euclid(every)
+        .checked_add(1)
+        .and_then(|count| count.checked_mul(every))
+        .and_then(|next| DateTime::from_timestamp(next, 0))
+}
+
+/// The refusal to build a [`JobInterval`] from a duration that is not a valid interval.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum JobIntervalError {
     /// An interval of zero.
     #[error(
-        code = "JOBS_INTERVAL_001",
+        code = "JOBS_020",
         message = "A repeating job's interval is not valid",
         developer_message = "an interval of zero is refused: a repeating job's interval is at least one second",
         status = 500
@@ -135,7 +149,7 @@ pub enum JobIntervalError {
 
     /// An interval shorter than one second.
     #[error(
-        code = "JOBS_INTERVAL_002",
+        code = "JOBS_021",
         message = "A repeating job's interval is not valid",
         developer_message = "an interval of {nanos}ns is refused: a repeating job's interval is at least one second",
         status = 500
@@ -147,7 +161,7 @@ pub enum JobIntervalError {
 
     /// An interval that is not a whole number of seconds.
     #[error(
-        code = "JOBS_INTERVAL_003",
+        code = "JOBS_022",
         message = "A repeating job's interval is not valid",
         developer_message = "an interval of {nanos}ns is refused: a repeating job's interval is a whole number of seconds",
         status = 500
@@ -159,7 +173,7 @@ pub enum JobIntervalError {
 
     /// An interval longer than 366 days.
     #[error(
-        code = "JOBS_INTERVAL_004",
+        code = "JOBS_023",
         message = "A repeating job's interval is not valid",
         developer_message = "an interval of {secs}s is refused: a repeating job's interval is at most 366 days",
         status = 500
@@ -168,18 +182,23 @@ pub enum JobIntervalError {
         /// The interval refused, in whole seconds.
         secs: u64,
     },
+}
 
-    /// The next occurrence after an instant would lie outside the years 2000 to 2200.
+/// The refusal to answer a [`JobInterval`]'s next occurrence after an instant.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum JobOccurrenceError {
+    /// The next occurrence would lie outside the years 2000 to 2200 the job table holds.
     #[error(
-        code = "JOBS_INTERVAL_005",
+        code = "JOBS_024",
         message = "A repeating job's next occurrence is out of range",
         developer_message = "the next occurrence of {secs}s after {instant} is outside the years 2000 to 2200",
         status = 500
     )]
-    OccurrenceOutOfRange {
+    OutOfRange {
         /// The interval, in whole seconds.
         secs: u64,
-        /// The instant the occurrence was asked after.
+        /// The instant the occurrence was asked after, in RFC 3339.
         instant: String,
     },
 }
@@ -268,9 +287,26 @@ mod tests {
             let error = every(secs)
                 .next_occurrence(at(instant))
                 .expect_err("refused");
-            assert_eq!(error.error_code(), "JOBS_INTERVAL_005", "{instant}");
+            assert!(
+                matches!(
+                    &error,
+                    JobOccurrenceError::OutOfRange { secs: refused_secs, instant: refused_at }
+                        if *refused_secs == secs && *refused_at == at(instant).to_rfc3339()
+                ),
+                "{error:?}"
+            );
+            assert_eq!(error.error_code(), "JOBS_024", "{instant}");
             assert_eq!(error.http_status_code(), 500);
         }
+    }
+
+    #[test]
+    fn an_out_of_range_occurrence_names_the_interval_and_the_instant() {
+        let instant = at("2199-12-31T23:59:59Z");
+        let error = every(60).next_occurrence(instant).expect_err("refused");
+        let message = error.developer_message().expect("a developer message");
+        assert!(message.contains("60s"), "{message}");
+        assert!(message.contains(&instant.to_rfc3339()), "{message}");
     }
 
     #[test]
@@ -290,39 +326,59 @@ mod tests {
         for secs in [1, 366 * 86_400] {
             let interval = JobInterval::new(Duration::from_secs(secs)).expect("accepted");
             assert_eq!(interval.as_secs(), secs);
-            assert_eq!(interval.as_duration(), Duration::from_secs(secs));
         }
-        assert_eq!(JobInterval::MIN.as_secs(), 1);
-        assert_eq!(JobInterval::MAX.as_secs(), 31_622_400);
     }
 
     #[test]
-    fn each_broken_bound_is_refused_with_its_own_code_and_message() {
-        let cases = [
-            (Duration::ZERO, "JOBS_INTERVAL_001", "at least one second"),
+    fn each_broken_bound_is_refused_with_its_own_variant_code_and_message() {
+        type IsVariant = fn(&JobIntervalError) -> bool;
+        let cases: [(Duration, IsVariant, &str, &str); 5] = [
+            (
+                Duration::ZERO,
+                |error| matches!(error, JobIntervalError::Zero),
+                "JOBS_020",
+                "at least one second",
+            ),
             (
                 Duration::from_nanos(999_999_999),
-                "JOBS_INTERVAL_002",
+                |error| {
+                    matches!(
+                        error,
+                        JobIntervalError::BelowOneSecond { nanos: 999_999_999 }
+                    )
+                },
+                "JOBS_021",
                 "at least one second",
             ),
             (
                 Duration::from_millis(1_500),
-                "JOBS_INTERVAL_003",
+                |error| {
+                    matches!(
+                        error,
+                        JobIntervalError::NotWholeSeconds {
+                            nanos: 1_500_000_000
+                        }
+                    )
+                },
+                "JOBS_022",
                 "a whole number of seconds",
             ),
             (
                 Duration::from_secs(366 * 86_400 + 1),
-                "JOBS_INTERVAL_004",
+                |error| matches!(error, JobIntervalError::AboveMaximum { secs: 31_622_401 }),
+                "JOBS_023",
                 "at most 366 days",
             ),
             (
                 Duration::from_secs(u64::MAX),
-                "JOBS_INTERVAL_004",
+                |error| matches!(error, JobIntervalError::AboveMaximum { secs: u64::MAX }),
+                "JOBS_023",
                 "at most 366 days",
             ),
         ];
-        for (interval, code, bound) in cases {
+        for (interval, is_variant, code, bound) in cases {
             let error = JobInterval::new(interval).expect_err("refused");
+            assert!(is_variant(&error), "{interval:?}: {error:?}");
             assert_eq!(error.error_code(), code, "{interval:?}");
             assert_eq!(error.http_status_code(), 500);
             let message = error.developer_message().expect("a developer message");

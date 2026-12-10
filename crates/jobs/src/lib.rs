@@ -67,7 +67,7 @@ pub use job_error::JobError;
 pub use job_function::JobFunction;
 pub use job_handler::JobHandler;
 pub use job_id::JobId;
-pub use job_interval::{JobInterval, JobIntervalError};
+pub use job_interval::{JobInterval, JobIntervalError, JobOccurrenceError};
 pub use job_kind::JobKind;
 pub use job_mounts::JobMounts;
 pub use job_relay::JobRelay;
