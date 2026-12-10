@@ -1,14 +1,15 @@
 //! A form post the navigator sends with `fetch` is answered as the browser's own form post.
 
 use fundamental_api::{
-    AnyError, ApiServer, HttpContext, Redirect, Route, Router, ServerConfig, ServerListener,
-    ServerResult,
+    AnyError, ApiListener, ApiServer, HttpContext, Redirect, Route, Router, ServerConfig,
+    ServerListener, ServerResult,
 };
 use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, PrincipalVerifier};
 use fundamental_core::UserId;
 use fundamental_core::secrets::SecretString;
 use fundamental_macros::{Error, action};
 use fundamental_server::{CredentialSource, LoginRoute, NAVIGATE_HEADER, PageAuth, PublicRoute};
+use reqwest::{Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 
 // Referenced only inside the handlers' signatures, which the macro relocates.
@@ -96,7 +97,7 @@ fn router() -> ServerResult<Router<AppState>> {
         )))
 }
 
-async fn serve() -> fundamental_api::ApiListener {
+async fn serve() -> ApiListener {
     let address = "127.0.0.1:0".parse().expect("a loopback address parses");
     ApiServer::new(
         ServerConfig::new(address)
@@ -149,9 +150,9 @@ struct Post<'a> {
 }
 
 impl Post<'_> {
-    async fn send(&self, listener: &fundamental_api::ApiListener) -> Answer {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+    async fn send(&self, listener: &ApiListener) -> Answer {
+        let client = Client::builder()
+            .redirect(Policy::none())
             .build()
             .expect("a client builds from defaults");
         let mut request = client
@@ -162,18 +163,20 @@ impl Post<'_> {
             Sender::Browser => ("navigate", "document"),
             Sender::Navigator | Sender::Script => ("cors", "empty"),
         };
-        request = match self.site {
-            Site::Same => request
-                .header("sec-fetch-mode", mode)
-                .header("sec-fetch-dest", dest)
-                .header("sec-fetch-site", "same-origin"),
-            Site::Cross => request
-                .header("sec-fetch-mode", mode)
-                .header("sec-fetch-dest", dest)
-                .header("sec-fetch-site", "cross-site")
-                .header("origin", "https://evil.example"),
-            Site::ForgedOrigin => request.header("origin", "https://evil.example"),
+        let (fetch_site, origin) = match self.site {
+            Site::Same => (Some("same-origin"), None),
+            Site::Cross => (Some("cross-site"), Some("https://evil.example")),
+            Site::ForgedOrigin => (None, Some("https://evil.example")),
         };
+        if let Some(fetch_site) = fetch_site {
+            request = request
+                .header("sec-fetch-mode", mode)
+                .header("sec-fetch-dest", dest)
+                .header("sec-fetch-site", fetch_site);
+        }
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
         if self.sender == Sender::Navigator {
             request = request.header(NAVIGATE_HEADER, "1");
         }
