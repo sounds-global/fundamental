@@ -478,6 +478,11 @@ where
         self.handler.content_type()
     }
 
+    /// Whether this route is a page: a `GET` answering `text/html`.
+    pub(crate) fn is_page(&self) -> bool {
+        self.method() == Method::Get && self.content_type().starts_with("text/html")
+    }
+
     /// Rebuilds this route to be served on a router whose state is `Outer`, through [`FromRef`].
     ///
     /// Every declaration crosses, or a guarded write would mount as an unguarded one.
