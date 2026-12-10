@@ -74,10 +74,11 @@ The first public release.
   hex digest that two routers with the same asset versions share and that changes with the
   version of any one asset. It holds no secret, no host name and no time of build. A router
   with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
-  The router works the name out once, on its first request, and keeps it until its assets
-  change (`Router::build_name`); it hands it to every request (`HttpContext::with_build_name`,
-  `HttpContext::build_name`) and page (`PageContext::with_build_name`,
-  `PageContext::build_name`). A context given no name works it out from its asset addresses.
+  The name is worked out once per router, when a page first asks for it, and kept until the
+  router's assets change (`Router::build_name`); a request that renders no page never works it
+  out. Every request (`HttpContext::build_name`) and page (`PageContext::with_build_name`,
+  `PageContext::build_name`) reads that one name. A context given no name works it out from its
+  asset addresses.
   `AssetAddresses::iter` lists a router's versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
