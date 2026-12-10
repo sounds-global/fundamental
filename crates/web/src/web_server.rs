@@ -101,14 +101,15 @@ mod tests {
     /// With a `verifier`, the server also reads the [`SESSION`] cookie as its credential.
     async fn start(router: Router<State>, verifier: Option<StubVerifier>) -> WebListener {
         let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
-        let config = match verifier {
-            Some(_) => config.with_credential_source(CredentialSource::cookie(SESSION)),
-            None => config,
-        };
-        let server = WebServer::new(config, State { title: "Home" }, router);
+        let state = State { title: "Home" };
         let server = match verifier {
-            Some(verifier) => server.with_verifier(verifier),
-            None => server,
+            Some(verifier) => WebServer::new(
+                config.with_credential_source(CredentialSource::cookie(SESSION)),
+                state,
+                router,
+            )
+            .with_verifier(verifier),
+            None => WebServer::new(config, state, router),
         };
         server.serve().await.expect("binds an ephemeral port")
     }
