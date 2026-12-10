@@ -141,7 +141,8 @@ impl TupleStore for MemoryTupleStore {
         relation: &RelationName,
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
-        let tuples = Self::query(scope, SqlTupleStore::edge_query(object, relation, subject)).await?;
+        let tuples =
+            Self::query(scope, SqlTupleStore::edge_query(object, relation, subject)).await?;
         Ok(SqlTupleStore::edge_of(tuples))
     }
 
@@ -153,7 +154,11 @@ impl TupleStore for MemoryTupleStore {
         relation: &RelationName,
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
-        Self::query(scope, SqlTupleStore::usersets_query(object, relation, limit)).await
+        Self::query(
+            scope,
+            SqlTupleStore::usersets_query(object, relation, limit),
+        )
+        .await
     }
 
     #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
