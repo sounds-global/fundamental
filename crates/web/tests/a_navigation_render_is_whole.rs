@@ -186,6 +186,12 @@ fn head(html: &str) -> &str {
     html.split_once("<body>").map_or(html, |(head, _)| head)
 }
 
+/// The document's body: what the page render put together. The head is a page load's, the
+/// navigator's module script included.
+fn body(html: &str) -> &str {
+    html.split_once("<body>").map_or(html, |(_, body)| body)
+}
+
 #[tokio::test]
 async fn a_navigation_render_resolves_every_resource_in_place() {
     let response = request("/project", Some("1")).await;
@@ -203,7 +209,7 @@ async fn a_navigation_render_resolves_every_resource_in_place() {
 async fn a_navigation_render_carries_no_script_and_no_serialised_data() {
     let html = html(&request("/project", Some("1")).await);
 
-    assert!(!html.contains("<script"), "{html}");
+    assert!(!body(&html).contains("<script"), "{html}");
     assert!(!html.contains("__RESOLVED_RESOURCES"), "{html}");
     assert!(!html.contains("__SERIALIZED_ERRORS"), "{html}");
 }
@@ -259,7 +265,7 @@ async fn any_value_of_the_header_is_a_navigation_render() {
             "{value:?}"
         );
         assert!(html.contains("<p>Recent activity</p>"), "{value:?}: {html}");
-        assert!(!html.contains("<script"), "{value:?}: {html}");
+        assert!(!body(&html).contains("<script"), "{value:?}: {html}");
     }
 }
 
