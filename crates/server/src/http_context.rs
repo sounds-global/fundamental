@@ -361,6 +361,13 @@ impl<S> HttpContext<S> {
         self.headers.get(name)
     }
 
+    /// Returns whether the request carried the header named `name`, matched case-insensitively,
+    /// whatever its value: one that is not readable text counts too.
+    #[must_use]
+    pub fn has_header(&self, name: &str) -> bool {
+        self.headers.contains(name)
+    }
+
     /// Returns all request headers captured at the boundary.
     #[must_use]
     pub fn headers(&self) -> &RequestHeaders {
@@ -597,6 +604,17 @@ mod tests {
         let ctx = HttpContext::new(State { name: "db" }, "req-1");
         assert!(ctx.header("dpop").is_none());
         assert!(ctx.headers().is_empty());
+    }
+
+    #[test]
+    fn has_header_is_false_for_a_header_the_request_did_not_carry() {
+        let headers: RequestHeaders = [("Accept".to_owned(), "*/*".to_owned())]
+            .into_iter()
+            .collect();
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_headers(headers);
+        assert!(ctx.has_header("accept"));
+        assert!(!ctx.has_header("fundamental-navigate"));
+        assert!(!HttpContext::new(State { name: "db" }, "req-1").has_header("accept"));
     }
 
     fn with_cookies(fields: &[&str]) -> HttpContext<State> {

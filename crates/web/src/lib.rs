@@ -45,6 +45,8 @@ pub use web_client_error::{RemoteFault, WebClientError};
 #[cfg(feature = "hydrate")]
 mod document_locale;
 #[cfg(feature = "hydrate")]
+mod first_page_data;
+#[cfg(feature = "hydrate")]
 mod hydrate;
 #[cfg(feature = "hydrate")]
 mod hydrate_with;
@@ -101,6 +103,11 @@ mod hydration_script_csp_hash;
 mod share_card;
 #[cfg(feature = "ssr")]
 mod site_icon;
+
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod navigation_render;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_context;

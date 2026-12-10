@@ -3,6 +3,9 @@
 pub struct RequestHeaders {
     // Names are stored lowercased, so lookups need no allocation per compare.
     headers: Vec<(String, String)>,
+    // The lowercased names of headers that arrived with a value that is not readable text: present
+    // for `contains`, never read as a value.
+    unreadable: Vec<String>,
 }
 
 impl RequestHeaders {
@@ -38,10 +41,29 @@ impl RequestHeaders {
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
+    /// Records that the header named `name` arrived with a value that is not readable text.
+    ///
+    /// The header then counts for [`contains`](Self::contains), while [`get`](Self::get),
+    /// [`get_all`](Self::get_all) and [`iter`](Self::iter) still never see it.
+    #[must_use]
+    pub fn with_unreadable(mut self, name: &str) -> Self {
+        self.unreadable.push(name.to_ascii_lowercase());
+        self
+    }
+
+    /// Returns whether the request carried the header named `name`, matched case-insensitively,
+    /// whatever its value, an unreadable one included.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        let needle = name.to_ascii_lowercase();
+        self.headers.iter().any(|(key, _)| key == &needle)
+            || self.unreadable.iter().any(|key| key == &needle)
+    }
+
     /// Returns whether no headers were captured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.headers.is_empty()
+        self.headers.is_empty() && self.unreadable.is_empty()
     }
 }
 
@@ -64,6 +86,7 @@ impl FromIterator<(String, String)> for RequestHeaders {
                 .into_iter()
                 .map(|(name, value)| (name.to_ascii_lowercase(), value))
                 .collect(),
+            unreadable: Vec::new(),
         }
     }
 }
@@ -99,6 +122,13 @@ mod tests {
     }
 
     #[test]
+    fn a_set_holding_only_an_unreadable_header_is_not_empty() {
+        let h = RequestHeaders::new().with_unreadable("x");
+        assert!(!h.is_empty());
+        assert_eq!(h.iter().count(), 0);
+    }
+
+    #[test]
     fn get_all_walks_backwards_from_the_last_value() {
         let headers: RequestHeaders = [
             ("X-Forwarded-For".to_owned(), "198.51.100.1".to_owned()),
@@ -122,6 +152,21 @@ mod tests {
         assert_eq!(h.get_all("cookie").collect::<Vec<_>>(), ["a=1", "b=2"]);
         assert_eq!(h.get("cookie"), Some("a=1"));
         assert_eq!(h.get_all("missing").count(), 0);
+    }
+
+    #[test]
+    fn a_header_with_an_unreadable_value_is_present_but_never_read() {
+        let h = headers().with_unreadable("Fundamental-Navigate");
+        assert!(h.contains("fundamental-navigate"));
+        assert_eq!(h.get("fundamental-navigate"), None);
+        assert!(h.iter().all(|(name, _)| name != "fundamental-navigate"));
+    }
+
+    #[test]
+    fn contains_is_case_insensitive_and_false_for_a_missing_header() {
+        let h = headers();
+        assert!(h.contains("dpop"));
+        assert!(!h.contains("missing"));
     }
 
     #[test]
