@@ -73,8 +73,9 @@ mod tests {
     use super::*;
     use fundamental_server::{HttpContext, Route, ServerListener};
     use leptos::prelude::*;
+    use reqwest::{Client, Response, get};
 
-    use crate::render_to_html;
+    use crate::{Document, default_document, render_page, render_to_html};
 
     #[derive(Clone)]
     struct State {
@@ -101,11 +102,7 @@ mod tests {
             .expect("binds an ephemeral port");
         let url = format!("http://{}/", listener.local_addr());
 
-        let response = reqwest::Client::new()
-            .get(&url)
-            .send()
-            .await
-            .expect("request sent");
+        let response = Client::new().get(&url).send().await.expect("request sent");
         assert_eq!(response.status(), 200);
         assert_eq!(
             response
@@ -128,7 +125,7 @@ mod tests {
             .serve()
             .await
             .expect("binds an ephemeral port");
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .get(format!("http://{}/", listener.local_addr()))
             .send()
             .await
@@ -140,9 +137,7 @@ mod tests {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned)
         };
-        let hash = crate::hydration_script_csp_hash()
-            .expect("well formed")
-            .source();
+        let hash = hydration_script_csp_hash().expect("well formed").source();
         let csp = header("content-security-policy").expect("a csp");
         assert!(
             csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
@@ -163,17 +158,17 @@ mod tests {
         listener.stop().await.expect("stops cleanly");
     }
 
-    fn document_router(document: crate::Document) -> Router<State> {
+    fn document_router(document: Document) -> Router<State> {
         let router = Router::new()
             .route(Route::html("/", |ctx: HttpContext<State>| async move {
-                Ok(crate::render_page(&ctx, || view! { <main>"home"</main> })
-                    .into_document(crate::default_document))
+                Ok(render_page(&ctx, || view! { <main>"home"</main> })
+                    .into_document(default_document))
             }))
             .expect("unique route");
         document.install(router).expect("installs")
     }
 
-    async fn page_and_script(router: Router<State>) -> (String, reqwest::Response, WebListener) {
+    async fn page_and_script(router: Router<State>) -> (String, Response, WebListener) {
         let listener = WebServer::new(
             ServerConfig::new("127.0.0.1:0".parse().expect("addr")),
             State { title: "Home" },
@@ -183,7 +178,7 @@ mod tests {
         .await
         .expect("binds an ephemeral port");
         let base = format!("http://{}", listener.local_addr());
-        let html = reqwest::get(format!("{base}/"))
+        let html = get(format!("{base}/"))
             .await
             .expect("page")
             .text()
@@ -194,14 +189,13 @@ mod tests {
         let start = html.find(marker).expect("the tag") + marker.len();
         let src = &html[start..start + html[start..].find('"').expect("closed")];
         assert!(src.starts_with("/_fundamental/navigator.js"), "{src}");
-        let script = reqwest::get(format!("{base}{src}")).await.expect("script");
+        let script = get(format!("{base}{src}")).await.expect("script");
         (html, script, listener)
     }
 
     #[tokio::test]
     async fn a_page_without_an_island_bundle_loads_the_navigator() {
-        let (html, script, listener) =
-            page_and_script(document_router(crate::Document::new())).await;
+        let (html, script, listener) = page_and_script(document_router(Document::new())).await;
         assert!(html.find("<script").expect("a script") < html.find("</head>").expect("a head"));
         assert_eq!(script.status(), 200);
         assert_eq!(
@@ -225,7 +219,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_with_an_island_bundle_loads_the_navigator_once_and_keeps_its_policy() {
         let (html, script, listener) = page_and_script(document_router(
-            crate::Document::new().bundle("/_fundamental/app.js"),
+            Document::new().bundle("/_fundamental/app.js"),
         ))
         .await;
         assert!(
@@ -237,9 +231,7 @@ mod tests {
             .get("content-security-policy")
             .and_then(|value| value.to_str().ok())
             .expect("a csp");
-        let hash = crate::hydration_script_csp_hash()
-            .expect("well formed")
-            .source();
+        let hash = hydration_script_csp_hash().expect("well formed").source();
         assert!(
             csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
             "the policy is the strict default, unchanged by the navigator: {csp}"
@@ -249,9 +241,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_navigator_is_served_without_a_session_to_get_and_head_only() {
-        let (_, _, listener) = page_and_script(document_router(crate::Document::new())).await;
+        let (_, _, listener) = page_and_script(document_router(Document::new())).await;
         let url = format!("http://{}/_fundamental/navigator.js", listener.local_addr());
-        let client = reqwest::Client::new();
+        let client = Client::new();
         assert_eq!(client.head(&url).send().await.expect("head").status(), 200);
         let write = client
             .post(&url)
@@ -265,7 +257,7 @@ mod tests {
 
     use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
     use fundamental_core::secrets::SecretString;
-    use fundamental_server::CredentialSource;
+    use fundamental_server::{CredentialSource, auth};
 
     const SESSION: &str = "__Host-session";
 
@@ -293,7 +285,7 @@ mod tests {
                     let principal = ctx.principal()?;
                     Ok(format!("saved for {}", principal.user_id))
                 })
-                .middleware(fundamental_server::auth),
+                .middleware(auth),
             )
             .expect("unique route")
     }
@@ -330,7 +322,7 @@ mod tests {
         let listener = start_signed_in().await;
         let addr = listener.local_addr();
 
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .post(format!("http://{addr}/save"))
             .header("cookie", format!("{SESSION}=good-token"))
             .header("origin", format!("http://{addr}"))
@@ -356,7 +348,7 @@ mod tests {
         let listener = start_signed_in().await;
         let addr = listener.local_addr();
 
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .post(format!("http://{addr}/save"))
             .header("cookie", format!("{SESSION}=good-token"))
             .header("origin", "https://evil.test")
@@ -375,7 +367,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_is_still_served_to_a_signed_out_visitor() {
         let listener = start_signed_in().await;
-        let response = reqwest::Client::new()
+        let response = Client::new()
             .get(format!("http://{}/", listener.local_addr()))
             .send()
             .await
