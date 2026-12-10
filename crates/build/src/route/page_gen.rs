@@ -182,8 +182,9 @@ fn route_body(
             "let __rendered = ::fundamental::web::render_page_stream(&__ctx, {render_arg}, {document_call}).await?;"
         )
     };
+    // Bound as a page, so the router knows it answers HTML and serves the navigator it loads.
     format!(
-        "__router.route(::fundamental::web::Route::streaming_response(\n        \
+        "__router.route(::fundamental::web::Route::streaming_page(\n        \
          ::fundamental::web::Method::Get,\n        \
          {path:?},\n        \
          |__ctx: ::fundamental::web::HttpContext<S>| async move {{\n            \
@@ -300,12 +301,13 @@ mod tests {
         syn::parse_file(&src).expect("generated page registration must parse");
     }
 
+    /// A page route answers HTML, so the router serves it as a page: with the navigator.
     #[test]
-    fn registers_one_route_per_page() {
+    fn registers_each_page_as_one_page_route() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE), ("about.rs", PAGE)]);
         let src = render_page_registration(&tree, &dir);
         assert_eq!(
-            src.matches(".route(::fundamental::web::Route::streaming_response(")
+            src.matches(".route(::fundamental::web::Route::streaming_page(")
                 .count(),
             2
         );
@@ -469,7 +471,7 @@ mod tests {
         );
         assert!(
             !src.contains(
-                ".route(::fundamental::web::Route::streaming_response(\n            \"__not_found\""
+                ".route(::fundamental::web::Route::streaming_page(\n            \"__not_found\""
             ),
             "it must never be registered as a routable path"
         );
@@ -554,7 +556,7 @@ mod tests {
         );
         assert!(
             !src.contains(
-                ".route(::fundamental::web::Route::streaming_response(\n            \"__error\""
+                ".route(::fundamental::web::Route::streaming_page(\n            \"__error\""
             ),
             "it must never be registered as a routable path"
         );
@@ -654,7 +656,8 @@ mod tests {
         let (tree, dir) = legacy_tree();
         assert!(!tree.serves_page_state());
         let src = render_page_registration(&tree, &dir);
-        assert_eq!(src.matches("Route::streaming_response(").count(), 5);
+        assert_eq!(src.matches("Route::streaming_page(").count(), 3);
+        assert_eq!(src.matches("Route::streaming_response(").count(), 2);
         assert_eq!(src.matches("render_page_stream(").count(), 4);
         assert_eq!(src.matches("render_page_stream_with(").count(), 1);
         assert!(!src.contains("Route::html("));

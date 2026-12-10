@@ -3430,6 +3430,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fundamental_navigator_fixture"
+version = "0.1.0"
+dependencies = [
+ "fundamental",
+ "fundamental_build",
+ "fundamental_test_browser",
+ "futures",
+ "leptos",
+ "reqwest",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fundamental_observability"
 version = "0.1.0"
 dependencies = [
