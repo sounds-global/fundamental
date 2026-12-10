@@ -61,9 +61,9 @@ pub struct Router<S> {
     static_cache: Vec<(String, &'static str)>,
     /// The version every asset and every-origin document is linked by, by path.
     asset_addresses: Arc<AssetAddresses>,
-    /// The build's name, worked out from `asset_addresses` on the first request and kept;
-    /// emptied whenever they change.
-    build_name: OnceLock<BuildName>,
+    /// The build's name, worked out from `asset_addresses` by the first page that asks and kept;
+    /// replaced by an empty one whenever they change. Every request shares it.
+    build_name: Arc<OnceLock<BuildName>>,
     /// The paths, and directories ending in `/`, answered before admission.
     before_admission: Vec<String>,
     /// The page that answers an unmatched request from a browser; never matched by path.
@@ -95,7 +95,7 @@ impl<S> Default for Router<S> {
             disk_dirs: Vec::new(),
             static_cache: Vec::new(),
             asset_addresses: Arc::new(AssetAddresses::default()),
-            build_name: OnceLock::new(),
+            build_name: Arc::default(),
             before_admission: Vec::new(),
             not_found: None,
             error_page: None,
@@ -852,7 +852,7 @@ where
                 Some(version) => addresses.insert(&key, version.clone()),
                 None => addresses.remove(&key),
             }
-            self.build_name = OnceLock::new();
+            self.build_name = Arc::default();
         }
         self.assets.insert(key, asset);
     }
@@ -943,7 +943,7 @@ where
             && let Some(version) = asset.version()
         {
             Arc::make_mut(&mut self.asset_addresses).insert(path, version.clone());
-            self.build_name = OnceLock::new();
+            self.build_name = Arc::default();
         }
         self.documents
             .entry(path.to_owned())
@@ -1524,7 +1524,7 @@ where
             .with_preferences(parts.preferences)
             .with_address(parts.address)
             .with_asset_addresses(Arc::clone(&self.asset_addresses))
-            .with_build_name(self.build_name())
+            .with_build_name(Arc::clone(&self.build_name))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
             .with_query(parts.query)

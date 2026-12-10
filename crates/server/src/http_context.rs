@@ -6,7 +6,7 @@ use fundamental_core::asset::AssetAddresses;
 use fundamental_core::error::ShownError;
 use fundamental_core::i18n::Locale;
 use serde::de::DeserializeOwned;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::ActionDispatcher;
 use crate::BuildName;
@@ -39,8 +39,9 @@ pub struct HttpContext<S> {
     address: Option<RequestAddress>,
     /// The version of every asset the router holds, for the links a page writes.
     asset_addresses: Arc<AssetAddresses>,
-    /// The build's name, worked out once by the router from its asset addresses.
-    build_name: Option<BuildName>,
+    /// The router's one place for its build's name, filled by the first page that asks; shared,
+    /// so a request that renders no page costs one reference count and never works it out.
+    build_name: Option<Arc<OnceLock<BuildName>>>,
     /// The socket this request arrived on: the only thing in a request the caller did not write.
     peer: Option<Peer>,
     /// The streamed request body, taken once by the handler.
@@ -303,19 +304,24 @@ impl<S> HttpContext<S> {
         &self.asset_addresses
     }
 
-    /// Attaches the name of the app's build, as the router worked it out from its assets.
+    /// Attaches the router's place for its build's name, which holds the name of the asset
+    /// addresses attached by [`with_asset_addresses`](Self::with_asset_addresses).
     #[must_use]
-    pub fn with_build_name(mut self, build_name: BuildName) -> Self {
+    pub(crate) fn with_build_name(mut self, build_name: Arc<OnceLock<BuildName>>) -> Self {
         self.build_name = Some(build_name);
         self
     }
 
-    /// The name of the app's build; a context given none works it out from its asset addresses.
+    /// The name of the app's build, worked out from its asset addresses once per router; a
+    /// context built outside a router works it out each time.
     #[must_use]
     pub fn build_name(&self) -> BuildName {
-        self.build_name
-            .clone()
-            .unwrap_or_else(|| BuildName::of(&self.asset_addresses))
+        match &self.build_name {
+            Some(name) => name
+                .get_or_init(|| BuildName::of(&self.asset_addresses))
+                .clone(),
+            None => BuildName::of(&self.asset_addresses),
+        }
     }
 
     /// Attaches the request headers captured at the boundary.
