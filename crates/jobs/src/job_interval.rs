@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use fundamental_macros::Error;
 use tracing::{error, instrument};
 
-use crate::schedule_jobs::in_supported_years;
+use crate::supported_years::in_supported_years;
 
 /// The longest interval in seconds: 366 days.
 const MAX_SECS: u32 = 366 * 24 * 60 * 60;

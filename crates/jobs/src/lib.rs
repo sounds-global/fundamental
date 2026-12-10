@@ -53,6 +53,7 @@ mod schedule_jobs;
 mod scheduled;
 mod scheduled_job;
 mod served_sets;
+mod supported_years;
 #[cfg(test)]
 mod test_log;
 
