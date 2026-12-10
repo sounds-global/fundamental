@@ -71,7 +71,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fundamental_server::{HttpContext, Route, ServerListener};
+    use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
+    use fundamental_core::secrets::SecretString;
+    use fundamental_server::{CredentialSource, HttpContext, Route, ServerListener, auth};
     use leptos::prelude::*;
     use reqwest::{Client, Response, get};
     use serde_json::Value;
@@ -94,22 +96,40 @@ mod tests {
             .expect("unique route")
     }
 
+    /// Serves `router` over the test [`State`] on an ephemeral loopback port.
+    ///
+    /// With a `verifier`, the server also reads the [`SESSION`] cookie as its credential.
+    async fn start(router: Router<State>, verifier: Option<StubVerifier>) -> WebListener {
+        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
+        let config = match verifier {
+            Some(_) => config.with_credential_source(CredentialSource::cookie(SESSION)),
+            None => config,
+        };
+        let server = WebServer::new(config, State { title: "Home" }, router);
+        let server = match verifier {
+            Some(verifier) => server.with_verifier(verifier),
+            None => server,
+        };
+        server.serve().await.expect("binds an ephemeral port")
+    }
+
+    /// The value of the `name` header, if it is present and visible ASCII.
+    fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    }
+
     #[tokio::test]
     async fn serves_a_server_rendered_page() {
-        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
-        let listener = WebServer::new(config, State { title: "Home" }, router())
-            .serve()
-            .await
-            .expect("binds an ephemeral port");
+        let listener = start(router(), None).await;
         let url = format!("http://{}/", listener.local_addr());
 
         let response = Client::new().get(&url).send().await.expect("request sent");
         assert_eq!(response.status(), 200);
         assert_eq!(
-            response
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok()),
+            header(&response, "content-type"),
             Some("text/html; charset=utf-8"),
         );
         let body = response.text().await.expect("text body");
@@ -121,38 +141,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_default_web_server_is_strict() {
-        let config = ServerConfig::new("127.0.0.1:0".parse().expect("addr"));
-        let listener = WebServer::new(config, State { title: "Home" }, router())
-            .serve()
-            .await
-            .expect("binds an ephemeral port");
+        let listener = start(router(), None).await;
         let response = Client::new()
             .get(format!("http://{}/", listener.local_addr()))
             .send()
             .await
             .expect("request sent");
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-        };
         let hash = hydration_script_csp_hash().expect("well formed").source();
-        let csp = header("content-security-policy").expect("a csp");
+        let csp = header(&response, "content-security-policy").expect("a csp");
         assert!(
             csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
             "{csp}"
         );
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-        assert_eq!(header("x-frame-options").as_deref(), Some("DENY"));
-        assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
+        assert_eq!(header(&response, "x-frame-options"), Some("DENY"));
+        assert_eq!(header(&response, "x-content-type-options"), Some("nosniff"));
         assert_eq!(
-            header("cross-origin-opener-policy").as_deref(),
+            header(&response, "cross-origin-opener-policy"),
             Some("same-origin")
         );
         assert_eq!(
-            header("strict-transport-security"),
+            header(&response, "strict-transport-security"),
             None,
             "HSTS is configured, not assumed"
         );
@@ -170,14 +179,7 @@ mod tests {
     }
 
     async fn page_and_script(router: Router<State>) -> (String, Response, WebListener) {
-        let listener = WebServer::new(
-            ServerConfig::new("127.0.0.1:0".parse().expect("addr")),
-            State { title: "Home" },
-            router,
-        )
-        .serve()
-        .await
-        .expect("binds an ephemeral port");
+        let listener = start(router, None).await;
         let base = format!("http://{}", listener.local_addr());
         let html = get(format!("{base}/"))
             .await
@@ -200,17 +202,11 @@ mod tests {
         assert!(html.find("<script").expect("a script") < html.find("</head>").expect("a head"));
         assert_eq!(script.status(), 200);
         assert_eq!(
-            script
-                .headers()
-                .get("content-type")
-                .and_then(|value| value.to_str().ok()),
+            header(&script, "content-type"),
             Some("text/javascript; charset=utf-8"),
         );
         assert_eq!(
-            script
-                .headers()
-                .get("x-content-type-options")
-                .and_then(|value| value.to_str().ok()),
+            header(&script, "x-content-type-options"),
             Some("nosniff"),
             "the script is not sniffable"
         );
@@ -227,11 +223,7 @@ mod tests {
             html.contains("data-wasm=\"/_fundamental/app_bg.wasm\""),
             "{html}"
         );
-        let csp = script
-            .headers()
-            .get("content-security-policy")
-            .and_then(|value| value.to_str().ok())
-            .expect("a csp");
+        let csp = header(&script, "content-security-policy").expect("a csp");
         let hash = hydration_script_csp_hash().expect("well formed").source();
         assert!(
             csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
@@ -255,10 +247,6 @@ mod tests {
         assert_ne!(write.status(), 200);
         listener.stop().await.expect("stops cleanly");
     }
-
-    use fundamental_auth::{AuthError, AuthenticatedPrincipal, InvalidToken, UserId};
-    use fundamental_core::secrets::SecretString;
-    use fundamental_server::{CredentialSource, auth};
 
     const SESSION: &str = "__Host-session";
 
@@ -292,16 +280,7 @@ mod tests {
     }
 
     async fn start_signed_in() -> WebListener {
-        WebServer::new(
-            ServerConfig::new("127.0.0.1:0".parse().expect("addr"))
-                .with_credential_source(CredentialSource::cookie(SESSION)),
-            State { title: "Home" },
-            signed_in_router(),
-        )
-        .with_verifier(StubVerifier)
-        .serve()
-        .await
-        .expect("binds an ephemeral port")
+        start(signed_in_router(), Some(StubVerifier)).await
     }
 
     #[tokio::test]
