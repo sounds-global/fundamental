@@ -256,17 +256,23 @@ async fn after_the_retention_floor<K: JobKind>(
 
 /// `due` to whole microseconds, refused outside the years 2000 to 2200.
 pub(crate) fn in_range<K: JobKind>(kind: K, due: DateTime<Utc>) -> Result<DateTime<Utc>, JobError> {
-    let earliest = Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).single();
-    let latest = Utc.with_ymd_and_hms(2200, 1, 1, 0, 0, 0).single();
     let due = due.trunc_subsecs(6);
-    match (earliest, latest) {
-        (Some(earliest), Some(latest)) if due >= earliest && due < latest => Ok(due),
-        _ => Err(JobError::DueOutOfRange {
+    if in_supported_years(due) {
+        Ok(due)
+    } else {
+        Err(JobError::DueOutOfRange {
             kind: kind.value().to_owned(),
             due: due.to_rfc3339(),
             reason: "outside the years 2000 to 2200",
-        }),
+        })
     }
+}
+
+/// Whether `due` lies in the years the job table holds: 2000 up to, not including, 2200.
+pub(crate) fn in_supported_years(due: DateTime<Utc>) -> bool {
+    let earliest = Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).single();
+    let latest = Utc.with_ymd_and_hms(2200, 1, 1, 0, 0, 0).single();
+    matches!((earliest, latest), (Some(earliest), Some(latest)) if due >= earliest && due < latest)
 }
 
 fn answered(outcome: Scheduled) -> Scheduled {
