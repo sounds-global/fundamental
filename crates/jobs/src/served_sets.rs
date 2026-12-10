@@ -133,21 +133,16 @@ fn validate_unserved(declared: &[&'static str], served: &[&'static str]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use fundamental_core::AnyError;
     use fundamental_core::Error as _;
     use fundamental_macros::Variant;
     use fundamental_sql::{SqlPool, SqlTransaction};
-    use tracing::subscriber::with_default;
-    use tracing_subscriber::fmt;
-    use tracing_subscriber::fmt::MakeWriter;
-    use tracing_subscriber::fmt::format::FmtSpan;
 
     use super::*;
     use crate::kind_set::FireFuture;
+    use crate::test_log::logged;
     use crate::{Fire, FireOutcome, FiringJob, ScheduledJob};
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
@@ -227,47 +222,6 @@ mod tests {
 
     fn empty_mounts() -> JobMounts<()> {
         JobMounts::new(())
-    }
-
-    /// Log output, kept as text.
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl Captured {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().expect("lock")).into_owned()
-        }
-    }
-
-    impl io::Write for Captured {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl MakeWriter<'_> for Captured {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self {
-            self.clone()
-        }
-    }
-
-    /// What `run` answers, and the text it logged, each new span included.
-    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
-        let captured = Captured::default();
-        let subscriber = fmt()
-            .with_writer(captured.clone())
-            .with_ansi(false)
-            .with_span_events(FmtSpan::NEW)
-            .finish();
-        let answer = with_default(subscriber, run);
-        (answer, captured.text())
     }
 
     /// A mounted job named `name`, whose declaration passes its check.

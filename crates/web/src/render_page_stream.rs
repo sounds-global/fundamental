@@ -10,7 +10,9 @@ use fundamental_core::{
     AnyError, escape,
     i18n::{self, Translator},
 };
-use fundamental_server::{HttpContext, INTERNAL_CSP_NONCE_HEADER, StreamedResponse};
+use fundamental_server::{
+    HttpContext, INTERNAL_CSP_NONCE_HEADER, NAVIGATE_HEADER, StreamedResponse,
+};
 use futures::{Stream, StreamExt, stream};
 use hydration_context::{SharedContext, SsrSharedContext};
 use leptos::{nonce::Nonce, prelude::*, tachys::ssr::StreamBuilder};
@@ -19,7 +21,7 @@ use tracing::{Instrument, debug, info_span};
 use crate::{
     PageContext, RenderedPage,
     in_language::translator_for,
-    navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
+    navigation_render::{NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
     page::PageRefusal,
     render_options::RenderOptions,
     render_page::{entity_address, name_the_address},

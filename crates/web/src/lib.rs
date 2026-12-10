@@ -107,7 +107,7 @@ mod site_icon;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod navigation_render;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
-pub use navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
+pub use navigation_render::{NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_context;
@@ -203,9 +203,9 @@ pub use fundamental_api::ApiListener as WebListener;
 #[cfg(feature = "ssr")]
 pub use fundamental_server::{
     ContentSecurityPolicy, CredentialSource, CspHash, CspSource, FrameAncestors, FrameSource, Hsts,
-    HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource, Method, OpenerPolicy,
-    PathParams, PreferencePolicy, ReferrerPolicy, Route, Router, SecurityHeaders, ServerConfig,
-    ServerError, ServerListener, StaticAsset, StaticSource,
+    HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource, Method, NAVIGATE_HEADER,
+    OpenerPolicy, PathParams, PreferencePolicy, ReferrerPolicy, Route, Router, SecurityHeaders,
+    ServerConfig, ServerError, ServerListener, StaticAsset, StaticSource,
 };
 
 /// The address vocabulary a market-addressed surface is built from.

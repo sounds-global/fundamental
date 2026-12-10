@@ -38,6 +38,7 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 fundamental_jobs = { path = ".", features = ["test-support"] }
 fundamental_db_migrator = { workspace = true, features = ["sql", "test-support"] }
+fundamental_observability = { workspace = true, features = ["testing"] }
 fundamental_test_containers = { workspace = true, features = ["sql"] }
 tempfile = { workspace = true }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
