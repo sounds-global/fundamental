@@ -30,8 +30,8 @@ pub use record_name::RecordName;
 pub use records::RECORDS;
 pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
-#[cfg(not(feature = "hydrate"))]
 pub use ticks::Ticks;
+#[cfg(not(feature = "hydrate"))]
 pub use unbundled_record_name::UnbundledRecordName;
 
 #[cfg(feature = "hydrate")]
