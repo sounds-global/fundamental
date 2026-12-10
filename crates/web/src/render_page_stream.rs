@@ -54,12 +54,18 @@ where
     V: RenderHtml + 'static,
     D: Fn(&PageContext, &str) -> String + Copy,
 {
-    // Only presence counts, so the value never reaches a log or a decision.
-    let navigation = ctx.header(NAVIGATE_HEADER).is_some();
+    // Only presence counts, so the value never reaches a log or a decision, and one that is not
+    // readable text counts as much as `1`.
+    let delivery = if ctx.has_header(NAVIGATE_HEADER) {
+        Delivery::Whole
+    } else {
+        Delivery::Streamed
+    };
+    let route = ctx.route_template().unwrap_or("-");
     let span = info_span!(
         "page.render",
-        route = ctx.route_template().unwrap_or("-"),
-        navigation,
+        route,
+        navigation = delivery == Delivery::Whole,
     );
     async move {
         let started = Instant::now();
@@ -69,10 +75,9 @@ where
             owner,
             nonce,
             mut html_stream,
-        } = start_render(ctx, options, provide, view_fn, navigation);
+        } = start_render(ctx, options, provide, view_fn, delivery);
         wait_for_blocking(&shared).await;
         if let Some(failure) = page.take_refusal() {
-            let route = ctx.route_template().unwrap_or("-");
             return Err(PageRefusal::of_blocking_query(failure).into_answer(route));
         }
         // While the shell is unsent, the first chunk holds every ready blocking resource's content.
@@ -90,11 +95,12 @@ where
             suffix,
             nonce,
         };
-        let response = if navigation {
-            ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER.to_owned());
-            body.whole(html_stream, owner).await
-        } else {
-            body.stream(html_stream, &shared, owner)
+        let response = match delivery {
+            Delivery::Whole => {
+                ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER.to_owned());
+                body.whole(html_stream, owner).await
+            }
+            Delivery::Streamed => body.stream(html_stream, &shared, owner),
         };
         debug!(
             elapsed_ms = started.elapsed().as_millis(),
@@ -104,6 +110,15 @@ where
     }
     .instrument(span)
     .await
+}
+
+/// How a page render reaches the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// A navigation render: in order, each resource resolved in place, sent whole.
+    Whole,
+    /// A page load: out of order, fallbacks first, streamed with hydration data.
+    Streamed,
 }
 
 /// A page render under way: the page's context, its shared context and owner, the nonce its
@@ -123,7 +138,7 @@ fn start_render<S, P, F, V>(
     options: RenderOptions,
     provide: P,
     view_fn: F,
-    navigation: bool,
+    delivery: Delivery,
 ) -> Rendering
 where
     S: Clone + Send + Sync + 'static,
@@ -155,7 +170,7 @@ where
             provide_context(state);
         }
         provide();
-        let render = || html_of(view_fn(), navigation);
+        let render = || html_of(view_fn(), delivery);
         match &translator {
             Some(translator) => i18n::with(Arc::clone(translator), render),
             None => render(),
@@ -175,11 +190,10 @@ where
 
 /// The view's HTML stream: in order, each resource resolved in place, for a navigation render;
 /// out of order, fallbacks first, for a page load.
-fn html_of<V: RenderHtml + 'static>(view: V, navigation: bool) -> StreamBuilder {
-    if navigation {
-        view.to_html_stream_in_order()
-    } else {
-        view.to_html_stream_out_of_order()
+fn html_of<V: RenderHtml + 'static>(view: V, delivery: Delivery) -> StreamBuilder {
+    match delivery {
+        Delivery::Whole => view.to_html_stream_in_order(),
+        Delivery::Streamed => view.to_html_stream_out_of_order(),
     }
 }
 
@@ -236,6 +250,8 @@ impl DocumentBody {
             prefix,
             first_chunk,
             suffix,
+            // A navigation render carries no script, so its nonce signs nothing here. The CSP
+            // header still names it, which allows no script the body does not carry.
             nonce: _,
         } = self;
         let rest = html_stream.collect::<String>().await;
@@ -596,6 +612,21 @@ mod tests {
         assert!(logs_contain("navigation=true"));
         assert!(!logs_contain("navigation=false"));
         assert!(!logs_contain("a-value-never-logged"));
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn a_navigate_header_with_an_unreadable_value_is_a_navigation_render() {
+        let ctx = HttpContext::new((), "stream-test")
+            .with_headers(RequestHeaders::new().with_unreadable(NAVIGATE_HEADER));
+        rendered(&ctx).await;
+        assert!(logs_contain("navigation=true"));
+        assert!(
+            ctx.response_headers()
+                .take()
+                .iter()
+                .any(|(name, _)| name == NAVIGATION_RENDER_HEADER)
+        );
     }
 
     #[traced_test]

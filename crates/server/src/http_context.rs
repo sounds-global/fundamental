@@ -361,6 +361,13 @@ impl<S> HttpContext<S> {
         self.headers.get(name)
     }
 
+    /// Returns whether the request carried the header named `name`, matched case-insensitively,
+    /// whatever its value: one that is not readable text counts too.
+    #[must_use]
+    pub fn has_header(&self, name: &str) -> bool {
+        self.headers.contains(name)
+    }
+
     /// Returns all request headers captured at the boundary.
     #[must_use]
     pub fn headers(&self) -> &RequestHeaders {

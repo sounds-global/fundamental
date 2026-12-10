@@ -15,13 +15,13 @@ use fundamental_web::{
 };
 
 #[action(GET, "/api/project", reactive(query))]
-async fn project(_ctx: fundamental_server::HttpContext<()>) -> Result<String, AnyError> {
+async fn project(_ctx: HttpContext<()>) -> Result<String, AnyError> {
     tokio::task::yield_now().await;
     Ok("Held project".to_owned())
 }
 
 #[action(GET, "/api/members", reactive(query))]
-async fn members(_ctx: fundamental_server::HttpContext<()>) -> Result<String, AnyError> {
+async fn members(_ctx: HttpContext<()>) -> Result<String, AnyError> {
     Err(ServerError::Unauthenticated("no session".to_owned()).into())
 }
 
@@ -32,12 +32,12 @@ enum ProjectError {
 }
 
 #[action(GET, "/api/theirs", reactive(query))]
-async fn theirs(_ctx: fundamental_server::HttpContext<()>) -> Result<String, AnyError> {
+async fn theirs(_ctx: HttpContext<()>) -> Result<String, AnyError> {
     Err(ProjectError::NotYours.into())
 }
 
 #[action(GET, "/api/broken", reactive(query))]
-async fn broken(_ctx: fundamental_server::HttpContext<()>) -> Result<String, AnyError> {
+async fn broken(_ctx: HttpContext<()>) -> Result<String, AnyError> {
     Err(ServerError::internal("the store is down").into())
 }
 
@@ -239,13 +239,27 @@ async fn a_page_load_still_streams_out_of_order_with_its_serialised_data() {
 }
 
 #[tokio::test]
-async fn status_head_and_headers_are_those_of_a_page_load() {
+async fn the_status_is_that_of_a_page_load() {
     let navigation = request("/project", Some("1")).await;
     let load = request("/project", None).await;
 
     assert_eq!(navigation.status(), load.status());
-    assert_eq!(head(&html(&navigation)), head(&html(&load)));
-    assert!(head(&html(&navigation)).contains("<title>Held project</title>"));
+}
+
+#[tokio::test]
+async fn the_head_is_that_of_a_page_load() {
+    let navigation = html(&request("/project", Some("1")).await);
+    let load = html(&request("/project", None).await);
+
+    assert_eq!(head(&navigation), head(&load));
+    assert!(head(&navigation).contains("<title>Held project</title>"));
+}
+
+#[tokio::test]
+async fn the_headers_are_those_of_a_page_load() {
+    let navigation = request("/project", Some("1")).await;
+    let load = request("/project", None).await;
+
     assert_eq!(
         headers_but_the_navigation_render(&navigation),
         headers_but_the_navigation_render(&load)
