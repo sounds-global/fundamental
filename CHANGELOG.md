@@ -1680,9 +1680,12 @@ The first public release.
   adding a surface's or a domain's feature to an app's manifest carries the app, surface kind,
   domain package and feature. Nothing else about these steps changed.
 - `fun dev`'s steps now open a `debug` span naming their inputs, so a failure in `fun dev` is
-  logged with the step it came from. Splitting the targets carries the targets; planning the
-  build carries the apps, the surfaces and whether a local instance is set; running a set of
-  servers carries its apps and surfaces; and running a native app carries the app and platform.
+  logged with the step it came from. Splitting the targets carries the targets; deciding what
+  a set of apps runs carries its apps and the surfaces named; deciding what one app runs
+  carries the app, the surfaces named and whether the app was the manifest's sole one, taken
+  because none was named; planning the build carries the apps, the surfaces and whether a
+  local instance is set; running a set of servers carries its apps and surfaces; and running a
+  native app carries the app and platform.
   What `fun dev` runs and prints is unchanged.
 - `fun dev <app> native` logs a native program that cannot start, or that exits non-zero, once,
   from the dispatch, under the `run_and_check` span naming the platform and the program. It used
