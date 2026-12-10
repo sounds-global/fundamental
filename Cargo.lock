@@ -3166,6 +3166,7 @@ dependencies = [
  "fundamental_encryption",
  "fundamental_jobs",
  "fundamental_macros",
+ "fundamental_observability",
  "fundamental_runtime",
  "fundamental_sql",
  "fundamental_test_containers",
