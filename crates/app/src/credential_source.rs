@@ -91,6 +91,8 @@ impl fmt::Debug for CredentialSource {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{from_value, json};
+
     use super::*;
 
     #[tokio::test]
@@ -115,7 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_login_is_the_coded_error_and_is_tried_again() {
-        let settings: VaultSettings = serde_json::from_value(serde_json::json!({
+        let settings: VaultSettings = from_value(json!({
             "enabled": true,
             "address": "http://127.0.0.1:1",
             "auth": { "method": "app_role", "role_id": "www", "secret_id": "www-secret" },
