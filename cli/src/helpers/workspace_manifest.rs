@@ -241,7 +241,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::{assert_file_io, assert_not_a_table, logged};
+    use crate::helpers::{assert_file_io, assert_not_a_table, assert_span, logged};
 
     /// A workspace root holding `body` as its `Cargo.toml`, and the manifest loaded from it.
     fn root_with(body: &str) -> (TempDir, WorkspaceManifest) {
@@ -294,10 +294,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         let (saved, logs) = logged(|| m.save());
         assert_file_io(&saved.expect_err("the manifest is a directory"), &path);
-        assert!(
-            logs.contains(&format!("save{{path={}}}", path.display())),
-            "{logs}"
-        );
+        assert_span(&logs, "save", &[("path", &path.display().to_string())]);
     }
 
     #[test]
@@ -563,11 +560,14 @@ mod tests {
         let (listed, logs) =
             logged(|| WorkspaceManifest::list_workspace_members(tmp.path(), &["apps/a", "apps/b"]));
         listed.unwrap();
-        let span = format!(
-            "list_workspace_members{{path={} members=2",
-            tmp.path().join("Cargo.toml").display()
+        assert_span(
+            &logs,
+            "list_workspace_members",
+            &[
+                ("path", &tmp.path().join("Cargo.toml").display().to_string()),
+                ("members", "2"),
+            ],
         );
-        assert!(logs.contains(&span), "{logs}");
     }
 
     #[test]

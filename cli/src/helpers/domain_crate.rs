@@ -270,7 +270,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     const SHARED: &str = "[package]\nname = \"domain_shared\"\n[features]\nserver = []\n";
 
@@ -593,11 +593,14 @@ mod tests {
         let root = TempDir::new().unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
         let (_domain, logs) = read_logged(root.path(), &dir);
-        let span = format!(
-            "workspace_declares{{root={} package=\"domain_shared\"",
-            root.path().display()
+        assert_span(
+            &logs,
+            "workspace_declares",
+            &[
+                ("root", &root.path().display().to_string()),
+                ("package", "\"domain_shared\""),
+            ],
         );
-        assert!(logs.contains(&span), "{logs}");
     }
 
     #[test]
@@ -605,8 +608,11 @@ mod tests {
         let root = TempDir::new().unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
         let (_domain, logs) = read_logged(root.path(), &dir);
-        let span = format!("package_of{{path={}", dir.join("Cargo.toml").display());
-        assert!(logs.contains(&span), "{logs}");
+        assert_span(
+            &logs,
+            "package_of",
+            &[("path", &dir.join("Cargo.toml").display().to_string())],
+        );
     }
 
     #[test]
@@ -614,7 +620,13 @@ mod tests {
         let root = TempDir::new().unwrap();
         let dir = crate_at(root.path(), "domain/shared", SHARED);
         let (_domain, logs) = read_logged(root.path(), &dir);
-        let span = format!("read{{root={} dir={}", root.path().display(), dir.display());
-        assert!(logs.contains(&span), "{logs}");
+        assert_span(
+            &logs,
+            "read",
+            &[
+                ("root", &root.path().display().to_string()),
+                ("dir", &dir.display().to_string()),
+            ],
+        );
     }
 }

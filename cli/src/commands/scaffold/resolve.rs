@@ -792,7 +792,7 @@ fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
 mod tests {
     use super::*;
     use crate::CommandContext;
-    use crate::helpers::{DomainsProject, ShopProject, logged};
+    use crate::helpers::{DomainsProject, ShopProject, assert_span, logged};
     use fundamental::core::Error as _;
     use fundamental::core::validate::ValidationError;
 
@@ -890,9 +890,10 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let (domain, logs) = logged(|| r.domain_crate(Some("shop"), shop.project()));
         assert_eq!(domain.unwrap().package(), "domain_shop");
-        assert!(
-            logs.contains("domain_crate{domain=\"shop\" interactive=false}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "domain_crate",
+            &[("domain", "\"shop\""), ("interactive", "false")],
         );
     }
 
@@ -1010,9 +1011,11 @@ mod tests {
             r.domain_entry_or_ask(Some("shared"), &crates, never_selected)
                 .unwrap();
         });
-        assert!(text.contains("domain_entry_or_ask{"), "{text}");
-        assert!(text.contains("domain=\"shared\""), "{text}");
-        assert!(text.contains("interactive=true"), "{text}");
+        assert_span(
+            &text,
+            "domain_entry_or_ask",
+            &[("domain", "\"shared\""), ("interactive", "true")],
+        );
         assert!(text.contains("no select"), "{text}");
         assert!(!text.contains("chosen at the prompt"), "{text}");
     }
@@ -1046,8 +1049,7 @@ mod tests {
             r.domain_entry_or_ask(None, &crates, never_selected)
                 .unwrap_err();
         });
-        assert!(text.contains("interactive=false"), "{text}");
-        assert!(text.contains("domain_entry_or_ask{"), "{text}");
+        assert_span(&text, "domain_entry_or_ask", &[("interactive", "false")]);
         assert!(text.contains("several domains and none named"), "{text}");
         assert!(text.contains("domains=\"billing, shared\""), "{text}");
     }
@@ -1641,8 +1643,11 @@ mod tests {
             r.domain_entries_or_ask(Some(&flag), &crates, never_multi_selected)
                 .unwrap();
         });
-        assert!(text.contains("domain_entries_or_ask{"), "{text}");
-        assert!(text.contains("domains=Some([\"shared\"])"), "{text}");
+        assert_span(
+            &text,
+            "domain_entries_or_ask",
+            &[("domains", "Some([\"shared\"])")],
+        );
         assert!(text.contains("listed=2"), "{text}");
         assert!(text.contains("the flag names the domains"), "{text}");
     }
@@ -1735,9 +1740,14 @@ mod tests {
             .lines()
             .find(|line| line.contains("resolved a choice choice=\"the domain name\""))
             .unwrap_or_else(|| panic!("no resolved event: {logs}"));
-        assert!(
-            resolved.contains("domain{flag=Some(\"shop\") project=\"acme\" interactive=false}:"),
-            "{logs}"
+        assert_span(
+            resolved,
+            "domain",
+            &[
+                ("flag", "Some(\"shop\")"),
+                ("project", "\"acme\""),
+                ("interactive", "false"),
+            ],
         );
     }
 
@@ -1836,9 +1846,14 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain(Some("shop"), "acme"));
-        assert!(
-            logs.contains("domain{flag=Some(\"shop\") project=\"acme\" interactive=false}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "domain",
+            &[
+                ("flag", "Some(\"shop\")"),
+                ("project", "\"acme\""),
+                ("interactive", "false"),
+            ],
         );
     }
 
@@ -1922,9 +1937,14 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_domain, logs) = logged(|| r.domain_or_ask(None, "acme", never_asked));
-        assert!(
-            logs.contains("domain_or_ask{flag=None project=\"acme\" interactive=false}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "domain_or_ask",
+            &[
+                ("flag", "None"),
+                ("project", "\"acme\""),
+                ("interactive", "false"),
+            ],
         );
     }
 
@@ -2036,9 +2056,10 @@ mod tests {
                 Err(CliError::MissingProjectName)
             })
         });
-        assert!(
-            logs.contains("resolve{choice=\"the count\" interactive=false}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "resolve",
+            &[("choice", "\"the count\""), ("interactive", "false")],
         );
     }
 
@@ -2057,16 +2078,29 @@ mod tests {
             let _ = r.tailwind(false, &[Surface::Web]);
             let _ = r.sync_store(Some("cql"));
         });
-        for span in [
-            "name{flag=Some(\"acme\") interactive=false}",
-            "surfaces{flag=None interactive=false}",
-            "app{flag=None surfaces=[Web] interactive=false}",
-            "databases{flag=None surfaces=[Api] interactive=false}",
-            "tailwind{flag=false surfaces=[Web] interactive=false}",
-            "sync_store{flag=Some(\"cql\") interactive=false}",
-        ] {
-            assert!(logs.contains(span), "{span} missing: {logs}");
-        }
+        let unattended = ("interactive", "false");
+        assert_span(&logs, "name", &[("flag", "Some(\"acme\")"), unattended]);
+        assert_span(&logs, "surfaces", &[("flag", "None"), unattended]);
+        assert_span(
+            &logs,
+            "app",
+            &[("flag", "None"), ("surfaces", "[Web]"), unattended],
+        );
+        assert_span(
+            &logs,
+            "databases",
+            &[("flag", "None"), ("surfaces", "[Api]"), unattended],
+        );
+        assert_span(
+            &logs,
+            "tailwind",
+            &[("flag", "false"), ("surfaces", "[Web]"), unattended],
+        );
+        assert_span(
+            &logs,
+            "sync_store",
+            &[("flag", "Some(\"cql\")"), unattended],
+        );
     }
 
     #[test]
@@ -2392,9 +2426,10 @@ mod tests {
         let p = non_interactive();
         let r = PlanResolver::new(&p, false);
         let (_store, logs) = logged(|| r.sync_store(Some("duckdb")));
-        assert!(
-            logs.contains("sync_store{flag=Some(\"duckdb\") interactive=false}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "sync_store",
+            &[("flag", "Some(\"duckdb\")"), ("interactive", "false")],
         );
     }
 
@@ -2636,10 +2671,12 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let (engine, logs) = logged(|| r.slice_engine(Some(" CQL "), shop.project()));
         assert_eq!(engine.unwrap(), Engine::CqlDb);
-        assert!(logs.contains("slice_engine{"), "{logs}");
+        assert_span(
+            &logs,
+            "slice_engine",
+            &[("db", "\" CQL \""), ("interactive", "false")],
+        );
         assert!(!logs.contains("engine_or_ask{"), "{logs}");
-        assert!(logs.contains("db=\" CQL \""), "{logs}");
-        assert!(logs.contains("interactive=false"), "{logs}");
     }
 
     #[test]
@@ -2654,7 +2691,7 @@ mod tests {
         let r = PlanResolver::new(&p, false);
         let (engine, logs) = logged(|| r.slice_engine(None, shop.project()));
         assert_eq!(engine.unwrap(), Engine::CqlDb);
-        assert!(logs.contains("slice_engine{"), "{logs}");
+        assert_span(&logs, "slice_engine", &[]);
     }
 
     #[test]

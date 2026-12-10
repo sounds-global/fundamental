@@ -141,7 +141,7 @@ mod tests {
 
     use super::{app_bins, default_out, refuse_a_changed_tree};
     use crate::CliError;
-    use crate::helpers::{Project, assert_file_io, git, logged};
+    use crate::helpers::{Project, assert_file_io, assert_span, git, logged};
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("tempdir");
@@ -186,12 +186,10 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_072");
-        assert!(
-            logs.contains(&format!(
-                "refuse_a_changed_tree{{root={}}}",
-                project.root().display()
-            )),
-            "{logs}"
+        assert_span(
+            &logs,
+            "refuse_a_changed_tree",
+            &[("root", &project.root().display().to_string())],
         );
     }
 
@@ -208,12 +206,15 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_106");
-        assert!(
-            logs.contains(&format!(
-                "default_out{{app=\"acme-web\" commit=\"0123abcd\" root={} profile=\"production\"}}",
-                project.root().display()
-            )),
-            "{logs}"
+        assert_span(
+            &logs,
+            "default_out",
+            &[
+                ("app", "\"acme-web\""),
+                ("commit", "\"0123abcd\""),
+                ("root", &project.root().display().to_string()),
+                ("profile", "\"production\""),
+            ],
         );
     }
 }

@@ -38,7 +38,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     #[test]
     fn a_file_is_read_whole() {
@@ -92,9 +92,10 @@ mod tests {
             .find(|line| line.contains("read_if_present{"))
             .unwrap_or_else(|| panic!("no read_if_present span: {logs}"));
         assert!(opened.contains("DEBUG"), "{logs}");
-        assert!(
-            opened.contains(&format!("path={}", path.display())),
-            "{logs}"
+        assert_span(
+            opened,
+            "read_if_present",
+            &[("path", &path.display().to_string())],
         );
     }
 
