@@ -302,6 +302,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::helpers::{assert_span, logged};
 
     fn crate_dir(manifest: Option<&str>) -> TempDir {
         let dir = TempDir::new().expect("tempdir");
@@ -345,15 +346,14 @@ mod tests {
     fn a_directory_that_cannot_be_read_is_refused_in_its_span_and_not_logged() {
         let dir = crate_dir(None);
         let gone = dir.path().join("gone");
-        let (refused, logs) =
-            crate::helpers::logged(|| MountSources::default().read_dir_of(&gone, None));
+        let (refused, logs) = logged(|| MountSources::default().read_dir_of(&gone, None));
         let err = refused.expect_err("there is no such directory");
         assert!(matches!(err, CliError::FileIo { .. }), "{err:?}");
         let opened = logs
             .lines()
             .find(|line| line.contains("read_dir_of{") && line.ends_with(": new"))
             .unwrap_or_else(|| panic!("no read_dir_of span: {logs}"));
-        crate::helpers::assert_span(
+        assert_span(
             opened,
             "read_dir_of",
             &[("dir", &gone.display().to_string())],

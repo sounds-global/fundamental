@@ -95,7 +95,7 @@ pub(crate) use assert_file_io::assert_file_io;
 #[cfg(test)]
 pub(crate) use assert_not_a_table::assert_not_a_table;
 #[cfg(test)]
-pub(crate) use assert_span::assert_span;
+pub(crate) use assert_span::{assert_span, lines_at_level};
 pub(crate) use cargo_metadata::cargo_metadata;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;

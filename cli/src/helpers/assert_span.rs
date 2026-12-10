@@ -10,16 +10,28 @@
 pub(crate) fn assert_span(logs: &str, name: &str, fields: &[(&str, &str)]) {
     let spans = spans_named(logs, name);
     assert!(!spans.is_empty(), "no span `{name}` in the logs:\n{logs}");
-    let mut missing = spans.iter().map(|span| {
+    // One entry per span named `name`: the first pair of `fields` that span lacks, or `None`
+    // when it carries them all. The assertion passes when any one span carries every pair, so
+    // it fails only when every entry is `Some`; the first span's gap is the one reported.
+    let mut first_missing_per_span = spans.iter().map(|span| {
         fields
             .iter()
             .find(|(field, value)| !has_field(span, field, value))
     });
-    if let Some((field, value)) = missing.next().flatten()
-        && missing.all(|other| other.is_some())
+    if let Some((field, value)) = first_missing_per_span.next().flatten()
+        && first_missing_per_span.all(|other| other.is_some())
     {
         panic!("span `{name}` has no field `{field}={value}` in the logs:\n{logs}");
     }
+}
+
+/// The lines of `logs` logged at `level` (`"DEBUG"`, `"ERROR"`, ...), joined by newlines, for a
+/// test that checks a span was opened at that level.
+pub(crate) fn lines_at_level(logs: &str, level: &str) -> String {
+    logs.lines()
+        .filter(|line| line.contains(level))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The field lists, between their braces, of every span named `name` in `logs`.

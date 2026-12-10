@@ -527,6 +527,8 @@ mod tests {
     use fundamental::Error as _;
     use tempfile::TempDir;
 
+    use crate::helpers::{assert_span, logged};
+
     /// A project whose apps each have a `commands` binary with the given source.
     fn project_with(apps: &[(&str, &str)]) -> (TempDir, CommandIndex) {
         let tmp = TempDir::new().unwrap();
@@ -592,14 +594,13 @@ mod tests {
     #[test]
     fn the_namespace_and_the_apps_serving_it_are_on_the_span_and_the_refusal_is_not_logged() {
         let (_tmp, index) = project_with(&[("api", SERVES_JOBS), ("worker", SERVES_JOBS)]);
-        let (refused, logs) =
-            crate::helpers::logged(|| namespace_app(&index, "jobs:lapse_hold", None));
+        let (refused, logs) = logged(|| namespace_app(&index, "jobs:lapse_hold", None));
         refused.expect_err("ambiguous");
         let closed = logs
             .lines()
             .find(|line| line.contains("namespace_app{") && line.contains(": close "))
             .unwrap_or_else(|| panic!("no namespace_app span: {logs}"));
-        crate::helpers::assert_span(
+        assert_span(
             closed,
             "namespace_app",
             &[("namespace", "\"jobs\""), ("serving", "\"api, worker\"")],

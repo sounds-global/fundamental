@@ -141,7 +141,7 @@ fn re_exported_modules(file: &File) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::{ShopProject, assert_span, logged};
+    use crate::helpers::{ShopProject, assert_span, lines_at_level, logged};
 
     const DOCUMENT: &str = "use fundamental::Namespace;\n\n\
         #[derive(Namespace)]\npub enum Document {}\n";
@@ -257,11 +257,7 @@ mod tests {
         let project = ShopProject::new();
         project.put("domain/shop/src/authz/mod.rs", DOCUMENT);
         let (_, logs) = logged(|| domain_namespaces(project.project().root(), &shop()));
-        let debug = logs
-            .lines()
-            .filter(|line| line.contains("DEBUG"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let debug = lines_at_level(&logs, "DEBUG");
         let module = project.path("domain/shop/src/authz/mod.rs");
         assert_span(
             &debug,
