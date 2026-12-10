@@ -302,18 +302,20 @@ fn run_native(
     let css = manifest.web_css_command(app);
     build_native_bundle(project, app, args.release, css.as_deref(), ui)?;
 
-    match args.platform {
-        NativePlatform::Desktop => {
+    // The Tauri name comes from the platform, as the label `run_and_check` logs does, so the
+    // command that runs and the program its span names cannot disagree.
+    match args.platform.tauri_name() {
+        None => {
             ui.section(format!("Running {app} native (desktop; Ctrl-C to stop)"));
             let cargo = cargo_run(project, &native_crate_name(app), args.release);
             run_and_check(cargo, args.platform)
         }
-        NativePlatform::Ios => run_mobile(args, project, app, "ios", ui),
-        NativePlatform::Android => run_mobile(args, project, app, "android", ui),
+        Some(platform) => run_mobile(args, project, app, platform, ui),
     }
 }
 
-/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is missing.
+/// Run `cargo tauri <platform> dev` for `app`, creating the mobile project first when it is
+/// missing; `platform` is the Tauri name of `args.platform`.
 #[instrument(skip(args, project, ui), fields(release = args.release))]
 fn run_mobile(
     args: &DevArgs,
@@ -424,8 +426,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, run_and_check,
-        watch_roots,
+        build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, program_label,
+        run_and_check, watch_roots,
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
@@ -551,6 +553,20 @@ mod tests {
     fn cargo_tauri_dev_runs_ios_when_asked() {
         let cargo = cargo_tauri_dev(Path::new("/tmp/native"), "ios", false, None);
         assert_eq!(args(&cargo), ["tauri", "ios", "dev"]);
+    }
+
+    #[test]
+    fn a_mobile_platform_runs_the_program_its_label_names() {
+        for platform in [NativePlatform::Ios, NativePlatform::Android] {
+            let name = platform
+                .tauri_name()
+                .expect("a mobile platform has a Tauri name");
+            let cargo = cargo_tauri_dev(Path::new("/tmp/native"), name, false, None);
+            assert_eq!(
+                format!("cargo {}", args(&cargo).join(" ")),
+                program_label(platform)
+            );
+        }
     }
 
     #[test]
