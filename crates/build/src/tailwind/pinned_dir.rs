@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use sha2::{Digest, Sha256};
-use tracing::{debug, instrument, warn};
+use tracing::{debug, instrument, trace, warn};
 
 use super::run::unique_path;
 use crate::BuildError;
@@ -66,19 +66,42 @@ pub fn pinned_dir() -> Result<PathBuf> {
         return Ok(dir);
     }
     let dir = cache_root()?.join("tailwindcss").join(VERSION);
-    let binary = dir.join("tailwindcss");
-    if binary.is_file() && digest_of(&binary)? == digest {
-        debug!(dir = %dir.display(), "using the cached tailwindcss");
+    if cache_holds_pinned(&dir, digest)? {
         return Ok(dir);
     }
-    debug!(
-        dir = %dir.display(),
-        cached = binary.is_file(),
-        "no installed or cached tailwindcss with the pinned digest; fetching it"
-    );
     fetch(&platform, digest, &dir)?;
     debug!(dir = %dir.display(), "using the fetched tailwindcss");
     Ok(dir)
+}
+
+/// Whether `dir` holds a cached `tailwindcss` whose SHA-256 is `digest`. A miss is logged with
+/// the cached binary's digest, or `none` when nothing is cached, and the pinned one.
+///
+/// # Errors
+/// [`BuildError::TailwindIo`] when the cached binary cannot be read.
+#[instrument(skip_all, fields(dir = %dir.display()))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one branch; the span's and each tracing event's expansions are counted"
+)]
+fn cache_holds_pinned(dir: &Path, digest: &str) -> Result<bool> {
+    let binary = dir.join("tailwindcss");
+    let cached = if binary.is_file() {
+        Some(digest_of(&binary)?)
+    } else {
+        None
+    };
+    if cached.as_deref() == Some(digest) {
+        debug!(dir = %dir.display(), "using the cached tailwindcss");
+        return Ok(true);
+    }
+    debug!(
+        dir = %dir.display(),
+        cached = %cached.as_deref().unwrap_or("none"),
+        pinned = %digest,
+        "no installed or cached tailwindcss with the pinned digest; fetching it"
+    );
+    Ok(false)
 }
 
 /// A download file this fetch owns: it is removed when the guard drops, so every path out of
@@ -147,22 +170,11 @@ fn remove_partial(path: &Path) {
 }
 
 /// The directory of an installed `tailwindcss` whose SHA-256 is `digest`: `env_bin` first, then
-/// each `PATH` entry; `env_bin` counts only when its file is named `tailwindcss`. Each candidate
+/// each `PATH` entry; `env_bin` counts only when it is a file named `tailwindcss`. Each candidate
 /// passed over is logged with its path and the reason.
 #[instrument(skip_all, fields(env_bin = ?env_bin))]
 fn installed_dir(env_bin: Option<&OsStr>, path: Option<&OsStr>, digest: &str) -> Option<PathBuf> {
-    let named = env_bin.map(PathBuf::from).and_then(|bin| {
-        let dir = bin
-            .parent()
-            .filter(|_| bin.file_name().is_some_and(|name| name == "tailwindcss"));
-        if dir.is_none() {
-            debug!(
-                bin = %bin.display(),
-                "TAILWINDCSS_BIN passed over: its file is not named tailwindcss"
-            );
-        }
-        dir.map(Path::to_path_buf)
-    });
+    let named = env_bin.map(PathBuf::from).and_then(|bin| named_dir(&bin));
     named
         .into_iter()
         .chain(
@@ -172,14 +184,40 @@ fn installed_dir(env_bin: Option<&OsStr>, path: Option<&OsStr>, digest: &str) ->
         .find(|dir| matches_digest(&dir.join("tailwindcss"), digest))
 }
 
+/// The directory of the `TAILWINDCSS_BIN` at `bin` when it is a file named `tailwindcss`;
+/// otherwise it is passed over, logged with its path and the reason.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "two checks; each tracing event's expansion is counted"
+)]
+fn named_dir(bin: &Path) -> Option<PathBuf> {
+    if bin.file_name().is_none_or(|name| name != "tailwindcss") {
+        debug!(
+            bin = %bin.display(),
+            "TAILWINDCSS_BIN passed over: its file is not named tailwindcss"
+        );
+        return None;
+    }
+    if !bin.is_file() {
+        debug!(
+            bin = %bin.display(),
+            exists = bin.exists(),
+            "TAILWINDCSS_BIN passed over: it is not a file"
+        );
+        return None;
+    }
+    bin.parent().map(Path::to_path_buf)
+}
+
 /// Whether `binary` is a file whose SHA-256 is `digest`. A file that is there but is not the
-/// pinned binary is logged with its path and the reason.
+/// pinned binary is logged with its path and the reason; a directory without one is traced.
 #[expect(
     clippy::cognitive_complexity,
     reason = "one match; each tracing event's expansion is counted"
 )]
 fn matches_digest(binary: &Path, digest: &str) -> bool {
     if !binary.is_file() {
+        trace!(binary = %binary.display(), "no tailwindcss file here");
         return false;
     }
     match digest_of(binary) {
@@ -435,26 +473,127 @@ mod tests {
         assert_eq!(installed_dir(None, None, abc), None);
     }
 
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     #[traced_test]
     #[test]
-    fn each_installed_candidate_passed_over_is_logged_with_its_path_and_reason() {
-        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    fn an_installed_binary_with_another_digest_is_logged_with_both_digests() {
         let wrong = tempfile::tempdir().unwrap();
         let other = tailwind_in(wrong.path(), b"other");
-        let misnamed = wrong.path().join("tailwind");
+        let found = format!("{:x}", Sha256::digest(b"other"));
 
-        assert_eq!(installed_dir(Some(other.as_os_str()), None, abc), None);
-        assert_eq!(installed_dir(Some(misnamed.as_os_str()), None, abc), None);
+        assert_eq!(installed_dir(Some(other.as_os_str()), None, ABC), None);
 
         assert!(logs_contain(
             "installed tailwindcss passed over: its SHA-256 is not the pinned one"
         ));
         assert!(logs_contain(&format!("binary={}", other.display())));
-        assert!(logs_contain(&format!("pinned={abc}")));
+        assert!(logs_contain(&format!("found={found}")));
+        assert!(logs_contain(&format!("pinned={ABC}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_tailwindcss_bin_not_named_tailwindcss_is_logged_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let misnamed = dir.path().join("tailwind");
+        write(&misnamed, b"abc").unwrap();
+
+        assert_eq!(installed_dir(Some(misnamed.as_os_str()), None, ABC), None);
+
         assert!(logs_contain(
             "TAILWINDCSS_BIN passed over: its file is not named tailwindcss"
         ));
         assert!(logs_contain(&format!("bin={}", misnamed.display())));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_missing_tailwindcss_bin_is_logged_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("tailwindcss");
+
+        assert_eq!(installed_dir(Some(missing.as_os_str()), None, ABC), None);
+
+        assert!(logs_contain(
+            "TAILWINDCSS_BIN passed over: it is not a file"
+        ));
+        assert!(logs_contain(&format!("bin={}", missing.display())));
+        assert!(logs_contain("exists=false"));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_tailwindcss_bin_that_is_a_directory_is_logged_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("tailwindcss");
+        create_dir_all(&directory).unwrap();
+
+        assert_eq!(installed_dir(Some(directory.as_os_str()), None, ABC), None);
+
+        assert!(logs_contain(
+            "TAILWINDCSS_BIN passed over: it is not a file"
+        ));
+        assert!(logs_contain(&format!("bin={}", directory.display())));
+        assert!(logs_contain("exists=true"));
+    }
+
+    #[cfg(unix)]
+    #[traced_test]
+    #[test]
+    fn an_installed_binary_that_cannot_be_read_is_logged_with_its_path_and_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let unreadable = tailwind_in(dir.path(), b"abc");
+        set_permissions(&unreadable, Permissions::from_mode(0o000)).unwrap();
+        let error = digest_of(&unreadable).unwrap_err();
+
+        assert_eq!(installed_dir(Some(unreadable.as_os_str()), None, ABC), None);
+
+        assert!(logs_contain(
+            "installed tailwindcss passed over: it could not be read"
+        ));
+        assert!(logs_contain(&format!("binary={}", unreadable.display())));
+        assert!(logs_contain(&format!("error={error}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_cached_binary_with_another_digest_is_a_miss_logged_with_both_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        tailwind_in(dir.path(), b"other");
+        let found = format!("{:x}", Sha256::digest(b"other"));
+
+        assert!(!cache_holds_pinned(dir.path(), ABC).unwrap());
+
+        assert!(logs_contain(
+            "no installed or cached tailwindcss with the pinned digest; fetching it"
+        ));
+        assert!(logs_contain(&format!("cached={found}")));
+        assert!(logs_contain(&format!("pinned={ABC}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn an_empty_cache_is_a_miss_logged_as_nothing_cached() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!cache_holds_pinned(dir.path(), ABC).unwrap());
+
+        assert!(logs_contain("cached=none"));
+        assert!(logs_contain(&format!("pinned={ABC}")));
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_cached_binary_with_the_pinned_digest_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        tailwind_in(dir.path(), b"abc");
+
+        assert!(cache_holds_pinned(dir.path(), ABC).unwrap());
+
+        assert!(logs_contain("using the cached tailwindcss"));
+        assert!(!logs_contain("fetching it"));
     }
 
     #[traced_test]
