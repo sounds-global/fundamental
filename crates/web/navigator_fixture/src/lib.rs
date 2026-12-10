@@ -27,8 +27,9 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/islands.rs`, `src/bundle.rs`,
-//! `src/real_bundle.rs`, `src/unbuilt.rs` and `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
+//! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
+//! `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -58,24 +59,26 @@
 
 #![forbid(unsafe_code)]
 
+mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
 mod in_the_browser;
 mod islands;
+mod open;
 mod real_bundle;
 mod routes;
 mod stand_in;
 mod unbuilt;
 
+pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, PROBE_PATH, PageCounter, Probe, ProbeFrame, ShellCounter,
 };
-pub use in_the_browser::{
-    BUDGET, assert_no_console_error, in_the_browser, in_the_browser_with, open,
-};
+pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub use open::open;
 
 /// The routes generated from `pages/`.
 mod pages {
