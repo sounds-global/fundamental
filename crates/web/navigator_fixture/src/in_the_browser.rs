@@ -41,7 +41,7 @@ pub async fn in_the_browser_with(islands: Islands, test: impl AsyncFnOnce(&Page,
     let bundle = islands.ready().await;
     let browser = Browser::connect().await.expect("the test browser");
     let page = browser.page().await.expect("a page of its own");
-    let fixture = match Fixture::serve(&bundle).await {
+    let fixture = match Fixture::serve(bundle).await {
         Ok(fixture) => fixture,
         Err(error) => {
             if let Err(closing) = page.close().await {

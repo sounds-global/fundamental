@@ -24,7 +24,7 @@ impl Fixture {
     /// server render carries no component id, which every `#[island]` writes.
     #[instrument]
     pub async fn start() -> Self {
-        Self::serve(&stand_in())
+        Self::serve(stand_in())
             .await
             .unwrap_or_else(|error| panic!("the fixture app is not served: {error}"))
     }
@@ -35,7 +35,7 @@ impl Fixture {
     /// # Errors
     /// When a route cannot be registered or the server cannot listen.
     #[instrument(skip(bundle), fields(origin = Empty), err)]
-    pub(crate) async fn serve(bundle: &Bundle) -> Result<Self, AnyError> {
+    pub(crate) async fn serve(bundle: Bundle) -> Result<Self, AnyError> {
         let router = routes(Router::<()>::new())?;
         let router = Document::new()
             .bundle(BUNDLE)

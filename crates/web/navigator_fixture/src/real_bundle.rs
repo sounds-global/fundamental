@@ -44,9 +44,10 @@ impl RealBundle {
             .map_err(Arc::clone)
     }
 
-    /// The bundle to serve: this module and this wasm, borrowed rather than copied.
-    pub(crate) fn bundle(&'static self) -> Bundle {
-        Bundle::new(self.js.as_slice(), self.wasm.as_slice())
+    /// The bundle to serve: a copy of this module and this wasm, which the fixture's server
+    /// takes.
+    pub(crate) fn bundle(&self) -> Bundle {
+        Bundle::new(self.js.clone(), self.wasm.clone())
     }
 
     /// Builds the bundle into the target directory, unless a test of this run already did.
@@ -202,6 +203,11 @@ fn sysroot(workspace: &Path) -> Result<PathBuf, Unbuilt> {
 /// # Errors
 /// [`Unbuilt::RustcLaunch`] when it cannot be started, and [`Unbuilt::RustcFailed`], with its
 /// exit status and stderr, when it exits with a failure.
+#[instrument(skip_all, fields(workspace = %workspace.display(), ?args), err)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span's expansion and each tracing event's are counted"
+)]
 fn rustc(workspace: &Path, args: &[&str]) -> Result<String, Unbuilt> {
     let output = Command::new("rustc")
         .args(args)
@@ -234,14 +240,15 @@ fn missing_wasm_target(sysroot: &Path) -> Option<Unbuilt> {
 /// The target directory the running test binary was built in, `<target>/<profile>/deps/<binary>`.
 ///
 /// # Errors
-/// [`Unbuilt::Io`] when the binary's own path cannot be read, or is in no target directory.
+/// [`Unbuilt::TestBinary`] when the binary's own path cannot be read, and [`Unbuilt::Io`] when
+/// it is in no target directory.
 #[instrument(err)]
 #[expect(
     clippy::cognitive_complexity,
     reason = "the span's expansion and each tracing event's are counted"
 )]
 fn target_dir() -> Result<PathBuf, Unbuilt> {
-    let binary = current_exe().map_err(|source| Unbuilt::io("the test binary", source))?;
+    let binary = current_exe().map_err(|source| Unbuilt::TestBinary { source })?;
     target_of(&binary).ok_or_else(|| {
         Unbuilt::io(
             &binary,

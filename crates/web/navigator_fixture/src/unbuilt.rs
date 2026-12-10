@@ -84,6 +84,19 @@ pub(crate) enum Unbuilt {
         source: BuildError,
     },
 
+    /// The running test binary's own path could not be read, so the target directory it was
+    /// built in is unknown.
+    #[error(
+        code = "NAV_FIXTURE_008",
+        message = "the running test binary's path cannot be read: {source}",
+        status = 500
+    )]
+    TestBinary {
+        /// Why.
+        #[source]
+        source: IoError,
+    },
+
     /// A file beside the bundle could not be read or written.
     #[error(
         code = "NAV_FIXTURE_007",
