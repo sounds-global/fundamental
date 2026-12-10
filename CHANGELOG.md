@@ -1170,6 +1170,12 @@ The first public release.
 
 ### Changed
 
+- `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
+  the public repository, and keeps the hint that a local checkout is used by changing the `git`
+  line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
+  check your key: the https URL it writes needs no key. The workspace manifest, the native
+  crate's manifest, the `sqlx-sqlite` patch and the note all read the one URL, so they cannot
+  disagree. The files `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as

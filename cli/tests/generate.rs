@@ -30,7 +30,7 @@ fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
 fn run_in(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fun"))
         .args(args)
-        // Offline: a generated project's `fundamental` is a git-over-SSH dependency cargo would fetch.
+        // Offline: a generated project's `fundamental` is an https git dependency cargo would fetch.
         .env("CARGO_NET_OFFLINE", "true")
         .current_dir(root)
         .output()
