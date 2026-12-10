@@ -10,22 +10,38 @@ use tokio::time::timeout;
 use tracing::{error, instrument, warn};
 
 use crate::fixture::Fixture;
+use crate::islands::Islands;
 
 /// How long one browser test may take, from its first step to its last.
 pub const BUDGET: Duration = Duration::from_secs(60);
 
-/// Runs `test` against a fresh fixture in a page of its own, within [`BUDGET`].
+/// Runs `test` against a fresh fixture served with the stand-in bundle, in a page of its own,
+/// within [`BUDGET`].
 ///
 /// The page's browser context and the fixture's server end whether `test` passes, fails or
 /// runs out of time; then its failure, or the timeout, is raised.
 ///
 /// # Panics
 /// When the browser cannot be reached, when `test` panics, and when it overruns [`BUDGET`].
-#[instrument(skip(test), fields(budget = ?BUDGET))]
 pub async fn in_the_browser(test: impl AsyncFnOnce(&Page, &Fixture)) {
+    in_the_browser_with(Islands::StandIn, test).await;
+}
+
+/// Runs `test` as [`in_the_browser`] does, against a fixture served with `islands`.
+///
+/// The real bundle is built before the browser is reached and before [`BUDGET`] starts, so its
+/// build never counts against the test, and a missing piece of the toolchain fails the test by
+/// name rather than by a timeout.
+///
+/// # Panics
+/// When the real bundle cannot be built, when the browser cannot be reached, when `test`
+/// panics, and when it overruns [`BUDGET`].
+#[instrument(skip(test), fields(budget = ?BUDGET))]
+pub async fn in_the_browser_with(islands: Islands, test: impl AsyncFnOnce(&Page, &Fixture)) {
+    let bundle = islands.ready().await;
     let browser = Browser::connect().await.expect("the test browser");
     let page = browser.page().await.expect("a page of its own");
-    let fixture = match Fixture::serve().await {
+    let fixture = match Fixture::serve(bundle).await {
         Ok(fixture) => fixture,
         Err(error) => {
             if let Err(closing) = page.close().await {

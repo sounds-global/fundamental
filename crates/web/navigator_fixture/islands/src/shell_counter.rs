@@ -1,14 +1,14 @@
-//! The first page's island.
+//! The shell's island.
 
 use fundamental::web::prelude::*;
 
-/// The first page's island: a counter in the content.
+/// The shell's island: a counter in the sidebar.
 #[island]
-pub(crate) fn PageCounter() -> impl IntoView {
+pub fn ShellCounter() -> impl IntoView {
     let (count, set_count) = signal(0);
     view! {
         <button on:click=move |_| set_count.update(|count| *count += 1)>
-            "Page clicks: " {count}
+            "Shell clicks: " {count}
         </button>
     }
 }
