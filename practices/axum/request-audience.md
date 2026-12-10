@@ -5,6 +5,9 @@ an HTML error page; a program wants a status and the JSON error envelope. This c
 that in one place, `Audience`, from the browser's fetch metadata, and every layer that answers
 differently asks it.
 
+It sits with the axum notes because every request reaches `Audience` through the axum backend,
+which turns the axum `HeaderMap` into the `RequestHeaders` it reads (`neutral_headers`).
+
 ## Use
 
 - Ask `Audience::of(&ctx)` (or `Audience::classify(method, headers)` before a context exists) and
@@ -44,6 +47,8 @@ match Audience::of(&ctx) {
 
 `crates/server/src/audience.rs`, `crates/server/src/page_auth.rs`,
 `crates/server/src/router.rs` (`Router::error_page_request`),
-`crates/server/src/cookie_write_guard.rs`, Fundamental 0.1.0, checked 2026-12-10; Fetch Metadata
-Request Headers (W3C), `Sec-Fetch-Mode` and `Sec-Fetch-Site`; Fetch Standard, a `fetch()` request's
-default mode is `cors`.
+`crates/server/src/cookie_write_guard.rs`, `crates/api/src/axum_backend.rs` (`neutral_headers`),
+Fundamental 0.1.0 on axum 0.8.9, checked 2026-12-10; Fetch Metadata Request Headers, W3C Working
+Draft of 21 September 2026, `Sec-Fetch-Mode` and `Sec-Fetch-Site`, checked 2026-12-10; Fetch
+Living Standard, snapshot of 8 December 2026 (commit 17f00b7), §5.4 the `Request` constructor: a
+request made from a URL string falls back to mode `cors`, checked 2026-12-10.
