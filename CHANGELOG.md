@@ -55,6 +55,16 @@ The first public release.
   (`Route::streaming_page`), so a generated app serves the script too. The script is not
   inline, so the content security policy is unchanged. For now it only declares
   `data-navigation="idle"` on `<html>`. `NAVIGATOR_PATH` names its address.
+- Every document names the app's build once, in its head: `<meta name="fundamental-build"
+  content="…">` (`BUILD_META`), put in with the navigator script, so an app's own document gets
+  it without being changed. A navigation render carries the same name in the
+  `Fundamental-Build` header (`BUILD_HEADER`). `BuildName::of` derives the name from the
+  versions of the router's assets, which asset addresses already make public: a 16-character
+  hex digest that two routers with the same asset versions share and that changes with the
+  version of any one asset. It holds no secret, no host name and no time of build. A router
+  with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
+  `PageContext::build_name` gives it to a page, and `AssetAddresses::iter` lists a router's
+  versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
   answer came, and `SeenRequest::failed` says whether the request failed: answered with a client

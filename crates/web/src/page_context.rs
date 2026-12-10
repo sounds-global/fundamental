@@ -152,6 +152,15 @@ impl PageContext {
         self.asset_addresses.url(path)
     }
 
+    /// The name of the app's build, taken from the versions of the router's assets.
+    ///
+    /// Every document carries it in its head, and a navigation render in a response header.
+    #[cfg(feature = "ssr")]
+    #[must_use]
+    pub fn build_name(&self) -> fundamental_server::BuildName {
+        fundamental_server::BuildName::of(&self.asset_addresses)
+    }
+
     /// Attaches the error this page is answering — the router's error page only.
     #[must_use]
     pub fn with_shown_error(mut self, shown_error: Option<ShownError>) -> Self {

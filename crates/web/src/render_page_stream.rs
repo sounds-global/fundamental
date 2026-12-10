@@ -19,7 +19,9 @@ use tracing::{Instrument, debug, info_span};
 use crate::{
     PageContext, RenderedPage,
     in_language::translator_for,
-    navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
+    navigation_render::{
+        BUILD_HEADER, NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER,
+    },
     page::PageRefusal,
     render_options::RenderOptions,
     render_page::{entity_address, name_the_address},
@@ -33,8 +35,9 @@ const BODY_MARKER: &str = "<!--fundamental-async-body-->";
 ///
 /// A request carrying [`NAVIGATE_HEADER`] gets a navigation render instead: the same document,
 /// rendered in order with every resource resolved in place, sent whole once the last one has,
-/// with no serialised resource data and named by [`NAVIGATION_RENDER_HEADER`]. The refusal,
-/// status, head and headers are settled at the same point for both.
+/// with no serialised resource data, named by [`NAVIGATION_RENDER_HEADER`] and carrying in
+/// [`BUILD_HEADER`] the build's name its head carries too. The refusal, status, head and headers
+/// are settled at the same point for both.
 ///
 /// # Errors
 /// The page's answer when a blocking query failed, as a loader's [`PageRefusal`] is answered:
@@ -98,6 +101,7 @@ where
         let response = match delivery {
             Delivery::Whole => {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER.to_owned());
+                ctx.set_response_header(BUILD_HEADER, page.build_name().to_string());
                 body.whole(html_stream, owner).await
             }
             Delivery::Streamed => body.stream(html_stream, &shared, owner),

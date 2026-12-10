@@ -107,7 +107,9 @@ mod site_icon;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod navigation_render;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
-pub use navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
+pub use navigation_render::{
+    BUILD_HEADER, BUILD_META, NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER,
+};
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_context;
@@ -202,10 +204,10 @@ pub use fundamental_api::ApiListener as WebListener;
 /// The HTTP construction types a web surface is built from.
 #[cfg(feature = "ssr")]
 pub use fundamental_server::{
-    ContentSecurityPolicy, CredentialSource, CspHash, CspSource, FrameAncestors, FrameSource, Hsts,
-    HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource, Method, OpenerPolicy,
-    PathParams, PreferencePolicy, ReferrerPolicy, Route, Router, SecurityHeaders, ServerConfig,
-    ServerError, ServerListener, StaticAsset, StaticSource,
+    BuildName, ContentSecurityPolicy, CredentialSource, CspHash, CspSource, FrameAncestors,
+    FrameSource, Hsts, HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource,
+    Method, OpenerPolicy, PathParams, PreferencePolicy, ReferrerPolicy, Route, Router,
+    SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticSource,
 };
 
 /// The address vocabulary a market-addressed surface is built from.
@@ -213,5 +215,5 @@ pub use fundamental_server::{
 /// Not gated on `ssr`: a page file names these and compiles into both bundles.
 pub use fundamental_core::address::{
     AbsoluteUrl, AddressError, AddressSpace, LocalePrefixSet, PageLanguage, PageSlug, PrefixScope,
-    RequestAddress, ResolvedAddress, SlugStatus, SlugTable, SlugTableBuilder, WebOrigin,
+    RequestAddress, ResolvedAddress, SlugTable, SlugTableBuilder, WebOrigin,
 };
