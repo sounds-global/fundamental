@@ -9,6 +9,14 @@ The first public release.
 
 ### Added
 
+- A form post the navigator sends is answered as the browser's own form post. An urlencoded
+  `POST` that carries the navigation request header (`NAVIGATE_HEADER`) and that the browser marks
+  as a same-origin `fetch` (`Sec-Fetch-Mode: cors` or `same-origin`, `Sec-Fetch-Site:
+  same-origin`) counts as a person's navigation (`Audience::Navigation`): without a session it is
+  sent to sign in, and a refused input gets the error page, with the same status and the same
+  redirect address a browser form post gets. A post without the header, a post from another site
+  and a post without fetch metadata are answered as before, and the cross-site write guard decides
+  exactly as before.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
