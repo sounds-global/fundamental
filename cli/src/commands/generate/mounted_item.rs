@@ -53,13 +53,20 @@ impl MountedItem {
         }
     }
 
-    /// What the app's mount list names the item by: its bare name when it is imported
-    /// ([`Self::import`]), its path otherwise.
+    /// What the app's mount list names the item by: an action by its bare name, imported by
+    /// [`Self::import`]; any other item by its path.
     pub(crate) fn entry(&self) -> &str {
-        match self.import() {
-            Some(_) => self.path.rsplit("::").next().unwrap_or(&self.path),
-            None => &self.path,
+        match self.kind {
+            MountKind::Action => self.name(),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
+                &self.path
+            }
         }
+    }
+
+    /// The item's bare name, the last segment of its path: `CreateInvoice`.
+    pub(crate) fn name(&self) -> &str {
+        self.path.rsplit("::").next().unwrap_or(&self.path)
     }
 }
 
@@ -100,5 +107,27 @@ mod tests {
             "Document",
         );
         assert_eq!(item.path(), "domain_shop::authz::Document");
+    }
+
+    #[test]
+    fn an_action_is_imported_and_listed_by_its_bare_name() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(item.import().as_deref(), Some("use domain_shop::Mine;"));
+        assert_eq!(item.entry(), "Mine");
+    }
+
+    #[test]
+    fn a_slice_has_no_import_and_is_listed_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(item.import(), None);
+        assert_eq!(item.entry(), "domain_shop::slices::Mine");
     }
 }

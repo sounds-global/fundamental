@@ -444,7 +444,7 @@ fn a_generated_actions_mount_hint_names_the_domain_by_its_package() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::Greet }"),
+        stdout.contains("use domain_acme::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -556,7 +556,7 @@ fn a_generated_actions_mount_hint_names_the_single_domain_crate() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain::Greet }"),
+        stdout.contains("use domain::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -1855,7 +1855,8 @@ fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() 
 
     assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::CreateInvoice }"),
+        stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1926,7 +1927,8 @@ fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warni
     assert!(
         stdout.contains("warning:")
             && stdout.contains("the list does not close on the line it opens")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1940,7 +1942,8 @@ fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
     assert!(
         stdout.contains("warning:")
             && stdout.contains("it declares no such list")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1994,7 +1997,8 @@ fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line
     assert!(
         stdout.contains("warning:")
             && stdout.contains("no surface that serves the new action")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
