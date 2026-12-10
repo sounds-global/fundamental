@@ -1,12 +1,13 @@
 //! The conformance suite, run on the memory repositories and on YugabyteDB's.
 
 use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use fundamental_core::Error as _;
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
 use fundamental_db::{
-    Filter, IsolationLevel, KeyedRepository, KeyedRepositoryTransaction, OrderBy, QueryBuilder,
-    QueryExecutor, Repository, RepositorySoftDelete, RepositoryTransaction as _, Transaction as _,
-    TransactionOptions, Transactional,
+    DatabaseError, Filter, IsolationLevel, KeyedRepository, KeyedRepositoryTransaction, OrderBy,
+    QueryBuilder, QueryExecutor, Repository, RepositorySoftDelete, RepositoryTransaction as _,
+    Transaction, TransactionOptions, Transactional,
 };
 use fundamental_macros::{Model, Variant};
 use fundamental_sql::{Repositories, ViolatedConstraint};
@@ -923,7 +924,9 @@ where
 {
     assert!(tx.exists(&present).await.expect("exists"));
     assert!(!tx.exists(&gone).await.expect("exists"));
-    assert!(tx.find_required(&gone).await.is_err(), "deleted in it");
+    let error = tx.find_required(&gone).await.expect_err("deleted in it");
+    assert!(matches!(error, DatabaseError::NotFound { .. }), "{error:?}");
+    assert_eq!(error.error_code(), "DB_004");
 }
 
 async fn holding_one(database: &impl Repositories) -> Note {
@@ -931,19 +934,17 @@ async fn holding_one(database: &impl Repositories) -> Note {
     note
 }
 
-/// Writes a row, changes the held one, upserts another and deletes the held one, all inside `tx`.
-async fn written_in<T>(tx: &mut T, held: &Note)
+/// Inserts, upserts and changes notes over `held`, then deletes `held`, all inside `tx`.
+async fn written_over<T>(tx: &mut T, held: &Note)
 where
     T: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
 {
-    tx.insert(&Note::new("added", 2)).await.expect("insert");
     let changed = Note {
         title: "changed".to_owned(),
         ..held.clone()
     };
-    tx.update(&changed).await.expect("update");
-    tx.upsert(&Note::new("upserted", 3)).await.expect("upsert");
-    assert!(tx.delete(&held.id).await.expect("delete"));
+    let [added, upserted] = [Note::new("added", 2), Note::new("upserted", 3)];
+    each_written_in(tx, [&added, &upserted, &changed], held.id).await;
 }
 
 pub async fn a_transaction_rolled_back_leaves_nothing_of_its_writes(
@@ -954,7 +955,7 @@ pub async fn a_transaction_rolled_back_leaves_nothing_of_its_writes(
         .begin(IsolationLevel::Serializable)
         .await
         .expect("begin");
-    written_in(&mut tx, &held).await;
+    written_over(&mut tx, &held).await;
     tx.rollback().await.expect("rollback");
     assert_eq!(on_record(&database).await, ["held"]);
 }
@@ -968,7 +969,7 @@ pub async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes(
             .begin(IsolationLevel::Serializable)
             .await
             .expect("begin");
-        written_in(&mut tx, &held).await;
+        written_over(&mut tx, &held).await;
     }
     assert_eq!(on_record(&database).await, ["held"]);
     let mut tx = database
@@ -979,32 +980,58 @@ pub async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes(
     tx.rollback().await.expect("rollback");
 }
 
-pub async fn a_unique_index_holds_inside_a_transaction(database: impl SlugTransactions) {
-    let ours = Uuid::new_v4();
+/// The committed row `acme` of a new organisation, held before a transaction begins.
+async fn holding_acme(database: &impl Repositories) -> Slugged {
     let [acme] = holding(
         &database.repository::<Slugged>(),
-        [Slugged::new(ours, "acme")],
+        [Slugged::new(Uuid::new_v4(), "acme")],
     )
     .await;
-    let by_slug = "conformance_slugs_by_slug";
+    acme
+}
 
+/// Rolls `tx` back and checks that `acme` is still the only committed row.
+async fn only_acme_after<T>(database: &impl Repositories, tx: T, acme: Slugged)
+where
+    T: Transaction<SqlDb>,
+{
+    tx.rollback().await.expect("rollback");
+    let slugs = database.repository::<Slugged>();
+    let held = slugs.execute(&slugs.query()).await.expect("execute");
+    assert_eq!(held, [acme]);
+}
+
+pub async fn a_unique_index_inside_a_transaction_refuses_a_committed_rows_columns(
+    database: impl SlugTransactions,
+) {
+    let acme = holding_acme(&database).await;
     let mut tx = database
         .begin(IsolationLevel::Serializable)
         .await
         .expect("begin");
-    refused_by(tx.insert(&Slugged::new(ours, "acme")).await, by_slug);
-    tx.rollback().await.expect("rollback");
+    let taking = Slugged::new(acme.organisation, "acme");
+    refused_by(tx.insert(&taking).await, "conformance_slugs_by_slug");
+    only_acme_after(&database, tx, acme).await;
+}
 
+pub async fn a_unique_index_inside_a_transaction_refuses_its_own_rows_columns(
+    database: impl SlugTransactions,
+) {
+    let acme = holding_acme(&database).await;
     let mut tx = database
         .begin(IsolationLevel::Serializable)
         .await
         .expect("begin");
-    tx.insert(&Slugged::new(ours, "shop"))
-        .await
-        .expect("insert");
-    refused_by(tx.insert(&Slugged::new(ours, "shop")).await, by_slug);
-    tx.rollback().await.expect("rollback");
+    let shop = || Slugged::new(acme.organisation, "shop");
+    tx.insert(&shop()).await.expect("insert");
+    refused_by(tx.insert(&shop()).await, "conformance_slugs_by_slug");
+    only_acme_after(&database, tx, acme).await;
+}
 
+pub async fn a_transaction_refuses_a_second_row_of_a_committed_key(
+    database: impl SlugTransactions,
+) {
+    let acme = holding_acme(&database).await;
     let mut tx = database
         .begin(IsolationLevel::Serializable)
         .await
@@ -1016,11 +1043,60 @@ pub async fn a_unique_index_holds_inside_a_transaction(database: impl SlugTransa
     let error = tx.insert(&again).await.expect_err("one row a key");
     let violated = ViolatedConstraint::of(&error).expect("a violated constraint");
     assert!(violated.is_unique("conformance_slugs_pkey"), "{violated:?}");
-    tx.rollback().await.expect("rollback");
+    only_acme_after(&database, tx, acme).await;
+}
 
-    let slugs = database.repository::<Slugged>();
-    let held = slugs.execute(&slugs.query()).await.expect("execute");
-    assert_eq!(held, [acme]);
+pub async fn a_transaction_inserts_a_row_only_when_its_key_is_free(
+    database: impl NoteTransactions,
+) {
+    let held = holding_one(&database).await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let added = Note::new("added", 2);
+    let inserted = tx.insert_if_absent(&added).await.expect("insert");
+    assert_eq!(inserted, Some(added.clone()));
+    let again = Note {
+        title: "again".to_owned(),
+        ..held.clone()
+    };
+    assert_eq!(tx.insert_if_absent(&again).await.expect("insert"), None);
+    assert_eq!(tx.find(&held.id).await.expect("find"), Some(held));
+    tx.commit().await.expect("commit");
+    assert_eq!(on_record(&database).await, ["added", "held"]);
+}
+
+pub async fn a_transaction_deletes_a_row_once_and_no_absent_one(database: impl NoteTransactions) {
+    let held = holding_one(&database).await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let said = [
+        tx.delete(&held.id).await.expect("delete"),
+        tx.delete(&held.id).await.expect("delete"),
+        tx.delete(&Uuid::new_v4()).await.expect("delete"),
+    ];
+    assert_eq!(said, [true, false, false], "deleted once, absent never");
+    tx.commit().await.expect("commit");
+    assert!(on_record(&database).await.is_empty());
+}
+
+/// An update inside a transaction of a key no row holds: refused, writing nothing. Returns the
+/// refusal, which each store types its own way.
+pub async fn an_update_inside_a_transaction_writes_no_new_row(
+    database: impl NoteTransactions,
+) -> DatabaseError {
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let absent = Note::new("absent", 1);
+    let refused = tx.update(&absent).await.expect_err("no row to update");
+    tx.rollback().await.expect("rollback");
+    assert!(on_record(&database).await.is_empty());
+    refused
 }
 
 pub async fn a_write_outside_an_open_transaction_is_kept_beside_its_own(
@@ -1051,11 +1127,18 @@ pub async fn a_write_outside_an_open_transaction_is_kept_beside_its_own(
     );
 }
 
-pub async fn a_read_only_transaction_refuses_a_write(database: impl NoteTransactions) {
+/// A write in a read-only transaction: refused, writing nothing. Returns the refusal, which each
+/// store types its own way.
+pub async fn a_read_only_transaction_refuses_a_write(
+    database: impl NoteTransactions,
+) -> DatabaseError {
     let options = TransactionOptions::new(IsolationLevel::Serializable).read_only();
     let mut tx = database.begin_with(options).await.expect("begin");
-    let refused = tx.insert(&Note::new("written", 1)).await;
-    assert!(refused.is_err(), "a read-only transaction writes nothing");
+    let refused = tx
+        .insert(&Note::new("written", 1))
+        .await
+        .expect_err("a read-only transaction writes nothing");
     tx.rollback().await.expect("rollback");
     assert!(on_record(&database).await.is_empty());
+    refused
 }

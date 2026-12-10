@@ -1,5 +1,6 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::fmt::{self, Debug, Formatter};
 
 use fundamental_core::model::SqlDb;
 use fundamental_db::{
@@ -8,7 +9,7 @@ use fundamental_db::{
 };
 use fundamental_sql::sqlx::{Encode, Postgres, Type};
 use tokio::sync::OwnedMutexGuard;
-use tracing::{debug, instrument};
+use tracing::{debug, error, instrument};
 
 use crate::memory_database::Row;
 use crate::writing::{ById, Shape};
@@ -21,14 +22,16 @@ use crate::{Held, MemoryDatabase};
 /// the same [`RepositoryTransaction`] and [`KeyedRepositoryTransaction`] a SQL transaction is.
 ///
 /// - **Serial.** One transaction runs at a time: a second one begun meanwhile waits until the
-///   first ends. Every isolation level is accepted, since a serial run satisfies each. Conflicts,
-///   retries and lock waits are not simulated.
+///   first ends. Every isolation level is accepted, since a serial run satisfies each. Retries
+///   and lock waits are not simulated.
 /// - **Visibility.** A read inside it sees its own writes. Nothing it writes is seen outside it
 ///   until its commit, which publishes every write at once. A rollback, or dropping it
 ///   uncommitted, discards every write.
 /// - **Writes outside it.** A repository may write while it is open. Its commit lays its own
-///   writes over the rows committed by then, so neither is lost; a `unique` clash between them
-///   fails the commit and publishes nothing.
+///   writes over the rows committed by then, so a row written outside it is kept. When a row it
+///   wrote was also written outside it meanwhile (inserted, changed or deleted), or one of its
+///   rows clashes on a `unique` index with a row written outside it, the commit fails and
+///   publishes nothing, so no write is lost.
 /// - **Refused.** Savepoints are refused with [`DatabaseError::Transaction`], never ignored. A
 ///   read-only transaction refuses every write with the same error.
 pub struct MemoryTransaction {
@@ -62,22 +65,31 @@ impl MemoryTransaction {
     }
 
     /// Runs `work` over `M`'s rows as this transaction sees them.
-    fn with_rows<M: Held, R>(&mut self, work: impl FnOnce(&mut Staged<M>) -> R) -> R {
+    ///
+    /// # Errors
+    ///
+    /// [`DatabaseError::Internal`] when the rows staged for `M` are held as another model's.
+    fn with_rows<M: Held, R>(
+        &mut self,
+        work: impl FnOnce(&mut Staged<M>) -> R,
+    ) -> DatabaseResult<R> {
         let database = &self.database;
         let stage = self.staged.entry(TypeId::of::<M>()).or_insert_with(|| {
+            let seen = database.with_rows(|rows: &mut Vec<Row<M>>| rows.clone());
             Box::new(Staged::<M> {
-                rows: database.with_rows(|rows: &mut Vec<Row<M>>| rows.clone()),
+                rows: seen.clone(),
+                seen,
                 written: Vec::new(),
             })
         });
-        match stage.as_any_mut().downcast_mut::<Staged<M>>() {
-            Some(staged) => work(staged),
-            // Each stage is keyed by its own model's type, so the downcast always holds.
-            None => work(&mut Staged {
-                rows: Vec::new(),
-                written: Vec::new(),
-            }),
-        }
+        let Some(staged) = stage.as_any_mut().downcast_mut::<Staged<M>>() else {
+            error!(
+                model = M::TYPE_NAME,
+                "a memory transaction's staged rows are held as another model's"
+            );
+            return Err(misheld::<M>());
+        };
+        Ok(work(staged))
     }
 
     /// Runs the write `work` over `M`'s rows, refused in a read-only transaction.
@@ -94,7 +106,7 @@ impl MemoryTransaction {
                 false,
             ));
         }
-        self.with_rows(work)
+        self.with_rows(work)?
     }
 
     /// Writes `model`'s row through `put`, and returns the model as stored.
@@ -121,8 +133,12 @@ impl Transaction<SqlDb> for MemoryTransaction {
     ///
     /// # Errors
     ///
-    /// [`DatabaseError::ConstraintViolation`] when a write clashes on a `unique` index with a row
-    /// written outside the transaction meanwhile; nothing is published then.
+    /// Nothing is published when it fails:
+    ///
+    /// - [`DatabaseError::Transaction`], marked rolled back, when a row it wrote was also written
+    ///   outside it meanwhile; it may be run again.
+    /// - [`DatabaseError::ConstraintViolation`] when a write clashes on a `unique` index with a
+    ///   row written outside the transaction meanwhile.
     #[instrument(level = "debug", skip_all, fields(tables = self.staged.len()), err(Debug))]
     async fn commit(mut self) -> DatabaseResult<()> {
         self.end();
@@ -209,12 +225,12 @@ where
     #[instrument(level = "debug", skip_all, fields(table = M::TABLE), err(Debug))]
     async fn find(&mut self, id: &M::Id) -> DatabaseResult<Option<M>> {
         let id = ById::of::<M, _>(id)?;
-        Ok(self.with_rows(|staged: &mut Staged<M>| {
+        self.with_rows(|staged: &mut Staged<M>| {
             id.at(&staged.rows)
                 .and_then(|at| staged.rows.get(at))
                 .filter(|row| !row.deleted())
                 .map(|row| row.model.clone())
-        }))
+        })
     }
 
     #[instrument(level = "debug", skip_all, fields(table = M::TABLE))]
@@ -256,8 +272,8 @@ impl Drop for MemoryTransaction {
     }
 }
 
-impl std::fmt::Debug for MemoryTransaction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for MemoryTransaction {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("MemoryTransaction")
             .field("tables", &self.staged.len())
             .field("read_only", &self.read_only)
@@ -269,6 +285,8 @@ impl std::fmt::Debug for MemoryTransaction {
 /// One model's rows as a transaction sees them, and the rows it wrote, by their cells.
 struct Staged<M> {
     rows: Vec<Row<M>>,
+    /// The committed rows as they stood when the transaction first read or wrote the model.
+    seen: Vec<Row<M>>,
     /// The cells of each row the transaction inserted, replaced or deleted; only their key is read.
     written: Vec<Vec<FilterValue>>,
 }
@@ -281,8 +299,10 @@ trait Stage: Send + Sync {
     ///
     /// # Errors
     ///
+    /// [`DatabaseError::Transaction`] when a row it wrote was also written outside it,
     /// [`DatabaseError::ConstraintViolation`] when a written row clashes on a `unique` index with
-    /// a row committed outside the transaction.
+    /// a row committed outside the transaction, and [`DatabaseError::Internal`] when `committed`
+    /// holds another model's rows.
     fn published(
         &self,
         committed: Option<&(dyn Any + Send)>,
@@ -299,10 +319,23 @@ impl<M: Held> Stage for Staged<M> {
         committed: Option<&(dyn Any + Send)>,
     ) -> DatabaseResult<Box<dyn Any + Send>> {
         let shape = Shape::of::<M>()?;
-        let mut rows = committed
-            .and_then(|table| table.downcast_ref::<Vec<Row<M>>>())
-            .cloned()
-            .unwrap_or_default();
+        let mut rows = match committed {
+            // No row of the model was ever read or written outside the transaction.
+            None => Vec::new(),
+            Some(table) => {
+                let Some(rows) = table.downcast_ref::<Vec<Row<M>>>() else {
+                    error!(
+                        model = M::TYPE_NAME,
+                        "a memory database's committed rows are held as another model's"
+                    );
+                    return Err(misheld::<M>());
+                };
+                rows.clone()
+            }
+        };
+        for cells in &self.written {
+            self.refuse_written_outside(&shape, &rows, cells)?;
+        }
         for cells in &self.written {
             rows.retain(|held| !shape.same_key(&held.cells, cells));
             let ours = shape.at(&self.rows, cells).and_then(|at| self.rows.get(at));
@@ -318,6 +351,47 @@ impl<M: Held> Stage for Staged<M> {
         }
         Ok(Box::new(rows))
     }
+}
+
+impl<M: Held> Staged<M> {
+    /// Refuses the row holding `cells`' key when it was written outside the transaction: its
+    /// `committed` version is no longer the one the transaction saw.
+    ///
+    /// # Errors
+    ///
+    /// [`DatabaseError::Transaction`], marked rolled back, so the transaction may be run again.
+    fn refuse_written_outside(
+        &self,
+        shape: &Shape,
+        committed: &[Row<M>],
+        cells: &[FilterValue],
+    ) -> DatabaseResult<()> {
+        let version = |rows: &[Row<M>]| {
+            shape
+                .at(rows, cells)
+                .and_then(|at| rows.get(at))
+                .map(|row| row.version)
+        };
+        if version(&self.seen) == version(committed) {
+            return Ok(());
+        }
+        Err(DatabaseError::transaction(
+            format!(
+                "a `{}` row this memory transaction wrote was written outside it while it was \
+                 open: nothing of the transaction is published, and it may be run again",
+                M::TYPE_NAME
+            ),
+            true,
+        ))
+    }
+}
+
+/// The error for `M`'s rows held under another model's type.
+fn misheld<M: Held>() -> DatabaseError {
+    DatabaseError::internal(format!(
+        "the memory database's `{}` rows are held as another model's",
+        M::TYPE_NAME
+    ))
 }
 
 fn no_savepoints(name: &str) -> DatabaseError {

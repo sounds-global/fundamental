@@ -211,9 +211,45 @@ async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes() {
 }
 
 #[tokio::test]
-async fn a_unique_index_holds_inside_a_transaction() {
+async fn a_unique_index_inside_a_transaction_refuses_a_committed_rows_columns() {
     let (schema, _) = on_ysql::<Slugged>().await;
-    support::a_unique_index_holds_inside_a_transaction(schema.pool().clone()).await;
+    support::a_unique_index_inside_a_transaction_refuses_a_committed_rows_columns(
+        schema.pool().clone(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_unique_index_inside_a_transaction_refuses_its_own_rows_columns() {
+    let (schema, _) = on_ysql::<Slugged>().await;
+    support::a_unique_index_inside_a_transaction_refuses_its_own_rows_columns(
+        schema.pool().clone(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_transaction_refuses_a_second_row_of_a_committed_key() {
+    let (schema, _) = on_ysql::<Slugged>().await;
+    support::a_transaction_refuses_a_second_row_of_a_committed_key(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_inserts_a_row_only_when_its_key_is_free() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_inserts_a_row_only_when_its_key_is_free(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_deletes_a_row_once_and_no_absent_one() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::a_transaction_deletes_a_row_once_and_no_absent_one(schema.pool().clone()).await;
+}
+
+#[tokio::test]
+async fn an_update_inside_a_transaction_writes_no_new_row() {
+    let (schema, _) = on_ysql::<Note>().await;
+    support::an_update_inside_a_transaction_writes_no_new_row(schema.pool().clone()).await;
 }
 
 #[tokio::test]

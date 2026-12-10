@@ -1,6 +1,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fundamental_core::model::SqlDb;
 use fundamental_db::{DatabaseResult, FilterValue, TransactionOptions, Transactional};
@@ -30,6 +31,15 @@ pub(crate) type Tables = HashMap<TypeId, Box<dyn Any + Send>>;
 pub(crate) struct Row<M> {
     pub(crate) model: M,
     pub(crate) cells: Vec<FilterValue>,
+    /// Which write made the row as it is: a new one is taken at every write, so a commit tells a
+    /// row written outside its transaction from the one the transaction saw.
+    pub(crate) version: u64,
+}
+
+/// The next row version; versions are unique across every database of the process.
+fn next_version() -> u64 {
+    static VERSIONS: AtomicU64 = AtomicU64::new(0);
+    VERSIONS.fetch_add(1, Ordering::Relaxed)
 }
 
 impl<M: Held> Row<M> {
@@ -44,7 +54,11 @@ impl<M: Held> Row<M> {
         if M::SOFT_DELETE {
             cells.push(FilterValue::Null);
         }
-        Ok(Self { model, cells })
+        Ok(Self {
+            model,
+            cells,
+            version: next_version(),
+        })
     }
 
     pub(crate) fn deleted(&self) -> bool {
@@ -60,6 +74,7 @@ impl<M: Held> Row<M> {
         if let Some(cell) = self.cells.get_mut(M::columns().len()) {
             *cell = at.map_or(FilterValue::Null, FilterValue::TimestampTz);
         }
+        self.version = next_version();
     }
 
     /// The row holding `replacement`'s model, still deleted as this one was.

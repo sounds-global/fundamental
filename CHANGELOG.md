@@ -16,9 +16,12 @@ The first public release.
   outside until its commit, which publishes every write at once; a rollback, or dropping it
   uncommitted, leaves none of them. `unique` indexes and the primary key are enforced inside it,
   against committed rows and its own writes. One memory transaction runs at a time and a second
-  one begun meanwhile waits; every isolation level is accepted, and no conflict or retry is
-  simulated. A write made outside it while it is open is kept beside its own, and a `unique`
-  clash between them fails the commit with nothing published. Savepoints are refused with
+  one begun meanwhile waits; every isolation level is accepted, and no retry or lock wait is
+  simulated. A write made outside it while it is open to a row it did not write is kept beside
+  its own. When a row it wrote was also inserted, changed or deleted outside it meanwhile, its
+  commit fails with `DatabaseError::Transaction`, marked rolled back, and publishes nothing; a
+  `unique` clash between its rows and those written outside fails the commit the same way, with
+  the index's constraint violation. Savepoints are refused with
   `DatabaseError::Transaction`, as is any write in a read-only transaction. The cases run against
   memory and against YugabyteDB in the crate's conformance set.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the

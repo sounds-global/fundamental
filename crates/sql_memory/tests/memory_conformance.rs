@@ -2,8 +2,16 @@
 
 mod support;
 
+use fundamental_core::Error as _;
+use fundamental_db::{
+    DatabaseError, DatabaseResult, IsolationLevel, KeyedRepositoryTransaction as _,
+    Repository as _, RepositoryTransaction as _, Transaction as _, Transactional as _,
+};
 use fundamental_sql_memory::MemoryDatabase;
 use support::{Draft, Entry, Note, Piece, Slugged};
+use tokio::spawn;
+use tokio::time::sleep;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn a_row_inserted_is_found_by_its_id() {
@@ -130,7 +138,7 @@ async fn a_column_the_table_lacks_is_refused() {
 
 #[tokio::test]
 async fn an_update_by_filter_is_refused_for_rows_held_whole() {
-    use fundamental_db::{Filter, QueryExecutor as _, Repository as _};
+    use fundamental_db::{Filter, QueryExecutor as _};
     let notes = MemoryDatabase::new().repository::<Note>();
     notes.insert(&Note::new("a", 1)).await.expect("insert");
     let query = notes.query().filter(Filter::eq("rank", 1));
@@ -152,7 +160,7 @@ async fn an_update_by_filter_is_refused_for_rows_held_whole() {
 )]
 struct Ranked {
     #[model(id)]
-    id: uuid::Uuid,
+    id: Uuid,
     title: String,
     rank: i64,
 }
@@ -170,10 +178,9 @@ fn a_model_lists_its_index_as_unique_and_partial() {
 
 #[tokio::test]
 async fn a_unique_index_it_cannot_read_refuses_the_model_at_its_first_write() {
-    use fundamental_db::Repository as _;
     let ranked = MemoryDatabase::new().repository::<Ranked>();
     let row = Ranked {
-        id: uuid::Uuid::new_v4(),
+        id: Uuid::new_v4(),
         title: "a".to_owned(),
         rank: 1,
     };
@@ -260,8 +267,40 @@ async fn a_transaction_dropped_uncommitted_leaves_nothing_of_its_writes() {
 }
 
 #[tokio::test]
-async fn a_unique_index_holds_inside_a_transaction() {
-    support::a_unique_index_holds_inside_a_transaction(MemoryDatabase::new()).await;
+async fn a_unique_index_inside_a_transaction_refuses_a_committed_rows_columns() {
+    support::a_unique_index_inside_a_transaction_refuses_a_committed_rows_columns(
+        MemoryDatabase::new(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_unique_index_inside_a_transaction_refuses_its_own_rows_columns() {
+    support::a_unique_index_inside_a_transaction_refuses_its_own_rows_columns(MemoryDatabase::new())
+        .await;
+}
+
+#[tokio::test]
+async fn a_transaction_refuses_a_second_row_of_a_committed_key() {
+    support::a_transaction_refuses_a_second_row_of_a_committed_key(MemoryDatabase::new()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_inserts_a_row_only_when_its_key_is_free() {
+    support::a_transaction_inserts_a_row_only_when_its_key_is_free(MemoryDatabase::new()).await;
+}
+
+#[tokio::test]
+async fn a_transaction_deletes_a_row_once_and_no_absent_one() {
+    support::a_transaction_deletes_a_row_once_and_no_absent_one(MemoryDatabase::new()).await;
+}
+
+#[tokio::test]
+async fn an_update_inside_a_transaction_of_an_absent_key_is_not_found() {
+    let error =
+        support::an_update_inside_a_transaction_writes_no_new_row(MemoryDatabase::new()).await;
+    assert!(matches!(error, DatabaseError::NotFound { .. }), "{error:?}");
+    assert_eq!(error.error_code(), "DB_004");
 }
 
 #[tokio::test]
@@ -272,17 +311,105 @@ async fn a_write_outside_an_open_transaction_is_kept_beside_its_own() {
 
 #[tokio::test]
 async fn a_read_only_transaction_refuses_a_write() {
-    support::a_read_only_transaction_refuses_a_write(MemoryDatabase::new()).await;
+    let error = support::a_read_only_transaction_refuses_a_write(MemoryDatabase::new()).await;
+    assert!(
+        matches!(error, DatabaseError::Transaction { .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.error_code(), "DB_005");
+}
+
+/// Whether `committed` failed because a row it wrote was written outside it meanwhile.
+#[track_caller]
+fn overlapped(committed: DatabaseResult<()>) {
+    let error = committed.expect_err("a row written inside and outside");
+    assert!(
+        matches!(
+            error,
+            DatabaseError::Transaction {
+                rolled_back: true,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(error.error_code(), "DB_005");
+}
+
+#[tokio::test]
+async fn a_commit_inserting_a_key_inserted_outside_meanwhile_publishes_nothing() {
+    let database = MemoryDatabase::new();
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let inside = Note::new("inside", 1);
+    tx.insert(&inside).await.expect("insert");
+    tx.insert(&Note::new("also inside", 2))
+        .await
+        .expect("insert");
+    let outside = Note {
+        title: "outside".to_owned(),
+        ..inside
+    };
+    let notes = database.repository::<Note>();
+    notes.insert(&outside).await.expect("written outside");
+
+    overlapped(tx.commit().await);
+    assert_eq!(support::on_record(&database).await, ["outside"]);
+}
+
+#[tokio::test]
+async fn a_commit_changing_a_row_deleted_outside_meanwhile_publishes_nothing() {
+    use fundamental_db::KeyedRepository as _;
+
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    let [held] = support::holding(&notes, [Note::new("held", 1)]).await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let changed = Note {
+        title: "changed inside".to_owned(),
+        ..held.clone()
+    };
+    tx.update(&changed).await.expect("update");
+    assert!(notes.delete(&held.id).await.expect("deleted outside"));
+
+    overlapped(tx.commit().await);
+    assert!(support::on_record(&database).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_commit_changing_a_row_changed_outside_meanwhile_publishes_nothing() {
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    let [held] = support::holding(&notes, [Note::new("held", 1)]).await;
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let seen: Option<Note> = tx.find(&held.id).await.expect("find");
+    assert_eq!(seen.as_ref(), Some(&held));
+    let outside = Note {
+        title: "changed outside".to_owned(),
+        ..held.clone()
+    };
+    notes.update(&outside).await.expect("changed outside");
+    let inside = Note {
+        title: "changed inside".to_owned(),
+        ..held
+    };
+    tx.update(&inside).await.expect("update");
+
+    overlapped(tx.commit().await);
+    assert_eq!(support::on_record(&database).await, ["changed outside"]);
 }
 
 #[tokio::test]
 async fn a_second_transaction_waits_for_the_first_and_then_sees_its_rows() {
     use std::time::Duration;
-
-    use fundamental_db::{
-        IsolationLevel, KeyedRepositoryTransaction as _, RepositoryTransaction as _,
-        Transaction as _, Transactional as _,
-    };
 
     let database = MemoryDatabase::new();
     let mut first = database
@@ -292,11 +419,11 @@ async fn a_second_transaction_waits_for_the_first_and_then_sees_its_rows() {
     let note = Note::new("first", 1);
     first.insert(&note).await.expect("insert");
 
-    let waiting = tokio::spawn({
+    let waiting = spawn({
         let database = database.clone();
         async move { database.begin(IsolationLevel::Serializable).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    sleep(Duration::from_millis(50)).await;
     assert!(!waiting.is_finished(), "one transaction at a time");
 
     first.commit().await.expect("commit");
@@ -308,13 +435,10 @@ async fn a_second_transaction_waits_for_the_first_and_then_sees_its_rows() {
 
 #[tokio::test]
 async fn a_commit_clashing_with_a_row_written_outside_publishes_nothing() {
-    use fundamental_db::{
-        IsolationLevel, QueryExecutor as _, Repository as _, RepositoryTransaction as _,
-        Transaction as _, Transactional as _,
-    };
+    use fundamental_db::QueryExecutor as _;
 
     let database = MemoryDatabase::new();
-    let ours = uuid::Uuid::new_v4();
+    let ours = Uuid::new_v4();
     let mut tx = database
         .begin(IsolationLevel::Serializable)
         .await
@@ -337,11 +461,7 @@ async fn a_commit_clashing_with_a_row_written_outside_publishes_nothing() {
 
 #[tokio::test]
 async fn a_savepoint_is_refused_and_not_ignored() {
-    use fundamental_core::Error as _;
-    use fundamental_db::{
-        DatabaseError, IsolationLevel, RepositoryTransaction as _, Transaction as _,
-        TransactionScope as _, Transactional as _,
-    };
+    use fundamental_db::TransactionScope as _;
 
     let database = MemoryDatabase::new();
     let mut tx = database
