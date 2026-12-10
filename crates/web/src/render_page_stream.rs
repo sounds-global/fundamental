@@ -13,12 +13,13 @@ use fundamental_core::{
 use fundamental_server::{HttpContext, INTERNAL_CSP_NONCE_HEADER, StreamedResponse};
 use futures::{Stream, StreamExt, stream};
 use hydration_context::{SharedContext, SsrSharedContext};
-use leptos::{nonce::Nonce, prelude::*};
-use tracing::debug;
+use leptos::{nonce::Nonce, prelude::*, tachys::ssr::StreamBuilder};
+use tracing::{Instrument, debug, info_span};
 
 use crate::{
     PageContext, RenderedPage,
     in_language::translator_for,
+    navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
     page::PageRefusal,
     render_options::RenderOptions,
     render_page::{entity_address, name_the_address},
@@ -29,6 +30,11 @@ const BODY_MARKER: &str = "<!--fundamental-async-body-->";
 /// Builds a complete document as a response stream using Leptos's out-of-order SSR mode.
 ///
 /// It waits for the page's blocking resources and takes the first chunk before sending.
+///
+/// A request carrying [`NAVIGATE_HEADER`] gets a navigation render instead: the same document,
+/// rendered in order with every resource resolved in place, sent whole once the last one has,
+/// with no serialised resource data and named by [`NAVIGATION_RENDER_HEADER`]. The refusal,
+/// status, head and headers are settled at the same point for both.
 ///
 /// # Errors
 /// The page's answer when a blocking query failed, as a loader's [`PageRefusal`] is answered:
@@ -47,6 +53,98 @@ where
     F: FnOnce() -> V,
     V: RenderHtml + 'static,
     D: Fn(&PageContext, &str) -> String + Copy,
+{
+    // Only presence counts, so the value never reaches a log or a decision, and one that is not
+    // readable text counts as much as `1`.
+    let delivery = if ctx.has_header(NAVIGATE_HEADER) {
+        Delivery::Whole
+    } else {
+        Delivery::Streamed
+    };
+    let route = ctx.route_template().unwrap_or("-");
+    let span = info_span!(
+        "page.render",
+        route,
+        navigation = delivery == Delivery::Whole,
+    );
+    async move {
+        let started = Instant::now();
+        let Rendering {
+            page,
+            shared,
+            owner,
+            nonce,
+            mut html_stream,
+        } = start_render(ctx, options, provide, view_fn, delivery);
+        wait_for_blocking(&shared).await;
+        if let Some(failure) = page.take_refusal() {
+            return Err(PageRefusal::of_blocking_query(failure).into_answer(route));
+        }
+        // While the shell is unsent, the first chunk holds every ready blocking resource's content.
+        let first_chunk = html_stream.next().await.unwrap_or_default();
+
+        // Status and address are settled before the head, so the canonical URL is in it.
+        ctx.set_response_header(INTERNAL_CSP_NONCE_HEADER, nonce.clone());
+        answer_what_the_page_set(ctx, &page);
+
+        let (prefix, suffix) = document_halves(&page, document);
+
+        let body = DocumentBody {
+            prefix,
+            first_chunk,
+            suffix,
+            nonce,
+        };
+        let response = match delivery {
+            Delivery::Whole => {
+                ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER.to_owned());
+                body.whole(html_stream, owner).await
+            }
+            Delivery::Streamed => body.stream(html_stream, &shared, owner),
+        };
+        debug!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "a page render is answered"
+        );
+        Ok(response)
+    }
+    .instrument(span)
+    .await
+}
+
+/// How a page render reaches the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// A navigation render: in order, each resource resolved in place, sent whole.
+    Whole,
+    /// A page load: out of order, fallbacks first, streamed with hydration data.
+    Streamed,
+}
+
+/// A page render under way: the page's context, its shared context and owner, the nonce its
+/// scripts carry and the stream of its HTML.
+struct Rendering {
+    page: PageContext,
+    shared: Arc<SsrSharedContext>,
+    owner: Owner,
+    nonce: String,
+    html_stream: LocaleStream<StreamBuilder>,
+}
+
+/// Starts rendering the view under a new root owner, with the page's context provided: in order
+/// for a navigation render, out of order for a page load.
+fn start_render<S, P, F, V>(
+    ctx: &HttpContext<S>,
+    options: RenderOptions,
+    provide: P,
+    view_fn: F,
+    delivery: Delivery,
+) -> Rendering
+where
+    S: Clone + Send + Sync + 'static,
+    P: FnOnce(),
+    F: FnOnce() -> V,
+    V: RenderHtml + 'static,
 {
     let _ = any_spawner::Executor::init_tokio();
     let page = page_context(ctx);
@@ -72,38 +170,31 @@ where
             provide_context(state);
         }
         provide();
-        let render = || view_fn().to_html_stream_out_of_order();
+        let render = || html_of(view_fn(), delivery);
         match &translator {
             Some(translator) => i18n::with(Arc::clone(translator), render),
             None => render(),
         }
     });
-
-    let mut html_stream = LocaleStream {
-        translator,
-        stream: Box::pin(html_stream),
-    };
-    wait_for_blocking(&shared).await;
-    if let Some(failure) = page.take_refusal() {
-        let route = ctx.route_template().unwrap_or("-");
-        return Err(PageRefusal::of_blocking_query(failure).into_answer(route));
-    }
-    // While the shell is unsent, the first chunk holds every ready blocking resource's content.
-    let first_chunk = html_stream.next().await.unwrap_or_default();
-
-    // Status and address are settled before the head, so the canonical URL is in it.
-    ctx.set_response_header(INTERNAL_CSP_NONCE_HEADER, nonce_value.clone());
-    answer_what_the_page_set(ctx, &page);
-
-    let (prefix, suffix) = document_halves(&page, document);
-
-    let body = DocumentBody {
-        prefix,
-        first_chunk,
-        suffix,
+    Rendering {
+        page,
+        shared,
+        owner,
         nonce: nonce_value,
-    };
-    Ok(body.stream(html_stream, &shared, owner))
+        html_stream: LocaleStream {
+            translator,
+            stream: Box::pin(html_stream),
+        },
+    }
+}
+
+/// The view's HTML stream: in order, each resource resolved in place, for a navigation render;
+/// out of order, fallbacks first, for a page load.
+fn html_of<V: RenderHtml + 'static>(view: V, delivery: Delivery) -> StreamBuilder {
+    match delivery {
+        Delivery::Whole => view.to_html_stream_in_order(),
+        Delivery::Streamed => view.to_html_stream_out_of_order(),
+    }
 }
 
 struct DocumentBody {
@@ -147,6 +238,29 @@ impl DocumentBody {
             .chain(stream::once(async move { Ok(Bytes::from(suffix)) }))
             .chain(keep_owner);
         StreamedResponse::with_unknown_length("text/html; charset=utf-8", body)
+    }
+
+    /// A navigation render: the prefix, every chunk of the in-order render and the suffix, sent
+    /// once the last resource has resolved, with no hydration data.
+    async fn whole<S>(self, html_stream: S, owner: Owner) -> StreamedResponse
+    where
+        S: Stream<Item = String>,
+    {
+        let Self {
+            prefix,
+            first_chunk,
+            suffix,
+            // A navigation render carries no script, so its nonce signs nothing here. The CSP
+            // header still names it, which allows no script the body does not carry.
+            nonce: _,
+        } = self;
+        let rest = html_stream.collect::<String>().await;
+        drop(owner);
+        let document = [prefix, first_chunk, rest, suffix].concat();
+        StreamedResponse::with_unknown_length(
+            "text/html; charset=utf-8",
+            stream::once(async move { Ok(Bytes::from(document)) }),
+        )
     }
 }
 
@@ -285,7 +399,8 @@ impl<S: Stream<Item = String>> Stream for LocaleStream<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fundamental_server::HttpContext;
+    use fundamental_server::{HttpContext, RequestHeaders};
+    use tracing_test::traced_test;
 
     fn document(_: &PageContext, body: &str) -> String {
         format!("<!doctype html><html><body>{body}</body></html>")
@@ -470,5 +585,56 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == INTERNAL_CSP_NONCE_HEADER)
         );
+    }
+
+    fn requested(navigate: Option<&str>) -> HttpContext<()> {
+        let headers: RequestHeaders = navigate
+            .map(|value| (NAVIGATE_HEADER.to_owned(), value.to_owned()))
+            .into_iter()
+            .collect();
+        HttpContext::new((), "stream-test").with_headers(headers)
+    }
+
+    async fn rendered(ctx: &HttpContext<()>) {
+        render_page_stream(ctx, || view! { <main>"page"</main> }, document)
+            .await
+            .expect("the page renders")
+            .into_stream()
+            .for_each(|_| async {})
+            .await;
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn the_page_render_span_records_a_navigation_render() {
+        rendered(&requested(Some("a-value-never-logged"))).await;
+        assert!(logs_contain("page.render"));
+        assert!(logs_contain("navigation=true"));
+        assert!(!logs_contain("navigation=false"));
+        assert!(!logs_contain("a-value-never-logged"));
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn a_navigate_header_with_an_unreadable_value_is_a_navigation_render() {
+        let ctx = HttpContext::new((), "stream-test")
+            .with_headers(RequestHeaders::new().with_unreadable(NAVIGATE_HEADER));
+        rendered(&ctx).await;
+        assert!(logs_contain("navigation=true"));
+        assert!(
+            ctx.response_headers()
+                .take()
+                .iter()
+                .any(|(name, _)| name == NAVIGATION_RENDER_HEADER)
+        );
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn the_page_render_span_records_a_page_load() {
+        rendered(&requested(None)).await;
+        assert!(logs_contain("page.render"));
+        assert!(logs_contain("navigation=false"));
+        assert!(!logs_contain("navigation=true"));
     }
 }

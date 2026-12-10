@@ -3435,6 +3435,7 @@ dependencies = [
 name = "fundamental_navigator_fixture"
 version = "0.1.0"
 dependencies = [
+ "any_spawner",
  "fundamental",
  "fundamental_build",
  "fundamental_navigator_fixture_islands",
@@ -3454,7 +3455,9 @@ version = "0.1.0"
 dependencies = [
  "fundamental",
  "leptos",
+ "send_wrapper",
  "serde",
+ "tracing",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3829,6 +3832,7 @@ dependencies = [
  "fundamental_api",
  "fundamental_auth",
  "fundamental_authz",
+ "fundamental_canonical",
  "fundamental_core",
  "fundamental_db",
  "fundamental_macros",

@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- Navigation renders. A page request carrying the `Fundamental-Navigate` header
+  (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
+  with every resource resolved in place, non-blocking ones under a suspense boundary included,
+  and sent whole once the last one has: no fallback content, no script that moves content into
+  place and no serialised resource data. The answer carries `Fundamental-Navigation: render`
+  (`NAVIGATION_RENDER_HEADER`, `NAVIGATION_RENDER`). Only the header's presence counts; its value
+  is never read or logged. The status, the content security policy, the page head and the
+  answer to a refused blocking query are the same as for a page load, and a request without the
+  header is answered exactly as before. A value that is not visible ASCII counts as much as
+  `1`. The `page.render` span records `navigation`.
+- `HttpContext::has_header` and `RequestHeaders::contains` say whether a request carried a
+  header, whatever its value. A header whose value is not visible ASCII now reaches the route
+  as present, recorded with `RequestHeaders::with_unreadable`, and `header`, `get`, `get_all`
+  and `iter` still never return it.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every
@@ -1604,6 +1618,16 @@ The first public release.
 
 ### Fixed
 
+- An island brought to life after the page's first walk (in content put into the page by
+  script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
+  resource value, error or pending chunk the server serialised into the first page: those belong
+  to the first page's islands and may be for another record. Leptos 0.8 matches a value to an
+  island by a counter that runs on for the life of the page and never ends its first hydration
+  in islands mode, so an island hydrated later could show another island's record whenever the
+  first load left a value unread (an island its bundle lacked, or one that failed to start).
+  `fundamental::web::hydrate` now serves that data to the first walk only, and the bootstrap ends
+  the first hydration once the walk is done. The islands of the first load still use their
+  serialised values and make no extra request. This stands in for what Leptos 0.9 does itself.
 - `fun generate slice` writes a `pub` resolver, so the marker it emits can be listed in an
   app's `mount_slices!`. The resolver was private, and the mount line `--app` adds did not
   compile.

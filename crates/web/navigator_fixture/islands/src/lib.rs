@@ -7,20 +7,34 @@
 #![forbid(unsafe_code)]
 
 mod controls;
+mod failing_island;
+mod name_resource;
 mod page_counter;
 mod probe;
 mod probe_frame;
+mod record_name;
+mod records;
 mod run_probe;
 mod shell_counter;
 mod ticks;
+// Compiled for the server only: the real bundle, the one wasm build, does not carry it. It is
+// gated on the target, not on `hydrate`, so a native build with every feature on still has it
+// for the fixture app to render.
+#[cfg(not(target_arch = "wasm32"))]
+mod unbundled_record_name;
 
 pub use controls::Controls;
+pub use failing_island::FailingIsland;
 pub use page_counter::PageCounter;
 pub use probe::Probe;
 pub use probe_frame::ProbeFrame;
+pub use record_name::RecordName;
+pub use records::RECORDS;
 pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
 pub use ticks::Ticks;
+#[cfg(not(target_arch = "wasm32"))]
+pub use unbundled_record_name::UnbundledRecordName;
 
 #[cfg(feature = "hydrate")]
 use fundamental::web::{AsyncDefaultsConfig, hydrate_with};

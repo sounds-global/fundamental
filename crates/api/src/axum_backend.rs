@@ -910,17 +910,27 @@ fn private_to_the_caller(response: ServerResponse) -> ServerResponse {
     }
 }
 
-/// The axum [`HeaderMap`] as neutral [`RequestHeaders`], skipping a value that is not UTF-8.
+/// The axum [`HeaderMap`] as neutral [`RequestHeaders`]. A value that is not visible ASCII is
+/// never read: its header is kept as present only, so a check for presence still sees it.
 fn neutral_headers(headers: &HeaderMap) -> RequestHeaders {
-    headers
+    let mut unreadable = Vec::new();
+    let readable: RequestHeaders = headers
         .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        .filter_map(|(name, value)| match value.to_str() {
+            Ok(value) => Some((name.as_str().to_owned(), value.to_owned())),
+            Err(_) => {
+                debug!(
+                    header = name.as_str(),
+                    "header value is not visible ASCII: kept as present only, its value unread"
+                );
+                unreadable.push(name.as_str());
+                None
+            }
         })
-        .collect()
+        .collect();
+    unreadable
+        .into_iter()
+        .fold(readable, RequestHeaders::with_unreadable)
 }
 
 /// The `host[:port]` the caller addressed: `Host`, or HTTP/2's `:authority` (RFC 9113 §8.3.1).
