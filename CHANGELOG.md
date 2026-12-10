@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- Every page response, a refusal included, names the navigation request header
+  (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
+  hands a navigation render to a page load or a streamed page to the navigator. A navigation
+  render is never stored by a shared cache: a `Cache-Control` that would allow it becomes
+  `private, no-cache`. A page load keeps the cache headers it had.
 - Navigation renders. A page request carrying the `Fundamental-Navigate` header
   (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
   with every resource resolved in place, non-blocking ones under a suspense boundary included,
@@ -23,6 +28,17 @@ The first public release.
   header, whatever its value. A header whose value is not visible ASCII now reaches the route
   as present, recorded with `RequestHeaders::with_unreadable`, and `header`, `get`, `get_all`
   and `iter` still never return it.
+- `fundamental_jobs::JobInterval`, how often a repeating job is due: a whole number of seconds
+  from one second up to 366 days. `JobInterval::new` refuses a zero interval, one below a
+  second, one with a fraction of a second and one above 366 days, each with its own
+  `JobIntervalError` variant (`JOBS_020` to `JOBS_023`) and a message that names the bound.
+  `next_occurrence(instant)`
+  answers the smallest whole multiple of the interval since the Unix epoch that lies strictly
+  after `instant`: a 60-second interval is due on every whole minute, a one-day interval at UTC
+  midnight, and an instant on the grid is followed by the next grid instant, never by itself.
+  A next occurrence outside the years 2000 to 2200 the job table holds is refused with
+  `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
+  uses it yet; repeating jobs build on it.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.

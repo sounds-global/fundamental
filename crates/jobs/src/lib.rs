@@ -31,6 +31,7 @@ mod job_function;
 mod job_function_handler;
 mod job_handler;
 mod job_id;
+mod job_interval;
 mod job_kind;
 mod job_mounts;
 mod job_relay;
@@ -52,6 +53,9 @@ mod schedule_jobs;
 mod scheduled;
 mod scheduled_job;
 mod served_sets;
+mod supported_years;
+#[cfg(test)]
+mod test_log;
 
 pub use cancelled::Cancelled;
 pub use fire::Fire;
@@ -66,6 +70,7 @@ pub use job_error::JobError;
 pub use job_function::JobFunction;
 pub use job_handler::JobHandler;
 pub use job_id::JobId;
+pub use job_interval::{JobInterval, JobIntervalError, JobOccurrenceError};
 pub use job_kind::JobKind;
 pub use job_mounts::JobMounts;
 pub use job_relay::JobRelay;
