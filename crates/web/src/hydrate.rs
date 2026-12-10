@@ -1,5 +1,4 @@
-use std::cell::OnceCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use hydration_context::{HydrateSharedContext, SharedContext};
 use leptos::mount::hydrate_islands;
@@ -9,10 +8,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::first_page_data::FirstPageData;
 
-thread_local! {
-    /// The root owner every island hydrates beneath, which lives as long as the page.
-    static ISLANDS_ROOT: OnceCell<Owner> = const { OnceCell::new() };
-}
+/// The root owner every island hydrates beneath, which lives as long as the page.
+static ISLANDS_ROOT: OnceLock<Owner> = OnceLock::new();
 
 /// Sets up the reactive hydration context for the current page's islands; the bootstrap walks the DOM.
 ///
@@ -29,11 +26,9 @@ pub fn hydrate() {
     context.set_is_hydrating(false);
     let owner = Owner::new_root(Some(Arc::new(FirstPageData::new(context))));
     owner.set();
-    ISLANDS_ROOT.with(|root| {
-        if root.set(owner).is_err() {
-            already_hydrated();
-        }
-    });
+    if ISLANDS_ROOT.set(owner).is_err() {
+        already_hydrated();
+    }
 }
 
 /// Ends the page's first hydration: the island bootstrap calls it once its first walk is over,
@@ -44,8 +39,8 @@ pub fn hydrate() {
 #[instrument(level = "debug")]
 #[wasm_bindgen(js_name = "fundamentalFirstWalkDone")]
 pub fn first_walk_done() {
-    match ISLANDS_ROOT.with(|root| root.get().cloned()) {
-        Some(root) => end_first_hydration(&root),
+    match ISLANDS_ROOT.get() {
+        Some(root) => end_first_hydration(root),
         None => no_root_to_end(),
     }
 }

@@ -100,6 +100,15 @@
   const firstWalkOver = new Promise((resolve) => {
     endFirstWalk = resolve;
   });
+  // Set only once the first hydration has ended. A page whose bundle, root owner or ending
+  // failed may still serve the first page's data, so an island asked for later is refused.
+  let firstHydrationEnded = false;
+  const refuseAfterFailure = () => {
+    throw new Error(
+      "fundamental: the page's first hydration did not end, so no later island is brought to " +
+        "life: it could be served the first page's data.",
+    );
+  };
 
   import(bundleUrl)
     .then(async (mod) => {
@@ -108,6 +117,7 @@
       // because removing it would take a documented capability away in silence.
       window.__hydrateIsland = async (el, id) => {
         await firstWalkOver;
+        if (!firstHydrationEnded) refuseAfterFailure();
         return hydrateIsland(el, id, mod);
       };
       await mod.default({ module_or_path: wasmUrl });
@@ -118,6 +128,7 @@
       // walked as the body is, parents before their children. Published once the root owner is.
       window.__hydrateWithin = async (root) => {
         await firstWalkOver;
+        if (!firstHydrationEnded) refuseAfterFailure();
         return traverse(root, mod);
       };
       try {
@@ -129,6 +140,7 @@
         // another island's. A bundle built without `fundamental_web` has no such export, and
         // its islands are left as Leptos leaves them.
         if (mod.fundamentalFirstWalkDone) mod.fundamentalFirstWalkDone();
+        firstHydrationEnded = true;
         endFirstWalk();
       }
       declare("complete");
@@ -138,7 +150,8 @@
       // every island stayed dead, and nothing said why. A swallowed error is a bug.
       declare("failed");
       console.error("fundamental: island hydration failed.", error);
-      // An island asked for later is refused by the same failure, rather than kept waiting.
+      // An island asked for later stops waiting: it is brought to life only when the first
+      // hydration ended, and refused when the failure came before that ending.
       endFirstWalk();
     });
 })();

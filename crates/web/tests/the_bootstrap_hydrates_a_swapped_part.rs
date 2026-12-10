@@ -9,6 +9,7 @@ fn the_bootstrap_hydrates_the_islands_within_a_part() {
     assert!(
         bootstrap.contains(
             "window.__hydrateWithin = async (root) => {\n        await firstWalkOver;\n        \
+             if (!firstHydrationEnded) refuseAfterFailure();\n        \
              return traverse(root, mod);\n      };"
         ),
         "no walk for a swapped part: {bootstrap}"
@@ -30,6 +31,30 @@ fn a_part_is_walked_only_once_the_first_walk_is_over() {
     assert!(
         over < ended && ended < released,
         "a part could be walked while the first page's data is still served: {bootstrap}"
+    );
+}
+
+#[test]
+fn a_late_island_is_refused_when_the_first_hydration_did_not_end() {
+    let bootstrap = hydration_bootstrap();
+    let refusal = "await firstWalkOver;\n        if (!firstHydrationEnded) refuseAfterFailure();";
+    assert_eq!(
+        bootstrap.matches(refusal).count(),
+        2,
+        "a late island or part could be served the first page's data after a failure: {bootstrap}"
+    );
+    let ended = bootstrap
+        .find("mod.fundamentalFirstWalkDone();")
+        .expect("the first hydration is ended");
+    let marked = bootstrap
+        .find("firstHydrationEnded = true;")
+        .expect("the end is recorded");
+    let released = bootstrap
+        .find("endFirstWalk();")
+        .expect("late parts are let in");
+    assert!(
+        ended < marked && marked < released,
+        "the first hydration is marked ended before it is: {bootstrap}"
     );
 }
 
