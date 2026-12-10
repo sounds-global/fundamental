@@ -403,14 +403,27 @@ mod tests {
 
     use super::{
         build_plan, cargo_run, cargo_tauri_dev, is_stylesheet, prebuild_step, program_label,
-        run_and_check, watch_roots,
+        run_and_check, run_native, run_server_set, watch_roots,
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
     use crate::commands::dev::server_run::ServerRun;
     use crate::helpers::{Manifest, NamesFile, Project, ShopProject, assert_span, logged};
     use crate::ui::Ui;
-    use crate::{CliError, Surface};
+    use crate::{CliError, CommandContext, Surface};
+
+    /// The `www` project with a `names.lock` that is not `<kind> <name>` lines, so the names
+    /// it mounts cannot be recorded and `fun dev` stops before anything builds.
+    fn www_with_a_broken_names_file() -> (TempDir, Project, Manifest) {
+        let (tmp, project, manifest) =
+            www_project("[project]\nname = \"acme\"\n\n[apps.www]\nweb = { port = 3000 }\n");
+        write(
+            project.root().join("apps/www/names.lock"),
+            "not a name line\n",
+        )
+        .expect("names.lock written");
+        (tmp, project, manifest)
+    }
 
     fn project() -> (TempDir, Project) {
         let tmp = TempDir::new().expect("a temporary directory");
@@ -725,6 +738,46 @@ mod tests {
         assert!(
             logs.contains("build_plan{apps=[\"www\"] surfaces=[] instance=false}"),
             "{logs}"
+        );
+    }
+
+    #[test]
+    fn running_a_set_of_servers_is_a_span_naming_its_apps_and_surfaces() {
+        let (_t, project, manifest) = www_with_a_broken_names_file();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) = logged(|| {
+            run_server_set(
+                &args,
+                &project,
+                &manifest,
+                &ServerRun::one("www".to_owned(), vec![Surface::Web]),
+                CommandContext::new(true),
+            )
+        });
+
+        let err = run.expect_err("a names file that cannot be read");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_server_set",
+            &[("apps", "[\"www\"]"), ("surfaces", "[Web]")],
+        );
+    }
+
+    #[test]
+    fn running_a_native_app_is_a_span_naming_the_app_and_its_platform() {
+        let (_t, project, manifest) = www_with_a_broken_names_file();
+        let args = parse_dev_args(&[]).expect("no arguments parse");
+
+        let (run, logs) = logged(|| run_native(&args, &project, &manifest, "www", &Ui::new(true)));
+
+        let err = run.expect_err("a names file that cannot be read");
+        assert!(matches!(err, CliError::NamesFileShape { .. }), "{err:?}");
+        assert_span(
+            &logs,
+            "run_native",
+            &[("app", "\"www\""), ("platform", "Desktop")],
         );
     }
 

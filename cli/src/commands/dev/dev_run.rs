@@ -42,6 +42,11 @@ impl DevRun {
 }
 
 /// Several apps: a surface subset is a property of one app, so a set runs every declared surface.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span and events expand into branches"
+)]
+#[instrument(level = "debug")]
 fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
     if !surfaces.is_empty() {
         return Err(CliError::SurfaceSubsetNeedsOneApp {
@@ -54,6 +59,11 @@ fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
 }
 
 /// One app: every named surface must be declared, and native runs alone.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the span and events expand into branches"
+)]
+#[instrument(level = "debug", skip(manifest))]
 fn one_app(
     manifest: &Manifest,
     app: String,
@@ -120,7 +130,7 @@ mod tests {
     use super::{DevRun, split_targets};
     use crate::commands::dev::server_run::ServerRun;
     use crate::commands::dev::targets::targets;
-    use crate::helpers::{Manifest, logged};
+    use crate::helpers::{Manifest, assert_span, logged};
     use crate::{CliError, Surface};
 
     const TWO_APPS: &str = "[project]\nname = \"acme\"\n\n[apps.layer0]\napi = { port = 16000 }\n\n[apps.main]\nweb = { port = 11001 }\napi = { port = 11002 }\nnative = {}\n";
@@ -249,6 +259,53 @@ mod tests {
         assert!(
             logs.contains("resolve_targets{targets=[\"main\", \"web\"]}"),
             "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_set_refused_for_its_surfaces_is_a_span_naming_its_apps_and_surfaces() {
+        let (_t, manifest) = manifest_with(TWO_APPS);
+        let (run, logs) =
+            logged(|| DevRun::resolve(&manifest, &targets(&["layer0", "main", "api"])));
+        run.expect_err("a subset of a set");
+        assert_span(
+            &logs,
+            "set_of",
+            &[("apps", "[\"layer0\", \"main\"]"), ("surfaces", "[Api]")],
+        );
+    }
+
+    #[test]
+    fn one_app_refused_for_its_surfaces_is_a_span_naming_the_app_and_its_surfaces() {
+        let (_t, manifest) = manifest_with(TWO_APPS);
+        let (run, logs) =
+            logged(|| DevRun::resolve(&manifest, &targets(&["main", "native", "web"])));
+        run.expect_err("native runs alone");
+        assert_span(
+            &logs,
+            "one_app",
+            &[
+                ("app", "\"main\""),
+                ("defaulted", "false"),
+                ("surfaces", "[Native, Web]"),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_sole_app_taken_by_default_is_a_span_saying_so() {
+        let (_t, manifest) =
+            manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
+        let (run, logs) = logged(|| DevRun::resolve(&manifest, &targets(&["api"])));
+        run.expect_err("undeclared");
+        assert_span(
+            &logs,
+            "one_app",
+            &[
+                ("app", "\"main\""),
+                ("defaulted", "true"),
+                ("surfaces", "[Api]"),
+            ],
         );
     }
 
