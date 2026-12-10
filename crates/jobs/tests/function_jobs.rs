@@ -433,19 +433,15 @@ async fn a_drain_refuses_a_mounted_job_named_as_a_kind_it_serves() {
 
 #[tokio::test]
 #[traced_test]
-async fn a_refused_mount_is_logged_with_the_surface_and_the_names_being_mounted() {
+async fn a_refused_mount_is_left_to_the_application_to_log() {
     let (_schema, pool) = schema_with_jobs().await;
     let two_functions = JobMounts::new(App::done())
         .mount::<LapseHold>()
         .mount::<LapseHoldAgain>();
 
-    let refused = JobsSurface::mounting("jobs", pool, two_functions, JobsSettings::default());
+    let _refused = JobsSurface::mounting("jobs", pool, two_functions, JobsSettings::default());
 
-    assert!(refused.is_err());
-    assert!(logs_contain(
-        "jobs.mount{surface=\"jobs\" jobs=[\"lapse_hold\", \"lapse_hold\"]}"
-    ));
-    assert!(logs_contain("served_twice"));
+    assert!(!logs_contain("served_twice"));
 }
 
 #[tokio::test]
