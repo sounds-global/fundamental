@@ -209,6 +209,7 @@ mod tests {
     use fundamental_core::Error as _;
 
     use super::*;
+    use crate::test_log::logged;
 
     fn every(secs: u64) -> JobInterval {
         JobInterval::new(Duration::from_secs(secs)).expect("a valid interval")
@@ -319,6 +320,59 @@ mod tests {
             .next_occurrence(at("2199-12-31T23:59:58Z"))
             .expect("in range");
         assert_eq!(last, at("2199-12-31T23:59:59Z"));
+    }
+
+    /// Asserts that `log` holds an error event, inside the span `span` opens, logging `error`.
+    fn assert_error_in_span(log: &str, span: &str, error: &str) {
+        assert!(
+            log.lines().any(|line| line.contains("ERROR")
+                && line.contains(&format!("{span}:"))
+                && line.contains(&format!("error={error}"))),
+            "no error event `{error}` inside `{span}` in the logs:\n{log}"
+        );
+    }
+
+    #[test]
+    fn a_refused_interval_is_logged_as_an_error_inside_its_span() {
+        let (answer, log) = logged(|| JobInterval::new(Duration::from_millis(500)));
+
+        assert!(answer.is_err());
+        assert_error_in_span(
+            &log,
+            "jobs.interval{interval=500ms}",
+            "BelowOneSecond { nanos: 500000000 }",
+        );
+    }
+
+    #[test]
+    fn a_refused_occurrence_is_logged_as_an_error_inside_its_span() {
+        let interval = every(60);
+        let instant = at("2199-12-31T23:59:59Z");
+        let (answer, log) = logged(|| interval.next_occurrence(instant));
+
+        assert!(answer.is_err());
+        assert_error_in_span(
+            &log,
+            "jobs.next_occurrence{secs=60 instant=2199-12-31 23:59:59 UTC}",
+            "OutOfRange { secs: 60, instant: \"2199-12-31T23:59:59+00:00\" }",
+        );
+    }
+
+    #[test]
+    fn an_accepted_interval_and_occurrence_log_their_spans_and_no_error() {
+        let (answer, log) = logged(|| {
+            JobInterval::new(Duration::from_secs(60))
+                .ok()
+                .map(|interval| interval.next_occurrence(at("2026-12-10T16:35:22Z")))
+        });
+
+        assert!(matches!(answer, Some(Ok(_))), "{answer:?}");
+        assert!(log.contains("jobs.interval{interval=60s}"), "{log}");
+        assert!(
+            log.contains("jobs.next_occurrence{secs=60 instant=2026-12-10 16:35:22 UTC}"),
+            "{log}"
+        );
+        assert!(!log.contains("ERROR"), "{log}");
     }
 
     #[test]

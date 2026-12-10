@@ -53,6 +53,8 @@ mod schedule_jobs;
 mod scheduled;
 mod scheduled_job;
 mod served_sets;
+#[cfg(test)]
+mod test_log;
 
 pub use cancelled::Cancelled;
 pub use fire::Fire;
