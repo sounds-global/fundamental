@@ -105,6 +105,11 @@ mod share_card;
 mod site_icon;
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod navigation_render;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER};
+
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
 mod page_context;
 
 #[cfg(any(feature = "ssr", feature = "hydrate"))]

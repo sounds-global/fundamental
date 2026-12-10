@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- Navigation renders. A page request carrying the `Fundamental-Navigate` header
+  (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
+  with every resource resolved in place, non-blocking ones under a suspense boundary included,
+  and sent whole once the last one has: no fallback content, no script that moves content into
+  place and no serialised resource data. The answer carries `Fundamental-Navigation: render`
+  (`NAVIGATION_RENDER_HEADER`, `NAVIGATION_RENDER`). Only the header's presence counts; its value
+  is never read or logged. The status, the content security policy, the page head and the
+  answer to a refused blocking query are the same as for a page load, and a request without the
+  header is answered exactly as before. A value that is not visible ASCII counts as much as
+  `1`. The `page.render` span records `navigation`.
+- `HttpContext::has_header` and `RequestHeaders::contains` say whether a request carried a
+  header, whatever its value. A header whose value is not visible ASCII now reaches the route
+  as present, recorded with `RequestHeaders::with_unreadable`, and `header`, `get`, `get_all`
+  and `iter` still never return it.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.
