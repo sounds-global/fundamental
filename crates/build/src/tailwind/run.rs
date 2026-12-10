@@ -1,5 +1,5 @@
-//! [`ScratchDir`] — a scratch directory this process owns — and [`run`], which gives each
-//! `tailwindcss` it starts a temp directory of its own.
+//! [`run`] — starts `tailwindcss` with a temp directory of its own — and the [`ScratchDir`]
+//! and [`unique_path`] it does that with.
 
 use std::fs::{create_dir_all, remove_dir_all};
 use std::path::{Path, PathBuf};

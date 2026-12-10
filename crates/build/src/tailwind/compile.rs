@@ -6,7 +6,7 @@ use std::path::Path;
 use tracing::instrument;
 
 use super::pinned_dir;
-use super::scratch_dir::run;
+use super::run::run;
 use crate::BuildError;
 
 /// Builds the stylesheet `input` describes into `output` with the pinned `tailwindcss`, its

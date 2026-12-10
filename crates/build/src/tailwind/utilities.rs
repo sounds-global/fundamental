@@ -8,7 +8,7 @@ use tracing::field::{Empty, display};
 use tracing::{Span, debug, instrument};
 
 use super::compile;
-use super::scratch_dir::ScratchDir;
+use super::run::ScratchDir;
 use crate::BuildError;
 
 type Result<T> = std::result::Result<T, BuildError>;
@@ -25,7 +25,7 @@ pub fn utilities(sources: &[&Path]) -> Result<String> {
 }
 
 /// [`utilities`] with its scratch directory under `scratch_root` and its stylesheet built by
-/// `compile`; the scratch directory is removed on every path out.
+/// `build_stylesheet`; the scratch directory is removed on every path out.
 #[instrument(
     skip_all,
     fields(scratch_root = %scratch_root.display(), sources = sources.len(), dir = Empty)
@@ -37,14 +37,14 @@ pub fn utilities(sources: &[&Path]) -> Result<String> {
 fn utilities_in(
     scratch_root: &Path,
     sources: &[&Path],
-    compile: impl FnOnce(&Path, &Path) -> Result<()>,
+    build_stylesheet: impl FnOnce(&Path, &Path) -> Result<()>,
 ) -> Result<String> {
     let dir = ScratchDir::create(scratch_root, "fundamental-tailwind")?;
     Span::current().record("dir", display(dir.path().display()));
     let input = dir.path().join("input.css");
     let output = dir.path().join("output.css");
     write(&input, utilities_input(sources)).map_err(|e| BuildError::tailwind_io(&input, e))?;
-    compile(&input, &output)?;
+    build_stylesheet(&input, &output)?;
     let css = read_to_string(&output).map_err(|e| BuildError::tailwind_io(&output, e))?;
     debug!(bytes = css.len(), "utilities stylesheet read back");
     Ok(css)
@@ -69,7 +69,7 @@ mod tests {
     use fundamental_core::Error as _;
     use tracing_test::traced_test;
 
-    use crate::tailwind::scratch_dir::tests::assert_tailwind_io;
+    use crate::tailwind::run::tests::assert_tailwind_io;
 
     #[test]
     fn a_refused_utilities_compile_leaves_no_scratch_directory() {

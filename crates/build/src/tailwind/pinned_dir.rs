@@ -12,13 +12,16 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 use tracing::{debug, instrument, warn};
 
-use super::scratch_dir::unique_path;
+use super::run::unique_path;
 use crate::BuildError;
 
 type Result<T> = std::result::Result<T, BuildError>;
 
 /// The Tailwind release every project's stylesheet is built with.
 pub const VERSION: &str = "4.1.11";
+
+/// The name every fetch's own download file starts with, ahead of what makes it unique.
+const DOWNLOAD_PREFIX: &str = ".tailwindcss.download";
 
 /// SHA-256 of each platform's standalone binary, as the release's `sha256sums.txt` publishes it.
 const DIGESTS: [(&str, &str); 4] = [
@@ -48,20 +51,33 @@ const DIGESTS: [(&str, &str); 4] = [
 /// download fails, or the binary's digest is not the published one; [`BuildError::TailwindIo`]
 /// when the cached binary cannot be read, or the cache directory or the download cannot be
 /// written; [`BuildError::TailwindSpawn`] when the `curl` that fetches it cannot be started.
+#[instrument(fields(version = VERSION))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "straight-line; the span's and each tracing event's expansions are counted"
+)]
 pub fn pinned_dir() -> Result<PathBuf> {
     let platform = platform(OS, ARCH)?;
     let digest = digest_for(&platform)?;
     let env_bin = var_os("TAILWINDCSS_BIN");
     let path = var_os("PATH");
     if let Some(dir) = installed_dir(env_bin.as_deref(), path.as_deref(), digest) {
+        debug!(dir = %dir.display(), "using the installed tailwindcss");
         return Ok(dir);
     }
     let dir = cache_root()?.join("tailwindcss").join(VERSION);
     let binary = dir.join("tailwindcss");
     if binary.is_file() && digest_of(&binary)? == digest {
+        debug!(dir = %dir.display(), "using the cached tailwindcss");
         return Ok(dir);
     }
+    debug!(
+        dir = %dir.display(),
+        cached = binary.is_file(),
+        "no installed or cached tailwindcss with the pinned digest; fetching it"
+    );
     fetch(&platform, digest, &dir)?;
+    debug!(dir = %dir.display(), "using the fetched tailwindcss");
     Ok(dir)
 }
 
@@ -131,24 +147,68 @@ fn remove_partial(path: &Path) {
 }
 
 /// The directory of an installed `tailwindcss` whose SHA-256 is `digest`: `env_bin` first, then
-/// each `PATH` entry; `env_bin` counts only when its file is named `tailwindcss`.
+/// each `PATH` entry; `env_bin` counts only when its file is named `tailwindcss`. Each candidate
+/// passed over is logged with its path and the reason.
+#[instrument(skip_all, fields(env_bin = ?env_bin))]
 fn installed_dir(env_bin: Option<&OsStr>, path: Option<&OsStr>, digest: &str) -> Option<PathBuf> {
-    let named = env_bin
-        .map(PathBuf::from)
-        .filter(|bin| bin.file_name().is_some_and(|name| name == "tailwindcss"))
-        .and_then(|bin| bin.parent().map(Path::to_path_buf));
+    let named = env_bin.map(PathBuf::from).and_then(|bin| {
+        let dir = bin
+            .parent()
+            .filter(|_| bin.file_name().is_some_and(|name| name == "tailwindcss"));
+        if dir.is_none() {
+            debug!(
+                bin = %bin.display(),
+                "TAILWINDCSS_BIN passed over: its file is not named tailwindcss"
+            );
+        }
+        dir.map(Path::to_path_buf)
+    });
     named
         .into_iter()
         .chain(
             path.map(|p| split_paths(p).collect::<Vec<_>>())
                 .unwrap_or_default(),
         )
-        .find(|dir| {
-            let binary = dir.join("tailwindcss");
-            binary.is_file() && digest_of(&binary).is_ok_and(|d| d == digest)
-        })
+        .find(|dir| matches_digest(&dir.join("tailwindcss"), digest))
 }
 
+/// Whether `binary` is a file whose SHA-256 is `digest`. A file that is there but is not the
+/// pinned binary is logged with its path and the reason.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one match; each tracing event's expansion is counted"
+)]
+fn matches_digest(binary: &Path, digest: &str) -> bool {
+    if !binary.is_file() {
+        return false;
+    }
+    match digest_of(binary) {
+        Ok(found) if found == digest => true,
+        Ok(found) => {
+            debug!(
+                binary = %binary.display(),
+                %found,
+                pinned = %digest,
+                "installed tailwindcss passed over: its SHA-256 is not the pinned one"
+            );
+            false
+        }
+        Err(error) => {
+            debug!(
+                binary = %binary.display(),
+                %error,
+                "installed tailwindcss passed over: it could not be read"
+            );
+            false
+        }
+    }
+}
+
+#[instrument(err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "two matches; the span's expansion is counted"
+)]
 fn platform(os: &str, arch: &str) -> Result<String> {
     let os = match os {
         "linux" => "linux",
@@ -163,6 +223,11 @@ fn platform(os: &str, arch: &str) -> Result<String> {
     Ok(format!("{os}-{arch}"))
 }
 
+#[instrument(err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one lookup; the span's expansion is counted"
+)]
 fn digest_for(platform: &str) -> Result<&'static str> {
     DIGESTS
         .iter()
@@ -183,6 +248,11 @@ fn unsupported(os: &str, arch: &str) -> BuildError {
     )
 }
 
+#[instrument(err(Debug))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "one lookup; the span's expansion is counted"
+)]
 fn cache_root() -> Result<PathBuf> {
     var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -245,7 +315,7 @@ fn verify_and_install(partial: PartialDownload, url: &str, digest: &str, dir: &P
 /// This fetch's own download file, so two fetches at once, in one process or two, never share
 /// one.
 fn partial_in(dir: &Path) -> PathBuf {
-    unique_path(dir, ".tailwindcss.download")
+    unique_path(dir, DOWNLOAD_PREFIX)
 }
 
 /// The SHA-256 of the file at `path`, in lower-case hex.
@@ -303,7 +373,7 @@ mod tests {
         assert!(
             first
                 .to_string_lossy()
-                .contains(&format!(".tailwindcss.download-{}-", id())),
+                .contains(&format!("{DOWNLOAD_PREFIX}-{}-", id())),
             "two processes fetching at once never write the same file: {}",
             first.display()
         );
@@ -363,6 +433,28 @@ mod tests {
         let only_wrong = join_paths([wrong.path()]).unwrap();
         assert_eq!(installed_dir(None, Some(&only_wrong), abc), None);
         assert_eq!(installed_dir(None, None, abc), None);
+    }
+
+    #[traced_test]
+    #[test]
+    fn each_installed_candidate_passed_over_is_logged_with_its_path_and_reason() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let wrong = tempfile::tempdir().unwrap();
+        let other = tailwind_in(wrong.path(), b"other");
+        let misnamed = wrong.path().join("tailwind");
+
+        assert_eq!(installed_dir(Some(other.as_os_str()), None, abc), None);
+        assert_eq!(installed_dir(Some(misnamed.as_os_str()), None, abc), None);
+
+        assert!(logs_contain(
+            "installed tailwindcss passed over: its SHA-256 is not the pinned one"
+        ));
+        assert!(logs_contain(&format!("binary={}", other.display())));
+        assert!(logs_contain(&format!("pinned={abc}")));
+        assert!(logs_contain(
+            "TAILWINDCSS_BIN passed over: its file is not named tailwindcss"
+        ));
+        assert!(logs_contain(&format!("bin={}", misnamed.display())));
     }
 
     #[traced_test]
@@ -427,7 +519,7 @@ mod tests {
         read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(".tailwindcss.download"))
+            .filter(|name| name.starts_with(DOWNLOAD_PREFIX))
             .collect()
     }
 
@@ -482,11 +574,7 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, BuildError::TailwindIo { .. }), "{error:?}");
-        let left: Vec<_> = read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(".tailwindcss.download"))
-            .collect();
+        let left = left_in(dir.path());
         assert!(left.is_empty(), "left behind: {left:?}");
     }
 

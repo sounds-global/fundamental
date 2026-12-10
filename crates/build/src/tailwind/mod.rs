@@ -3,7 +3,7 @@
 
 mod compile;
 mod pinned_dir;
-mod scratch_dir;
+mod run;
 mod utilities;
 
 pub use compile::compile;
