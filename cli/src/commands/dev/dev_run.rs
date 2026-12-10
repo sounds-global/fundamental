@@ -3,6 +3,7 @@
 use clap::ValueEnum;
 use tracing::{debug, instrument};
 
+use super::server_run::{ServerRun, surface_names};
 use crate::helpers::Manifest;
 use crate::{CliError, CliResult, Surface};
 
@@ -13,72 +14,6 @@ pub(crate) enum DevRun {
     Servers(ServerRun),
     /// One app's native surface, which runs alone under its own tooling's dev loop.
     Native { app: String },
-}
-
-/// The apps `fun dev` runs as servers: a set with every surface each declares, or one app with
-/// every surface it declares or the subset named.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ServerRun {
-    apps: Vec<String>,
-    /// The surfaces named for the sole app of `apps`; `None` runs every surface declared.
-    subset: Option<Vec<Surface>>,
-}
-
-impl ServerRun {
-    /// Several apps, each with every surface it declares.
-    pub(crate) fn set(apps: Vec<String>) -> Self {
-        Self { apps, subset: None }
-    }
-
-    /// One app with the `surfaces` named; none named runs every surface it declares.
-    pub(crate) fn one(app: String, surfaces: Vec<Surface>) -> Self {
-        Self {
-            apps: vec![app],
-            subset: (!surfaces.is_empty()).then_some(surfaces),
-        }
-    }
-
-    /// The apps run, in the order named.
-    pub(crate) fn apps(&self) -> &[String] {
-        &self.apps
-    }
-
-    /// The surfaces named; empty when every declared surface runs.
-    pub(crate) fn surfaces(&self) -> &[Surface] {
-        self.subset.as_deref().unwrap_or_default()
-    }
-
-    /// The apps whose web bundle is built: each that declares web, by `declares_web`, when web
-    /// runs.
-    pub(crate) fn web_apps(&self, declares_web: impl Fn(&str) -> bool) -> Vec<String> {
-        if !self.runs(Surface::Web) {
-            return Vec::new();
-        }
-        self.apps
-            .iter()
-            .filter(|app| declares_web(app))
-            .cloned()
-            .collect()
-    }
-
-    /// The surfaces named, comma-separated, as the section title and `FUNDAMENTAL_SURFACES`
-    /// carry them; `None` when every declared surface runs.
-    pub(crate) fn surface_list(&self) -> Option<String> {
-        self.subset.as_ref().map(|surfaces| {
-            surfaces
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-    }
-
-    /// Whether `surface` runs where it is declared.
-    fn runs(&self, surface: Surface) -> bool {
-        self.subset
-            .as_ref()
-            .is_none_or(|surfaces| surfaces.contains(&surface))
-    }
 }
 
 impl DevRun {
@@ -110,11 +45,7 @@ fn set_of(apps: Vec<String>, surfaces: &[Surface]) -> CliResult<DevRun> {
     if !surfaces.is_empty() {
         return Err(CliError::SurfaceSubsetNeedsOneApp {
             apps: apps.join(", "),
-            surfaces: surfaces
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            surfaces: surface_names(surfaces, ", "),
         });
     }
     debug!(apps = ?apps, "fun dev: running a set of apps with every declared surface");
@@ -185,7 +116,8 @@ mod tests {
     use fundamental::core::Error as _;
     use tempfile::TempDir;
 
-    use super::{DevRun, ServerRun, split_targets};
+    use super::{DevRun, split_targets};
+    use crate::commands::dev::server_run::ServerRun;
     use crate::helpers::{Manifest, logged};
     use crate::{CliError, Surface};
 
@@ -320,49 +252,6 @@ mod tests {
             logs.contains("resolve_targets{targets=[\"main\", \"web\"]}"),
             "{logs}"
         );
-    }
-
-    #[test]
-    fn a_set_builds_the_bundle_of_each_app_declaring_web() {
-        let run = ServerRun::set(targets(&["layer0", "main"]));
-        assert_eq!(run.web_apps(|app| app == "main"), targets(&["main"]));
-    }
-
-    #[test]
-    fn one_app_with_web_named_builds_its_bundle() {
-        let run = ServerRun::one("main".to_owned(), vec![Surface::Api, Surface::Web]);
-        assert_eq!(run.web_apps(|_| true), targets(&["main"]));
-    }
-
-    #[test]
-    fn one_app_without_web_named_builds_no_bundle() {
-        let run = ServerRun::one("main".to_owned(), vec![Surface::Api]);
-        assert!(run.web_apps(|_| true).is_empty());
-    }
-
-    #[test]
-    fn one_app_alone_builds_its_bundle_when_it_declares_web() {
-        let run = ServerRun::one("main".to_owned(), Vec::new());
-        assert_eq!(run.web_apps(|_| true), targets(&["main"]));
-        assert!(run.web_apps(|_| false).is_empty());
-    }
-
-    #[test]
-    fn the_surfaces_named_are_listed_in_their_order() {
-        let run = ServerRun::one("main".to_owned(), vec![Surface::Web, Surface::Api]);
-        assert_eq!(run.surface_list().as_deref(), Some("web,api"));
-        assert_eq!(run.surfaces(), [Surface::Web, Surface::Api]);
-    }
-
-    #[test]
-    fn every_declared_surface_running_lists_none() {
-        assert_eq!(
-            ServerRun::one("main".to_owned(), Vec::new()).surface_list(),
-            None
-        );
-        let set = ServerRun::set(targets(&["layer0", "main"]));
-        assert_eq!(set.surface_list(), None);
-        assert!(set.surfaces().is_empty());
     }
 
     #[test]

@@ -13,7 +13,8 @@ use tracing::{error, info, instrument};
 
 use super::DevArgs;
 use super::dev_instance::DevInstance;
-use super::dev_run::{DevRun, ServerRun};
+use super::dev_run::DevRun;
+use super::server_run::ServerRun;
 use crate::commands::build::native::{
     NativePlatform, build_native_bundle, ensure_mobile_project, ensure_tauri_cli,
     native_crate_name, native_dir,
@@ -49,7 +50,7 @@ pub(crate) fn run(args: DevArgs, ctx: CommandContext) -> CliResult<()> {
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces())
+    fields(apps = ?servers.apps(), surfaces = servers.surface_list())
 )]
 fn run_server_set(
     args: &DevArgs,
@@ -191,7 +192,7 @@ fn dev_error(error: CliError) -> DevError {
 #[instrument(
     level = "debug",
     skip_all,
-    fields(apps = ?servers.apps(), surfaces = ?servers.surfaces(), instance = instance.is_some())
+    fields(apps = ?servers.apps(), surfaces = servers.surface_list(), instance = instance.is_some())
 )]
 fn build_plan(
     args: &DevArgs,
@@ -404,7 +405,7 @@ mod tests {
     };
     use crate::commands::build::native::NativePlatform;
     use crate::commands::dev::dev_args::parse_dev_args;
-    use crate::commands::dev::dev_run::ServerRun;
+    use crate::commands::dev::server_run::ServerRun;
     use crate::helpers::{Manifest, NamesFile, Project, ShopProject, logged};
     use crate::ui::Ui;
     use crate::{CliError, Surface};
@@ -654,7 +655,7 @@ mod tests {
 
         plan.expect("a plan");
         assert!(
-            logs.contains("build_plan{apps=[\"www\"] surfaces=[Web] instance=false}"),
+            logs.contains("build_plan{apps=[\"www\"] surfaces=\"web\" instance=false}"),
             "{logs}"
         );
     }

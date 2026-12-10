@@ -4,6 +4,7 @@ mod dev_args;
 mod dev_instance;
 mod dev_run;
 mod run;
+mod server_run;
 
 pub use dev_args::DevArgs;
 pub(crate) use run::run;
