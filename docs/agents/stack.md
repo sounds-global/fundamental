@@ -22,3 +22,11 @@ source means the stack is looked up from the notes and its documentation only.
 | Stack | Source in Gortex | Path in source | Documentation |
 |---|---|---|---|
 | rust | | | https://doc.rust-lang.org/ |
+| leptos | | | https://book.leptos.dev/ |
+| axum | | | https://docs.rs/axum/0.8/axum/ |
+| tokio | | | https://docs.rs/tokio/latest/tokio/ |
+| tauri | | | https://v2.tauri.app/ |
+| sqlx | | | https://docs.rs/sqlx/0.9/sqlx/ |
+| scylla | | | https://rust-driver.docs.scylladb.com/ |
+| nats | | | https://docs.rs/async-nats/latest/async_nats/ |
+| opentelemetry | | | https://opentelemetry.io/docs/languages/rust/ |
