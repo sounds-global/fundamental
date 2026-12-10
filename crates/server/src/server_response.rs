@@ -153,6 +153,21 @@ impl ServerResponse {
         }
     }
 
+    /// This response with `request_header` named in `Vary`, unless a `Vary` line already names it.
+    #[must_use]
+    pub(crate) fn varied_on(self, request_header: &str) -> Self {
+        let named = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .any(|varied| varied.trim().eq_ignore_ascii_case(request_header));
+        match named {
+            true => self,
+            false => self.with_header("vary", request_header),
+        }
+    }
+
     /// The extra response headers a backend should stamp on the response.
     #[must_use]
     pub fn headers(&self) -> &[(String, String)] {
@@ -338,6 +353,40 @@ mod tests {
                 .kept_from_shared_caches();
             assert_eq!(cache_control(&response), [kept]);
         }
+    }
+
+    fn vary(response: &ServerResponse) -> Vec<&str> {
+        response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_page_header_the_envelope_carries_is_not_repeated() {
+        let envelope = ServerResponse::new(503, Vec::new()).with_header("Vary", "Accept");
+        let page = ServerResponse::html(200, Vec::new()).with_header("vary", "Accept");
+        assert_eq!(vary(&envelope.answered_with(page)), ["Accept"]);
+    }
+
+    #[test]
+    fn a_page_header_with_another_value_is_kept() {
+        let envelope = ServerResponse::new(503, Vec::new()).with_header("vary", "Accept");
+        let page = ServerResponse::html(200, Vec::new()).with_header("vary", "Cookie");
+        assert_eq!(vary(&envelope.answered_with(page)), ["Accept", "Cookie"]);
+    }
+
+    #[test]
+    fn a_response_is_varied_on_a_request_header_once() {
+        let unvaried = ServerResponse::html(200, Vec::new()).varied_on("Fundamental-Navigate");
+        assert_eq!(vary(&unvaried), ["Fundamental-Navigate"]);
+
+        let named = ServerResponse::html(200, Vec::new())
+            .with_header("Vary", "cookie, fundamental-navigate")
+            .varied_on("Fundamental-Navigate");
+        assert_eq!(vary(&named), ["cookie, fundamental-navigate"]);
     }
 
     #[test]

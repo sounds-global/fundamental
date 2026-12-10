@@ -24,9 +24,10 @@ use fundamental_macros::{Error, Namespace, PublicSegment, Validate};
 use fundamental_server::{LoginRoute, PageAuth, PublicRoute, ServerListener};
 use fundamental_web::prelude::*;
 use fundamental_web::{
-    Cache, CredentialSource, GateReason, HttpContext, LoadCx, LocalePolicy, LocaleSource,
-    NAVIGATE_HEADER, PageContext, PagePolicy, PageRefusal, PageRoute, PolicyChain,
-    PublicSegment as _, Refused, Route, Router, ServerConfig, WebServer, at, render_page,
+    AddressSpace, Cache, CredentialSource, GateReason, HttpContext, LoadCx, LocalePolicy,
+    LocalePrefixSet, LocaleSource, NAVIGATE_HEADER, PageContext, PagePolicy, PageRefusal,
+    PageRoute, PolicyChain, PublicSegment as _, Refused, Route, Router, ServerConfig, SlugTable,
+    WebServer, at, render_page,
 };
 
 #[derive(Namespace)]
@@ -553,12 +554,20 @@ async fn serve() -> Served {
 
 /// As [`serve`], the server's configuration changed by `configure`.
 async fn serve_with(configure: impl FnOnce(ServerConfig) -> ServerConfig) -> Served {
+    serve_on(configure, router().expect("the routes compose")).await
+}
+
+/// As [`serve_with`], serving `router`.
+async fn serve_on(
+    configure: impl FnOnce(ServerConfig) -> ServerConfig,
+    router: Router<AppState>,
+) -> Served {
     let state = AppState::new();
     let config = configure(
         ServerConfig::new("127.0.0.1:0".parse().expect("an address"))
             .with_credential_source(CredentialSource::cookie(SESSION)),
     );
-    let listener = WebServer::new(config, state.clone(), router().expect("the routes compose"))
+    let listener = WebServer::new(config, state.clone(), router)
         .with_verifier(Sessions)
         .serve()
         .await
@@ -1009,23 +1018,30 @@ async fn every_page_response_varies_on_the_navigation_header() {
 }
 
 #[tokio::test]
-async fn a_navigation_render_is_never_stored_by_a_shared_cache() {
+async fn a_page_load_keeps_the_pages_own_cache_rule() {
     let served = serve().await;
     let load = served
         .send(reqwest::Method::GET, "/home", None, Sent::Load)
         .await;
-    assert_eq!(
-        load.cache_control,
-        ["public, max-age=600"],
-        "a page load keeps the page's own cache rule"
-    );
+    assert_eq!(load.status, 200, "{}", load.body);
+    assert_eq!(load.cache_control, ["public, max-age=600"]);
+    served.stop().await;
+}
 
+#[tokio::test]
+async fn a_navigation_render_is_never_stored_by_a_shared_cache() {
+    let served = serve().await;
     let navigation = served
         .send(reqwest::Method::GET, "/home", None, Sent::Navigation)
         .await;
     assert_eq!(navigation.status, 200, "{}", navigation.body);
     assert_eq!(navigation.cache_control, ["private, no-cache"]);
+    served.stop().await;
+}
 
+#[tokio::test]
+async fn a_navigation_already_kept_from_every_cache_stays_so() {
+    let served = serve().await;
     let personal = served
         .send(
             reqwest::Method::GET,
@@ -1180,6 +1196,53 @@ async fn the_header_changes_no_language() {
             navigation.body
         );
     }
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn the_header_changes_no_language_the_address_carries() {
+    let locale = |tag: &str| tag.parse().expect("a language tag");
+    let prefixes = LocalePrefixSet::new().with("nl", locale("nl")).expect("nl");
+    let space = AddressSpace::new(prefixes, SlugTable::default())
+        .with_default_language(locale("en"))
+        .expect("en");
+    let served = serve_on(
+        |config| {
+            config.with_locale_policy(
+                LocalePolicy::new(locale("en"))
+                    .with_supported(vec![locale("nl"), locale("en")])
+                    .with_source(LocaleSource::cookie_then_accept_language("locale")),
+            )
+        },
+        router()
+            .expect("the routes compose")
+            .with_addresses(Arc::new(space)),
+    )
+    .await;
+    // The reader asks for English every other way; the address says Dutch.
+    let headers = [
+        ("accept-language", "en".to_owned()),
+        ("cookie", "locale=en".to_owned()),
+    ];
+    let load = served
+        .send_with(reqwest::Method::GET, "/nl/hello", &headers, Sent::Load)
+        .await;
+    let navigation = served
+        .send_with(
+            reqwest::Method::GET,
+            "/nl/hello",
+            &headers,
+            Sent::Navigation,
+        )
+        .await;
+    assert_eq!(load.status, 200, "{}", load.body);
+    assert_eq!(navigation.status, load.status);
+    assert!(load.body.contains("Hello in nl"), "{}", load.body);
+    assert!(
+        navigation.body.contains("Hello in nl"),
+        "{}",
+        navigation.body
+    );
     served.stop().await;
 }
 

@@ -1190,7 +1190,10 @@ where
         let (Some(shown), Some(page)) = (response.shown_error(), self.error_page.as_ref()) else {
             return response;
         };
-        let response = response.with_header("vary", "Sec-Fetch-Mode, Accept");
+        // Offered to a page, the envelope is a page's answer too, and varies as every one does.
+        let response = response
+            .varied_on(NAVIGATE_HEADER)
+            .with_header("vary", "Sec-Fetch-Mode, Accept");
         // A program's request keeps the envelope; no later call need ask again.
         let Some(request) = page_request else {
             return response.unmarked();
@@ -1613,11 +1616,33 @@ where
         }
         // A cache keyed on the address alone would hand a navigation render to a page load, or a
         // streamed page to the navigator: every answer of a page, a refusal included, varies on it.
-        let response = response.with_header("vary", NAVIGATE_HEADER);
-        match navigation {
-            true => response.kept_from_shared_caches(),
-            false => response,
+        let response = response.varied_on(NAVIGATE_HEADER);
+        if !navigation {
+            debug!(
+                route = route.pattern().raw(),
+                navigation, "a page load keeps the page's own cache rule"
+            );
+            return response;
         }
+        let cache_control = |response: &ServerResponse| {
+            response
+                .headers()
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+                .map(|(_, value)| value.clone())
+        };
+        let before = cache_control(&response);
+        let response = response.kept_from_shared_caches();
+        let after = cache_control(&response);
+        debug!(
+            route = route.pattern().raw(),
+            navigation,
+            replaced = before != after,
+            from = before.as_deref().unwrap_or("none"),
+            to = after.as_deref().unwrap_or("none"),
+            "a navigation render is kept from shared caches"
+        );
+        response
     }
 
     /// Renders a recorded [`Redirect`] as the reply, with one `Location`.
@@ -4683,6 +4708,21 @@ mod tests {
                 .is_none(),
             "a program's request never pays for one"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_before_the_router_varies_on_the_navigation_header() {
+        let router = router_with_an_error_page(seen());
+        let page_request = router.error_page_request(&fetch_metadata("/here", "navigate"));
+        let answered = router
+            .answer_navigation(ServerResponse::from_error(&Overloaded), page_request)
+            .await;
+        let envelope = router
+            .answer_navigation(ServerResponse::from_error(&Overloaded), None)
+            .await;
+        for response in [&answered, &envelope] {
+            assert_eq!(header(response, "vary").first(), Some(&NAVIGATE_HEADER));
+        }
     }
 
     /// What a whole site hands its pages, such as the document shell they wear.
