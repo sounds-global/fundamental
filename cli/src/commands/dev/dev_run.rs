@@ -267,7 +267,11 @@ mod tests {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let (run, logs) =
             logged(|| DevRun::resolve(&manifest, &targets(&["layer0", "main", "api"])));
-        run.expect_err("a subset of a set");
+        let err = run.expect_err("a subset of a set");
+        assert!(
+            matches!(err, CliError::SurfaceSubsetNeedsOneApp { .. }),
+            "{err:?}"
+        );
         assert_span(
             &logs,
             "set_of",
@@ -280,7 +284,8 @@ mod tests {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let (run, logs) =
             logged(|| DevRun::resolve(&manifest, &targets(&["main", "native", "web"])));
-        run.expect_err("native runs alone");
+        let err = run.expect_err("native runs alone");
+        assert!(matches!(err, CliError::SurfaceRunsAlone { .. }), "{err:?}");
         assert_span(
             &logs,
             "one_app",
@@ -297,7 +302,11 @@ mod tests {
         let (_t, manifest) =
             manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
         let (run, logs) = logged(|| DevRun::resolve(&manifest, &targets(&["api"])));
-        run.expect_err("undeclared");
+        let err = run.expect_err("undeclared");
+        assert!(
+            matches!(err, CliError::SurfaceNotDeclared { .. }),
+            "{err:?}"
+        );
         assert_span(
             &logs,
             "one_app",
