@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
-use fundamental_core::Error as _;
 use fundamental_core::validate::ValidationErrors;
-use tracing::{error, instrument};
+use tracing::instrument;
 
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
@@ -40,7 +39,7 @@ impl ServedSets {
         if mounts.is_empty() {
             let mut problems = ValidationErrors::new();
             refuse_no_kind(&mut problems);
-            return Err(refused(JobError::InvalidKinds { problems }));
+            return Err(JobError::InvalidKinds { problems });
         }
         Self::default().add_mounts(mounts)
     }
@@ -88,8 +87,8 @@ impl ServedSets {
     /// These sets also serving each of `mounted`, checking its declaration first.
     fn add_mounted(mut self, mounted: Vec<Mounted>) -> Result<Self, JobError> {
         for job in mounted {
-            (job.check)().map_err(refused)?;
-            self = self.add_set(job.set).map_err(refused)?;
+            (job.check)()?;
+            self = self.add_set(job.set)?;
         }
         Ok(self)
     }
@@ -132,17 +131,6 @@ fn validate_unserved(declared: &[&'static str], served: &[&'static str]) -> Resu
     }
 }
 
-/// Reports a refused mount in the span of the operation that asked for it, which names the
-/// jobs being mounted.
-fn refused(error: JobError) -> JobError {
-    error!(
-        code = error.error_code(),
-        ?error,
-        "jobs not mounted: the surface or drain is refused"
-    );
-    error
-}
-
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -150,6 +138,7 @@ mod tests {
     use std::time::Duration;
 
     use fundamental_core::AnyError;
+    use fundamental_core::Error as _;
     use fundamental_macros::Variant;
     use fundamental_sql::{SqlPool, SqlTransaction};
     use tracing::subscriber::with_default;
@@ -438,23 +427,5 @@ mod tests {
             log.contains("served=[\"hold.lapse\", \"invoice.reminder\"]"),
             "{log}"
         );
-    }
-
-    #[test]
-    fn a_refused_mount_logs_one_error_event_with_the_error_code() {
-        let (answer, log) = logged(|| {
-            enum_sets()
-                .add_mounted(vec![mounted_job("invoice.reminder", &["invoice.reminder"])])
-                .err()
-        });
-
-        assert!(answer.is_some());
-        assert!(log.contains("ERROR"), "{log}");
-        assert!(
-            log.contains("jobs not mounted: the surface or drain is refused"),
-            "{log}"
-        );
-        assert!(log.contains("JOBS_002"), "{log}");
-        assert_eq!(log.matches("jobs not mounted").count(), 1, "{log}");
     }
 }

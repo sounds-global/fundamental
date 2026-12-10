@@ -1,13 +1,14 @@
 use std::fmt::{self, Formatter};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, SubsecRound, Utc};
-use fundamental_core::AnyError;
 use fundamental_core::model::SqlDb;
+use fundamental_core::{AnyError, Error as _};
 use fundamental_db::{
-    Filter, FilterValue, IsolationLevel, KeyedRepositoryTransaction, Relay, RepositoryTransaction,
-    RepositoryTransactionQuery, RetryPolicy, drain_pending,
+    DatabaseError, Filter, FilterValue, IsolationLevel, KeyedRepositoryTransaction, Relay,
+    RepositoryTransaction, RepositoryTransactionQuery, RetryPolicy, drain_pending,
 };
+use fundamental_macros::Error;
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
 use tracing::{Span, info, instrument, warn};
@@ -31,7 +32,9 @@ use crate::{
 ///
 /// ```no_run
 /// use fundamental_core::AnyError;
-/// use fundamental_jobs::{Fire, FiringJob, JobContext, JobMounts, JobsSettings, ManualJobs};
+/// use fundamental_jobs::{
+///     Fire, FireOutcome, FiringJob, JobContext, JobError, JobMounts, JobsSettings, ManualJobs,
+/// };
 /// use fundamental_macros::{job, mount_jobs};
 /// use fundamental_sql::SqlPool;
 ///
@@ -47,12 +50,14 @@ use crate::{
 ///
 /// mount_jobs! { LapseHold }
 ///
-/// # async fn fire(pool: SqlPool) -> Result<(), AnyError> {
-/// let jobs = ManualJobs::mounting(pool, register_jobs(JobMounts::new(App)), JobsSettings::default())
-///     .map_err(AnyError::new)?;
-/// let outcome = jobs.fire("lapse_hold", Some("hold/1")).await?;
-/// # drop(outcome);
-/// # Ok(())
+/// # async fn fire(pool: SqlPool) -> Result<Option<FireOutcome>, JobError> {
+/// let jobs = ManualJobs::mounting(pool, register_jobs(JobMounts::new(App)), JobsSettings::default())?;
+/// match jobs.fire("lapse_hold", Some("hold/1")).await {
+///     Ok(outcome) => Ok(Some(outcome)),
+///     // The job refused: it stays pending with its failure recorded, for the surface to retry.
+///     Err(JobError::HandlerFailed { .. }) => Ok(None),
+///     Err(error) => Err(error),
+/// }
 /// # }
 /// ```
 pub struct ManualJobs {
@@ -117,22 +122,21 @@ impl ManualJobs {
     #[instrument(
         name = "jobs.fire_by_hand",
         skip(self, subject),
-        fields(job_id = Empty, armed = Empty, outcome = Empty),
-        err(Debug)
+        fields(job_id = Empty, armed = Empty, outcome = Empty)
     )]
-    pub async fn fire(&self, name: &str, subject: Option<&str>) -> Result<FireOutcome, AnyError> {
+    pub async fn fire(&self, name: &str, subject: Option<&str>) -> Result<FireOutcome, JobError> {
         let Some(kind) = self.names().iter().copied().find(|kind| *kind == name) else {
-            return Err(AnyError::new(JobError::NotMounted {
+            return Err(JobError::NotMounted {
                 name: name.to_owned(),
                 mounted: self.names().join(", "),
-            }));
+            });
         };
         let Some(subject) = subject else {
-            return Err(AnyError::new(JobError::SubjectRequired {
+            return Err(JobError::SubjectRequired {
                 name: kind.to_owned(),
-            }));
+            });
         };
-        let subject = JobSubject::new(subject).map_err(AnyError::new)?;
+        let subject = JobSubject::new(subject)?;
         let job_id = JobId::of_names(kind, subject.as_str());
         let span = Span::current();
         span.record("job_id", display(job_id));
@@ -144,7 +148,7 @@ impl ManualJobs {
                 arm(tx, kind, subject).await
             })
             .await
-            .map_err(|error: JobError| AnyError::new(error.about()))?;
+            .map_err(JobError::about)?;
         span.record("armed", armed.as_str());
         info!(armed = armed.as_str(), "job made due to fire by hand");
         if armed == Armed::AlreadyFired {
@@ -163,17 +167,15 @@ impl ManualJobs {
         };
         drain_pending(&self.pool, &answering, &scope, 1, self.retry_policy(), now)
             .await
-            .map_err(|cause| {
-                AnyError::new(JobError::ClaimFailed {
-                    name: kind.to_owned(),
-                    cause,
-                })
+            .map_err(|cause| JobError::ClaimFailed {
+                name: kind.to_owned(),
+                cause,
             })?;
         let Some(answer) = answering.answered() else {
             warn!("the job was due but this claim took no row");
-            return Err(AnyError::new(JobError::NotClaimed {
+            return Err(JobError::NotClaimed {
                 name: kind.to_owned(),
-            }));
+            });
         };
         let outcome = answer?;
         span.record("outcome", outcome.as_str());
@@ -188,10 +190,10 @@ impl ManualJobs {
     }
 
     #[instrument(name = "jobs.database_now", skip_all)]
-    async fn database_now(&self) -> Result<DateTime<Utc>, AnyError> {
+    async fn database_now(&self) -> Result<DateTime<Utc>, JobError> {
         Ok(ClusterTime::read(&self.pool)
             .await
-            .map_err(|cause| AnyError::new(JobError::ClockUnavailable { cause }))?
+            .map_err(|cause| JobError::ClockUnavailable { cause })?
             .to_utc())
     }
 }
@@ -268,21 +270,118 @@ async fn arm(
 /// what it answered.
 struct Answering<'a> {
     relay: &'a JobRelay<MountedJobs, MountedJobs>,
-    answer: Mutex<Option<Result<FireOutcome, AnyError>>>,
+    answer: Mutex<Option<Result<FireOutcome, Arc<JobError>>>>,
 }
 
 impl Answering<'_> {
-    fn answered(self) -> Option<Result<FireOutcome, AnyError>> {
-        self.answer
+    /// What the fire answered, or `None` when the claim took no row.
+    ///
+    /// Called once the drain is done, so the drain's share of a failure has been dropped and the
+    /// [`JobError`] is the caller's alone.
+    fn answered(self) -> Option<Result<FireOutcome, JobError>> {
+        let answer = self
+            .answer
             .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)?;
+        Some(answer.map_err(|shared| {
+            Arc::try_unwrap(shared).unwrap_or_else(|still_shared| {
+                warn!(
+                    code = %still_shared.error_code(),
+                    "the drain still holds the job's failure; it is returned as a store error"
+                );
+                JobError::Store(DatabaseError::Other(AnyError::new(Relayed::Failed(
+                    still_shared,
+                ))))
+            })
+        }))
     }
 }
 
 impl Relay<ScheduledJob> for Answering<'_> {
+    /// Keeps what the job answered for the caller, and hands the drain the same failure to
+    /// record on the row.
     async fn relay(&self, row: &ScheduledJob) -> Result<(), AnyError> {
-        let answer = self.relay.fire(row).await.map_err(AnyError::new);
-        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer.clone());
-        answer.map(|_| ())
+        let answer = self.relay.fire(row).await.map_err(Arc::new);
+        let relayed = match &answer {
+            Ok(_) => Ok(()),
+            Err(error) => Err(AnyError::new(Relayed::Failed(Arc::clone(error)))),
+        };
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+        relayed
+    }
+}
+
+/// A job's failure as the drain records it on the row: the very [`JobError`] returned to the
+/// caller, shared, so its code, message, status, retryable flag, exit code and cause all
+/// come through.
+#[derive(Debug, Error)]
+enum Relayed {
+    /// The job's own failure.
+    #[error(transparent)]
+    Failed(Arc<JobError>),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error as _;
+
+    use fundamental_sql::SqlConfig;
+    use tracing_test::traced_test;
+
+    use super::*;
+
+    #[test]
+    fn the_drain_records_a_failure_as_the_job_error_returned_to_the_caller() {
+        let error = Arc::new(JobError::Contended {
+            kind: "lapse_hold".to_owned(),
+        });
+
+        let relayed = AnyError::new(Relayed::Failed(Arc::clone(&error)));
+
+        let recorded = relayed.get();
+        assert_eq!(
+            (
+                recorded.error_code(),
+                recorded.http_status_code(),
+                recorded.is_retryable(),
+                recorded.exit_code(),
+                relayed.to_string(),
+            ),
+            ("JOBS_012", 409, true, error.exit_code(), error.to_string(),)
+        );
+    }
+
+    #[test]
+    fn the_drain_records_a_handler_failure_with_its_cause() {
+        let cause = AnyError::new(JobError::NotClaimed {
+            name: "lapse_hold".to_owned(),
+        });
+        let error = JobError::HandlerFailed {
+            kind: "lapse_hold".to_owned(),
+            handler_code: "JOBS_019".to_owned(),
+            cause: cause.clone(),
+        };
+
+        let relayed = AnyError::new(Relayed::Failed(Arc::new(error)));
+
+        let chained = relayed
+            .source()
+            .and_then(|job_error| job_error.source())
+            .map(ToString::to_string);
+        assert_eq!(chained, Some(cause.to_string()));
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn a_refused_mount_is_not_logged() {
+        let pool = SqlPool::connect_lazy(&SqlConfig::development(
+            "postgresql://jobs@127.0.0.1:1/jobs",
+        ))
+        .expect("a lazy pool");
+
+        let _refused = ManualJobs::mounting(pool, JobMounts::new(()), JobsSettings::default())
+            .expect_err("no job mounted is refused");
+
+        assert!(!logs_contain("ERROR"));
     }
 }
