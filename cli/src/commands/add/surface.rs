@@ -675,7 +675,8 @@ mod tests {
 
     use super::*;
     use crate::helpers::{
-        DomainAddition, DomainCrate, DomainDependency, DomainProvision, ShopProject, logged,
+        DomainAddition, DomainCrate, DomainDependency, DomainProvision, ShopProject, assert_span,
+        logged,
     };
 
     fn workspace() -> TempDir {
@@ -973,12 +974,10 @@ mod tests {
         let single = AppDomains::single();
         let (_edit, logs) = logged(|| add_to_app(shop.project(), &sync(&single)));
         let lib = shop.path("apps/www/src/lib.rs");
-        assert!(
-            logs.contains(&format!(
-                "with_surface{{path={} kind=\"sync\"",
-                lib.display()
-            )),
-            "{logs}"
+        assert_span(
+            &logs,
+            "with_surface",
+            &[("path", &lib.display().to_string()), ("kind", "\"sync\"")],
         );
     }
 
@@ -1008,9 +1007,10 @@ mod tests {
         let (added, logs) =
             logged(|| add_builder_line(shop.project(), &manifest, &sync_args(), ctx.ui()));
         added.expect("added");
-        assert!(
-            logs.contains("add_builder_line{app=www kind=\"sync\"}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "add_builder_line",
+            &[("app", "www"), ("kind", "\"sync\"")],
         );
     }
 
@@ -1028,9 +1028,10 @@ mod tests {
         let (added, logs) =
             logged(|| add_web(shop.project(), &manifest, &args, &domains, ctx.ui()));
         added.expect("added");
-        assert!(
-            logs.contains("add_web{app=www domains=domain_shop, domain_billing}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "add_web",
+            &[("app", "www"), ("domains", "domain_shop, domain_billing")],
         );
     }
 
@@ -1183,9 +1184,10 @@ mod tests {
             .lines()
             .find(|line| line.contains("scaffold files already exist"))
             .unwrap_or_else(|| panic!("the refusal is logged: {logs}"));
-        assert!(
-            refusal.contains("planned_native_crate{app=www domains=domain_shop}"),
-            "{logs}"
+        assert_span(
+            refusal,
+            "planned_native_crate",
+            &[("app", "www"), ("domains", "domain_shop")],
         );
         assert!(refusal.contains("existing=1"), "{logs}");
     }
@@ -1200,7 +1202,7 @@ mod tests {
         let (written, logs) = logged(|| write_native_tree(shop.project(), "www", &files));
 
         written.expect("written");
-        assert!(logs.contains("write_native_tree{app=www}"), "{logs}");
+        assert_span(&logs, "write_native_tree", &[("app", "www")]);
     }
 
     #[test]
@@ -1321,7 +1323,7 @@ mod tests {
             planned_native_crate(shop.project(), &manifest, "www").expect("none in the way");
         let (added, logs) = logged(|| add_native(shop.project(), &args, &files, ctx.ui()));
         added.expect("added");
-        assert!(logs.contains("add_native{app=www}"), "{logs}");
+        assert_span(&logs, "add_native", &[("app", "www")]);
     }
 
     #[test]
@@ -1358,9 +1360,10 @@ mod tests {
         let root = workspace();
         let (_wrote, logs) =
             logged(|| write_islands_crate(root.path(), "www", &AppDomains::single()));
-        assert!(
-            logs.contains("app=\"www\"") && logs.contains("domains=domain"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "write_islands_crate",
+            &[("app", "\"www\""), ("domains", "domain")],
         );
     }
 

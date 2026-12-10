@@ -129,7 +129,7 @@ mod tests {
 
     use super::*;
     use crate::CliError;
-    use crate::helpers::logged;
+    use crate::helpers::{assert_span, logged};
 
     fn parsed(argv: &[&str]) -> Cli {
         let matches = Cli::command()
@@ -190,12 +190,13 @@ mod tests {
         assert!(root.join("fun.toml").is_file(), "{logs}");
         let lines: Vec<&str> = logs.lines().collect();
         assert!(error_events(&lines).is_empty(), "{logs}");
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains(" command{verb=\"new\"") && line.contains(":run{")),
-            "the command's own span runs inside the dispatch span: {logs}"
-        );
+        let nested = lines
+            .iter()
+            .find(|line| line.contains(":run{"))
+            .unwrap_or_else(|| {
+                panic!("the command's own span runs inside the dispatch span: {logs}")
+            });
+        assert_span(nested, "command", &[("verb", "\"new\"")]);
     }
 
     /// The error is logged as it leaves the dispatch, by which time the failing helper's span has
@@ -223,8 +224,8 @@ mod tests {
         let errors = error_events(&lines);
         assert_eq!(errors.len(), 1, "{logs}");
         let error = errors[0];
+        assert_span(lines[error], "command", &[("verb", "\"new\"")]);
         for logged in [
-            " command{verb=\"new\"",
             "command=New(NewArgs {",
             "code=\"CLI_102\"",
             &format!("path: \"{path}\""),
@@ -240,8 +241,7 @@ mod tests {
             .filter(|at| lines[*at].ends_with("fun::commands::new::generate::scaffold_files: new"))
             .collect();
         assert_eq!(checks.len(), 1, "one check is made: {logs}");
-        let failing = format!("refuse_existing{{root={path} ");
-        assert!(lines[checks[0]].contains(&failing), "{logs}");
+        assert_span(lines[checks[0]], "refuse_existing", &[("root", &path)]);
         assert!(checks[0] < error, "{logs}");
         assert!(
             !logs.contains("fun::helpers::write_new_file: new"),
@@ -266,7 +266,7 @@ mod tests {
         let errors = error_events(&lines);
         assert_eq!(errors.len(), 1, "{logs}");
         let error = lines[errors[0]];
-        assert!(error.contains(" command{verb=\"keys mint\""), "{logs}");
+        assert_span(error, "command", &[("verb", "\"keys mint\"")]);
         assert!(error.contains("code=\"CLI_075\""), "{logs}");
         assert!(error.contains("purpose: \"../escape\""), "{logs}");
     }

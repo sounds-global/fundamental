@@ -283,7 +283,7 @@ fn declares_type(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::{DomainAddition, ShopProject, logged};
+    use crate::helpers::{DomainAddition, ShopProject, assert_span, logged};
 
     fn shop() -> DomainCrate {
         DomainCrate::scaffolded_as("shop")
@@ -632,9 +632,14 @@ mod tests {
             matches!(&result, Err(CliError::FileIo { path, .. }) if path.ends_with("events/hello.rs")),
             "{result:?}"
         );
-        assert!(
-            logs.contains("check_kept{path=") && logs.contains("events/hello.rs"),
-            "{logs}"
+        let sample = project
+            .project()
+            .root()
+            .join("domain/shop/src/events/hello.rs");
+        assert_span(
+            &logs,
+            "check_kept",
+            &[("path", &sample.display().to_string())],
         );
         assert!(!logs.contains("ERROR"), "{logs}");
     }

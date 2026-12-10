@@ -161,7 +161,7 @@ impl AppDomainFeatureEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::helpers::{ShopProject, logged};
+    use crate::helpers::{ShopProject, assert_span, logged};
 
     /// The staged edit of `www`'s manifest asking for `events`, with `outcome`.
     fn edit_of(outcome: FeatureListEdit) -> AppDomainFeatureEdit {
@@ -219,11 +219,15 @@ mod tests {
             )
         });
         assert_eq!(edit.expect("planned").outcome, FeatureListEdit::NoList);
-        assert!(
-            logs.contains(
-                "plan_in{app=\"www\" web=false package=\"domain_shop\" feature=\"events\"}"
-            ),
-            "{logs}"
+        assert_span(
+            &logs,
+            "plan_in",
+            &[
+                ("app", "\"www\""),
+                ("web", "false"),
+                ("package", "\"domain_shop\""),
+                ("feature", "\"events\""),
+            ],
         );
     }
 

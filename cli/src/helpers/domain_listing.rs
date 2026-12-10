@@ -227,7 +227,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::helpers::{DomainsProject, logged};
+    use crate::helpers::{DomainsProject, assert_span, logged};
 
     fn listing(names: &[&str]) -> DomainListing {
         let root = PathBuf::from("/p/domain");
@@ -312,9 +312,11 @@ mod tests {
         let ((), text) = logged(|| {
             crates.pick(Some("shared")).unwrap();
         });
-        assert!(text.contains("pick{"), "{text}");
-        assert!(text.contains("wanted=Some(\"shared\")"), "{text}");
-        assert!(text.contains("domains=2"), "{text}");
+        assert_span(
+            &text,
+            "pick",
+            &[("wanted", "Some(\"shared\")"), ("domains", "2")],
+        );
         assert!(text.contains("domain picked"), "{text}");
         assert!(text.contains("domain=\"shared\""), "{text}");
         assert!(text.contains("dir=/p/domain/shared"), "{text}");

@@ -143,7 +143,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::helpers::{AppDomains, logged};
+    use crate::helpers::{AppDomains, assert_span, logged};
 
     /// `text` as the manifest of the app `main`.
     fn parsed(text: &str) -> CrateManifest {
@@ -312,9 +312,10 @@ mod tests {
         let mut manifest = parsed("[dependencies]\nfundamental = { workspace = true }\n");
         let (edit, logs) = logged(|| add_feature(&mut manifest, Surface::Socket, false));
         assert_eq!(edit.expect("asked"), Some(FeatureListEdit::NoList));
-        assert!(
-            logs.contains("add_feature{web=false kind=\"socket\"}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "add_feature",
+            &[("web", "false"), ("kind", "\"socket\"")],
         );
     }
 
@@ -407,11 +408,15 @@ mod tests {
         let (asked, logs) =
             logged(|| add_domain_feature(&mut manifest, &adding(Surface::Sync, false, &shop)));
         assert_eq!(asked.expect("asked"), DomainFeature::NoListToEdit);
-        assert!(
-            logs.contains(
-                "add_domain_feature{app=\"main\" kind=\"sync\" web=false domains=domain_shop}"
-            ),
-            "{logs}"
+        assert_span(
+            &logs,
+            "add_domain_feature",
+            &[
+                ("app", "\"main\""),
+                ("kind", "\"sync\""),
+                ("web", "false"),
+                ("domains", "domain_shop"),
+            ],
         );
     }
 
