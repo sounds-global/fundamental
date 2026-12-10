@@ -256,9 +256,10 @@ mod tests {
         let (_t, manifest) = manifest_with(TWO_APPS);
         let (run, logs) = logged(|| DevRun::resolve(&manifest, &targets(&["main", "web"])));
         run.expect("a run");
-        assert!(
-            logs.contains("resolve_targets{targets=[\"main\", \"web\"]}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "resolve_targets",
+            &[("targets", "[\"main\", \"web\"]")],
         );
     }
 
@@ -337,9 +338,10 @@ mod tests {
             manifest_with("[project]\nname = \"acme\"\n\n[apps.main]\nweb = { port = 11001 }\n");
         let (split, logs) = logged(|| split_targets(&manifest, &targets(&["main", "web"])));
         split.expect("split");
-        assert!(
-            logs.contains("split_targets{targets=[\"main\", \"web\"]}"),
-            "{logs}"
+        assert_span(
+            &logs,
+            "split_targets",
+            &[("targets", "[\"main\", \"web\"]")],
         );
     }
 
