@@ -46,6 +46,8 @@ mod git_command;
 mod glob_of;
 mod init_git;
 #[cfg(test)]
+mod lines_at_level;
+#[cfg(test)]
 mod logged;
 mod main_bin;
 mod manifest;
@@ -95,7 +97,7 @@ pub(crate) use assert_file_io::assert_file_io;
 #[cfg(test)]
 pub(crate) use assert_not_a_table::assert_not_a_table;
 #[cfg(test)]
-pub(crate) use assert_span::{assert_span, lines_at_level};
+pub(crate) use assert_span::assert_span;
 pub(crate) use cargo_metadata::cargo_metadata;
 pub(crate) use cargo_target_dir::cargo_target_dir;
 pub(crate) use command_entry::CommandEntry;
@@ -132,6 +134,8 @@ pub(crate) use git::git;
 pub(crate) use git_command::git_command;
 pub(crate) use glob_of::glob_of;
 pub(crate) use init_git::init_git;
+#[cfg(test)]
+pub(crate) use lines_at_level::lines_at_level;
 #[cfg(test)]
 pub(crate) use logged::logged;
 pub(crate) use main_bin::resolve_main_bin;

@@ -25,15 +25,6 @@ pub(crate) fn assert_span(logs: &str, name: &str, fields: &[(&str, &str)]) {
     }
 }
 
-/// The lines of `logs` logged at `level` (`"DEBUG"`, `"ERROR"`, ...), joined by newlines, for a
-/// test that checks a span was opened at that level.
-pub(crate) fn lines_at_level(logs: &str, level: &str) -> String {
-    logs.lines()
-        .filter(|line| line.contains(level))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// The field lists, between their braces, of every span named `name` in `logs`.
 ///
 /// A span is `name{...}` with `name` not the tail of a longer name, at the start of a span
