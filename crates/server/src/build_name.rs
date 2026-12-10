@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::{Arc, OnceLock};
 
 use fundamental_canonical::{ContextDigest, DigestContext};
 use fundamental_core::asset::AssetAddresses;
@@ -74,6 +75,45 @@ impl fmt::Display for BuildName {
     }
 }
 
+/// A router's asset addresses with the place for the build name worked out from them.
+///
+/// The two travel together in one `Arc`, so a request is handed both for one reference count
+/// and the context it builds grows by nothing; the name is worked out by the first page that
+/// asks and kept for every later request of the same router.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NamedAssets {
+    addresses: Arc<AssetAddresses>,
+    name: OnceLock<BuildName>,
+}
+
+impl NamedAssets {
+    /// `addresses`, with a build name not yet worked out.
+    pub(crate) fn new(addresses: Arc<AssetAddresses>) -> Self {
+        Self {
+            addresses,
+            name: OnceLock::new(),
+        }
+    }
+
+    /// The version of every asset, by path.
+    pub(crate) fn addresses(&self) -> &Arc<AssetAddresses> {
+        &self.addresses
+    }
+
+    /// The addresses to change; the name worked out from them so far is dropped.
+    pub(crate) fn addresses_mut(&mut self) -> &mut AssetAddresses {
+        self.name = OnceLock::new();
+        Arc::make_mut(&mut self.addresses)
+    }
+
+    /// The build's name: worked out on the first call, then kept.
+    pub(crate) fn build_name(&self) -> BuildName {
+        self.name
+            .get_or_init(|| BuildName::of(&self.addresses))
+            .clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +159,19 @@ mod tests {
         );
         assert!(!name.as_str().contains("app"), "{name}");
         assert!(!name.as_str().contains(&FIRST[..8]), "{name}");
+    }
+
+    #[test]
+    fn a_changed_address_drops_the_name_worked_out_before() {
+        let mut named = NamedAssets::new(Arc::new(assets(&[("/_f/app.css", FIRST)])));
+        let before = named.build_name();
+        assert_eq!(before, BuildName::of(named.addresses()));
+        named.addresses_mut().insert(
+            "/_f/app.css",
+            AssetVersion::parse(SECOND).expect("a valid version"),
+        );
+        assert_ne!(named.build_name(), before);
+        assert_eq!(named.build_name(), BuildName::of(named.addresses()));
     }
 
     #[test]

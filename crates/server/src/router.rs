@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use fundamental_core::address::{AddressSpace, ResolvedAddress, WebOrigin};
 use fundamental_core::asset::AssetAddresses;
@@ -13,6 +13,7 @@ use tracing::{Instrument, debug, warn};
 
 use crate::address_stylesheet::address_stylesheet;
 use crate::audience::Audience;
+use crate::build_name::NamedAssets;
 use crate::error_page::ErrorPage;
 use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
@@ -59,11 +60,10 @@ pub struct Router<S> {
     disk_dirs: Vec<(String, PathBuf)>,
     /// Cache policies for static assets, as (url prefix, `Cache-Control`).
     static_cache: Vec<(String, &'static str)>,
-    /// The version every asset and every-origin document is linked by, by path.
-    asset_addresses: Arc<AssetAddresses>,
-    /// The build's name, worked out from `asset_addresses` by the first page that asks and kept;
-    /// replaced by an empty one whenever they change. Every request shares it.
-    build_name: Arc<OnceLock<BuildName>>,
+    /// The version every asset and every-origin document is linked by, by path, with the build's
+    /// name worked out from them by the first page that asks and kept until they change. Every
+    /// request shares both for one reference count.
+    named_assets: Arc<NamedAssets>,
     /// The paths, and directories ending in `/`, answered before admission.
     before_admission: Vec<String>,
     /// The page that answers an unmatched request from a browser; never matched by path.
@@ -94,8 +94,7 @@ impl<S> Default for Router<S> {
             documents: HashMap::new(),
             disk_dirs: Vec::new(),
             static_cache: Vec::new(),
-            asset_addresses: Arc::new(AssetAddresses::default()),
-            build_name: Arc::default(),
+            named_assets: Arc::default(),
             before_admission: Vec::new(),
             not_found: None,
             error_page: None,
@@ -818,15 +817,13 @@ where
     /// The version every asset and every-origin document is linked by, by path.
     #[must_use]
     pub fn asset_addresses(&self) -> Arc<AssetAddresses> {
-        Arc::clone(&self.asset_addresses)
+        Arc::clone(self.named_assets.addresses())
     }
 
     /// The name of the app's build, from the versions of its assets: worked out once, then kept.
     #[must_use]
     pub fn build_name(&self) -> BuildName {
-        self.build_name
-            .get_or_init(|| BuildName::of(&self.asset_addresses))
-            .clone()
+        self.named_assets.build_name()
     }
 
     /// Holds the navigator script, which every document a router's pages render loads.
@@ -847,12 +844,11 @@ where
     /// Holds `asset` at `key`, linked by its version unless a document is served there.
     fn hold_asset(&mut self, key: String, asset: StaticAsset) {
         if !self.documents.contains_key(&key) {
-            let addresses = Arc::make_mut(&mut self.asset_addresses);
+            let addresses = Arc::make_mut(&mut self.named_assets).addresses_mut();
             match asset.version() {
                 Some(version) => addresses.insert(&key, version.clone()),
                 None => addresses.remove(&key),
             }
-            self.build_name = Arc::default();
         }
         self.assets.insert(key, asset);
     }
@@ -866,8 +862,9 @@ where
             );
             return (asset, 0);
         };
-        let (rewritten, references) =
-            address_stylesheet(key, css, |target| self.asset_addresses.version(target));
+        let (rewritten, references) = address_stylesheet(key, css, |target| {
+            self.named_assets.addresses().version(target)
+        });
         match references {
             0 => (asset, 0),
             _ => (asset.rewritten(rewritten.into_bytes()), references),
@@ -942,8 +939,9 @@ where
         if origin.is_none()
             && let Some(version) = asset.version()
         {
-            Arc::make_mut(&mut self.asset_addresses).insert(path, version.clone());
-            self.build_name = Arc::default();
+            Arc::make_mut(&mut self.named_assets)
+                .addresses_mut()
+                .insert(path, version.clone());
         }
         self.documents
             .entry(path.to_owned())
@@ -1526,8 +1524,7 @@ where
             .with_locale(parts.locale)
             .with_preferences(parts.preferences)
             .with_address(parts.address)
-            .with_asset_addresses(Arc::clone(&self.asset_addresses))
-            .with_build_name(Arc::clone(&self.build_name))
+            .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
             .with_query(parts.query)

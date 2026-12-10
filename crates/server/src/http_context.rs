@@ -6,11 +6,12 @@ use fundamental_core::asset::AssetAddresses;
 use fundamental_core::error::ShownError;
 use fundamental_core::i18n::Locale;
 use serde::de::DeserializeOwned;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::ActionDispatcher;
 use crate::BuildName;
 use crate::action_dispatcher::ActionRoutes;
+use crate::build_name::NamedAssets;
 use crate::cookie_lookup::CookieLookup;
 use crate::from_ref::FromRef;
 use crate::request_body_slot::RequestBodySlot;
@@ -37,11 +38,10 @@ pub struct HttpContext<S> {
     route_template: Option<std::sync::Arc<str>>,
     method: Option<crate::Method>,
     address: Option<RequestAddress>,
-    /// The version of every asset the router holds, for the links a page writes.
-    asset_addresses: Arc<AssetAddresses>,
-    /// The router's one place for its build's name, filled by the first page that asks; shared,
-    /// so a request that renders no page costs one reference count and never works it out.
-    build_name: Option<Arc<OnceLock<BuildName>>>,
+    /// The version of every asset the router holds, for the links a page writes, with the
+    /// router's one place for its build's name: one reference count, and a request that renders
+    /// no page never works the name out.
+    assets: Arc<NamedAssets>,
     /// The socket this request arrived on: the only thing in a request the caller did not write.
     peer: Option<Peer>,
     /// The streamed request body, taken once by the handler.
@@ -74,8 +74,7 @@ impl<S> HttpContext<S> {
             response_status: ResponseStatus::new(),
             response_redirect: ResponseRedirect::new(),
             address: None,
-            asset_addresses: Arc::default(),
-            build_name: None,
+            assets: Arc::default(),
             route_template: None,
             method: None,
             peer: None,
@@ -294,34 +293,27 @@ impl<S> HttpContext<S> {
     /// Attaches the versions of the router's assets.
     #[must_use]
     pub fn with_asset_addresses(mut self, asset_addresses: Arc<AssetAddresses>) -> Self {
-        self.asset_addresses = asset_addresses;
+        self.assets = Arc::new(NamedAssets::new(asset_addresses));
+        self
+    }
+
+    /// Attaches the router's asset addresses together with its place for its build's name.
+    #[must_use]
+    pub(crate) fn with_named_assets(mut self, assets: Arc<NamedAssets>) -> Self {
+        self.assets = assets;
         self
     }
 
     /// The version of every asset the router holds, by path.
     #[must_use]
     pub fn asset_addresses(&self) -> &Arc<AssetAddresses> {
-        &self.asset_addresses
+        self.assets.addresses()
     }
 
-    /// Attaches the router's place for its build's name, which holds the name of the asset
-    /// addresses attached by [`with_asset_addresses`](Self::with_asset_addresses).
-    #[must_use]
-    pub(crate) fn with_build_name(mut self, build_name: Arc<OnceLock<BuildName>>) -> Self {
-        self.build_name = Some(build_name);
-        self
-    }
-
-    /// The name of the app's build, worked out from its asset addresses once per router; a
-    /// context built outside a router works it out each time.
+    /// The name of the app's build, worked out from its asset addresses once per router.
     #[must_use]
     pub fn build_name(&self) -> BuildName {
-        match &self.build_name {
-            Some(name) => name
-                .get_or_init(|| BuildName::of(&self.asset_addresses))
-                .clone(),
-            None => BuildName::of(&self.asset_addresses),
-        }
+        self.assets.build_name()
     }
 
     /// Attaches the request headers captured at the boundary.
@@ -523,8 +515,7 @@ impl<S> HttpContext<S> {
             route_template,
             method,
             address,
-            asset_addresses,
-            build_name,
+            assets,
             peer,
             body_stream,
             response_stream,
@@ -549,8 +540,7 @@ impl<S> HttpContext<S> {
             route_template,
             method,
             address,
-            asset_addresses,
-            build_name,
+            assets,
             peer,
             body_stream,
             response_stream,
