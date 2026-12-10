@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
 use crate::ActionDispatcher;
+use crate::BuildName;
 use crate::action_dispatcher::ActionRoutes;
 use crate::cookie_lookup::CookieLookup;
 use crate::from_ref::FromRef;
@@ -38,6 +39,8 @@ pub struct HttpContext<S> {
     address: Option<RequestAddress>,
     /// The version of every asset the router holds, for the links a page writes.
     asset_addresses: Arc<AssetAddresses>,
+    /// The build's name, worked out once by the router from its asset addresses.
+    build_name: Option<BuildName>,
     /// The socket this request arrived on: the only thing in a request the caller did not write.
     peer: Option<Peer>,
     /// The streamed request body, taken once by the handler.
@@ -71,6 +74,7 @@ impl<S> HttpContext<S> {
             response_redirect: ResponseRedirect::new(),
             address: None,
             asset_addresses: Arc::default(),
+            build_name: None,
             route_template: None,
             method: None,
             peer: None,
@@ -299,6 +303,21 @@ impl<S> HttpContext<S> {
         &self.asset_addresses
     }
 
+    /// Attaches the name of the app's build, as the router worked it out from its assets.
+    #[must_use]
+    pub fn with_build_name(mut self, build_name: BuildName) -> Self {
+        self.build_name = Some(build_name);
+        self
+    }
+
+    /// The name of the app's build; a context given none works it out from its asset addresses.
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.build_name
+            .clone()
+            .unwrap_or_else(|| BuildName::of(&self.asset_addresses))
+    }
+
     /// Attaches the request headers captured at the boundary.
     #[must_use]
     pub fn with_headers(mut self, headers: RequestHeaders) -> Self {
@@ -499,6 +518,7 @@ impl<S> HttpContext<S> {
             method,
             address,
             asset_addresses,
+            build_name,
             peer,
             body_stream,
             response_stream,
@@ -524,6 +544,7 @@ impl<S> HttpContext<S> {
             method,
             address,
             asset_addresses,
+            build_name,
             peer,
             body_stream,
             response_stream,

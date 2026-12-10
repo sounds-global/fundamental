@@ -215,5 +215,5 @@ pub use fundamental_server::{
 /// Not gated on `ssr`: a page file names these and compiles into both bundles.
 pub use fundamental_core::address::{
     AbsoluteUrl, AddressError, AddressSpace, LocalePrefixSet, PageLanguage, PageSlug, PrefixScope,
-    RequestAddress, ResolvedAddress, SlugTable, SlugTableBuilder, WebOrigin,
+    RequestAddress, ResolvedAddress, SlugStatus, SlugTable, SlugTableBuilder, WebOrigin,
 };

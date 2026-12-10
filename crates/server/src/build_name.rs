@@ -3,6 +3,7 @@ use std::fmt;
 
 use fundamental_canonical::{ContextDigest, DigestContext};
 use fundamental_core::asset::AssetAddresses;
+use tracing::debug;
 
 /// The number of digest bytes a build name keeps; written as hex, the name is twice as long.
 const NAME_BYTES: usize = 8;
@@ -41,6 +42,10 @@ impl BuildName {
     #[must_use]
     pub fn of(assets: &AssetAddresses) -> Self {
         if assets.is_empty() {
+            debug!(
+                name = Self::UNVERSIONED.as_str(),
+                "the router holds no versioned asset, so its build gets the one fixed name"
+            );
             return Self::UNVERSIONED;
         }
         let parts: Vec<&[u8]> = assets

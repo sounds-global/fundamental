@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fundamental_core::address::{AddressSpace, ResolvedAddress, WebOrigin};
 use fundamental_core::asset::AssetAddresses;
@@ -28,7 +28,7 @@ use crate::server_action::ServerAction;
 use crate::static_asset::StaticAsset;
 use crate::static_source::StaticSource;
 use crate::{
-    BodyPolicy, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
+    BodyPolicy, BuildName, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
     ServerResponse, ServerResult, StreamedResponse,
 };
 
@@ -61,6 +61,9 @@ pub struct Router<S> {
     static_cache: Vec<(String, &'static str)>,
     /// The version every asset and every-origin document is linked by, by path.
     asset_addresses: Arc<AssetAddresses>,
+    /// The build's name, worked out from `asset_addresses` on the first request and kept;
+    /// emptied whenever they change.
+    build_name: OnceLock<BuildName>,
     /// The paths, and directories ending in `/`, answered before admission.
     before_admission: Vec<String>,
     /// The page that answers an unmatched request from a browser; never matched by path.
@@ -92,6 +95,7 @@ impl<S> Default for Router<S> {
             disk_dirs: Vec::new(),
             static_cache: Vec::new(),
             asset_addresses: Arc::new(AssetAddresses::default()),
+            build_name: OnceLock::new(),
             before_admission: Vec::new(),
             not_found: None,
             error_page: None,
@@ -817,6 +821,14 @@ where
         Arc::clone(&self.asset_addresses)
     }
 
+    /// The name of the app's build, from the versions of its assets: worked out once, then kept.
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.build_name
+            .get_or_init(|| BuildName::of(&self.asset_addresses))
+            .clone()
+    }
+
     /// Holds the navigator script, which every document a router's pages render loads.
     ///
     /// Called for every page a router gets: a routed page, its not-found, gate and error pages.
@@ -840,6 +852,7 @@ where
                 Some(version) => addresses.insert(&key, version.clone()),
                 None => addresses.remove(&key),
             }
+            self.build_name = OnceLock::new();
         }
         self.assets.insert(key, asset);
     }
@@ -930,6 +943,7 @@ where
             && let Some(version) = asset.version()
         {
             Arc::make_mut(&mut self.asset_addresses).insert(path, version.clone());
+            self.build_name = OnceLock::new();
         }
         self.documents
             .entry(path.to_owned())
@@ -1510,6 +1524,7 @@ where
             .with_preferences(parts.preferences)
             .with_address(parts.address)
             .with_asset_addresses(Arc::clone(&self.asset_addresses))
+            .with_build_name(self.build_name())
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
             .with_query(parts.query)
@@ -2269,6 +2284,18 @@ mod tests {
             router.asset_addresses().url("/_f/app.js").to_string(),
             format!("/_f/app.js?v={version}")
         );
+    }
+
+    #[test]
+    fn the_build_name_is_kept_and_follows_the_assets_it_is_worked_out_from() {
+        let router = Router::<State>::new();
+        assert_eq!(router.build_name(), BuildName::UNVERSIONED);
+        let dir = addressed_dir();
+        let router = router.static_dir("/_f", dir.path()).expect("loads assets");
+        let name = router.build_name();
+        assert_ne!(name, BuildName::UNVERSIONED);
+        assert_eq!(name, BuildName::of(&router.asset_addresses()));
+        assert_eq!(router.build_name(), name);
     }
 
     // Broken once on purpose: comparing only a prefix of the query made the padded version immutable.

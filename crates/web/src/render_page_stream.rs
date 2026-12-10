@@ -312,6 +312,7 @@ where
         .with_preferences(ctx.preferences().to_vec())
         .with_address(entity_address(ctx))
         .with_asset_addresses(Arc::clone(ctx.asset_addresses()))
+        .with_build_name(ctx.build_name())
         .with_live_reload(ctx.serves_live_reload())
         .with_document(ctx.extension::<Arc<crate::Document>>().cloned())
         .with_shown_error(ctx.shown_error())
