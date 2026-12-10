@@ -18,7 +18,7 @@ use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
 use crate::live_reload::{LIVE_PATH, LIVE_SCRIPT, LIVE_SCRIPT_PATH, LiveReload, LiveReloadMounted};
 use crate::middleware::{ErasedMiddleware, Middleware};
-use crate::navigator::{NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
+use crate::navigator::{NAVIGATE_HEADER, NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
 use crate::route::Route;
 use crate::route_pattern::RoutePattern;
 use crate::segment_ledger::SegmentLedger;
@@ -1533,6 +1533,7 @@ where
         let query = context.query_raw().to_owned();
         let stage = self.stage_for(route);
         let page = route.is_page();
+        let navigation = page && context.has_header(NAVIGATE_HEADER);
 
         let response = match route.call_staged(outer, stage, context, body).await {
             Ok(body) => match response_redirect.take() {
@@ -1590,22 +1591,33 @@ where
 
         // Recorded headers ride the error too, so a challenge rides its 4xx. A recorded
         // `Cache-Control` replaces the router's; a `Content-Type` never relabels an error body.
-        response_headers
-            .take()
-            .into_iter()
-            .fold(response, |response, (name, value)| {
-                if name.eq_ignore_ascii_case("cache-control") {
-                    response.with_replaced_header(name, value)
-                } else if name.eq_ignore_ascii_case("content-type") {
-                    if (200..300).contains(&response.status()) {
-                        response.with_content_type(value)
+        let response =
+            response_headers
+                .take()
+                .into_iter()
+                .fold(response, |response, (name, value)| {
+                    if name.eq_ignore_ascii_case("cache-control") {
+                        response.with_replaced_header(name, value)
+                    } else if name.eq_ignore_ascii_case("content-type") {
+                        if (200..300).contains(&response.status()) {
+                            response.with_content_type(value)
+                        } else {
+                            response
+                        }
                     } else {
-                        response
+                        response.with_header(name, value)
                     }
-                } else {
-                    response.with_header(name, value)
-                }
-            })
+                });
+        if !page {
+            return response;
+        }
+        // A cache keyed on the address alone would hand a navigation render to a page load, or a
+        // streamed page to the navigator: every answer of a page, a refusal included, varies on it.
+        let response = response.with_header("vary", NAVIGATE_HEADER);
+        match navigation {
+            true => response.kept_from_shared_caches(),
+            false => response,
+        }
     }
 
     /// Renders a recorded [`Redirect`] as the reply, with one `Location`.
@@ -4414,7 +4426,10 @@ mod tests {
         assert_eq!(header(&response, "retry-after"), ["17"]);
         assert_eq!(header(&response, "cache-control"), ["no-store"]);
         assert_eq!(header(&response, "x-robots-tag"), ["noindex"]);
-        assert_eq!(header(&response, "vary"), ["Sec-Fetch-Mode, Accept"]);
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER, "Sec-Fetch-Mode, Accept"]
+        );
         assert_eq!(response.shown_error(), None, "answered once, never again");
     }
 
@@ -4544,7 +4559,10 @@ mod tests {
         );
         assert!(!String::from_utf8_lossy(response.body()).contains("db-7"));
         assert_eq!(header(&response, "retry-after"), ["17"]);
-        assert_eq!(header(&response, "vary"), ["Sec-Fetch-Mode, Accept"]);
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER, "Sec-Fetch-Mode, Accept"]
+        );
     }
 
     #[tokio::test]
@@ -4642,7 +4660,11 @@ mod tests {
             .await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.body(), b"<p>here</p>");
-        assert!(header(&response, "vary").is_empty());
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER],
+            "a page varies on the navigation request header, never on the error page's own"
+        );
     }
 
     #[tokio::test]

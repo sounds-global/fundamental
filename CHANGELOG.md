@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- Every page response, a refusal included, names the navigation request header
+  (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
+  hands a navigation render to a page load or a streamed page to the navigator. A navigation
+  render is never stored by a shared cache: a `Cache-Control` that would allow it becomes
+  `private, no-cache`. A page load keeps the cache headers it had.
 - Navigation renders. A page request carrying the `Fundamental-Navigate` header
   (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
   with every resource resolved in place, non-blocking ones under a suspense boundary included,
