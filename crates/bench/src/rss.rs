@@ -1,3 +1,9 @@
+#[cfg(target_os = "linux")]
+use std::fs::read_to_string;
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::process::{Command, id};
+
 use crate::BenchError;
 
 /// How much memory this process holds resident, as the kernel counts it.
@@ -59,16 +65,17 @@ impl Rss {
 
 #[cfg(target_os = "linux")]
 fn read_now() -> Result<Rss, BenchError> {
-    let path = std::path::Path::new("/proc/self/status");
-    let status = std::fs::read_to_string(path).map_err(|error| BenchError::io(path, &error))?;
+    let path = Path::new("/proc/self/status");
+    let status = read_to_string(path).map_err(|error| BenchError::io(path, &error))?;
     Rss::from_status(&status)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn read_now() -> Result<Rss, BenchError> {
-    let path = std::path::Path::new("ps");
-    let output = std::process::Command::new(path)
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+    let path = Path::new("ps");
+    let pid = id();
+    let output = Command::new(path)
+        .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
         .map_err(|error| BenchError::io(path, &error))?;
     if !output.status.success() {
