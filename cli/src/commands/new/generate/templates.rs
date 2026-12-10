@@ -583,20 +583,26 @@ pub(super) fn web_live_boot_rs(plan: &ProjectPlan) -> String {
 pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
     // With an islands crate, the island lives where the browser bundle links it (a crate the
     // islands crate uses), so the sample is `pub` for the page to import it from there.
-    let (place, vis, render) = if islands_crate {
-        (
+    let sample = if islands_crate {
+        format!(
             "// Write an `#[island]` in a crate the app's islands crate uses, the domain crate by default:\n\
              // the page renders it from that crate. It is written there, never in `pages/`. That crate\n\
              // needs a direct `leptos` dependency with the `islands` feature, an `ssr` feature and\n\
-             // a `hydrate` feature. Put this sample in that crate:\n",
-            "pub ",
-            "// Then in `page`, with `Counter` imported from that crate: view! { <main><Counter/></main> }\n",
+             // a `hydrate` feature. Put this sample in that crate:\n\
+             //\n\
+             {counter}\
+             //\n\
+             // Then in `page`, with `Counter` imported from that crate: view! {{ <main><Counter/></main> }}\n",
+            counter = sample_counter_island("pub ")
         )
     } else {
-        (
-            "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n",
-            "",
-            "// Then in `page`: view! { <main><Counter/></main> }\n",
+        format!(
+            "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n\
+             //\n\
+             {counter}\
+             //\n\
+             // Then in `page`: view! {{ <main><Counter/></main> }}\n",
+            counter = sample_counter_island("")
         )
     };
     format!(
@@ -606,9 +612,14 @@ pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
          pub fn page() -> impl IntoView {{\n\
          \x20   view! {{ <main><h1>\"Welcome to Fundamental\"</h1></main> }}\n\
          }}\n\n\
-         {place}\
-         //\n\
-         // #[island]\n\
+         {sample}"
+    )
+}
+
+/// The sample page's commented-out `Counter` island, declared with the visibility `vis`.
+fn sample_counter_island(vis: &str) -> String {
+    format!(
+        "// #[island]\n\
          // {vis}fn Counter() -> impl IntoView {{\n\
          //     let (count, set) = signal(0);\n\
          //     view! {{\n\
@@ -616,9 +627,7 @@ pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
          //             \"clicks: \" {{move || count.get()}}\n\
          //         </button>\n\
          //     }}\n\
-         // }}\n\
-         //\n\
-         {render}"
+         // }}\n"
     )
 }
 
@@ -920,10 +929,14 @@ mod tests {
         );
         assert!(page.contains("renders it from that crate"), "{page}");
         assert!(page.contains("never in `pages/`"), "{page}");
-        // The islands crate's own header says the same.
+    }
+
+    #[test]
+    fn the_islands_crate_header_sends_an_island_where_the_sample_page_does() {
+        let header = islands_lib_rs("my-site", "my_site", &AppDomains::single());
         assert!(
-            islands_lib_rs("my-site", "my_site", &AppDomains::single())
-                .contains("an `#[island]` lives in a crate this one uses"),
+            header.contains("an `#[island]` lives in a crate this one uses"),
+            "{header}"
         );
     }
 
