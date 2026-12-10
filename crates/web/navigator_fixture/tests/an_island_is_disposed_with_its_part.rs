@@ -8,11 +8,11 @@
 
 use std::time::Duration;
 
-use fundamental_navigator_fixture::{Fixture, Islands, in_the_browser_with};
+use fundamental_navigator_fixture::{
+    Fixture, Islands, assert_no_console_error, in_the_browser_with, open,
+};
 use fundamental_test_browser::Page;
 use tokio::time::{Instant, sleep};
-
-const HYDRATED: &str = "document.documentElement.dataset.hydration === 'complete'";
 
 /// How long a reactive change has to show what it does, or that it does nothing.
 const SETTLE: Duration = Duration::from_millis(750);
@@ -28,13 +28,8 @@ const OUTSIDE: &str = "after";
 
 /// Opens the disposal page and waits until its islands are live and their queries have read
 /// once.
-async fn open(page: &Page, fixture: &Fixture) {
-    page.goto(&fixture.url("/disposal"))
-        .await
-        .expect("the disposal page loads");
-    page.wait_for(HYDRATED, Duration::from_secs(15))
-        .await
-        .expect("hydration completes");
+async fn open_the_disposal_page(page: &Page, fixture: &Fixture) {
+    open(page, fixture, "/disposal").await;
     for probe in PROBES.into_iter().chain([OUTSIDE]) {
         until_read(page, probe, 1).await;
     }
@@ -93,21 +88,10 @@ async fn until_read(page: &Page, island: &str, times: usize) {
     until(page, &what, || reads(page, island) == times).await;
 }
 
-/// Asserts the page wrote no error to its console and threw nothing.
-fn no_console_error(page: &Page) {
-    let console = page.console();
-    assert!(
-        console
-            .iter()
-            .all(|line| line.level != "error" && line.level != "exception"),
-        "{console:?}"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_islands_clean_up_runs_once_when_its_part_is_disposed() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
-        open(page, fixture).await;
+        open_the_disposal_page(page, fixture).await;
         for probe in PROBES {
             assert_eq!(said(page, &format!("{probe} cleaned up")), 0);
         }
@@ -121,7 +105,7 @@ async fn an_islands_clean_up_runs_once_when_its_part_is_disposed() {
         for probe in PROBES {
             assert_eq!(said(page, &format!("{probe} cleaned up")), 1, "{probe}");
         }
-        no_console_error(page);
+        assert_no_console_error(page);
     })
     .await;
 }
@@ -129,7 +113,7 @@ async fn an_islands_clean_up_runs_once_when_its_part_is_disposed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disposed_islands_effect_no_longer_runs_when_its_signal_changes() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
-        open(page, fixture).await;
+        open_the_disposal_page(page, fixture).await;
         page.click("button.tick").await.expect("ticks");
         for probe in PROBES {
             until_said(page, &format!("{probe} saw tick 1"), 1).await;
@@ -143,7 +127,7 @@ async fn a_disposed_islands_effect_no_longer_runs_when_its_signal_changes() {
         for probe in PROBES {
             assert_eq!(said(page, &format!("{probe} saw tick 2")), 0, "{probe}");
         }
-        no_console_error(page);
+        assert_no_console_error(page);
     })
     .await;
 }
@@ -151,7 +135,7 @@ async fn a_disposed_islands_effect_no_longer_runs_when_its_signal_changes() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disposed_islands_query_makes_no_request_after_a_write() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
-        open(page, fixture).await;
+        open_the_disposal_page(page, fixture).await;
         page.click("button.save").await.expect("saves");
         for probe in PROBES {
             until_read(page, probe, 2).await;
@@ -164,7 +148,7 @@ async fn a_disposed_islands_query_makes_no_request_after_a_write() {
         for probe in PROBES {
             assert_eq!(reads(page, probe), 2, "{probe}");
         }
-        no_console_error(page);
+        assert_no_console_error(page);
     })
     .await;
 }
@@ -172,7 +156,7 @@ async fn a_disposed_islands_query_makes_no_request_after_a_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn islands_outside_a_disposed_part_still_work() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
-        open(page, fixture).await;
+        open_the_disposal_page(page, fixture).await;
         dispose(page, "#part").await;
 
         page.click("nav button")
@@ -191,7 +175,7 @@ async fn islands_outside_a_disposed_part_still_work() {
         until_read(page, OUTSIDE, 2).await;
 
         assert_eq!(said(page, &format!("{OUTSIDE} cleaned up")), 0);
-        no_console_error(page);
+        assert_no_console_error(page);
     })
     .await;
 }
@@ -199,7 +183,7 @@ async fn islands_outside_a_disposed_part_still_work() {
 #[tokio::test(flavor = "multi_thread")]
 async fn disposing_a_part_again_or_a_part_without_islands_does_nothing() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
-        open(page, fixture).await;
+        open_the_disposal_page(page, fixture).await;
         dispose(page, "#part").await;
         for probe in PROBES {
             until_said(page, &format!("{probe} cleaned up"), 1).await;
@@ -211,7 +195,7 @@ async fn disposing_a_part_again_or_a_part_without_islands_does_nothing() {
         sleep(SETTLE).await;
 
         assert_eq!(page.console()[before..], [], "nothing more is said");
-        no_console_error(page);
+        assert_no_console_error(page);
     })
     .await;
 }

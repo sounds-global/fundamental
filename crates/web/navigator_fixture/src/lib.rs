@@ -44,7 +44,9 @@
 //!   from that crate.
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
-//!   `fundamental_test_browser::Page` for its page. Either bounds it by [`BUDGET`] and ends its
+//!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
+//!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
 //!   run starts a browser and every run that does holds it to the `browsers` group: both forms
@@ -70,7 +72,9 @@ pub use fixture::Fixture;
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, PROBE_PATH, PageCounter, Probe, ProbeFrame, ShellCounter,
 };
-pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
+pub use in_the_browser::{
+    BUDGET, assert_no_console_error, in_the_browser, in_the_browser_with, open,
+};
 pub use islands::Islands;
 
 /// The routes generated from `pages/`.
