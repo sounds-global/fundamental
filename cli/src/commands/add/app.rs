@@ -8,6 +8,7 @@ use crate::helpers::{Manifest, Project, StagedDomains, WorkerSample, WorkspaceMa
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
+use std::path::Path;
 use tracing::{debug, instrument};
 
 /// Scaffold `apps/<name>/`, register it in `fun.toml` and the workspace, as a `fun new` app.
@@ -82,11 +83,27 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     manifest.save()?;
 
     WorkspaceManifest::list_workspace_members(project.root(), &plan.workspace_members())?;
-    if plan.databases.iter().any(Engine::brings_sqlx) {
-        WorkspaceManifest::add_sqlx_sqlite_patch(project.root(), prompts.ui())?;
-    }
+    patch_sqlx_when_brought(project.root(), &plan.databases, prompts.ui())?;
 
     print_success(prompts.ui(), &plan);
+    Ok(())
+}
+
+/// Adds the `sqlx-sqlite` patch to the workspace rooted at `root` when one of `databases`
+/// brings sqlx, reporting it on `ui`; when none does, that is logged with the engines that
+/// chose it.
+///
+/// # Errors
+/// What [`WorkspaceManifest::add_sqlx_sqlite_patch`] refuses.
+fn patch_sqlx_when_brought(root: &Path, databases: &[Engine], ui: &Ui) -> CliResult<()> {
+    if databases.iter().any(Engine::brings_sqlx) {
+        WorkspaceManifest::add_sqlx_sqlite_patch(root, ui)?;
+    } else {
+        debug!(
+            engines = ?databases,
+            "no database brings sqlx; the sqlx-sqlite patch is not checked"
+        );
+    }
     Ok(())
 }
 
@@ -227,8 +244,10 @@ fn databases_label(plan: &ProjectPlan) -> String {
 mod tests {
     use std::path::PathBuf;
 
+    use tempfile::TempDir;
+
     use super::*;
-    use crate::helpers::{DomainAddition, DomainModule, ShopProject};
+    use crate::helpers::{DomainAddition, DomainModule, ShopProject, logged};
     use crate::{CliError, Surface};
 
     /// The plan of the app `admin` with `surfaces`, beside the shop's domains.
@@ -286,6 +305,40 @@ mod tests {
         let staged =
             stage_domains(shop.project(), &plan_of(&shop, &[Surface::Api])).expect("staged");
         assert_eq!(staged.sampled_domain(), None);
+    }
+
+    #[test]
+    fn databases_that_bring_no_sqlx_leave_the_manifest_alone_and_say_why() {
+        for databases in [vec![Engine::CqlDb], vec![]] {
+            let tmp = TempDir::new().unwrap();
+            let manifest = tmp.path().join("Cargo.toml");
+            std::fs::write(&manifest, "[workspace]\n").unwrap();
+            let (patched, logs) =
+                logged(|| patch_sqlx_when_brought(tmp.path(), &databases, &Ui::new(true)));
+            patched.unwrap();
+            assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "[workspace]\n");
+            assert!(
+                logs.contains("no database brings sqlx"),
+                "{databases:?}: {logs}"
+            );
+            assert!(
+                logs.contains(&format!("engines={databases:?}")),
+                "{databases:?}: {logs}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sql_database_patches_sqlx_sqlite_into_the_manifest() {
+        let tmp = TempDir::new().unwrap();
+        let manifest = tmp.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[workspace]\n").unwrap();
+        patch_sqlx_when_brought(tmp.path(), &[Engine::SqlDb], &Ui::new(true)).unwrap();
+        assert!(
+            std::fs::read_to_string(&manifest)
+                .unwrap()
+                .contains("sqlx-sqlite")
+        );
     }
 
     #[test]

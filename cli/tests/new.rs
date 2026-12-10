@@ -1507,9 +1507,10 @@ fn adding_a_cql_database_adds_no_patch() {
 }
 
 /// rusqlite, which a native app pulls, and sqlx, which a SQL database pulls, resolve together
-/// only through the patch.
+/// only through the patch. Slow and bounded: `builds` in its name puts it in the `cargo-builds`
+/// group of `.config/nextest.toml`, out of the default run.
 #[test]
-fn a_project_whose_patch_was_removed_resolves_after_a_sql_database_is_added() {
+fn a_project_whose_patch_was_removed_builds_a_graph_cargo_resolves_once_a_sql_database_is_added() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "native", "--yes"]);

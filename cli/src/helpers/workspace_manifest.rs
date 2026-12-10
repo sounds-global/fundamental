@@ -185,8 +185,13 @@ impl WorkspaceManifest {
 
     /// Makes sure the `Cargo.toml` of the workspace rooted at `root` patches `sqlx-sqlite`, as
     /// [`Self::ensure_sqlx_sqlite_patch`] does, writing it only when the line was added and then
-    /// reporting the edit on `ui`. A command that brings sqlx into a project calls it, since
-    /// sqlx and rusqlite resolve together only through that patch. Returns whether it was added.
+    /// reporting the edit on `ui`. Returns whether it was added.
+    ///
+    /// sqlx and rusqlite resolve together only through that patch, so every command that brings
+    /// sqlx into a project (a SQL database, or a surface or code that needs it) calls this, the
+    /// one edit that writes the `sqlx-sqlite` line; [`Engine::brings_sqlx`](crate::engine::Engine::brings_sqlx)
+    /// says which databases do. It goes through the parsed manifest, never as text: a second
+    /// `[patch.crates-io]` header would make the file invalid TOML.
     ///
     /// # Errors
     /// [`CliError::FileIo`] if the manifest cannot be read or written, [`CliError::TomlSyntax`] if
@@ -278,6 +283,10 @@ impl WorkspaceManifest {
 }
 
 /// Logs whether the `sqlx-sqlite` line was added, or was already there and kept.
+///
+/// A helper rather than an inline `debug!` so the event's macro expansion stays out of
+/// [`WorkspaceManifest::ensure_sqlx_sqlite_patch`]'s `cognitive_complexity` score, as
+/// `practices/rust/instrument-sync.md` asks instead of an `#[expect]`.
 fn log_sqlx_sqlite_patch(added: bool) {
     debug!(added, "the workspace patches sqlx-sqlite");
 }
@@ -726,6 +735,37 @@ mod tests {
         fs::write(&path, body).unwrap();
         assert!(!WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true)).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
+    #[test]
+    fn adding_the_sqlx_sqlite_patch_is_a_span_naming_the_manifest_that_logs_the_addition() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+        let (added, logs) =
+            logged(|| WorkspaceManifest::add_sqlx_sqlite_patch(tmp.path(), &Ui::new(true)));
+        assert!(added.unwrap());
+        assert_span(
+            &logs,
+            "add_sqlx_sqlite_patch",
+            &[("path", &tmp.path().join("Cargo.toml").display().to_string())],
+        );
+        assert!(logs.contains("the workspace patches sqlx-sqlite"), "{logs}");
+        assert!(logs.contains("added=true"), "{logs}");
+    }
+
+    #[test]
+    fn a_sqlx_sqlite_patch_already_there_is_kept_and_logged() {
+        let body = format!("[patch.crates-io]\n{}", sqlx_sqlite_line());
+        let (tmp, mut m) = root_with(&body);
+        let (added, logs) = logged(|| m.ensure_sqlx_sqlite_patch());
+        assert!(!added.unwrap());
+        assert_span(
+            &logs,
+            "ensure_sqlx_sqlite_patch",
+            &[("path", &tmp.path().join("Cargo.toml").display().to_string())],
+        );
+        assert!(logs.contains("the workspace patches sqlx-sqlite"), "{logs}");
+        assert!(logs.contains("added=false"), "{logs}");
     }
 
     #[test]

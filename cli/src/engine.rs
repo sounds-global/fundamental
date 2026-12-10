@@ -80,9 +80,12 @@ impl Engine {
     }
 
     /// Whether this engine's backend pulls sqlx, and so needs the workspace's `sqlx-sqlite`
-    /// patch: every engine whose [`feature`](Self::feature) is `sql`.
+    /// patch: every engine but CQL, the engines whose [`feature`](Self::feature) is `sql`.
     pub(crate) fn brings_sqlx(&self) -> bool {
-        self.feature() == "sql"
+        match self {
+            Engine::CqlDb => false,
+            Engine::SqlDb | Engine::Other(_) => true,
+        }
     }
 
     /// The `[apps.<app>.database.<key>]` table key for this engine.
