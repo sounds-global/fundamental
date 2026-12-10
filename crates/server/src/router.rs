@@ -13,6 +13,7 @@ use tracing::{Instrument, debug, warn};
 
 use crate::address_stylesheet::address_stylesheet;
 use crate::audience::Audience;
+use crate::build_name::NamedAssets;
 use crate::error_page::ErrorPage;
 use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
@@ -28,7 +29,7 @@ use crate::server_action::ServerAction;
 use crate::static_asset::StaticAsset;
 use crate::static_source::StaticSource;
 use crate::{
-    BodyPolicy, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
+    BodyPolicy, BuildName, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
     ServerResponse, ServerResult, StreamedResponse,
 };
 
@@ -59,8 +60,10 @@ pub struct Router<S> {
     disk_dirs: Vec<(String, PathBuf)>,
     /// Cache policies for static assets, as (url prefix, `Cache-Control`).
     static_cache: Vec<(String, &'static str)>,
-    /// The version every asset and every-origin document is linked by, by path.
-    asset_addresses: Arc<AssetAddresses>,
+    /// The version every asset and every-origin document is linked by, by path, with the build's
+    /// name worked out from them by the first page that asks and kept until they change. Every
+    /// request shares both for one reference count.
+    named_assets: Arc<NamedAssets>,
     /// The paths, and directories ending in `/`, answered before admission.
     before_admission: Vec<String>,
     /// The page that answers an unmatched request from a browser; never matched by path.
@@ -91,7 +94,7 @@ impl<S> Default for Router<S> {
             documents: HashMap::new(),
             disk_dirs: Vec::new(),
             static_cache: Vec::new(),
-            asset_addresses: Arc::new(AssetAddresses::default()),
+            named_assets: Arc::default(),
             before_admission: Vec::new(),
             not_found: None,
             error_page: None,
@@ -814,7 +817,13 @@ where
     /// The version every asset and every-origin document is linked by, by path.
     #[must_use]
     pub fn asset_addresses(&self) -> Arc<AssetAddresses> {
-        Arc::clone(&self.asset_addresses)
+        Arc::clone(self.named_assets.addresses())
+    }
+
+    /// The name of the app's build, from the versions of its assets: worked out once, then kept.
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.named_assets.build_name()
     }
 
     /// Holds the navigator script, which every document a router's pages render loads.
@@ -835,7 +844,7 @@ where
     /// Holds `asset` at `key`, linked by its version unless a document is served there.
     fn hold_asset(&mut self, key: String, asset: StaticAsset) {
         if !self.documents.contains_key(&key) {
-            let addresses = Arc::make_mut(&mut self.asset_addresses);
+            let addresses = Arc::make_mut(&mut self.named_assets).addresses_mut();
             match asset.version() {
                 Some(version) => addresses.insert(&key, version.clone()),
                 None => addresses.remove(&key),
@@ -853,8 +862,9 @@ where
             );
             return (asset, 0);
         };
-        let (rewritten, references) =
-            address_stylesheet(key, css, |target| self.asset_addresses.version(target));
+        let (rewritten, references) = address_stylesheet(key, css, |target| {
+            self.named_assets.addresses().version(target)
+        });
         match references {
             0 => (asset, 0),
             _ => (asset.rewritten(rewritten.into_bytes()), references),
@@ -929,7 +939,9 @@ where
         if origin.is_none()
             && let Some(version) = asset.version()
         {
-            Arc::make_mut(&mut self.asset_addresses).insert(path, version.clone());
+            Arc::make_mut(&mut self.named_assets)
+                .addresses_mut()
+                .insert(path, version.clone());
         }
         self.documents
             .entry(path.to_owned())
@@ -1512,7 +1524,7 @@ where
             .with_locale(parts.locale)
             .with_preferences(parts.preferences)
             .with_address(parts.address)
-            .with_asset_addresses(Arc::clone(&self.asset_addresses))
+            .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
             .with_query(parts.query)
@@ -2306,6 +2318,18 @@ mod tests {
             router.asset_addresses().url("/_f/app.js").to_string(),
             format!("/_f/app.js?v={version}")
         );
+    }
+
+    #[test]
+    fn the_build_name_is_kept_and_follows_the_assets_it_is_worked_out_from() {
+        let router = Router::<State>::new();
+        assert_eq!(router.build_name(), BuildName::UNVERSIONED);
+        let dir = addressed_dir();
+        let router = router.static_dir("/_f", dir.path()).expect("loads assets");
+        let name = router.build_name();
+        assert_ne!(name, BuildName::UNVERSIONED);
+        assert_eq!(name, BuildName::of(&router.asset_addresses()));
+        assert_eq!(router.build_name(), name);
     }
 
     // Broken once on purpose: comparing only a prefix of the query made the padded version immutable.
