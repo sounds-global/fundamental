@@ -897,6 +897,59 @@ mod tests {
     }
 
     #[test]
+    fn the_sample_page_sends_an_island_to_a_crate_the_islands_crate_uses() {
+        let page = web_page_index_rs(true);
+        assert!(!page.contains("apps/<app>/islands"), "{page}");
+        assert!(
+            page.contains("a crate the app's islands crate uses, the domain crate by default"),
+            "{page}"
+        );
+        assert!(page.contains("renders it from that crate"), "{page}");
+        assert!(page.contains("never in `pages/`"), "{page}");
+        // The islands crate's own header says the same.
+        assert!(
+            islands_lib_rs("my-site", "my_site", &AppDomains::single())
+                .contains("an `#[island]` lives in a crate this one uses"),
+        );
+    }
+
+    #[test]
+    fn the_sample_page_names_what_the_islands_home_crate_needs() {
+        let page = web_page_index_rs(true);
+        assert!(
+            page.contains("a direct `leptos` dependency with the `islands` feature"),
+            "{page}"
+        );
+        assert!(page.contains("an `ssr` feature"), "{page}");
+        assert!(page.contains("a `hydrate` feature"), "{page}");
+        assert!(page.contains("// #[island]\n// pub fn Counter()"), "{page}");
+    }
+
+    #[test]
+    fn the_sample_page_of_a_web_app_without_an_islands_crate_is_unchanged() {
+        let expected = "//! The home page, served at `/`.\n\n\
+             use fundamental::web::prelude::*;\n\n\
+             /// The page rendered at `/`. Add more files under `pages/` for more routes.\n\
+             pub fn page() -> impl IntoView {\n\
+             \x20   view! { <main><h1>\"Welcome to Fundamental\"</h1></main> }\n\
+             }\n\n\
+             // Write an `#[island]` component and render it from `page`, never on `page` itself.\n\
+             //\n\
+             // #[island]\n\
+             // fn Counter() -> impl IntoView {\n\
+             //     let (count, set) = signal(0);\n\
+             //     view! {\n\
+             //         <button on:click=move |_| set.update(|n| *n += 1)>\n\
+             //             \"clicks: \" {move || count.get()}\n\
+             //         </button>\n\
+             //     }\n\
+             // }\n\
+             //\n\
+             // Then in `page`: view! { <main><Counter/></main> }\n";
+        assert_eq!(web_page_index_rs(false), expected);
+    }
+
+    #[test]
     fn web_app_sources_parse() {
         let plan = plan(&[Surface::Web]);
         for (name, src) in [
