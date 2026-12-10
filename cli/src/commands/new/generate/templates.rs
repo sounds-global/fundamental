@@ -581,10 +581,23 @@ pub(super) fn web_live_boot_rs(plan: &ProjectPlan) -> String {
 
 /// The sample home page (`pages/index.rs`), served at `/`.
 pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
-    let place = if islands_crate {
-        "// Write an `#[island]` in `apps/<app>/islands` and render it from `page`; never in `pages/`.\n"
+    // With an islands crate, the island lives where the browser bundle links it (a crate the
+    // islands crate uses), so the sample is `pub` for the page to import it from there.
+    let (place, vis, render) = if islands_crate {
+        (
+            "// Write an `#[island]` in a crate the app's islands crate uses, the domain crate by default:\n\
+             // the page renders it from that crate. It is written there, never in `pages/`. That crate\n\
+             // needs a direct `leptos` dependency with the `islands` feature, an `ssr` feature and\n\
+             // a `hydrate` feature. Put this sample in that crate:\n",
+            "pub ",
+            "// Then in `page`, with `Counter` imported from that crate: view! { <main><Counter/></main> }\n",
+        )
     } else {
-        "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n"
+        (
+            "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n",
+            "",
+            "// Then in `page`: view! { <main><Counter/></main> }\n",
+        )
     };
     format!(
         "//! The home page, served at `/`.\n\n\
@@ -596,7 +609,7 @@ pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
          {place}\
          //\n\
          // #[island]\n\
-         // fn Counter() -> impl IntoView {{\n\
+         // {vis}fn Counter() -> impl IntoView {{\n\
          //     let (count, set) = signal(0);\n\
          //     view! {{\n\
          //         <button on:click=move |_| set.update(|n| *n += 1)>\n\
@@ -605,7 +618,7 @@ pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
          //     }}\n\
          // }}\n\
          //\n\
-         // Then in `page`: view! {{ <main><Counter/></main> }}\n"
+         {render}"
     )
 }
 
@@ -654,6 +667,7 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
+    use crate::commands::new::islands_lib_rs;
     use crate::helpers::{AppDomains, CrateManifest, DomainCrate, DomainName};
     use std::path::{Path, PathBuf};
     use toml::Table;
