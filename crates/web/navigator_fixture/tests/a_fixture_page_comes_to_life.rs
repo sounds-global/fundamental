@@ -1,20 +1,11 @@
 //! A fixture page opened in the headless browser comes to life, its islands parents first.
 
-use std::time::Duration;
-
-use fundamental_navigator_fixture::{Fixture, in_the_browser};
+use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
 use fundamental_test_browser::{Page, SeenRequest};
-
-const HYDRATED: &str = "document.documentElement.dataset.hydration === 'complete'";
 
 /// Opens the first page and waits until its islands are live.
 async fn open_the_first_page(page: &Page, fixture: &Fixture) {
-    page.goto(&fixture.url("/"))
-        .await
-        .expect("the first page loads");
-    page.wait_for(HYDRATED, Duration::from_secs(15))
-        .await
-        .expect("hydration completes");
+    open(page, fixture, "/").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -47,13 +38,7 @@ async fn the_shells_island_and_the_pages_come_to_life_in_document_order() {
 async fn the_first_page_loads_without_an_error_or_a_failed_request() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open_the_first_page(page, fixture).await;
-        let console = page.console();
-        assert!(
-            console
-                .iter()
-                .all(|line| line.level != "error" && line.level != "exception"),
-            "{console:?}"
-        );
+        assert_no_console_error(page);
         let requests = page.requests();
         assert!(
             requests

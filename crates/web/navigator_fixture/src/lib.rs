@@ -17,20 +17,25 @@
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and six pages: `/` (`pages/index.rs`), with the
+//! and the `ShellCounter` island, and seven pages: `/` (`pages/index.rs`), with the
 //! `PageCounter` island; `/second` (`pages/second.rs`), with none; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
 //! does not carry, so its first load leaves a serialised value unread; and `/records/failing`,
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
-//! walk stops before the second name and leaves its serialised value unread.
+//! walk stops before the second name and leaves its serialised value unread; and `/disposal`
+//! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
+//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
+//! and the page's `Ticks`.
 //!
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/islands.rs`, `src/bundle.rs`,
-//! `src/real_bundle.rs`, `src/unbuilt.rs` and `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
+//! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
+//! `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -46,7 +51,9 @@
 //!   from that crate.
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
-//!   `fundamental_test_browser::Page` for its page. Either bounds it by [`BUDGET`] and ends its
+//!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
+//!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
 //!   run starts a browser and every run that does holds it to the `browsers` group: both forms
@@ -58,22 +65,27 @@
 
 #![forbid(unsafe_code)]
 
+mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
 mod in_the_browser;
 mod islands;
+mod open;
 mod real_bundle;
 mod routes;
 mod stand_in;
 mod unbuilt;
 
+pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
 pub(crate) use fundamental_navigator_fixture_islands::{
-    FailingIsland, PageCounter, RecordName, ShellCounter, UnbundledRecordName,
+    Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
+    UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub use open::open;
 
 /// The routes generated from `pages/`.
 mod pages {

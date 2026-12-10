@@ -6,30 +6,47 @@
 
 #![forbid(unsafe_code)]
 
+mod controls;
 mod failing_island;
 mod name_resource;
 mod page_counter;
+mod probe;
+mod probe_frame;
 mod record_name;
 mod records;
+mod run_probe;
 mod shell_counter;
+mod ticks;
 // Compiled for the server only: the real bundle does not carry it.
 #[cfg(not(feature = "hydrate"))]
 mod unbundled_record_name;
 
+pub use controls::Controls;
 pub use failing_island::FailingIsland;
 pub use page_counter::PageCounter;
+pub use probe::Probe;
+pub use probe_frame::ProbeFrame;
 pub use record_name::RecordName;
 pub use records::RECORDS;
+pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
 #[cfg(not(feature = "hydrate"))]
+pub use ticks::Ticks;
 pub use unbundled_record_name::UnbundledRecordName;
 
 #[cfg(feature = "hydrate")]
+use fundamental::web::{AsyncDefaultsConfig, hydrate_with};
+#[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-/// Sets up the hydration context; the island bootstrap calls it before it hydrates an island.
+/// Sets up the hydration context, as an app's hydration set-up does, with what every island
+/// of the page shares: the async defaults, whose write count the page's queries read again
+/// after, and the page's [`Ticks`]. The island bootstrap calls it before it hydrates an island.
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen]
 pub fn hydrate() {
-    fundamental::web::hydrate();
+    hydrate_with(|| {
+        AsyncDefaultsConfig::default().provide();
+        Ticks::provide();
+    });
 }

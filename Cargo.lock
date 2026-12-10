@@ -3439,6 +3439,7 @@ dependencies = [
  "fundamental_navigator_fixture_islands",
  "fundamental_test_browser",
  "futures",
+ "hydration_context",
  "leptos",
  "reqwest",
  "tempfile",
@@ -3456,6 +3457,8 @@ dependencies = [
  "serde",
  "tracing",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

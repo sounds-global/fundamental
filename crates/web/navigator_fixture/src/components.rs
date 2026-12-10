@@ -4,11 +4,14 @@
 //! The islands themselves live in the fixture's islands crate, `islands/`, not in `pages/`, as
 //! an app's do.
 
+use std::sync::Arc;
+
 use any_spawner::Executor;
 use fundamental::web::prelude::*;
+use hydration_context::SsrSharedContext;
 use tracing::debug;
 
-use crate::{FailingIsland, PageCounter, RecordName, ShellCounter};
+use crate::{Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.
@@ -17,27 +20,39 @@ use crate::{FailingIsland, PageCounter, RecordName, ShellCounter};
 /// When an island's server render carries no component id, which every `#[island]` writes.
 pub(crate) fn components() -> Vec<(&'static str, String)> {
     vec![
-        ("ShellCounter", component(view! { <ShellCounter /> })),
-        ("PageCounter", component(view! { <PageCounter /> })),
+        ("ShellCounter", component(|| view! { <ShellCounter /> })),
+        ("PageCounter", component(|| view! { <PageCounter /> })),
         (
             "RecordName",
-            component(view! { <RecordName record="ada".to_owned() /> }),
+            component(|| view! { <RecordName record="ada".to_owned() /> }),
         ),
-        ("FailingIsland", component(view! { <FailingIsland /> })),
+        ("FailingIsland", component(|| view! { <FailingIsland /> })),
+        ("Controls", component(|| view! { <Controls /> })),
+        (
+            "Probe",
+            component(|| view! { <Probe name=String::new() /> }),
+        ),
+        (
+            "ProbeFrame",
+            component(|| view! { <ProbeFrame name=String::new()>""</ProbeFrame> }),
+        ),
     ]
 }
 
-/// The component id of `island`, read from its server render.
+/// The component id of the island `island` builds, read from its server render.
 ///
 /// # Panics
 /// When the render carries no component id, which every `#[island]` writes.
-fn component(island: impl RenderHtml) -> String {
+fn component<V: RenderHtml>(island: impl FnOnce() -> V) -> String {
     // An island with a resource starts loading it as it renders, on the executor the server's
     // own render starts; an error only says it is already running.
     if let Err(error) = Executor::init_tokio() {
         debug!(%error, "the executor the islands' resources load on is already running");
     }
-    let html = Owner::new().with(|| island.to_html());
+    // Built and rendered beneath a root with a server's shared context, as a page is: an
+    // island with children asks for one.
+    let owner = Owner::new_root(Some(Arc::new(SsrSharedContext::new())));
+    let html = owner.with(|| island().to_html());
     component_id(&html)
         .unwrap_or_else(|| panic!("an island renders a component id: {html}"))
         .to_owned()
@@ -55,6 +70,8 @@ fn component_id(html: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::{component_id, components};
 
     #[test]
@@ -75,12 +92,18 @@ mod tests {
         let names: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
-            ["ShellCounter", "PageCounter", "RecordName", "FailingIsland"]
+            [
+                "ShellCounter",
+                "PageCounter",
+                "RecordName",
+                "FailingIsland",
+                "Controls",
+                "Probe",
+                "ProbeFrame"
+            ]
         );
-        let ids: Vec<&String> = components.iter().map(|(_, id)| id).collect();
-        assert!(ids.iter().all(|id| !id.is_empty()), "{components:?}");
-        for (index, id) in ids.iter().enumerate() {
-            assert!(!ids[index + 1..].contains(id), "{components:?}");
-        }
+        let ids: HashSet<&str> = components.iter().map(|(_, id)| id.as_str()).collect();
+        assert!(!ids.contains(""), "{components:?}");
+        assert_eq!(ids.len(), components.len(), "{components:?}");
     }
 }
