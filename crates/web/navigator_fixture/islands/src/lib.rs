@@ -7,9 +7,13 @@
 #![forbid(unsafe_code)]
 
 mod page_counter;
+mod record_name;
 mod shell_counter;
 
 pub use page_counter::PageCounter;
+#[cfg(not(feature = "hydrate"))]
+pub use record_name::UnbundledRecordName;
+pub use record_name::{RecordName, record_name};
 pub use shell_counter::ShellCounter;
 
 #[cfg(feature = "hydrate")]

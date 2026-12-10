@@ -17,8 +17,12 @@
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and two pages: `/` (`pages/index.rs`), with the
-//! `PageCounter` island, and `/second` (`pages/second.rs`), with none.
+//! and the `ShellCounter` island, and five pages: `/` (`pages/index.rs`), with the
+//! `PageCounter` island; `/second` (`pages/second.rs`), with none; two records,
+//! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
+//! resource loads the record's name, which the server also answers at `/names/<record>`; and
+//! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
+//! does not carry, so its first load leaves a serialised value unread.
 //!
 //! # Adding to it
 //!
@@ -63,7 +67,9 @@ mod stand_in;
 mod unbuilt;
 
 pub use fixture::Fixture;
-pub(crate) use fundamental_navigator_fixture_islands::{PageCounter, ShellCounter};
+pub(crate) use fundamental_navigator_fixture_islands::{
+    PageCounter, RecordName, ShellCounter, UnbundledRecordName,
+};
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 

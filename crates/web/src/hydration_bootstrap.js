@@ -108,6 +108,11 @@
       // walked as the body is, parents before their children. Published once the root owner is.
       window.__hydrateWithin = (root) => traverse(root, mod);
       await traverse(document.body, mod);
+      // The data serialised into the page was for the islands just walked. Leptos 0.8 never
+      // ends its first hydration in islands mode, so it is ended here: an island brought to life
+      // from now on loads its own data, never another island's. A bundle built without
+      // `fundamental_web` has no such export, and its islands are left as Leptos leaves them.
+      if (mod.fundamentalFirstWalkDone) mod.fundamentalFirstWalkDone();
       declare("complete");
     })
     .catch((error) => {

@@ -45,6 +45,8 @@ pub use web_client_error::{RemoteFault, WebClientError};
 #[cfg(feature = "hydrate")]
 mod document_locale;
 #[cfg(feature = "hydrate")]
+mod first_page_data;
+#[cfg(feature = "hydrate")]
 mod hydrate;
 #[cfg(feature = "hydrate")]
 mod hydrate_with;

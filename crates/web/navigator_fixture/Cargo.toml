@@ -13,6 +13,7 @@ description = "A small app with real pages and layouts, served to the test brows
 workspace = true
 
 [dependencies]
+any_spawner.workspace = true
 fundamental = { workspace = true, features = ["web"] }
 fundamental_build.workspace = true
 fundamental_navigator_fixture_islands = { path = "islands" }

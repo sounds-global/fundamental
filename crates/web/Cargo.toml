@@ -51,6 +51,8 @@ hydrate = [
     "dep:wasm-bindgen-futures",
     "dep:js-sys",
     "dep:send_wrapper",
+    "dep:hydration_context",
+    "hydration_context/browser",
 ]
 tauri = ["hydrate"]
 live = [

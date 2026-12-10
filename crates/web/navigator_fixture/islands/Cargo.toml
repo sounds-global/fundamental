@@ -15,11 +15,25 @@ workspace = true
 [dependencies]
 fundamental.workspace = true
 leptos = { workspace = true, features = ["islands"] }
+# An island with props derives `serde`'s traits for them.
+serde.workspace = true
 wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { workspace = true, optional = true, features = ["Response", "Window"] }
+send_wrapper = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = ["ssr"]
 # The server render, which the fixture app serves.
 ssr = ["fundamental/web", "leptos/ssr"]
 # The browser build: the fixture's real island bundle is this crate compiled to wasm with it.
-hydrate = ["fundamental/web-hydrate", "leptos/hydrate", "dep:wasm-bindgen"]
+hydrate = [
+    "fundamental/web-hydrate",
+    "leptos/hydrate",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+    "dep:send_wrapper",
+    "dep:serde_json",
+]
