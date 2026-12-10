@@ -92,6 +92,11 @@ pub use fundamental_db as db;
 #[cfg_attr(docsrs, doc(cfg(feature = "sql")))]
 pub use fundamental_sql as sql;
 
+/// The SQL repositories held in memory, for an app's tests. See [`fundamental_sql_memory`].
+#[cfg(feature = "sql-memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sql-memory")))]
+pub use fundamental_sql_memory as sql_memory;
+
 /// The wide-column adapter, over the Cassandra wire. See [`fundamental_cql`].
 #[cfg(feature = "cql")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cql")))]

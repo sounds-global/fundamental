@@ -278,8 +278,9 @@ impl SqlTupleStore {
 
     /// The point lookup of one exact edge, keyed as a write keys it.
     ///
-    /// Built once for both scopes, so they cannot derive different tuple keys.
-    pub(super) fn edge_query(
+    /// Built once for every scope and the memory store, so they cannot derive different tuple
+    /// keys.
+    pub(crate) fn edge_query(
         object: &ObjectRef,
         relation: &RelationName,
         subject: &SubjectRef,
@@ -294,7 +295,7 @@ impl SqlTupleStore {
     }
 
     /// The edge an [`edge_query`](Self::edge_query) found, if it found one.
-    pub(super) fn edge_of(tuples: Vec<RelationTuple>) -> Option<DirectEdge> {
+    pub(crate) fn edge_of(tuples: Vec<RelationTuple>) -> Option<DirectEdge> {
         tuples
             .into_iter()
             .next()
@@ -302,7 +303,7 @@ impl SqlTupleStore {
     }
 
     /// The userset edges stored on `object#relation`.
-    pub(super) fn usersets_query(
+    pub(crate) fn usersets_query(
         object: &ObjectRef,
         relation: &RelationName,
         limit: usize,
@@ -311,7 +312,7 @@ impl SqlTupleStore {
     }
 
     /// Every edge stored on `object#relation`.
-    pub(super) fn all_query(
+    pub(crate) fn all_query(
         object: &ObjectRef,
         relation: &RelationName,
         limit: usize,
@@ -324,7 +325,7 @@ impl SqlTupleStore {
     }
 
     /// The tuples naming `subject` directly, optionally narrowed.
-    pub(super) fn by_subject_query(
+    pub(crate) fn by_subject_query(
         subject: &SubjectRef,
         object_namespace: Option<&NamespaceName>,
         relation: Option<&RelationName>,

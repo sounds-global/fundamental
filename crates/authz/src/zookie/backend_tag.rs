@@ -20,6 +20,8 @@ pub enum BackendTag {
     CqlDb,
     /// The on-device offline store.
     Offline,
+    /// The in-memory store an app's tests build their authorizer over.
+    Memory,
 }
 
 impl BackendTag {
@@ -33,6 +35,7 @@ impl BackendTag {
             BackendTag::SqlDb => "c",
             BackendTag::CqlDb => "s",
             BackendTag::Offline => "o",
+            BackendTag::Memory => "m",
         }
     }
 
@@ -43,6 +46,7 @@ impl BackendTag {
             "c" => Some(BackendTag::SqlDb),
             "s" => Some(BackendTag::CqlDb),
             "o" => Some(BackendTag::Offline),
+            "m" => Some(BackendTag::Memory),
             _ => None,
         }
     }
@@ -54,6 +58,7 @@ impl fmt::Display for BackendTag {
             BackendTag::SqlDb => "sql",
             BackendTag::CqlDb => "cql",
             BackendTag::Offline => "offline",
+            BackendTag::Memory => "memory",
         };
         f.write_str(name)
     }
@@ -65,9 +70,36 @@ mod tests {
 
     #[test]
     fn code_round_trips() {
-        for tag in [BackendTag::SqlDb, BackendTag::CqlDb, BackendTag::Offline] {
+        for tag in [
+            BackendTag::SqlDb,
+            BackendTag::CqlDb,
+            BackendTag::Offline,
+            BackendTag::Memory,
+        ] {
             assert_eq!(BackendTag::from_code(tag.code()), Some(tag));
         }
         assert_eq!(BackendTag::from_code("x"), None);
+    }
+
+    #[test]
+    fn the_existing_codes_are_not_re_lettered() {
+        let codes = [
+            (BackendTag::SqlDb, "c"),
+            (BackendTag::CqlDb, "s"),
+            (BackendTag::Offline, "o"),
+            (BackendTag::Memory, "m"),
+        ];
+        for (tag, code) in codes {
+            assert_eq!(tag.code(), code, "{tag}");
+        }
+    }
+
+    #[test]
+    fn the_memory_tag_has_its_own_wire_name() {
+        assert_eq!(BackendTag::Memory.to_string(), "memory");
+        assert_eq!(
+            serde_json::to_string(&BackendTag::Memory).expect("serialize"),
+            "\"memory\""
+        );
     }
 }

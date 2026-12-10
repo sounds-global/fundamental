@@ -1,0 +1,209 @@
+//! [`MemoryTupleStore`]: the relation-tuple store held in a memory database, for an app's tests.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use fundamental_core::model::SqlDb;
+use fundamental_db::{KeyedRepository, QueryBuilder, QueryExecutor, Repository};
+use fundamental_sql_memory::MemoryDatabase;
+use tracing::{debug, instrument};
+
+use super::memory_read_scope::MemoryReadScope;
+use crate::backend::SqlTupleStore;
+use crate::backend::sql::RelationTupleRow;
+use crate::error::AuthzError;
+use crate::schema::{NamespaceName, RelationName};
+use crate::tuple::{
+    ClockScope, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef, TupleStore, WallTime,
+};
+use crate::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
+
+/// A relation-tuple store held in a [`MemoryDatabase`], for an app's tests.
+///
+/// An app's test builds its real authorizer over it (`NativeEngine` with the app's own schema),
+/// grants and revokes through the usual API, and gets the decisions production would give in
+/// milliseconds, with no container. It reads, writes and deletes as
+/// [`SqlTupleStore`] does, holding each tuple as a row of the SQL store's own tuple model in the
+/// database the test passes in, so the tuples can sit beside the app's own rows.
+///
+/// It forgets everything when the database's last clone is dropped, so it is never a
+/// production store: turn its `sql-memory` feature on under `[dev-dependencies]` only. Its
+/// zookies carry [`BackendTag::Memory`].
+///
+/// Every read of one evaluation sees the tuples as they stood when the evaluation began. Its
+/// clock follows the wall clock until [`set_now`](Self::set_now) fixes it.
+///
+/// ```rust
+/// use fundamental_authz::backend::MemoryTupleStore;
+/// use fundamental_authz::tuple::WallTime;
+/// use fundamental_sql_memory::MemoryDatabase;
+///
+/// let store = MemoryTupleStore::new(MemoryDatabase::new());
+/// // Caveats with a time window now read 2026-10-01T09:00:00Z as the time.
+/// store.set_now(WallTime::from_unix_seconds(1_790_845_200));
+/// ```
+#[derive(Clone, Debug)]
+pub struct MemoryTupleStore {
+    db: MemoryDatabase,
+    /// The instant a test fixed, shared by every clone; `None` follows the wall clock.
+    now: Arc<Mutex<Option<WallTime>>>,
+}
+
+impl MemoryTupleStore {
+    /// Holds its tuples in `db`, its clock following the wall clock.
+    #[must_use]
+    pub fn new(db: MemoryDatabase) -> Self {
+        Self {
+            db,
+            now: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Fixes the clock every later evaluation reads at `now`; called again, it moves it.
+    ///
+    /// The engine's plausibility bound still applies: an evaluation at an implausible `now`
+    /// fails with [`AuthzError::ImplausibleClock`].
+    #[instrument(skip(self))]
+    pub fn set_now(&self, now: WallTime) {
+        // The guarded value is a plain instant, so a poisoned lock still holds a whole one.
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
+    }
+
+    /// The instant an evaluation opened now reads at.
+    fn now(&self) -> WallTime {
+        self.now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(WallTime::now)
+    }
+
+    /// A copy of every tuple as it stands now, for one evaluation to read.
+    async fn snapshot(&self) -> Result<MemoryDatabase, AuthzError> {
+        let rows = self
+            .db
+            .repository::<RelationTupleRow>()
+            .execute(&QueryBuilder::<RelationTupleRow, SqlDb>::new())
+            .await?;
+        let copy = MemoryDatabase::new();
+        let held = copy.repository::<RelationTupleRow>();
+        for row in &rows {
+            held.upsert(row).await?;
+        }
+        debug!(tuples = rows.len(), "copied the tuples for one evaluation");
+        Ok(copy)
+    }
+
+    /// Runs a filtered tuple query on the evaluation's copy: the one place rows become tuples.
+    async fn query(
+        scope: &MemoryReadScope,
+        builder: QueryBuilder<RelationTupleRow, SqlDb>,
+    ) -> Result<Vec<RelationTuple>, AuthzError> {
+        let rows = scope
+            .tuples()
+            .repository::<RelationTupleRow>()
+            .execute(&builder)
+            .await?;
+        rows.into_iter().map(RelationTupleRow::into_tuple).collect()
+    }
+}
+
+impl TupleStore for MemoryTupleStore {
+    fn backend(&self) -> BackendTag {
+        BackendTag::Memory
+    }
+
+    type Scope = MemoryReadScope;
+
+    /// Runs `body` over a copy of the tuples taken now, at the store's clock.
+    ///
+    /// One memory database already reflects every write, so every consistency reads the same.
+    #[instrument(skip(self, body))]
+    async fn evaluate<'a, F, T>(
+        &'a self,
+        consistency: Consistency,
+        body: F,
+    ) -> Result<T, AuthzError>
+    where
+        F: Fn(Arc<Self::Scope>) -> ScopedEval<'a, T> + Send + Sync + 'a,
+        T: Send + 'a,
+    {
+        let _ = consistency;
+        // Stamped before the copy, so the zookie understates freshness: the safe direction.
+        let clock = ClockScope::new(HybridClock::now(), self.now());
+        let tuples = self.snapshot().await?;
+        body(Arc::new(MemoryReadScope::new(tuples, clock))).await
+    }
+
+    #[instrument(skip(self, scope), fields(object = %object, relation = %relation, subject = %subject))]
+    async fn read_edge(
+        &self,
+        scope: &Self::Scope,
+        object: &ObjectRef,
+        relation: &RelationName,
+        subject: &SubjectRef,
+    ) -> Result<Option<DirectEdge>, AuthzError> {
+        let tuples = Self::query(scope, SqlTupleStore::edge_query(object, relation, subject)).await?;
+        Ok(SqlTupleStore::edge_of(tuples))
+    }
+
+    #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
+    async fn read_usersets(
+        &self,
+        scope: &Self::Scope,
+        object: &ObjectRef,
+        relation: &RelationName,
+        limit: usize,
+    ) -> Result<Vec<RelationTuple>, AuthzError> {
+        Self::query(scope, SqlTupleStore::usersets_query(object, relation, limit)).await
+    }
+
+    #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
+    async fn read_all(
+        &self,
+        scope: &Self::Scope,
+        object: &ObjectRef,
+        relation: &RelationName,
+        limit: usize,
+    ) -> Result<Vec<RelationTuple>, AuthzError> {
+        Self::query(scope, SqlTupleStore::all_query(object, relation, limit)).await
+    }
+
+    #[instrument(skip(self, scope), fields(subject = %subject, limit))]
+    async fn read_by_subject(
+        &self,
+        scope: &Self::Scope,
+        subject: &SubjectRef,
+        object_namespace: Option<&NamespaceName>,
+        relation: Option<&RelationName>,
+        limit: usize,
+    ) -> Result<Vec<RelationTuple>, AuthzError> {
+        Self::query(
+            scope,
+            SqlTupleStore::by_subject_query(subject, object_namespace, relation, limit),
+        )
+        .await
+    }
+
+    /// Upserts each tuple by its identity, so a tuple given twice is held once, as given last.
+    #[instrument(skip(self, tuples), fields(tuples = tuples.len()))]
+    async fn write(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
+        let repo = self.db.repository::<RelationTupleRow>();
+        for tuple in tuples {
+            repo.upsert(&RelationTupleRow::from_tuple(tuple)?).await?;
+        }
+        Ok(HybridClock::now())
+    }
+
+    /// Deletes each tuple by its identity; one already gone is not an error.
+    #[instrument(skip(self, tuples), fields(tuples = tuples.len(), removed))]
+    async fn delete(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
+        let repo = self.db.repository::<RelationTupleRow>();
+        let mut removed = 0_usize;
+        for tuple in tuples {
+            if repo.delete(&tuple.key().as_str().to_owned()).await? {
+                removed += 1;
+            }
+        }
+        tracing::Span::current().record("removed", removed);
+        Ok(HybridClock::now())
+    }
+}
