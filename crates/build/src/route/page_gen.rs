@@ -301,8 +301,9 @@ mod tests {
         syn::parse_file(&src).expect("generated page registration must parse");
     }
 
+    /// A page route answers HTML, so the router serves it as a page: with the navigator.
     #[test]
-    fn registers_one_route_per_page() {
+    fn registers_each_page_as_one_page_route() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE), ("about.rs", PAGE)]);
         let src = render_page_registration(&tree, &dir);
         assert_eq!(
@@ -313,19 +314,6 @@ mod tests {
         assert!(src.contains("\"/\""));
         assert!(src.contains("\"/about\""));
         assert!(src.contains("fn register_pages<S>"));
-    }
-
-    /// A page route answers HTML, so the router serves it as a page: with the navigator.
-    #[test]
-    fn every_page_is_registered_as_a_page() {
-        let (tree, dir) = tree_from(&[("index.rs", PAGE), ("about.rs", PAGE)]);
-        let src = render_page_registration(&tree, &dir);
-        assert_eq!(
-            src.matches(".route(::fundamental::web::Route::streaming_page(")
-                .count(),
-            2,
-            "{src}"
-        );
     }
 
     #[test]

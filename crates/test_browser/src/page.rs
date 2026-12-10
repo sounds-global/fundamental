@@ -9,34 +9,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, instrument, warn};
 
 use crate::connection::Connection;
-use crate::{AxNode, ConsoleLine, ImageFormat, SeenRequest, TestBrowserError};
+use crate::{AxNode, CdpEvent, ConsoleLine, ImageFormat, SeenRequest, TestBrowserError};
 
 /// How long a page may take to load.
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
-
-/// What the page made while it existed.
-#[derive(Default)]
-struct Record {
-    requests: Vec<SeenRequest>,
-    /// The DevTools id of each of `requests`, at the same index; a redirect reuses its id.
-    request_ids: Vec<String>,
-    console: Vec<ConsoleLine>,
-}
-
-impl Record {
-    /// The latest request sent under the DevTools id `id`.
-    fn request(&mut self, id: &str) -> Option<&mut SeenRequest> {
-        let at = self.request_ids.iter().rposition(|seen| seen == id)?;
-        self.requests.get_mut(at)
-    }
-}
-
-/// The status of a DevTools `Response`, when it has one an HTTP status fits in.
-fn status(response: &Value) -> Option<u16> {
-    response["status"]
-        .as_u64()
-        .and_then(|status| u16::try_from(status).ok())
-}
 
 /// One page, in a browser context of its own, recording every request and console line.
 pub struct Page {
@@ -535,7 +511,9 @@ fn listen(connection: &Connection, session: String, record: Arc<Mutex<Record>>) 
             };
             match event.method.as_str() {
                 "Network.requestWillBeSent" => {
-                    let id = event.params["requestId"].as_str().unwrap_or_default();
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
                     // A redirect is the same id sent again, carrying the answer that redirected.
                     let redirected = status(&event.params["redirectResponse"]);
                     if let Some(earlier) = record.request(id) {
@@ -552,18 +530,19 @@ fn listen(connection: &Connection, session: String, record: Arc<Mutex<Record>>) 
                     record.request_ids.push(id.to_owned());
                 }
                 "Network.responseReceived" => {
-                    let id = event.params["requestId"].as_str().unwrap_or_default();
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
                     let answered = status(&event.params["response"]);
                     if let Some(request) = record.request(id) {
                         request.status = answered;
                     }
                 }
                 "Network.loadingFailed" => {
-                    let id = event.params["requestId"].as_str().unwrap_or_default();
-                    let failure = event.params["errorText"]
-                        .as_str()
-                        .unwrap_or("failed")
-                        .to_owned();
+                    let Some(id) = request_id(&event) else {
+                        continue;
+                    };
+                    let failure = loading_failure(&event.params);
                     if let Some(request) = record.request(id) {
                         request.failure = Some(failure);
                     }
@@ -640,4 +619,55 @@ fn navigated(detail: &str) -> bool {
     ]
     .iter()
     .any(|sign| detail.contains(sign))
+}
+
+/// What the page made while it existed.
+#[derive(Default)]
+struct Record {
+    requests: Vec<SeenRequest>,
+    /// The DevTools id of each of `requests`, at the same index; a redirect reuses its id.
+    request_ids: Vec<String>,
+    console: Vec<ConsoleLine>,
+}
+
+impl Record {
+    /// The latest request sent under the DevTools id `id`.
+    fn request(&mut self, id: &str) -> Option<&mut SeenRequest> {
+        let at = self.request_ids.iter().rposition(|seen| seen == id)?;
+        self.requests.get_mut(at)
+    }
+}
+
+/// The status of a DevTools `Response`, when it has one an HTTP status fits in.
+fn status(response: &Value) -> Option<u16> {
+    response["status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok())
+}
+
+/// The DevTools id of the request a `Network` event is about.
+///
+/// An event that names none can be matched to no request, so it is logged and skipped.
+fn request_id(event: &CdpEvent) -> Option<&str> {
+    let id = event.params["requestId"].as_str();
+    if id.is_none() {
+        warn!(
+            method = %event.method,
+            "DevTools: a network event names no request, so the page's record skips it"
+        );
+    }
+    id
+}
+
+/// Why a request failed, as a `Network.loadingFailed` event words it.
+///
+/// An event that gives no reason is recorded as `failed`, and the fallback is logged.
+fn loading_failure(params: &Value) -> String {
+    params["errorText"].as_str().map_or_else(
+        || {
+            warn!("DevTools: a failed request came with no reason; it is recorded as `failed`");
+            "failed".to_owned()
+        },
+        str::to_owned,
+    )
 }

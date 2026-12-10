@@ -5,6 +5,7 @@ use std::time::Duration;
 use fundamental_test_browser::Browser;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::spawn;
 
 const PAGE: &str = "data:text/html,<!doctype html><html lang=en><title>t</title>\
 <main><h1>Hi</h1><label for=n>Name</label><input id=n>\
@@ -41,7 +42,7 @@ async fn a_page_is_driven_and_recorded() {
 async fn not_found_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("an address");
-    tokio::spawn(async move {
+    spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let mut request = [0_u8; 4096];
             let _ = stream.read(&mut request).await;

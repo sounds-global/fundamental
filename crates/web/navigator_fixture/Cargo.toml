@@ -18,6 +18,7 @@ fundamental_test_browser.workspace = true
 futures.workspace = true
 leptos = { workspace = true, features = ["islands", "ssr"] }
 tokio = { workspace = true, features = ["time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true

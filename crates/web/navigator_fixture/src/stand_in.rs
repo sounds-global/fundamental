@@ -14,6 +14,9 @@ const WASM: &str = "/_fundamental/app_bg.wasm";
 const MODULE: &str = include_str!("stand_in.js");
 
 /// `router`, serving the stand-in at [`BUNDLE`] and an empty wasm beside it.
+///
+/// # Panics
+/// When an island's server render carries no component id, which every `#[island]` writes.
 pub(crate) fn serve<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,

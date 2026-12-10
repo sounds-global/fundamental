@@ -27,9 +27,14 @@ The first public release.
   head: a page with an island bundle, a page without one, and an app's own document, which is not
   changed. A router holds it once it has a page: a page route, or a not-found, gate or error
   page. The page tree generated from `pages/` registers each of its pages as a page route
-  (`Route::streaming_page`), so a generated app serves the script too. The script is not inline, so the content
-  security policy is unchanged. For now it only declares `data-navigation="idle"` on `<html>`.
-  `NAVIGATOR_PATH` names its address.
+  (`Route::streaming_page`), so a generated app serves the script too. The script is not
+  inline, so the content security policy is unchanged. For now it only declares
+  `data-navigation="idle"` on `<html>`. `NAVIGATOR_PATH` names its address.
+- The test browser records how each request a page made was answered. `SeenRequest` carries
+  the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
+  answer came, and `SeenRequest::failed` says whether the request failed: answered with a client
+  or server error, or not at all. A request still waiting has not failed. `SeenRequest` is
+  `#[non_exhaustive]`, so it can grow: read its fields, and build none outside the crate.
 - Jobs as functions. `#[job]` on an `async fn name(ctx: JobContext<'_, State>, job:
   &FiringJob<Name>) -> Result<Fire, AnyError>` declares a durable job and emits the marker type
   `Name`, a job kind of one kind: schedule, move and cancel the job by it through `ScheduleJobs`.

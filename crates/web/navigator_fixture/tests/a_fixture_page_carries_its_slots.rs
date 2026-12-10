@@ -1,9 +1,10 @@
 //! The fixture's pages are served with the slots of their generated layout chain.
 
 use fundamental_navigator_fixture::Fixture;
+use reqwest::get;
 
 async fn body(fixture: &Fixture, path: &str) -> String {
-    let response = reqwest::get(fixture.url(path)).await.expect("request sent");
+    let response = get(fixture.url(path)).await.expect("request sent");
     assert_eq!(response.status(), 200, "{path}");
     response.text().await.expect("text body")
 }
