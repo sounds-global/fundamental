@@ -334,7 +334,8 @@ fn run_mobile(
 /// Run `command` to its end; a program that cannot start or exits non-zero is an error, which
 /// the dispatch logs.
 ///
-/// `platform` and the `program` it runs are recorded on the span, the error and the events.
+/// `platform` and the `program` it runs are recorded on the span, so the error the dispatch
+/// logs, and the event of a clean exit, follow it.
 #[instrument(skip(command), fields(platform = ?platform, program = %program_label(platform)))]
 fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()> {
     let program = program_label(platform);
@@ -342,7 +343,7 @@ fn run_and_check(mut command: Command, platform: NativePlatform) -> CliResult<()
     check_exit(status, &program)
 }
 
-/// The command a platform runs, as the error and the events name it.
+/// The command a platform runs, as the span and the event of a clean exit name it.
 fn program_label(platform: NativePlatform) -> String {
     match platform.tauri_name() {
         Some(name) => format!("cargo tauri {name} dev"),
