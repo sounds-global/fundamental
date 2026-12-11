@@ -91,6 +91,8 @@ wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
+    "CustomEvent",
+    "CustomEventInit",
     "Document",
     "Element",
     "Event",
@@ -105,7 +107,9 @@ web-sys = { version = "0.3", optional = true, features = [
     "RequestCredentials",
     "RequestInit",
     "Response",
+    "Url",
     "Window",
+    "console",
 ] }
 
 [dev-dependencies]
