@@ -10,6 +10,8 @@
 mod authorizer;
 mod authorizer_ext;
 mod check_builder;
+mod check_many_builder;
+mod check_many_response;
 mod check_response;
 mod dyn_authorizer;
 mod expand_response;
@@ -21,12 +23,15 @@ mod locked_decision;
 #[cfg(feature = "sql")]
 mod locked_questions;
 mod native_engine;
+mod questions;
 #[cfg(feature = "sql")]
 mod transactional_authorizer;
 
 pub use authorizer::Authorizer;
 pub use authorizer_ext::AuthorizerExt;
 pub use check_builder::CheckBuilder;
+pub use check_many_builder::CheckManyBuilder;
+pub use check_many_response::CheckManyResponse;
 pub use check_response::CheckResponse;
 pub use dyn_authorizer::DynAuthorizer;
 pub use expand_response::ExpandResponse;
@@ -38,5 +43,6 @@ pub use locked_decision::LockedDecision;
 #[cfg(feature = "sql")]
 pub use locked_questions::LockedQuestions;
 pub use native_engine::NativeEngine;
+pub use questions::Questions;
 #[cfg(feature = "sql")]
 pub use transactional_authorizer::TransactionalAuthorizer;

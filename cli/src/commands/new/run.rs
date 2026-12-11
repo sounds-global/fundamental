@@ -8,7 +8,7 @@ use super::NewArgs;
 use super::generate::ProjectFiles;
 use crate::commands::scaffold::{DEFAULT_SOCKET_PORT, PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{AppDomains, DomainCrate};
+use crate::helpers::{AppDomains, DomainCrate, FUNDAMENTAL_GIT};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 
@@ -176,9 +176,9 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
     ui.section("Next steps");
     ui.command(format!("cd {}", plan.path.display()));
     ui.command("cargo run");
-    ui.note(
-        "`fundamental` is pulled from git over SSH — ensure your key has repo access (or patch a local path)",
-    );
+    ui.note(format!(
+        "`fundamental` is fetched from {FUNDAMENTAL_GIT} (to use a local checkout, change its `git` line to a `path`)"
+    ));
     if plan.worker {
         ui.note(format!(
             "configure NATS under [apps.{}] in fun.toml",

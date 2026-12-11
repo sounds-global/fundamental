@@ -32,6 +32,7 @@ tracing.workspace = true
 futures.workspace = true
 
 fundamental_sql = { workspace = true, optional = true }
+fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
 # Not `workspace = true`: its `full` features pull `mio`, which breaks the wasm build.
@@ -51,6 +52,8 @@ required-features = ["sql"]
 [features]
 default = []
 sql = ["dep:fundamental_sql"]
+# `MemoryTupleStore`, for an app's tests: turn it on under `[dev-dependencies]` only.
+sql-memory = ["sql", "dep:fundamental_sql_memory"]
 cql = ["dep:fundamental_cql"]
 offline = ["dep:fundamental_offline", "dep:tokio"]
 server = ["dep:fundamental_server", "dep:fundamental_auth"]
@@ -63,6 +66,7 @@ fundamental_authz = { path = ".", features = [
     "server",
     "offline",
     "sql",
+    "sql-memory",
     "cql",
     "service",
 ] }
@@ -78,6 +82,7 @@ fundamental_test_containers = { workspace = true, features = [
 ] }
 uuid = { workspace = true, features = ["v4"] }
 # `no-env-filter`: the log assertions must not depend on `RUST_LOG`.
+tracing-subscriber.workspace = true
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 criterion.workspace = true
 

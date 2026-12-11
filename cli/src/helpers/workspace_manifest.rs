@@ -121,28 +121,36 @@ impl WorkspaceManifest {
     }
 
     /// Lists each of `members` in the `Cargo.toml` of the workspace rooted at `root`, reading it
-    /// once and writing it once, so a failed edit leaves it as it was; see
-    /// [`Self::ensure_workspace_member`] for how each is listed.
+    /// once and writing it once, and only when a member was listed, so a failed edit leaves it as
+    /// it was. See [`Self::ensure_workspace_member`] for how each member is listed.
     ///
     /// # Errors
     /// [`CliError::FileIo`] if it cannot be read or written, [`CliError::TomlSyntax`] if it is not
     /// valid TOML, or [`CliError::TomlParse`] when `workspace` is not a table or its `members` is
     /// not an array.
-    #[instrument(skip_all, fields(path = %Self::path_in(root).display(), members = members.len()))]
+    #[instrument(
+        skip_all,
+        fields(path = %Self::path_in(root).display(), members = members.len())
+    )]
     pub(crate) fn list_workspace_members(
         root: &Path,
         members: &[impl AsRef<str>],
     ) -> Result<(), CliError> {
         let mut workspace = Self::load(root)?;
+        let mut listed = false;
         for member in members {
-            workspace.ensure_workspace_member(member.as_ref())?;
+            listed |= workspace.ensure_workspace_member(member.as_ref())?;
         }
-        workspace.save()
+        if listed {
+            workspace.save()?;
+        }
+        Ok(())
     }
 
     /// Lists `member` in `[workspace] members`, keeping the layout; the table and the array are
     /// created when absent. A member an entry already covers, by its path or as cargo reads a
-    /// glob, segment by segment with `*` and `?`, is not listed again, which is logged.
+    /// glob, segment by segment with `*` and `?`, is not listed again, which is logged. Returns
+    /// whether it was listed.
     ///
     /// # Errors
     /// [`CliError::TomlParse`] when `workspace` is not a table or its `members` is not an array.
@@ -151,7 +159,7 @@ impl WorkspaceManifest {
         clippy::cognitive_complexity,
         reason = "each tracing event's expansion is counted"
     )]
-    pub(crate) fn ensure_workspace_member(&mut self, member: &str) -> Result<(), CliError> {
+    pub(crate) fn ensure_workspace_member(&mut self, member: &str) -> Result<bool, CliError> {
         let path = self.path.clone();
         let members = self
             .doc
@@ -172,11 +180,11 @@ impl WorkspaceManifest {
             .find(|entry| covers(entry, member))
         {
             debug!(member, entry, "workspace member already covered; no change");
-            return Ok(());
+            return Ok(false);
         }
         members.push(member);
         debug!(member, "listed a workspace member");
-        Ok(())
+        Ok(true)
     }
 
     /// The manifest's text as [`Self::save`] would write it.
@@ -525,8 +533,7 @@ mod tests {
     fn listing_workspace_members_in_a_root_manifest_that_is_not_toml_is_refused() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("Cargo.toml"), "[workspace\n").unwrap();
-        let error = WorkspaceManifest::list_workspace_members(tmp.path(), &["apps/main"])
-            .expect_err("not valid TOML");
+        let error = list_main(tmp.path()).expect_err("not valid TOML");
         assert!(matches!(&error, CliError::TomlSyntax { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_103");
     }
@@ -537,8 +544,7 @@ mod tests {
         let path = tmp.path().join("Cargo.toml");
         let body = "[workspace]\nmembers = \"apps/*\"\n";
         fs::write(&path, body).unwrap();
-        let error = WorkspaceManifest::list_workspace_members(tmp.path(), &["apps/main"])
-            .expect_err("members is a string");
+        let error = list_main(tmp.path()).expect_err("members is a string");
         assert!(matches!(&error, CliError::TomlParse { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_011");
         assert_eq!(fs::read_to_string(&path).unwrap(), body);
@@ -547,8 +553,7 @@ mod tests {
     #[test]
     fn listing_workspace_members_in_a_missing_root_manifest_is_a_file_error() {
         let tmp = TempDir::new().unwrap();
-        let error = WorkspaceManifest::list_workspace_members(tmp.path(), &["apps/main"])
-            .expect_err("no file");
+        let error = list_main(tmp.path()).expect_err("no file");
         assert!(matches!(&error, CliError::FileIo { .. }), "{error:?}");
         assert_eq!(error.error_code(), "CLI_102");
     }
@@ -567,6 +572,34 @@ mod tests {
                 ("path", &tmp.path().join("Cargo.toml").display().to_string()),
                 ("members", "2"),
             ],
+        );
+    }
+
+    /// Lists `apps/main` in the workspace rooted at `root`.
+    fn list_main(root: &Path) -> Result<(), CliError> {
+        WorkspaceManifest::list_workspace_members(root, &["apps/main"])
+    }
+
+    #[test]
+    fn listing_members_already_covered_keeps_the_manifest_s_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let body = "[workspace]\nmembers = [ \"apps/*\" ]   # mine\n";
+        fs::write(&path, body).unwrap();
+        list_main(tmp.path()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), body);
+    }
+
+    #[test]
+    fn listing_a_member_leaves_a_patch_table_the_workspace_has_as_it_is() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("Cargo.toml");
+        let patch = "\n[patch.crates-io]\nsqlx-sqlite = { git = \"https://example.com/x\" }\n";
+        fs::write(&path, format!("[workspace]\nmembers = []\n{patch}")).unwrap();
+        list_main(tmp.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("[workspace]\nmembers = [\"apps/main\"]\n{patch}")
         );
     }
 

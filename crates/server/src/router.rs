@@ -13,12 +13,13 @@ use tracing::{Instrument, debug, warn};
 
 use crate::address_stylesheet::address_stylesheet;
 use crate::audience::Audience;
+use crate::build_name::NamedAssets;
 use crate::error_page::ErrorPage;
 use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
 use crate::live_reload::{LIVE_PATH, LIVE_SCRIPT, LIVE_SCRIPT_PATH, LiveReload, LiveReloadMounted};
 use crate::middleware::{ErasedMiddleware, Middleware};
-use crate::navigator::{NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
+use crate::navigator::{NAVIGATE_HEADER, NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
 use crate::route::Route;
 use crate::route_pattern::RoutePattern;
 use crate::segment_ledger::SegmentLedger;
@@ -28,7 +29,7 @@ use crate::server_action::ServerAction;
 use crate::static_asset::StaticAsset;
 use crate::static_source::StaticSource;
 use crate::{
-    BodyPolicy, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
+    BodyPolicy, BuildName, Method, PathParams, PathShape, Redirect, ServerError, ServerRequest,
     ServerResponse, ServerResult, StreamedResponse,
 };
 
@@ -59,8 +60,10 @@ pub struct Router<S> {
     disk_dirs: Vec<(String, PathBuf)>,
     /// Cache policies for static assets, as (url prefix, `Cache-Control`).
     static_cache: Vec<(String, &'static str)>,
-    /// The version every asset and every-origin document is linked by, by path.
-    asset_addresses: Arc<AssetAddresses>,
+    /// The version every asset and every-origin document is linked by, by path, with the build's
+    /// name worked out from them by the first page that asks and kept until they change. Every
+    /// request shares both for one reference count.
+    named_assets: Arc<NamedAssets>,
     /// The paths, and directories ending in `/`, answered before admission.
     before_admission: Vec<String>,
     /// The page that answers an unmatched request from a browser; never matched by path.
@@ -91,7 +94,7 @@ impl<S> Default for Router<S> {
             documents: HashMap::new(),
             disk_dirs: Vec::new(),
             static_cache: Vec::new(),
-            asset_addresses: Arc::new(AssetAddresses::default()),
+            named_assets: Arc::default(),
             before_admission: Vec::new(),
             not_found: None,
             error_page: None,
@@ -814,7 +817,13 @@ where
     /// The version every asset and every-origin document is linked by, by path.
     #[must_use]
     pub fn asset_addresses(&self) -> Arc<AssetAddresses> {
-        Arc::clone(&self.asset_addresses)
+        Arc::clone(self.named_assets.addresses())
+    }
+
+    /// The name of the app's build, from the versions of its assets: worked out once, then kept.
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.named_assets.build_name()
     }
 
     /// Holds the navigator script, which every document a router's pages render loads.
@@ -835,7 +844,7 @@ where
     /// Holds `asset` at `key`, linked by its version unless a document is served there.
     fn hold_asset(&mut self, key: String, asset: StaticAsset) {
         if !self.documents.contains_key(&key) {
-            let addresses = Arc::make_mut(&mut self.asset_addresses);
+            let addresses = Arc::make_mut(&mut self.named_assets).addresses_mut();
             match asset.version() {
                 Some(version) => addresses.insert(&key, version.clone()),
                 None => addresses.remove(&key),
@@ -853,8 +862,9 @@ where
             );
             return (asset, 0);
         };
-        let (rewritten, references) =
-            address_stylesheet(key, css, |target| self.asset_addresses.version(target));
+        let (rewritten, references) = address_stylesheet(key, css, |target| {
+            self.named_assets.addresses().version(target)
+        });
         match references {
             0 => (asset, 0),
             _ => (asset.rewritten(rewritten.into_bytes()), references),
@@ -929,7 +939,9 @@ where
         if origin.is_none()
             && let Some(version) = asset.version()
         {
-            Arc::make_mut(&mut self.asset_addresses).insert(path, version.clone());
+            Arc::make_mut(&mut self.named_assets)
+                .addresses_mut()
+                .insert(path, version.clone());
         }
         self.documents
             .entry(path.to_owned())
@@ -1190,7 +1202,10 @@ where
         let (Some(shown), Some(page)) = (response.shown_error(), self.error_page.as_ref()) else {
             return response;
         };
-        let response = response.with_header("vary", "Sec-Fetch-Mode, Accept");
+        // Offered to a page, the envelope is a page's answer too, and varies as every one does.
+        let response = response
+            .varied_on(NAVIGATE_HEADER)
+            .with_header("vary", "Sec-Fetch-Mode, Accept");
         // A program's request keeps the envelope; no later call need ask again.
         let Some(request) = page_request else {
             return response.unmarked();
@@ -1509,7 +1524,7 @@ where
             .with_locale(parts.locale)
             .with_preferences(parts.preferences)
             .with_address(parts.address)
-            .with_asset_addresses(Arc::clone(&self.asset_addresses))
+            .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
             .with_query(parts.query)
@@ -1533,6 +1548,7 @@ where
         let query = context.query_raw().to_owned();
         let stage = self.stage_for(route);
         let page = route.is_page();
+        let navigation = page && context.has_header(NAVIGATE_HEADER);
 
         let response = match route.call_staged(outer, stage, context, body).await {
             Ok(body) => match response_redirect.take() {
@@ -1590,22 +1606,55 @@ where
 
         // Recorded headers ride the error too, so a challenge rides its 4xx. A recorded
         // `Cache-Control` replaces the router's; a `Content-Type` never relabels an error body.
-        response_headers
-            .take()
-            .into_iter()
-            .fold(response, |response, (name, value)| {
-                if name.eq_ignore_ascii_case("cache-control") {
-                    response.with_replaced_header(name, value)
-                } else if name.eq_ignore_ascii_case("content-type") {
-                    if (200..300).contains(&response.status()) {
-                        response.with_content_type(value)
+        let response =
+            response_headers
+                .take()
+                .into_iter()
+                .fold(response, |response, (name, value)| {
+                    if name.eq_ignore_ascii_case("cache-control") {
+                        response.with_replaced_header(name, value)
+                    } else if name.eq_ignore_ascii_case("content-type") {
+                        if (200..300).contains(&response.status()) {
+                            response.with_content_type(value)
+                        } else {
+                            response
+                        }
                     } else {
-                        response
+                        response.with_header(name, value)
                     }
-                } else {
-                    response.with_header(name, value)
-                }
-            })
+                });
+        if !page {
+            return response;
+        }
+        // A cache keyed on the address alone would hand a navigation render to a page load, or a
+        // streamed page to the navigator: every answer of a page, a refusal included, varies on it.
+        let response = response.varied_on(NAVIGATE_HEADER);
+        if !navigation {
+            debug!(
+                route = route.pattern().raw(),
+                navigation, "a page load keeps the page's own cache rule"
+            );
+            return response;
+        }
+        let cache_control = |response: &ServerResponse| {
+            response
+                .headers()
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+                .map(|(_, value)| value.clone())
+        };
+        let before = cache_control(&response);
+        let response = response.kept_from_shared_caches();
+        let after = cache_control(&response);
+        debug!(
+            route = route.pattern().raw(),
+            navigation,
+            replaced = before != after,
+            from = before.as_deref().unwrap_or("none"),
+            to = after.as_deref().unwrap_or("none"),
+            "a navigation render is kept from shared caches"
+        );
+        response
     }
 
     /// Renders a recorded [`Redirect`] as the reply, with one `Location`.
@@ -2269,6 +2318,18 @@ mod tests {
             router.asset_addresses().url("/_f/app.js").to_string(),
             format!("/_f/app.js?v={version}")
         );
+    }
+
+    #[test]
+    fn the_build_name_is_kept_and_follows_the_assets_it_is_worked_out_from() {
+        let router = Router::<State>::new();
+        assert_eq!(router.build_name(), BuildName::UNVERSIONED);
+        let dir = addressed_dir();
+        let router = router.static_dir("/_f", dir.path()).expect("loads assets");
+        let name = router.build_name();
+        assert_ne!(name, BuildName::UNVERSIONED);
+        assert_eq!(name, BuildName::of(&router.asset_addresses()));
+        assert_eq!(router.build_name(), name);
     }
 
     // Broken once on purpose: comparing only a prefix of the query made the padded version immutable.
@@ -4414,7 +4475,10 @@ mod tests {
         assert_eq!(header(&response, "retry-after"), ["17"]);
         assert_eq!(header(&response, "cache-control"), ["no-store"]);
         assert_eq!(header(&response, "x-robots-tag"), ["noindex"]);
-        assert_eq!(header(&response, "vary"), ["Sec-Fetch-Mode, Accept"]);
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER, "Sec-Fetch-Mode, Accept"]
+        );
         assert_eq!(response.shown_error(), None, "answered once, never again");
     }
 
@@ -4544,7 +4608,10 @@ mod tests {
         );
         assert!(!String::from_utf8_lossy(response.body()).contains("db-7"));
         assert_eq!(header(&response, "retry-after"), ["17"]);
-        assert_eq!(header(&response, "vary"), ["Sec-Fetch-Mode, Accept"]);
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER, "Sec-Fetch-Mode, Accept"]
+        );
     }
 
     #[tokio::test]
@@ -4642,7 +4709,11 @@ mod tests {
             .await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.body(), b"<p>here</p>");
-        assert!(header(&response, "vary").is_empty());
+        assert_eq!(
+            header(&response, "vary"),
+            [NAVIGATE_HEADER],
+            "a page varies on the navigation request header, never on the error page's own"
+        );
     }
 
     #[tokio::test]
@@ -4661,6 +4732,21 @@ mod tests {
                 .is_none(),
             "a program's request never pays for one"
         );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_before_the_router_varies_on_the_navigation_header() {
+        let router = router_with_an_error_page(seen());
+        let page_request = router.error_page_request(&fetch_metadata("/here", "navigate"));
+        let answered = router
+            .answer_navigation(ServerResponse::from_error(&Overloaded), page_request)
+            .await;
+        let envelope = router
+            .answer_navigation(ServerResponse::from_error(&Overloaded), None)
+            .await;
+        for response in [&answered, &envelope] {
+            assert_eq!(header(response, "vary").first(), Some(&NAVIGATE_HEADER));
+        }
     }
 
     /// What a whole site hands its pages, such as the document shell they wear.

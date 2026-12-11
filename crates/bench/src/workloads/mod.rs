@@ -5,6 +5,7 @@ pub mod action;
 pub mod config;
 pub mod mf2;
 pub mod migration;
+pub mod navigation;
 pub mod query;
 pub mod render;
 pub mod sync;

@@ -21,7 +21,7 @@ const REACHES_A_BUILD: [&str; 3] = [
     "run_in(&root, &[\"build\"",
 ];
 
-/// A test driving `fun` must be offline: a generated project's git-over-SSH dependency would be fetched.
+/// A test driving `fun` must be offline: a generated project's https git dependency would be fetched.
 const DRIVES_THE_CLI: &str = "CARGO_BIN_EXE_fun";
 
 const MUST_BE_OFFLINE: &str = "CARGO_NET_OFFLINE";
@@ -99,9 +99,9 @@ fn every_test_that_builds_a_generated_project_is_bounded_and_builds_in_its_own_d
         online.is_empty(),
         "these files drive the `fun` binary without pinning `{MUST_BE_OFFLINE}` on the \
          invocation: {online:?}\n\nA `fun` verb that ends in cargo will resolve the generated \
-         project's dependencies, and `fundamental` comes from git over SSH — so the test \
-         reaches the network, prompts for a key, and fails outright on a machine that has \
-         none. Set `.env(\"{MUST_BE_OFFLINE}\", \"true\")` on the helper that spawns `fun`; \
+         project's dependencies, and `fundamental` is a git dependency fetched over https — \
+         so the test reaches the network, and fails outright on a machine that is offline. \
+         Set `.env(\"{MUST_BE_OFFLINE}\", \"true\")` on the helper that spawns `fun`; \
          the real compiles go through `common::cargo_in_generated`, which is online on \
          purpose because its git dependencies are rewritten to local paths first."
     );

@@ -2,7 +2,7 @@
 
 use fundamental_core::model::{SqlDb, SqlModel};
 use fundamental_db::{
-    DatabaseError, Filter, IsolationLevel, KeyedRepositoryTransaction, QueryBuilder, Repository,
+    DatabaseError, IsolationLevel, KeyedRepositoryTransaction, QueryBuilder, Repository,
     RepositoryTransaction, RepositoryTransactionQuery, Transaction, TransactionOptions,
     Transactional,
 };
@@ -12,8 +12,8 @@ use tracing::{debug, instrument, warn};
 
 use super::relation_tuple_row::RelationTupleRow;
 use super::sql_read_scope::SqlReadScope;
+use super::tuple_reads;
 use super::tuple_table_problems::tuple_table_problems;
-use crate::backend::columns;
 use crate::engine::Witness;
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
@@ -267,88 +267,13 @@ impl SqlTupleStore {
         Self::query_in(&mut tx, builder).await
     }
 
-    /// Runs a filtered tuple query on `tx`: the one place stored rows become tuples.
+    /// Runs a filtered tuple query on `tx`.
     pub(super) async fn query_in(
         tx: &mut SqlTransaction,
         builder: QueryBuilder<RelationTupleRow, SqlDb>,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         let rows = RepositoryTransactionQuery::query_where(tx, &builder).await?;
-        rows.into_iter().map(RelationTupleRow::into_tuple).collect()
-    }
-
-    /// The point lookup of one exact edge, keyed as a write keys it.
-    ///
-    /// Built once for both scopes, so they cannot derive different tuple keys.
-    pub(super) fn edge_query(
-        object: &ObjectRef,
-        relation: &RelationName,
-        subject: &SubjectRef,
-    ) -> QueryBuilder<RelationTupleRow, SqlDb> {
-        let key = RelationTuple::new(object.clone(), relation.clone(), subject.clone())
-            .key()
-            .as_str()
-            .to_string();
-        QueryBuilder::<RelationTupleRow, SqlDb>::new()
-            .filter(Filter::eq(columns::TUPLE_KEY, key))
-            .limit(1)
-    }
-
-    /// The edge an [`edge_query`](Self::edge_query) found, if it found one.
-    pub(super) fn edge_of(tuples: Vec<RelationTuple>) -> Option<DirectEdge> {
-        tuples
-            .into_iter()
-            .next()
-            .map(|tuple| DirectEdge::from_caveat(tuple.caveat))
-    }
-
-    /// The userset edges stored on `object#relation`.
-    pub(super) fn usersets_query(
-        object: &ObjectRef,
-        relation: &RelationName,
-        limit: usize,
-    ) -> QueryBuilder<RelationTupleRow, SqlDb> {
-        Self::all_query(object, relation, limit).filter(Filter::ne(columns::SUBJECT_RELATION, ""))
-    }
-
-    /// Every edge stored on `object#relation`.
-    pub(super) fn all_query(
-        object: &ObjectRef,
-        relation: &RelationName,
-        limit: usize,
-    ) -> QueryBuilder<RelationTupleRow, SqlDb> {
-        QueryBuilder::<RelationTupleRow, SqlDb>::new()
-            .filter(Filter::eq(columns::OBJECT_NS, object.namespace.as_str()))
-            .filter(Filter::eq(columns::OBJECT_ID, object.id.as_str()))
-            .filter(Filter::eq(columns::RELATION, relation.as_str()))
-            .limit(limit as u64)
-    }
-
-    /// The tuples naming `subject` directly, optionally narrowed.
-    pub(super) fn by_subject_query(
-        subject: &SubjectRef,
-        object_namespace: Option<&NamespaceName>,
-        relation: Option<&RelationName>,
-        limit: usize,
-    ) -> QueryBuilder<RelationTupleRow, SqlDb> {
-        let subject_relation = subject
-            .relation
-            .as_ref()
-            .map(RelationName::as_str)
-            .unwrap_or("");
-        let mut builder = QueryBuilder::<RelationTupleRow, SqlDb>::new()
-            .filter(Filter::eq(
-                columns::SUBJECT_NS,
-                subject.object.namespace.as_str(),
-            ))
-            .filter(Filter::eq(columns::SUBJECT_ID, subject.object.id.as_str()))
-            .filter(Filter::eq(columns::SUBJECT_RELATION, subject_relation));
-        if let Some(namespace) = object_namespace {
-            builder = builder.filter(Filter::eq(columns::OBJECT_NS, namespace.as_str()));
-        }
-        if let Some(relation) = relation {
-            builder = builder.filter(Filter::eq(columns::RELATION, relation.as_str()));
-        }
-        builder.limit(limit as u64)
+        tuple_reads::tuples_of(rows)
     }
 }
 
@@ -394,9 +319,9 @@ impl TupleStore for SqlTupleStore {
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
         let tuples = self
-            .query(scope, Self::edge_query(object, relation, subject))
+            .query(scope, tuple_reads::edge_query(object, relation, subject))
             .await?;
-        Ok(Self::edge_of(tuples))
+        Ok(tuple_reads::edge_of(tuples))
     }
 
     #[instrument(skip(self, scope), fields(object = %object, relation = %relation, limit))]
@@ -407,7 +332,7 @@ impl TupleStore for SqlTupleStore {
         relation: &RelationName,
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
-        self.query(scope, Self::usersets_query(object, relation, limit))
+        self.query(scope, tuple_reads::usersets_query(object, relation, limit))
             .await
     }
 
@@ -419,7 +344,7 @@ impl TupleStore for SqlTupleStore {
         relation: &RelationName,
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
-        self.query(scope, Self::all_query(object, relation, limit))
+        self.query(scope, tuple_reads::all_query(object, relation, limit))
             .await
     }
 
@@ -434,7 +359,7 @@ impl TupleStore for SqlTupleStore {
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         self.query(
             scope,
-            Self::by_subject_query(subject, object_namespace, relation, limit),
+            tuple_reads::by_subject_query(subject, object_namespace, relation, limit),
         )
         .await
     }

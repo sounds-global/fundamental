@@ -6,21 +6,24 @@ holds it to them too.
 
 ## Two places
 
-- **Notes about this project** live in this folder: how this code base uses its stack, and its own
-  conventions. They travel with the code and are reviewed in the pull request of the ticket that
-  needed them.
-- **General notes about a technology** live once, in the shared practice notes repository named in
-  `docs/agents/stack.md`, and are reviewed in their own pull request there. A general note holds
-  nothing about a customer, a project or a person.
+- **General notes** live once, in the shared practice notes repository named in
+  `docs/agents/stack.md`, and are reviewed in their own pull request there: how to use a
+  technology, and how to build with Fundamental itself (its `fundamental` stack, written for a
+  project that uses it). A general note holds nothing about a customer, a project or a person.
+- **Notes about this project** live in this folder: only what holds in this repository alone,
+  such as its own CI lanes and internal conventions. They travel with the code and are reviewed
+  in the pull request of the ticket that needed them.
 
-When it is not clear which a finding is, it is a note about this project: that keeps it private.
+A note is general by default: if another project could reuse it, it goes to the shared notes. When
+it is not clear which a finding is, it is a general note. A general note still names no customer,
+person or secret.
 
 ## Structure
 
 One folder per stack, one note per feature:
 
 ```
-<stack>/<feature>.md          for example leptos/islands.md
+<stack>/<feature>.md          for example rust/nextest-profiles.md
 engineering/<principle>.md    principles that hold for every stack
 ```
 
@@ -49,8 +52,8 @@ general note in its own pull request on the shared repository.
 Before a ticket is implemented, its session looks up what the stack already offers and how it is
 meant to be used, in this order, and stops as soon as its questions are answered:
 
-1. the notes in this folder;
-2. the shared notes for the stacks involved, and `engineering/`;
+1. the shared notes for the stacks involved, and `engineering/`;
+2. the notes in this folder;
 3. the source of the stack, through Gortex;
 4. the technology's own documentation online.
 

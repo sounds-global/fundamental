@@ -9,7 +9,9 @@ use serde::de::DeserializeOwned;
 use std::sync::Arc;
 
 use crate::ActionDispatcher;
+use crate::BuildName;
 use crate::action_dispatcher::ActionRoutes;
+use crate::build_name::NamedAssets;
 use crate::cookie_lookup::CookieLookup;
 use crate::from_ref::FromRef;
 use crate::request_body_slot::RequestBodySlot;
@@ -36,8 +38,10 @@ pub struct HttpContext<S> {
     route_template: Option<std::sync::Arc<str>>,
     method: Option<crate::Method>,
     address: Option<RequestAddress>,
-    /// The version of every asset the router holds, for the links a page writes.
-    asset_addresses: Arc<AssetAddresses>,
+    /// The version of every asset the router holds, for the links a page writes, with the
+    /// router's one place for its build's name: one reference count, and a request that renders
+    /// no page never works the name out.
+    assets: Arc<NamedAssets>,
     /// The socket this request arrived on: the only thing in a request the caller did not write.
     peer: Option<Peer>,
     /// The streamed request body, taken once by the handler.
@@ -70,7 +74,7 @@ impl<S> HttpContext<S> {
             response_status: ResponseStatus::new(),
             response_redirect: ResponseRedirect::new(),
             address: None,
-            asset_addresses: Arc::default(),
+            assets: NamedAssets::empty(),
             route_template: None,
             method: None,
             peer: None,
@@ -289,14 +293,27 @@ impl<S> HttpContext<S> {
     /// Attaches the versions of the router's assets.
     #[must_use]
     pub fn with_asset_addresses(mut self, asset_addresses: Arc<AssetAddresses>) -> Self {
-        self.asset_addresses = asset_addresses;
+        self.assets = Arc::new(NamedAssets::new(asset_addresses));
+        self
+    }
+
+    /// Attaches the router's asset addresses together with its place for its build's name.
+    #[must_use]
+    pub(crate) fn with_named_assets(mut self, assets: Arc<NamedAssets>) -> Self {
+        self.assets = assets;
         self
     }
 
     /// The version of every asset the router holds, by path.
     #[must_use]
     pub fn asset_addresses(&self) -> &Arc<AssetAddresses> {
-        &self.asset_addresses
+        self.assets.addresses()
+    }
+
+    /// The name of the app's build, worked out from its asset addresses once per router.
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.assets.build_name()
     }
 
     /// Attaches the request headers captured at the boundary.
@@ -498,7 +515,7 @@ impl<S> HttpContext<S> {
             route_template,
             method,
             address,
-            asset_addresses,
+            assets,
             peer,
             body_stream,
             response_stream,
@@ -523,7 +540,7 @@ impl<S> HttpContext<S> {
             route_template,
             method,
             address,
-            asset_addresses,
+            assets,
             peer,
             body_stream,
             response_stream,
@@ -540,6 +557,7 @@ impl<S> HttpContext<S> {
 mod tests {
     use super::*;
     use fundamental_auth::{AuthenticatedPrincipal, UserId};
+    use fundamental_core::asset::AssetVersion;
 
     #[derive(Clone)]
     struct State {
@@ -723,6 +741,40 @@ mod tests {
         let address = RequestAddress::new(space, "nl-NL".parse().expect("tag"), "/nl", "/");
         let dutch: HttpContext<()> = HttpContext::new((), "req-1").with_address(Some(address));
         assert_eq!(dutch.href_to(&page), "/nl/waarom?refused=ACCT_004");
+    }
+
+    fn versioned_assets() -> Arc<AssetAddresses> {
+        let mut assets = AssetAddresses::default();
+        assets.insert(
+            "/_f/app.css",
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                .expect("a valid version"),
+        );
+        Arc::new(assets)
+    }
+
+    #[test]
+    fn a_request_reads_the_name_its_router_worked_out() {
+        let named = Arc::new(NamedAssets::new(versioned_assets()));
+        let routers = named.build_name();
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_named_assets(Arc::clone(&named));
+        assert_ne!(routers, BuildName::UNVERSIONED);
+        assert_eq!(ctx.build_name(), routers);
+    }
+
+    #[test]
+    fn a_context_works_the_build_name_out_from_its_asset_addresses() {
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_asset_addresses(versioned_assets());
+        assert_eq!(ctx.build_name(), BuildName::of(ctx.asset_addresses()));
+        assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+    }
+
+    #[test]
+    fn a_context_with_no_assets_has_the_unversioned_name() {
+        let bare: HttpContext<()> = HttpContext::new((), "req-1");
+        assert_eq!(bare.build_name(), BuildName::UNVERSIONED);
     }
 
     #[test]

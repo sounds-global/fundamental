@@ -12,7 +12,8 @@ use fundamental_auth::{
 };
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{
-    CheckResponse, DynAuthorizer, ExpandResponse, HasAuthorizer, ListObjectsResponse,
+    CheckManyResponse, CheckResponse, DynAuthorizer, ExpandResponse, HasAuthorizer,
+    ListObjectsResponse, Questions,
 };
 use fundamental_authz::middleware::Authorized;
 use fundamental_authz::schema::{NamespaceName, RelationName, SchemaHash};
@@ -24,9 +25,10 @@ use fundamental_macros::{Error, Namespace, PublicSegment, Validate};
 use fundamental_server::{LoginRoute, PageAuth, PublicRoute, ServerListener};
 use fundamental_web::prelude::*;
 use fundamental_web::{
-    Cache, CredentialSource, GateReason, HttpContext, LoadCx, PageContext, PagePolicy, PageRefusal,
-    PageRoute, PolicyChain, PublicSegment as _, Refused, Route, Router, ServerConfig, WebServer,
-    at, render_page,
+    AddressSpace, Cache, CredentialSource, GateReason, HttpContext, LoadCx, LocalePolicy,
+    LocalePrefixSet, LocaleSource, NAVIGATE_HEADER, PageContext, PagePolicy, PageRefusal,
+    PageRoute, PolicyChain, PublicSegment as _, Refused, Route, Router, ServerConfig, SlugTable,
+    WebServer, at, render_page,
 };
 
 #[derive(Namespace)]
@@ -86,6 +88,28 @@ impl DynAuthorizer for StubAuthorizer {
         } else {
             Ok(CheckResponse {
                 allowed: lock(&self.grants).contains(&question),
+                evaluated_at: zookie(),
+            })
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn check_many<'a>(
+        &'a self,
+        questions: Questions,
+        _consistency: Consistency,
+    ) -> Boxed<'a, CheckManyResponse> {
+        let answer = if self.failing.load(Ordering::SeqCst) {
+            Err(AuthzError::StorageDecode("the tuple store is down".into()))
+        } else {
+            let grants = lock(&self.grants);
+            Ok(CheckManyResponse {
+                answers: questions
+                    .iter()
+                    .map(|(object, relation, subject)| {
+                        grants.contains(&format!("{object}#{}@{subject}", relation.as_str()))
+                    })
+                    .collect(),
                 evaluated_at: zookie(),
             })
         };
@@ -288,6 +312,13 @@ fn home_page() -> impl IntoView {
     view! { <h1>"Home"</h1> }
 }
 
+fn hello_page() -> impl IntoView {
+    let language = use_context::<PageContext>()
+        .and_then(|page| page.locale().map(ToString::to_string))
+        .unwrap_or_default();
+    view! { <h1>{format!("Hello in {language}")}</h1> }
+}
+
 fn gate_page(refused: Refused) -> impl IntoView {
     let reason = match refused.reason() {
         GateReason::SignIn => "sign-in",
@@ -328,6 +359,7 @@ fn team_chain() -> PolicyChain<fundamental_web::Guarded> {
 fn router() -> Result<Router<AppState>, AnyError> {
     let router = Router::new()
         .route(PageRoute::new("/home", root())?.view(home_page, document))?
+        .route(PageRoute::new("/hello", root())?.view(hello_page, document))?
         .route(PageRoute::new("/teams/{team}", team_chain())?.loaded(
             (at("teams/[team]/loader.rs", load_team),),
             |(model,)| team_page(model),
@@ -504,6 +536,7 @@ fn router() -> Result<Router<AppState>, AnyError> {
             LoginRoute::new("/login"),
             &PublicRoute::exactly([
                 "/home",
+                "/hello",
                 "/open/{team}",
                 "/missing/{team}",
                 "/theirs/{team}",
@@ -539,10 +572,25 @@ struct Served {
 }
 
 async fn serve() -> Served {
+    serve_with(|config| config).await
+}
+
+/// As [`serve`], the server's configuration changed by `configure`.
+async fn serve_with(configure: impl FnOnce(ServerConfig) -> ServerConfig) -> Served {
+    serve_on(configure, router().expect("the routes compose")).await
+}
+
+/// As [`serve_with`], serving `router`.
+async fn serve_on(
+    configure: impl FnOnce(ServerConfig) -> ServerConfig,
+    router: Router<AppState>,
+) -> Served {
     let state = AppState::new();
-    let config = ServerConfig::new("127.0.0.1:0".parse().expect("an address"))
-        .with_credential_source(CredentialSource::cookie(SESSION));
-    let listener = WebServer::new(config, state.clone(), router().expect("the routes compose"))
+    let config = configure(
+        ServerConfig::new("127.0.0.1:0".parse().expect("an address"))
+            .with_credential_source(CredentialSource::cookie(SESSION)),
+    );
+    let listener = WebServer::new(config, state.clone(), router)
         .with_verifier(Sessions)
         .serve()
         .await
@@ -553,23 +601,63 @@ async fn serve() -> Served {
 struct Answer {
     status: u16,
     cache_control: Vec<String>,
+    vary: Vec<String>,
     retry_after: Option<String>,
     location: Option<String>,
     body: String,
 }
 
+/// How a request is sent: as the browser's own page load, or as the navigator's fetch with the
+/// navigation request header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Load,
+    Navigation,
+}
+
 impl Served {
     async fn navigate(&self, path: &str, user: Option<&str>) -> Answer {
+        self.send(reqwest::Method::GET, path, user, Sent::Load)
+            .await
+    }
+
+    /// A request with or without the navigation request header, the rest the same: the browser's
+    /// navigation headers, and the session of `user`.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        user: Option<&str>,
+        sent: Sent,
+    ) -> Answer {
+        let session = user.map(|user| ("cookie", format!("{SESSION}={user}")));
+        self.send_with(method, path, session.as_slice(), sent).await
+    }
+
+    /// As [`send`](Self::send), with `headers` added in place of a session.
+    async fn send_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        headers: &[(&str, String)],
+        sent: Sent,
+    ) -> Answer {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("a client");
         let mut request = client
-            .get(format!("http://{}{path}", self.listener.local_addr()))
+            .request(
+                method,
+                format!("http://{}{path}", self.listener.local_addr()),
+            )
             .header("sec-fetch-mode", "navigate")
             .header("accept", "text/html");
-        if let Some(user) = user {
-            request = request.header("cookie", format!("{SESSION}={user}"));
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        if sent == Sent::Navigation {
+            request = request.header(NAVIGATE_HEADER, "1");
         }
         let response = request.send().await.expect("a response");
         let header = |name: &str| {
@@ -586,6 +674,14 @@ impl Served {
                 .get_all("cache-control")
                 .iter()
                 .filter_map(|value| value.to_str().ok().map(str::to_owned))
+                .collect(),
+            vary: response
+                .headers()
+                .get_all("vary")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(','))
+                .map(|value| value.trim().to_ascii_lowercase())
                 .collect(),
             retry_after: header("retry-after"),
             location: header("location"),
@@ -910,5 +1006,298 @@ async fn a_loader_reads_only_the_parameters_declared_public() {
     let undeclared = served.navigate("/drafts/hello", None).await;
     assert_eq!(undeclared.status, 500, "{}", undeclared.body);
     assert!(undeclared.body.contains("Error 500"), "{}", undeclared.body);
+    served.stop().await;
+}
+
+/// The navigation request header as `Vary` names it.
+fn navigate_header() -> String {
+    NAVIGATE_HEADER.to_ascii_lowercase()
+}
+
+#[tokio::test]
+async fn every_page_response_varies_on_the_navigation_header() {
+    let served = serve().await;
+    let answers = [
+        ("/home", None),
+        ("/teams/t1", Some("alice")),
+        ("/teams/t1", None),
+        ("/teams/t1", Some("bob")),
+        ("/open/t1", None),
+        ("/missing/t1", Some("alice")),
+        ("/search?q=s", None),
+    ];
+    for (path, user) in answers {
+        for sent in [Sent::Load, Sent::Navigation] {
+            let answer = served.send(reqwest::Method::GET, path, user, sent).await;
+            assert!(
+                answer.vary.contains(&navigate_header()),
+                "{path} as {user:?}, {sent:?}: {} {:?}",
+                answer.status,
+                answer.vary
+            );
+        }
+    }
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_page_load_keeps_the_pages_own_cache_rule() {
+    let served = serve().await;
+    let load = served
+        .send(reqwest::Method::GET, "/home", None, Sent::Load)
+        .await;
+    assert_eq!(load.status, 200, "{}", load.body);
+    assert_eq!(load.cache_control, ["public, max-age=600"]);
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_navigation_render_is_never_stored_by_a_shared_cache() {
+    let served = serve().await;
+    let navigation = served
+        .send(reqwest::Method::GET, "/home", None, Sent::Navigation)
+        .await;
+    assert_eq!(navigation.status, 200, "{}", navigation.body);
+    assert_eq!(navigation.cache_control, ["private, no-cache"]);
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_navigation_already_kept_from_every_cache_stays_so() {
+    let served = serve().await;
+    let personal = served
+        .send(
+            reqwest::Method::GET,
+            "/teams/t1",
+            Some("alice"),
+            Sent::Navigation,
+        )
+        .await;
+    assert_eq!(personal.status, 200, "{}", personal.body);
+    assert_eq!(personal.cache_control, ["no-store"]);
+
+    for (path, user) in [
+        ("/teams/t1", Some("bob")),
+        ("/open/t1", None),
+        ("/missing/t1", Some("alice")),
+    ] {
+        let refused = served
+            .send(reqwest::Method::GET, path, user, Sent::Navigation)
+            .await;
+        assert_eq!(refused.cache_control, ["no-store"], "{path}");
+    }
+    served.stop().await;
+}
+
+/// The same request sent twice: as a page load, then with the navigation request header.
+async fn with_and_without_the_header(
+    served: &Served,
+    method: &reqwest::Method,
+    path: &str,
+    user: Option<&str>,
+) -> (Answer, Answer) {
+    let load = served.send(method.clone(), path, user, Sent::Load).await;
+    let navigation = served
+        .send(method.clone(), path, user, Sent::Navigation)
+        .await;
+    (load, navigation)
+}
+
+#[tokio::test]
+async fn the_header_signs_nobody_in() {
+    let served = serve().await;
+    for user in [None, Some("mallory")] {
+        for path in ["/teams/t1", "/teams/t1/settings", "/open/t1"] {
+            let (load, navigation) =
+                with_and_without_the_header(&served, &reqwest::Method::GET, path, user).await;
+            assert_ne!(load.status, 200, "{path} as {user:?}: {}", load.body);
+            assert_eq!(navigation.status, load.status, "{path} as {user:?}");
+            assert_eq!(navigation.location, load.location, "{path} as {user:?}");
+            assert!(
+                !navigation.body.contains("Team t1"),
+                "{path} as {user:?}: {}",
+                navigation.body
+            );
+        }
+    }
+    assert_eq!(
+        served.state.loads(),
+        0,
+        "no loader ran for a refused request"
+    );
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn the_header_passes_no_policy() {
+    let served = serve().await;
+    for (path, user) in [
+        ("/teams/t1", "bob"),
+        ("/teams/t1/settings", "bob"),
+        ("/teams/t2", "alice"),
+        ("/open/t2", "alice"),
+    ] {
+        let (load, navigation) =
+            with_and_without_the_header(&served, &reqwest::Method::GET, path, Some(user)).await;
+        assert_eq!(load.status, 403, "{path} as {user}: {}", load.body);
+        assert_eq!(navigation.status, load.status, "{path} as {user}");
+        assert!(
+            navigation.body.contains("Gate 403 forbidden"),
+            "{path} as {user}: {}",
+            navigation.body
+        );
+        assert!(
+            !navigation.body.contains("Team t"),
+            "{path} as {user}: {}",
+            navigation.body
+        );
+    }
+    assert_eq!(
+        served.state.loads(),
+        0,
+        "no loader ran for a refused request"
+    );
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn the_header_reaches_no_other_tenants_record() {
+    let served = serve().await;
+    let (absent_load, absent) =
+        with_and_without_the_header(&served, &reqwest::Method::GET, "/missing/t1", Some("alice"))
+            .await;
+    let (theirs_load, theirs) =
+        with_and_without_the_header(&served, &reqwest::Method::GET, "/theirs/t1", Some("alice"))
+            .await;
+    for answer in [&absent_load, &absent, &theirs_load, &theirs] {
+        assert_eq!(answer.status, 404, "{}", answer.body);
+        assert!(answer.body.contains("Not found"), "{}", answer.body);
+        assert!(!answer.body.contains("Team t1"), "{}", answer.body);
+    }
+    assert_eq!(
+        theirs.body, absent.body,
+        "nothing tells absent from someone else's, with the header too"
+    );
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn the_header_changes_no_language() {
+    let locale = |tag: &str| tag.parse().expect("a language tag");
+    let served = serve_with(|config| {
+        config.with_locale_policy(
+            LocalePolicy::new(locale("en"))
+                .with_supported(vec![locale("nl"), locale("en")])
+                .with_source(LocaleSource::cookie_then_accept_language("locale")),
+        )
+    })
+    .await;
+    for (headers, language) in [
+        (vec![("accept-language", "nl".to_owned())], "nl"),
+        (
+            vec![
+                ("accept-language", "nl".to_owned()),
+                ("cookie", "locale=en".to_owned()),
+            ],
+            "en",
+        ),
+        (vec![("cookie", "locale=nl".to_owned())], "nl"),
+    ] {
+        let load = served
+            .send_with(reqwest::Method::GET, "/hello", &headers, Sent::Load)
+            .await;
+        let navigation = served
+            .send_with(reqwest::Method::GET, "/hello", &headers, Sent::Navigation)
+            .await;
+        let expected = format!("Hello in {language}");
+        assert_eq!(load.status, 200, "{headers:?}: {}", load.body);
+        assert_eq!(navigation.status, load.status, "{headers:?}");
+        assert!(load.body.contains(&expected), "{headers:?}: {}", load.body);
+        assert!(
+            navigation.body.contains(&expected),
+            "{headers:?}: {}",
+            navigation.body
+        );
+    }
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn the_header_changes_no_language_the_address_carries() {
+    let locale = |tag: &str| tag.parse().expect("a language tag");
+    let prefixes = LocalePrefixSet::new().with("nl", locale("nl")).expect("nl");
+    let space = AddressSpace::new(prefixes, SlugTable::default())
+        .with_default_language(locale("en"))
+        .expect("en");
+    let served = serve_on(
+        |config| {
+            config.with_locale_policy(
+                LocalePolicy::new(locale("en"))
+                    .with_supported(vec![locale("nl"), locale("en")])
+                    .with_source(LocaleSource::cookie_then_accept_language("locale")),
+            )
+        },
+        router()
+            .expect("the routes compose")
+            .with_addresses(Arc::new(space)),
+    )
+    .await;
+    // The reader asks for English every other way; the address says Dutch.
+    let headers = [
+        ("accept-language", "en".to_owned()),
+        ("cookie", "locale=en".to_owned()),
+    ];
+    let load = served
+        .send_with(reqwest::Method::GET, "/nl/hello", &headers, Sent::Load)
+        .await;
+    let navigation = served
+        .send_with(
+            reqwest::Method::GET,
+            "/nl/hello",
+            &headers,
+            Sent::Navigation,
+        )
+        .await;
+    assert_eq!(load.status, 200, "{}", load.body);
+    assert_eq!(navigation.status, load.status);
+    assert!(load.body.contains("Hello in nl"), "{}", load.body);
+    assert!(
+        navigation.body.contains("Hello in nl"),
+        "{}",
+        navigation.body
+    );
+    served.stop().await;
+}
+
+#[tokio::test]
+async fn a_request_that_is_not_a_get_is_answered_as_without_the_header() {
+    let served = serve().await;
+    for (method, path, user) in [
+        (reqwest::Method::POST, "/home", None),
+        (reqwest::Method::POST, "/teams/t1", None),
+        (reqwest::Method::POST, "/teams/t1", Some("alice")),
+        (reqwest::Method::PUT, "/open/t1", Some("bob")),
+        (reqwest::Method::DELETE, "/theirs/t1", Some("alice")),
+    ] {
+        let (load, navigation) = with_and_without_the_header(&served, &method, path, user).await;
+        assert_eq!(
+            navigation.status, load.status,
+            "{method} {path} as {user:?}"
+        );
+        assert_eq!(
+            navigation.location, load.location,
+            "{method} {path} as {user:?}"
+        );
+        assert_eq!(
+            navigation.cache_control, load.cache_control,
+            "{method} {path} as {user:?}"
+        );
+        assert!(
+            !navigation.body.contains("Team t1"),
+            "{method} {path} as {user:?}: {}",
+            navigation.body
+        );
+    }
+    assert_eq!(served.state.loads(), 0, "no loader ran for another method");
     served.stop().await;
 }

@@ -9,6 +9,157 @@ The first public release.
 
 ### Added
 
+- The `fundamental_authz` crate documentation shows how to draw a page from a
+  many-question check. An example that compiles and runs declares a few relations and guards a
+  page and an action, each with its own `authorize(...)`. The page's handler asks every question
+  in one `can_each` call for the subject built from the request's principal, and the view hides
+  the buttons the answers rule out. The documentation states that the call draws and never
+  protects, so every action keeps its guard. It also gives what one call guarantees (one read
+  point, one zookie, the answers in the order asked), the 256-question limit, that an error
+  fails the whole call, and how to pin freshness with a write's zookie through
+  `at_least_as_fresh`.
+- Links to a section work after a navigation. A link to a `#fragment` of another page opens that
+  page with the element of that id at the top of its scroll container (the window, or a content
+  pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
+  keeps it clear of a sticky header and the page's `scroll-behavior` and the person's
+  reduced-motion setting decide the motion; the navigator sets none. A fragment that names no
+  element opens the page at the top. A fragment is only looked up as an id, never read as a
+  selector or put into the page as markup. A link to a section of the page on screen makes no
+  request: the browser scrolls and the address shows the fragment, and Back and Forward between
+  the two entries put the page back where the person left each. Back to a page opened at a
+  section returns to where the person had scrolled, not to the section.
+- Focus moves to the new page after a navigation swaps the content, by a link or by Back and
+  Forward, so a keyboard user's next Tab starts in the new content and not in the sidebar, and
+  a screen reader reads the new page's heading. Focus goes to the element of the new content
+  with `autofocus`; otherwise to its first `h1`, given `tabindex="-1"` so it takes focus
+  without becoming a Tab stop; otherwise to the element that holds the content. The page does
+  not scroll for it. The navigator adds no live region and no other element to announce the
+  page: give every page one `h1` at the start of its content.
+- Scroll follows the history as on a page load. The navigator takes scroll restoration over
+  from the browser: a page reached by a link starts at the top, of the window and of each
+  element around the slots that scrolls on its own (a content pane inside a fixed shell), and
+  Back and Forward bring the window and those elements back to where the person left the entry.
+  A sidebar beside the content keeps its own scroll offset. The positions are put in place in
+  the same step as the content, so the page is never seen at the top first, and at once, even
+  where the page's CSS asks for smooth scrolling. They are remembered by the entry's opaque
+  key, as numbers only.
+- A reload loses nothing. A page that is reloaded, or reached again with Back after a visit to
+  another site, opens where the person had scrolled to, in the window and in a content pane. The
+  navigator keeps the positions in the tab's `sessionStorage` when an entry is left and when the
+  page is hidden: the entries' opaque keys and numbers only, for the latest 50 entries. They
+  belong to the tab's history entries, so a second tab on the same address starts at the top.
+  Where the browser refuses the tab's storage, Back and Forward still restore within the page's
+  life, and the console says once that positions will not survive a reload.
+- The authorization engine answers many questions in one read scope. `Questions` (in
+  `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
+  order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
+  and carries no caveat context. `Engine::check_many_in` answers them inside an open read scope:
+  one answer per question in the order asked, a duplicate answered each time, all judged at the
+  scope's one `now`, never from the set index. A sub-question several questions share is decided
+  once, keyed by its subject, so a decision for one subject is never reused for another. Each
+  question is held to the `EvalLimits` as if asked alone, so a set never fails on a bound where
+  each question alone passes. Any error fails the whole call with no answers. A set of more than
+  `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
+  (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
+- The head follows the page after a navigation: the description, the canonical link, the
+  alternate links, the social tags (Open Graph on `property`, the other named `<meta>` tags) and
+  the structured data are the new page's, matched by key, so sharing, bookmarking and the tab
+  show the page the person sees. A value only the old page had is removed, one only the new page
+  has is added, and a value in both keeps its node. Every other node of the head (the character
+  set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
+  as it is. Values are written as attributes and text, never parsed as markup, and structured
+  data arrives as a data block, which never runs.
+- **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
+  its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
+  return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie
+  they were all evaluated at. `NativeEngine` answers inside one `TupleStore::evaluate` call (on
+  the SQL store, one read-only transaction), at the consistency given, never from the set index;
+  a set over `Questions::LIMIT` is refused before a read scope opens, and any error fails the
+  whole call. One `authz.check_many` span records the number of questions, the number allowed
+  and the reads used. It is for drawing a page; every action keeps its `authorize(...)` guard.
+  A hand-written `Authorizer` or `DynAuthorizer` must add `check_many`: it is required, because
+  a default asking each question alone would break the one read point. Every `Authorizer`
+  gets `DynAuthorizer::check_many` through the blanket implementation.
+- Many permission questions are asked in the fluent form, next to `can`.
+  `authz.can_each(subject, [Document::Editor, Document::Owner], "readme")` asks several
+  relations of one namespace for one subject on one object, writing the subject and the object
+  once; `.and_can(..)` and `.and_can_each(..)` add questions about other subjects, objects and
+  namespaces to the same call. Awaiting the `CheckManyBuilder` yields one `bool` per question in
+  the order asked, all from one read scope; `.response()` yields the `CheckManyResponse` with its
+  one zookie. `consistency(..)` and `at_least_as_fresh(..)` tune it as they tune `can`, and its
+  default freshness is `can`'s. An argument that fails to validate is the call's error when it is
+  awaited. It takes no caveat context, a relation of another namespace than the object's does
+  not compile, and `Questions::can_each` / `and_can_each` give the same typed form for building
+  a set by hand. It works on every `Authorizer` and on `Arc<dyn DynAuthorizer>`. The answers draw
+  a page; every action keeps its `authorize(...)` guard.
+- The navigator changes only the content when a person clicks a link to another page of the
+  app. It fetches the page's navigation render, compares the slot keys of the page on screen
+  and of the answer, outermost first, and replaces what lies below the deepest slot both share:
+  the shell keeps its nodes, the address bar shows the new address as a new history entry, the
+  tab's title is the new page's. The islands that leave are disposed while their nodes are
+  still in the page: their `on_cleanup` runs, their effects stop and their queries make no
+  further request. The islands that arrive are brought to life once their nodes are in the
+  page, parents before their children, each loading its own data; one that throws is logged by
+  its component id and the others still start. The shell's islands are neither disposed nor
+  brought to life again. A click with
+  a modifier key or another button, one a handler already cancelled, and a link to another
+  origin, another scheme, another `target` than `_self`, with `download` or with
+  `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
+  on another origin, and a page that shares no slot with the one on screen end in a full page
+  load of the address. The navigator fetches only from the app's origin, puts the answer in as
+  parsed nodes and never runs a script in it. Back and Forward to an entry whose content is not
+  on screen show its page the same way, by the entry's address, without a document request and
+  without adding an entry; an entry a page's own script pushed is shown by its address too, and
+  one whose answer is not a navigation render is reloaded in place. Each history entry the
+  navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
+  beside what a page's script stored there; an entry whose state a script set to something other
+  than a plain object keeps that value and goes without a key, with a console warning. A newer
+  navigation supersedes an older one: two quick clicks end on the last link, its request
+  aborted and its answer never applied however late it arrives, and Back pressed while a page
+  is loading ends on the page before. An aborted request is no failure: it loads no document
+  and logs no error.
+- `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
+  in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
+  the navigation request header with the resource awaited and the document sent whole. It is
+  `navigation/navigate` in `benches/instructions.rs` (with its count in
+  `benches/baseline/aarch64.json`) and in `benches/wall.rs`. `NavigationRender::new` and
+  `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
+  cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
+  step that failed and keeping its cause as the error's source.
+- The navigator patches the shell in place. After a navigation the part of the page it keeps,
+  everything outside the deepest slot both pages share, is brought in line with the new page
+  node by node: what a layout renders from the page on the server (the active link, a
+  breadcrumb, a count, a sub-menu for one section) shows the new page's values, a node that is
+  in both pages stays the same node with its scroll offset and focus, items are added and
+  removed where the lists differ, and only what differs is written. The attributes of `<html>`
+  and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
+  the client's values. The patch writes only what the app's navigation render holds and never
+  adds a script.
+- The patch keeps or replaces a shell island by its component and its props. One with the same
+  component and props is the same live instance after a navigation, with its signals, wherever
+  the new page renders it among its siblings, and the children the layout passes into it are
+  patched like any other server-rendered content. One the new page gives other props, or
+  another component at its place, is disposed, its clean-up runs, and the new page's island is
+  brought to life in its place with fresh state, loading its own data, so a shell island never
+  shows props from another page. A known limit: a kept island that hides or shows some of the
+  children passed into it itself, so that it holds another number of them than the new page
+  renders, keeps the children it holds, as no part can be told for which; the navigator says so
+  in the console at info level.
+- `PageContext::route_template` names the template of the route that answered the page
+  (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
+- A form post the navigator sends is answered as the browser's own form post. An urlencoded
+  `POST` that carries the navigation request header (`NAVIGATE_HEADER`) and that the browser marks
+  as a same-origin `fetch` (`Sec-Fetch-Mode: cors` or `same-origin`, `Sec-Fetch-Site:
+  same-origin`) counts as a person's navigation (`Audience::Navigation`): without a session it is
+  sent to sign in, and a refused input gets the error page, with the same status and the same
+  redirect address a browser form post gets. A post without the header, a post from another site
+  and a post without fetch metadata are answered as before, and the cross-site write guard decides
+  exactly as before.
+- Every page response, a refusal included, names the navigation request header
+  (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
+  hands a navigation render to a page load or a streamed page to the navigator. A navigation
+  render is never stored by a shared cache: a `Cache-Control` that would allow it becomes
+  `private, no-cache`. A page load keeps the cache headers it had.
 - Navigation renders. A page request carrying the `Fundamental-Navigate` header
   (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
   with every resource resolved in place, non-blocking ones under a suspense boundary included,
@@ -34,6 +185,17 @@ The first public release.
   A next occurrence outside the years 2000 to 2200 the job table holds is refused with
   `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
   uses it yet; repeating jobs build on it.
+- `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
+  `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
+  schema) and get real decisions in milliseconds with no container. It implements every
+  `TupleStore` read, write and delete as the SQL store does, keeping its tuples as rows of the SQL
+  store's own tuple model; every read of one evaluation sees the tuples as they stood when it
+  began; its clock follows the wall clock until a test fixes it with `set_now`; its zookies carry
+  the new `BackendTag::Memory` (wire code `m`, name `memory`). It is behind the new `sql-memory`
+  feature of `fundamental_authz` and of `fundamental`, which also re-exports
+  `fundamental_sql_memory` as `fundamental::sql_memory`. Turn it on under `[dev-dependencies]`
+  only: the store forgets everything when its database is dropped. It reads, writes and deletes
+  tuples as `SqlTupleStore` does on YugabyteDB.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.
@@ -66,6 +228,19 @@ The first public release.
   (`Route::streaming_page`), so a generated app serves the script too. The script is not
   inline, so the content security policy is unchanged. For now it only declares
   `data-navigation="idle"` on `<html>`. `NAVIGATOR_PATH` names its address.
+- Every document names the app's build once, in its head: `<meta name="fundamental-build"
+  content="…">` (`BUILD_META`), put in with the navigator script, so an app's own document gets
+  it without being changed. A navigation render carries the same name in the
+  `Fundamental-Build` header (`BUILD_HEADER`). `BuildName::of` derives the name from the
+  versions of the router's assets, which asset addresses already make public: a 16-character
+  hex digest that two routers with the same asset versions share and that changes with the
+  version of any one asset. It holds no secret, no host name and no time of build. A router
+  with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
+  The name is worked out once per router, when a page first asks for it, and kept until the
+  router's assets change (`Router::build_name`); a request that renders no page never works it
+  out. Every request (`HttpContext::build_name`) and page (`PageContext::build_name`) reads
+  that one name. A page context built without one works it out from its asset addresses.
+  `AssetAddresses::iter` lists a router's versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
   answer came, and `SeenRequest::failed` says whether the request failed: answered with a client
@@ -1151,6 +1326,37 @@ The first public release.
 
 ### Changed
 
+- Three dependencies move off versions with open RustSec advisories, so a project on
+  `fundamental` passes `cargo deny check advisories` for them once its lock moves
+  (`cargo update -p fundamental`): `fundamental_offline` takes rusqlite 0.41, whose
+  `libsqlite3-sys` 0.39 bundles SQLite 3.54 or later (RUSTSEC-2026-0459);
+  `fundamental_keys` takes ed25519-dalek 3, on curve25519-dalek 5.1 (RUSTSEC-2026-0620), and
+  p256 0.14, on crypto-bigint 0.7 (RUSTSEC-2026-0387). No public API changes. `fundamental_nats`
+  still reaches curve25519-dalek 4 through async-nats, whose newest release (0.53) requires
+  nkeys 0.4 on ed25519-dalek 2, so a project with the `nats` feature sees RUSTSEC-2026-0620
+  until async-nats moves.
+- A hand-written `Relation` whose `relation_name()` is not a valid relation name is refused
+  with `AuthzError::InvalidName` (`AUTHZ_001`, 400) by `can`, `grant`, `revoke`, `list` and the
+  typed `Questions` and `LockedQuestions` forms, where it used to panic. A grant or revoke so
+  refused writes nothing. `#[derive(Namespace)]` only emits valid names, so derived relations
+  are unaffected.
+- `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
+  `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
+  `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
+  a SQL database resolves with no patch. The patch `fun` used to write named a version cargo no
+  longer picks, so every cargo command in the project warned that it "was not used in the crate
+  graph". A project created before this change keeps its `[patch.crates-io]` line, which no
+  command touches: delete it when you update `fundamental`. The line points `sqlx-sqlite` at the
+  `fundamental` git repository, which no longer holds a `sqlx-sqlite` package, so once the
+  project's lock moves to a newer `fundamental` commit, cargo refuses to resolve the workspace
+  until the line is gone. This replaces the earlier entries saying that every app workspace
+  carries the patch and that `fun add` and `fun generate` add it.
+- `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
+  the public repository, and keeps the hint that a local checkout is used by changing the `git`
+  line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
+  check your key: the https URL it writes needs no key. The workspace manifest, the native
+  crate's manifest and the note all read the one URL, so they cannot disagree. The files
+  `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
@@ -1397,7 +1603,7 @@ The first public release.
   wired a `Runtime` and gated each surface on `surface_enabled` is gone, and with it a web
   app's `pages/document.rs` (its pages wear the app's document shell) and the per-app tracing
   setup (the `App` installs telemetry). An app crate asks for `fundamental`'s `app` feature
-  and each surface's, so the workspace always carries the `sqlx-sqlite` patch.
+  and each surface's.
 - `fun add surface worker|socket|api|sync` adds the surface's one builder line to `app()` in
   the app's `lib.rs`, right after `fundamental::app!()`, with its handlers, its mount macro
   and its `fundamental` feature, and leaves `main.rs` alone: the line is generated, so the
@@ -1619,6 +1825,63 @@ The first public release.
 
 ### Fixed
 
+- A `fun` command that edits `fun.toml` (`fun add ...` and the others) no longer leaves an
+  untracked file in the project. The `.fun/` folder that holds the manifest's lock ignores
+  itself: it gets a `.gitignore` holding `*` when it has none, the way Cargo's `target/` does,
+  so a project need not list `.fun/` in its own `.gitignore`. A `.gitignore` already in
+  `.fun/` is left as it is.
+- The sample home page (`pages/index.rs`) of a web app with an islands crate, written by
+  `fun new --surfaces web` and `fun add surface web`, no longer says to write an `#[island]` in
+  `apps/<app>/islands`, where the app's pages cannot reach it. It says an island lives in a crate
+  the islands crate uses, the domain crate by default, that the page renders it from that crate,
+  that it is never written in `pages/`, and that this crate needs a direct `leptos` dependency with the
+  `islands` feature, an `ssr` feature and a `hydrate` feature. The commented `Counter` sample is
+  `pub`, to put in that crate. This matches the islands crate's own header and what
+  `fun add surface web` prints. The sample page of an app without an islands crate is unchanged.
+- `fun generate action <name> --app <app>` leaves a web app compiling. It imports the action's
+  marker by name in the app's `src/lib.rs` and lists it by its bare name:
+  `use domain_acme::CreateInvoice;` and `fundamental::mount_actions! { CreateInvoice }`, written
+  in one edit of the file, with the import and the list entry each printed. The form is the
+  same for an API, a web and a native app, for every app `--app main,admin` names and for the
+  apps chosen at a terminal; a project made by an older `fun` imports `domain::<Marker>`. This
+  replaces the earlier statement that `--app` writes
+  `fundamental::mount_actions! { domain_acme::CreateInvoice }`: in a web app `mount_actions!`
+  reaches each marker from its generated `actions` module, where a crate name is not found, so
+  that line failed to build. The bare name also puts the client stub at `actions::<name>`, the
+  call `fun generate action` prints for an island. Entries already in a list are left as they
+  are, and the slice, projection, message and namespace lists are written as before.
+- `fun generate action --app` knows an action an app already serves in either spelling: listed
+  by its path (`domain_acme::CreateInvoice`, as an earlier `fun` wrote it), or imported by name
+  (`use domain_acme::CreateInvoice;`, in a group or alone) and listed bare. Either is reported as
+  already listed and the app's `src/lib.rs` is left byte for byte as it was. When that file
+  already imports or lists a different item under the action's bare name, such as an action of
+  the same name from another domain, it is left as it is: a warning says the name is taken and
+  prints the import and the list entry to add by hand. No alias is written, and the action file
+  is still generated in its domain. A `src/lib.rs` that does not parse as Rust is left with a
+  warning too. Whether the file imports the action is read from its top-level `use` items alone:
+  a file whose only `use domain_acme::CreateInvoice;` sits indented inside a `mod` gets a
+  top-level import with the bare entry, where it was given the bare entry with no import and no
+  longer built.
+- Every action mount line `fun generate action` prints to paste compiles when pasted into the app
+  it is printed for, a web app included: `use domain_acme::CreateInvoice;`, then
+  `fundamental::mount_actions! { CreateInvoice }`, the form `--app` writes. That covers the lines
+  printed when no app is chosen, which named the macro without its `fundamental::` path, the
+  lines beside a mount list that is absent or no longer a plain braced list, and those for an
+  app with no surface that serves actions. No line it prints lists an action by its crate path,
+  and the island call it prints, `actions::create_invoice(req).await`, is the stub those lines
+  produce. The lines printed for slices, projections, events and namespaces are unchanged.
+- The `mount_actions!` example `fun add surface web` prints, and the comment above the empty
+  `mount_actions!` list in the `src/lib.rs` `fun new` writes for a web app, compile when copied
+  into that app: the marker imported by name, then listed bare, the form `fun generate action`
+  writes and prints, from the same function. For one domain, `use domain_acme::CreateThing;`
+  and `fundamental::mount_actions! { CreateThing }`; for several, one import per domain in the
+  order the domains are given, each sample marker named after its domain so the imports do not
+  clash: `use domain_shared::CreateSharedThing;`, `use domain_billing::CreateBillingThing;` and
+  `fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }`. This replaces the
+  earlier statement that the `fun add surface web` hint resolves when copied as written: it
+  listed `domain_<name>::CreateThing` by its crate path, which does not build in a web app,
+  and so did the library comment's `domain_<name>::<Action>`. The setup text of the other
+  surfaces is unchanged.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
@@ -1684,9 +1947,8 @@ The first public release.
   warning with the file's path and the error, instead of leaving the file there without a word.
   The fetch still fails with its own `BUILD_038` error.
 
-- `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
-  one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
-  `fun generate action` writes into a mount list. It used to print
+- The `mount_actions!` hint `fun add surface web` prints names each domain's action by its
+  marker type, one per domain in the order the domains are given. It used to print
   `domain_<name>::actions::create_thing`, a path into a private module that names the action's
   function instead of its marker type.
 - Every failed `fun` command is now logged, once, as one error event under a `command` span

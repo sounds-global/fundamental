@@ -10,7 +10,9 @@ use fundamental_core::{
     AnyError, escape,
     i18n::{self, Translator},
 };
-use fundamental_server::{HttpContext, INTERNAL_CSP_NONCE_HEADER, StreamedResponse};
+use fundamental_server::{
+    HttpContext, INTERNAL_CSP_NONCE_HEADER, NAVIGATE_HEADER, StreamedResponse,
+};
 use futures::{Stream, StreamExt, stream};
 use hydration_context::{SharedContext, SsrSharedContext};
 use leptos::{nonce::Nonce, prelude::*, tachys::ssr::StreamBuilder};
@@ -19,10 +21,10 @@ use tracing::{Instrument, debug, info_span};
 use crate::{
     PageContext, RenderedPage,
     in_language::translator_for,
-    navigation_render::{NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
+    navigation_render::{BUILD_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
     page::PageRefusal,
     render_options::RenderOptions,
-    render_page::{entity_address, name_the_address},
+    render_page::{answer_what_the_page_set, page_context},
 };
 
 const BODY_MARKER: &str = "<!--fundamental-async-body-->";
@@ -33,8 +35,9 @@ const BODY_MARKER: &str = "<!--fundamental-async-body-->";
 ///
 /// A request carrying [`NAVIGATE_HEADER`] gets a navigation render instead: the same document,
 /// rendered in order with every resource resolved in place, sent whole once the last one has,
-/// with no serialised resource data and named by [`NAVIGATION_RENDER_HEADER`]. The refusal,
-/// status, head and headers are settled at the same point for both.
+/// with no serialised resource data, named by [`NAVIGATION_RENDER_HEADER`] and carrying in
+/// [`BUILD_HEADER`] the build's name its head carries too. The refusal, status, head and headers
+/// are settled at the same point for both.
 ///
 /// # Errors
 /// The page's answer when a blocking query failed, as a loader's [`PageRefusal`] is answered:
@@ -98,6 +101,7 @@ where
         let response = match delivery {
             Delivery::Whole => {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER.to_owned());
+                ctx.set_response_header(BUILD_HEADER, page.build_name().to_string());
                 body.whole(html_stream, owner).await
             }
             Delivery::Streamed => body.stream(html_stream, &shared, owner),
@@ -290,46 +294,6 @@ where
         .split_once(BODY_MARKER)
         .expect("the document shell preserves the body argument");
     (prefix.to_owned(), suffix.to_owned())
-}
-
-fn page_context<S>(ctx: &HttpContext<S>) -> PageContext
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let params = ctx
-        .params()
-        .iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    PageContext::new(params, ctx.request_id())
-        .with_query(ctx.query_raw())
-        .with_principal(ctx.principal_opt().cloned())
-        .with_locale(ctx.locale().cloned())
-        .with_preferences(ctx.preferences().to_vec())
-        .with_address(entity_address(ctx))
-        .with_asset_addresses(Arc::clone(ctx.asset_addresses()))
-        .with_live_reload(ctx.serves_live_reload())
-        .with_document(ctx.extension::<Arc<crate::Document>>().cloned())
-        .with_shown_error(ctx.shown_error())
-}
-
-/// Puts the status and headers the page set on the response, naming its address on success.
-fn answer_what_the_page_set<S>(ctx: &HttpContext<S>, page: &PageContext)
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let status = page.take_response_status();
-    if let Some(status) = status {
-        ctx.set_response_status(status);
-    }
-    for (name, value) in page.take_response_headers() {
-        ctx.set_response_header(name, value);
-    }
-    let undisclosed =
-        ctx.segments().is_declared() && !ctx.segments().disclosable(ctx.authorized_objects());
-    if status.is_none_or(|status| (200..300).contains(&status)) && !undisclosed {
-        name_the_address(page);
-    }
 }
 
 /// Renders a page with Leptos's asynchronous SSR executor and streams the document.

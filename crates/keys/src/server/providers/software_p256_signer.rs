@@ -47,7 +47,7 @@ impl SoftwareP256Signer {
 
     fn from_signing_key(key_id: impl Into<KeyId>, key: EcdsaSigningKey) -> Result<Self, KeyError> {
         let public_key =
-            P256VerifyingKey::from_sec1(key.verifying_key().to_encoded_point(false).as_bytes())?;
+            P256VerifyingKey::from_sec1(key.verifying_key().to_sec1_point(false).as_bytes())?;
         Ok(Self {
             key_id: key_id.into(),
             key,
