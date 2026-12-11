@@ -82,6 +82,27 @@ The first public release.
   `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
   cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
   step that failed and keeping its cause as the error's source.
+- The navigator patches the shell in place. After a navigation the part of the page it keeps,
+  everything outside the deepest slot both pages share, is brought in line with the new page
+  node by node: what a layout renders from the page on the server (the active link, a
+  breadcrumb, a count, a sub-menu for one section) shows the new page's values, a node that is
+  in both pages stays the same node with its scroll offset and focus, items are added and
+  removed where the lists differ, and only what differs is written. The attributes of `<html>`
+  and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
+  the client's values. The patch writes only what the app's navigation render holds and never
+  adds a script.
+- The patch keeps or replaces a shell island by its component and its props. One with the same
+  component and props is the same live instance after a navigation, with its signals, wherever
+  the new page renders it among its siblings, and the children the layout passes into it are
+  patched like any other server-rendered content. One the new page gives other props, or
+  another component at its place, is disposed, its clean-up runs, and the new page's island is
+  brought to life in its place with fresh state, loading its own data, so a shell island never
+  shows props from another page. A known limit: a kept island that hides or shows some of the
+  children passed into it itself, so that it holds another number of them than the new page
+  renders, keeps the children it holds, as no part can be told for which; the navigator says so
+  in the console at info level.
+- `PageContext::route_template` names the template of the route that answered the page
+  (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
