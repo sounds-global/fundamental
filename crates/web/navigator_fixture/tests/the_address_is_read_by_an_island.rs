@@ -166,12 +166,17 @@ async fn a_navigation_handed_to_a_full_page_load_leaves_the_address_as_it_was() 
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/links").await;
         reads(page, "/links").await;
-        // At the end of the navigation, once the island has had its microtasks, say what it shows.
+        // At the end of the navigation, once the island has had its microtasks, write what it
+        // shows to the tab's storage: a full page load drops the console of the page it leaves.
         let _: bool = page
             .eval(
-                "(() => { document.addEventListener('fundamental:navigation', (event) => { \
-                 if (event.detail.state === 'idle') { queueMicrotask(() => console.log(\
-                 'address at the load: ' + document.querySelector('.shell-address').textContent)); } \
+                "(() => { sessionStorage.setItem('said', '[]'); \
+                 document.addEventListener('fundamental:navigation', (event) => { \
+                 if (event.detail.state === 'idle') { queueMicrotask(() => { \
+                 const said = JSON.parse(sessionStorage.getItem('said')); \
+                 said.push('address at the load: ' + \
+                 document.querySelector('.shell-address').textContent); \
+                 sessionStorage.setItem('said', JSON.stringify(said)); }); } \
                  }); return true; })()",
             )
             .await
@@ -179,12 +184,11 @@ async fn a_navigation_handed_to_a_full_page_load_leaves_the_address_as_it_was() 
         // Another root layout: the navigator hands this link to a full page load.
         page.click("#apart").await.expect("the link is clicked");
         shows(page, "Apart").await;
-        let said: Vec<String> = page
-            .console()
-            .iter()
-            .map(|line| line.text.clone())
-            .filter(|text| text.starts_with("address at the load"))
-            .collect();
+        let json: String = page
+            .eval("sessionStorage.getItem('said')")
+            .await
+            .expect("what the island showed is read");
+        let said: Vec<String> = serde_json::from_str(&json).expect("it is a list");
         assert_eq!(said, ["address at the load: /links"]);
     })
     .await;
