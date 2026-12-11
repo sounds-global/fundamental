@@ -9,7 +9,7 @@ The first public release.
 
 ### Added
 
-- The `fundamental_authz::authorizer` documentation shows how to draw a page from a
+- The `fundamental_authz` crate documentation shows how to draw a page from a
   many-question check. An example that compiles and runs declares a few relations and guards a
   page and an action, each with its own `authorize(...)`. The page's handler asks every question
   in one `can_each` call for the subject built from the request's principal, and the view hides
