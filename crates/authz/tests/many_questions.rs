@@ -2,8 +2,9 @@
 #![cfg(feature = "sql-memory")]
 #![allow(missing_docs, reason = "test binary")]
 
+mod many_questions_cases;
+
 use std::collections::BTreeMap;
-use std::fmt;
 use std::mem;
 use std::sync::{Arc, Mutex};
 
@@ -25,13 +26,11 @@ use fundamental_authz::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 use fundamental_core::Error as _;
 use fundamental_macros::Namespace;
 use fundamental_sql_memory::MemoryDatabase;
-use tracing::Subscriber;
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
+use many_questions_cases::{Spans, ask, members_of, nn, obj, rn, tuple, user};
 use tracing::subscriber::set_default;
 use tracing_subscriber::filter::LevelFilter;
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
-use tracing_subscriber::registry::{LookupSpan, Registry};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
+use tracing_subscriber::registry::Registry;
 
 // ── The store: the memory store, with every read it serves recorded ───────────────────────
 
@@ -180,28 +179,6 @@ impl TupleStore for RecordingStore {
 
 // ── The schema: documents in folders, groups, and a team of roles and capabilities ───────
 
-fn nn(name: &str) -> NamespaceName {
-    NamespaceName::new(name).expect("a valid namespace")
-}
-fn rn(name: &str) -> RelationName {
-    RelationName::new(name).expect("a valid relation")
-}
-fn obj(namespace: &str, id: &str) -> ObjectRef {
-    ObjectRef::new(nn(namespace), CanonicalId::new(id).expect("a valid id"))
-}
-fn user(id: &str) -> SubjectRef {
-    SubjectRef::leaf(nn("user"), CanonicalId::new(id).expect("a valid id"))
-}
-fn members_of(group: &str) -> SubjectRef {
-    SubjectRef::userset(
-        nn("group"),
-        CanonicalId::new(group).expect("a valid id"),
-        rn("member"),
-    )
-}
-fn tuple(object: ObjectRef, relation: &str, subject: SubjectRef) -> RelationTuple {
-    RelationTuple::new(object, rn(relation), subject)
-}
 fn computed(relation: &str) -> RewriteIr {
     RewriteIr::ComputedUserset {
         relation: rn(relation),
@@ -386,15 +363,6 @@ async fn one_by_one<S: TupleStore>(
         );
     }
     Ok(answers)
-}
-
-fn ask(questions: &[(ObjectRef, &str, SubjectRef)]) -> Questions {
-    let mut asked = questions.iter().cloned();
-    let (object, relation, subject) = asked.next().expect("at least one question");
-    asked.fold(
-        Questions::new(object, rn(relation), subject),
-        |questions, (object, relation, subject)| questions.and(object, rn(relation), subject),
-    )
 }
 
 // ── The questions type ───────────────────────────────────────────────────────────────────
@@ -1012,58 +980,15 @@ async fn many_questions_are_asked_through_the_object_safe_handle_in_app_state() 
 
 // ── The call's span ──────────────────────────────────────────────────────────────────────
 
-/// One span: its id, its module, its name, and the fields it was given or later recorded.
-type OpenedSpan = (u64, &'static str, &'static str, BTreeMap<String, String>);
-
-/// Every span opened while it is a layer of the default subscriber.
-#[derive(Clone, Default)]
-struct Spans(Arc<Mutex<Vec<OpenedSpan>>>);
-
-impl Spans {
-    /// The name and fields of every span opened outside the tuple store, whose reads open
-    /// spans of their own as they do for a single check.
-    fn above_the_store(&self) -> Vec<(&'static str, BTreeMap<String, String>)> {
-        self.0
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .filter(|(_, target, _, _)| !target.starts_with("fundamental_authz::backend"))
-            .map(|(_, _, name, fields)| (*name, fields.clone()))
-            .collect()
-    }
-}
-
-struct FieldValues<'a>(&'a mut BTreeMap<String, String>);
-
-impl Visit for FieldValues<'_> {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.0.insert(field.name().to_owned(), format!("{value:?}"));
-    }
-}
-
-impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Spans {
-    fn on_new_span(&self, span: &Attributes<'_>, id: &Id, _ctx: Context<'_, S>) {
-        let mut fields = BTreeMap::new();
-        span.record(&mut FieldValues(&mut fields));
-        self.0.lock().expect("not poisoned").push((
-            id.into_u64(),
-            span.metadata().target(),
-            span.metadata().name(),
-            fields,
-        ));
-    }
-
-    fn on_record(&self, id: &Id, values: &Record<'_>, _ctx: Context<'_, S>) {
-        let mut opened = self.0.lock().expect("not poisoned");
-        // The latest span with this id: the registry reuses the id of a closed span.
-        if let Some((_, _, _, fields)) = opened
-            .iter_mut()
-            .rev()
-            .find(|(opened, _, _, _)| *opened == id.into_u64())
-        {
-            values.record(&mut FieldValues(fields));
-        }
-    }
+/// The name and fields of every span opened outside the tuple store, whose reads open spans
+/// of their own as they do for a single check.
+fn above_the_store(spans: &Spans) -> Vec<(&'static str, BTreeMap<String, String>)> {
+    spans
+        .opened()
+        .into_iter()
+        .filter(|(target, _, _)| !target.starts_with("fundamental_authz::backend"))
+        .map(|(_, name, fields)| (name, fields))
+        .collect()
 }
 
 #[tokio::test]
@@ -1090,7 +1015,7 @@ async fn one_span_per_call_carries_the_counts_and_no_question() {
     }
 
     // One span for the call, none per question, and it carries counts only.
-    let spans = spans.above_the_store();
+    let spans = above_the_store(&spans);
     let [(name, call)] = spans.as_slice() else {
         panic!("one span for the call: {spans:?}");
     };

@@ -2,6 +2,7 @@
 #![cfg(feature = "sql")]
 #![allow(missing_docs, reason = "test binary")]
 
+mod many_questions_cases;
 mod support;
 
 use std::mem;
@@ -14,38 +15,18 @@ use fundamental_authz::schema::{
     NamespaceIr, NamespaceName, RelatedType, RelationIr, RelationName, RewriteIr, SchemaIr,
 };
 use fundamental_authz::tuple::{
-    CanonicalId, CaveatContext, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef,
-    TupleStore,
+    CaveatContext, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef, TupleStore,
 };
 use fundamental_authz::zookie::{BackendTag, Consistency, HybridTs, Zookie};
 use fundamental_db::DatabaseMetrics;
 use fundamental_sql::SqlMetrics;
 use fundamental_test_containers::sql::SqlSchema;
+use many_questions_cases::{Spans, ask, members_of, nn, obj, rn, tuple, user};
+use tracing::subscriber::set_default;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::registry::Registry;
 
 // ── The schema: documents owned by users or by a group's members ─────────────────────────
-
-fn nn(name: &str) -> NamespaceName {
-    NamespaceName::new(name).expect("a valid namespace")
-}
-fn rn(name: &str) -> RelationName {
-    RelationName::new(name).expect("a valid relation")
-}
-fn obj(namespace: &str, id: &str) -> ObjectRef {
-    ObjectRef::new(nn(namespace), CanonicalId::new(id).expect("a valid id"))
-}
-fn user(id: &str) -> SubjectRef {
-    SubjectRef::leaf(nn("user"), CanonicalId::new(id).expect("a valid id"))
-}
-fn members_of(group: &str) -> SubjectRef {
-    SubjectRef::userset(
-        nn("group"),
-        CanonicalId::new(group).expect("a valid id"),
-        rn("member"),
-    )
-}
-fn tuple(object: ObjectRef, relation: &str, subject: SubjectRef) -> RelationTuple {
-    RelationTuple::new(object, rn(relation), subject)
-}
 
 fn schema() -> Arc<SchemaIr> {
     let members = || {
@@ -81,15 +62,6 @@ fn schema() -> Arc<SchemaIr> {
             .namespace_ir(document)
             .build()
             .expect("a valid schema"),
-    )
-}
-
-fn ask(questions: &[(ObjectRef, &str, SubjectRef)]) -> Questions {
-    let mut asked = questions.iter().cloned();
-    let (object, relation, subject) = asked.next().expect("at least one question");
-    asked.fold(
-        Questions::new(object, rn(relation), subject),
-        |questions, (object, relation, subject)| questions.and(object, rn(relation), subject),
     )
 }
 
@@ -196,11 +168,31 @@ async fn many_questions_begin_exactly_one_transaction_on_the_pool() {
         .await
         .expect("granted");
     let before = transactions(&fixture.metrics);
+    let spans = Spans::default();
 
-    let response = check_many(&authz, questions()).await;
+    let response = {
+        let _default = set_default(Registry::default().with(spans.clone()));
+        check_many(&authz, questions()).await
+    };
 
     let (begun, committed) = transactions(&fixture.metrics);
     assert_eq!(response.answers.len(), questions().len());
+    // The pool's span for each transaction it begins carries the options it sent the database
+    // with `SET TRANSACTION`: the call's one transaction asked to be read-only.
+    let begins = spans
+        .opened()
+        .into_iter()
+        .filter(|(_, _, fields)| fields.get("op").map(String::as_str) == Some("\"begin\""))
+        .map(|(_, _, fields)| fields)
+        .collect::<Vec<_>>();
+    let [begin] = begins.as_slice() else {
+        panic!("one transaction begun: {begins:?}");
+    };
+    assert_eq!(
+        begin.get("read_only").map(String::as_str),
+        Some("true"),
+        "the transaction is read-only: {begin:?}"
+    );
     assert_eq!(
         begun - before.0,
         1,
