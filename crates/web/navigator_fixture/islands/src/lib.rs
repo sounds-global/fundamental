@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod commands;
 mod controls;
 mod failing_island;
 mod name_resource;
@@ -24,6 +25,7 @@ mod ticks;
 #[cfg(not(target_arch = "wasm32"))]
 mod unbundled_record_name;
 
+pub use commands::Commands;
 pub use controls::Controls;
 pub use failing_island::FailingIsland;
 pub use page_counter::PageCounter;
