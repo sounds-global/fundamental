@@ -207,13 +207,17 @@ async fn what_is_not_the_navigators_is_left_to_the_browser() {
              event.preventDefault())",
         )
         .await;
-        for id in ["plain", "targeted", "foreign", "posted", "closer"] {
+        for id in ["plain", "targeted", "foreign", "posted", "directed"] {
             run(
                 page,
                 &format!("document.querySelector('#{id}').requestSubmit()"),
             )
             .await;
         }
+        // An image button is the submitter of its form.
+        page.click("#pictured-go")
+            .await
+            .expect("the image button is pressed");
         let submits: Vec<(String, bool)> = page.eval("window.__submits").await.expect("submits");
         assert_eq!(
             submits,
@@ -222,7 +226,8 @@ async fn what_is_not_the_navigators_is_left_to_the_browser() {
                 ("targeted".to_owned(), false),
                 ("foreign".to_owned(), false),
                 ("posted".to_owned(), false),
-                ("closer".to_owned(), false),
+                ("directed".to_owned(), false),
+                ("pictured".to_owned(), false),
             ],
             "only a submit the navigator takes is cancelled by it; a handler's own is the first"
         );
@@ -231,6 +236,27 @@ async fn what_is_not_the_navigators_is_left_to_the_browser() {
             Vec::<String>::new(),
             "no navigation started"
         );
+        assert_eq!(at(page).await["path"], "/search");
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dialog_form_closes_its_dialog_and_makes_no_request() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/search").await;
+        watch_navigation(page).await;
+        run(page, "document.querySelector('#dialog').showModal()").await;
+        let requests = page.requests().len();
+        page.click("#closer-go")
+            .await
+            .expect("the button is pressed");
+        page.wait_for("!document.querySelector('#dialog').open", UNTIL_SHOWN)
+            .await
+            .expect("the dialog is closed by the browser");
+        assert_eq!(navigation_seen(page).await, Vec::<String>::new());
+        assert_eq!(page.requests().len(), requests, "no request was made");
         assert_eq!(at(page).await["path"], "/search");
         assert_no_console_error(page);
     })

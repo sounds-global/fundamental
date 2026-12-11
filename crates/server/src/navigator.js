@@ -72,9 +72,9 @@
 // It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
 // the moment a navigation starts until its answer is applied or handed to a full page load, and
 // `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
-// and when it ends, carrying the destination address, the cause (`link`, `form` or `history`) and, at
-// its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on screen,
-// as a change of the query string alone gives; `load`; or `superseded` for one a newer
+// and when it ends, carrying the destination address, the cause (`link`, `form` or `history`)
+// and, at its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on
+// screen, as a change of the query string alone gives; `load`; or `superseded` for one a newer
 // navigation or Back to the page on screen dropped). It shows nothing itself: the page on
 // screen stays in place and usable until the answer is applied.
 //
@@ -567,7 +567,8 @@
     if (form.querySelector("[dirname]") !== null) return null;
     let url;
     try {
-      url = new URL(attribute("formaction") !== null ? submitter.formAction : form.action, document.baseURI);
+      const action = attribute("formaction") !== null ? submitter.formAction : form.action;
+      url = new URL(action, document.baseURI);
     } catch (error) {
       console.warn("fundamental: a form's action could not be read; the browser sends it.", {
         action: form.getAttribute("action"),

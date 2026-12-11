@@ -13,6 +13,8 @@ use fundamental::web::prelude::*;
 /// - `#targeted`: a form with `target="_blank"`.
 /// - `#foreign`: a form whose action is on another origin.
 /// - `#posted`: a `POST` form.
+/// - `#directed`: a field with a `dirname`, which only the browser can send.
+/// - `#pictured`: an image button (`#pictured-go`), whose click position only the browser sends.
 /// - `#dialog`: a closed `<dialog>` holding a `GET` form (`#in-dialog`) and a form with
 ///   `method="dialog"` (`#closer`).
 pub fn page() -> impl IntoView {
@@ -45,6 +47,14 @@ pub fn page() -> impl IntoView {
         <form id="posted" method="post" action="/filtered">
             <input id="posted-q" type="text" name="q" value="x" />
             <button id="posted-go" type="submit">"Send"</button>
+        </form>
+        <form id="directed" method="get" action="/filtered">
+            <input id="directed-q" type="text" name="q" value="x" dirname="q.dir" />
+            <button id="directed-go" type="submit">"Search"</button>
+        </form>
+        <form id="pictured" method="get" action="/filtered">
+            <input id="pictured-q" type="text" name="q" value="x" />
+            <input id="pictured-go" type="image" name="go" alt="Search" />
         </form>
         <dialog id="dialog">
             <form id="in-dialog" method="get" action="/filtered">

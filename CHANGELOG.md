@@ -26,7 +26,8 @@ The first public release.
   string, the other buttons' are not. The browser keeps a submit event a handler already
   cancelled, a form with a `target` other than `_self`, an action on another origin or with a
   scheme other than `http` or `https`, a form that is not `GET` (`POST`, and `method="dialog"`,
-  which closes its dialog), and its own validation: a form with an invalid field sends nothing.
+  which closes its dialog), a form with a field only the browser can send (an image button, a
+  `dirname`), and its own validation: a form with an invalid field sends nothing.
   The navigation events name the cause `form`. With scripting off the same form ends on the same
   page and the same address. Nothing has to be written for it.
 - A change of the query string alone (a filter, a sort) updates the page in place. When the two
@@ -44,9 +45,9 @@ The first public release.
   starts until its answer is applied or handed to a full page load, and `idle` otherwise. The
   document gets a bubbling `fundamental:navigation` event when a navigation starts and one when
   it ends. Its `detail` holds `state` (what the attribute reads once the event is sent),
-  `destination` (the address asked for, always on the app's own origin) and `cause` (`link`, `form` or
-  `history`), and, on the event that ends it, `outcome`: `swap` when its answer was applied,
-  `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
+  `destination` (the address asked for, always on the app's own origin) and `cause` (`link`,
+  `form` or `history`), and, on the event that ends it, `outcome`: `swap` when its answer was
+  applied, `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
   Back to the page on screen) dropped it. A superseded navigation ends with its own event and the
   state stays `pending` for the newer one. The event carries nothing from the answer. The
   navigator shows nothing itself: the page on screen stays in place and usable until the answer
