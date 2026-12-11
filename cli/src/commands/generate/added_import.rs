@@ -2,7 +2,7 @@
 
 /// `source` with the line `import`, such as `use domain_acme::CreateInvoice;`, added beside its
 /// imports. Whether `source` imports the item already is the caller's to decide, from what `syn`
-/// reads of it ([`imported_as`](super::imported_as)).
+/// reads of it ([`imported_as`](super::imported_as())).
 ///
 /// The line goes after the file's last top-level `use` statement; in a file with none, after its
 /// inner doc comment and inner attributes, followed by a blank line before what comes next.
