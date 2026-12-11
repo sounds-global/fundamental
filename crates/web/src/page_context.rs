@@ -35,6 +35,7 @@ use crate::page_head::PageHead;
 #[derive(Debug, Clone)]
 pub struct PageContext {
     params: Vec<(String, String)>,
+    path: String,
     query: String,
     route_template: Option<String>,
     request_id: String,
@@ -65,6 +66,7 @@ impl PageContext {
     pub fn new(params: Vec<(String, String)>, request_id: impl Into<String>) -> Self {
         Self {
             params,
+            path: String::new(),
             query: String::new(),
             route_template: None,
             request_id: request_id.into(),
@@ -112,6 +114,19 @@ impl PageContext {
                 .as_ref()
                 .map_or_else(|| locale.clone(), |document| document.regional(locale)),
         )
+    }
+
+    /// Attaches the path the request was made at, as the browser shows it.
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = path.into();
+        self
+    }
+
+    /// The path the request was made at, as the browser shows it; empty when none was attached.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// Attaches the URL query the request carried, without the leading `?`.

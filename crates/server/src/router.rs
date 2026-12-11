@@ -1527,6 +1527,7 @@ where
             .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
+            .with_path(parts.path)
             .with_query(parts.query)
             .with_headers(parts.headers)
             .with_route_template(route.pattern().template())
@@ -4457,6 +4458,19 @@ mod tests {
             .filter(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_handler_reads_the_path_the_request_was_made_at() {
+        let response = Router::<State>::new()
+            .route(Route::html(
+                "/where",
+                |ctx: HttpContext<State>| async move { Ok(format!("path={}", ctx.path())) },
+            ))
+            .expect("unique route")
+            .dispatch(request(Method::Get, "/where"))
+            .await;
+        assert_eq!(String::from_utf8_lossy(response.body()), "path=/where");
     }
 
     #[tokio::test]

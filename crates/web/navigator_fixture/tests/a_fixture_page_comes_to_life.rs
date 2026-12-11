@@ -29,7 +29,7 @@ async fn the_shells_island_and_the_pages_come_to_life_in_document_order() {
             .eval("window.__standIn.hydrated")
             .await
             .expect("reads the stand-in's record");
-        assert_eq!(hydrated, ["ShellCounter", "PageCounter"]);
+        assert_eq!(hydrated, ["ShellCounter", "ShellAddress", "PageCounter"]);
     })
     .await;
 }
