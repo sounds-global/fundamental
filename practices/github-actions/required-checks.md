@@ -8,10 +8,14 @@ so each one decides early and reports success without building.
 
 ## What to use
 
-- A first job, `changes`, checks the code out with its history and pipes
+- A first job, `changes`, calls the reusable workflow `.github/workflows/changes.yml`, the one
+  place the decision lives. It checks the code out with its history and pipes
   `git diff --name-only --no-renames <base>...<head>` (the change against the merge base) into
   `.github/scripts/docs-only.sh`. It outputs `code=false` only for a pull request whose every
   path passes that script; a push and a manual run always get `code=true`.
+- Every way to `code=true` is logged with its reason: the event that is not a pull request, a
+  failed `git diff` (a `::warning::`, never swallowed in a pipe), or the first path that needs a
+  build, which `docs-only.sh` names on stderr.
 - Every required job keeps its name, lists `needs: changes`, runs with `if: ${{ !cancelled() }}`,
   sets `BUILD: ${{ needs.changes.outputs.code != 'false' }}` in its `env`, and gives every step
   `if: env.BUILD == 'true'` (joined with `&&` to a step's own condition). The job runs, does
@@ -50,7 +54,11 @@ so each one decides early and reports success without building.
 
 ## Where it comes from
 
-`.github/workflows/ci.yml`, `.github/workflows/native.yml`, `.github/scripts/docs-only.sh`.
-GitHub Actions documentation, "Using conditions to control job execution": "A job that is skipped
-will report its status as "Success". It will not prevent a pull request from merging, even if it
-is a required check." Checked 2026-12-11.
+`.github/workflows/changes.yml`, `.github/workflows/ci.yml`, `.github/workflows/native.yml` and
+`.github/scripts/docs-only.sh`, as of commit `6faf981`, with `actions/checkout@v4` on
+GitHub-hosted `ubuntu-latest` (Ubuntu 24.04) runners. GitHub Actions documentation (GitHub.com,
+not Enterprise Server), "Using conditions to control job execution",
+<https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution>:
+"A job that is skipped will report its status as "Success". It will not prevent a pull request
+from merging, even if it is a required check." Reusable workflows and their outputs:
+<https://docs.github.com/en/actions/sharing-automations/reusing-workflows>. Checked 2026-12-11.
