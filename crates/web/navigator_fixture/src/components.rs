@@ -12,7 +12,8 @@ use hydration_context::SsrSharedContext;
 use tracing::debug;
 
 use crate::{
-    Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter, ShellSection,
+    Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellAddress,
+    ShellCounter, ShellSection,
 };
 
 /// The name of each island and the component id the server writes for it, which the
@@ -23,6 +24,7 @@ use crate::{
 pub(crate) fn components() -> Vec<(&'static str, String)> {
     vec![
         ("ShellCounter", component(|| view! { <ShellCounter /> })),
+        ("ShellAddress", component(|| view! { <ShellAddress /> })),
         ("PageCounter", component(|| view! { <PageCounter /> })),
         (
             "RecordName",
@@ -100,6 +102,7 @@ mod tests {
             names,
             [
                 "ShellCounter",
+                "ShellAddress",
                 "PageCounter",
                 "RecordName",
                 "FailingIsland",

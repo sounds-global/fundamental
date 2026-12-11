@@ -1527,6 +1527,7 @@ where
             .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
+            .with_path(parts.path)
             .with_query(parts.query)
             .with_headers(parts.headers)
             .with_route_template(route.pattern().template())
