@@ -50,7 +50,10 @@ async fn yield_to_microtasks() {
 }
 
 #[wasm_bindgen_test]
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "the test calls the deprecated no-op to prove it does nothing"
+)]
 fn prefetch_links_does_nothing() {
     let document = web_sys::window().unwrap().document().unwrap();
     let anchor = document.create_element("a").unwrap();
