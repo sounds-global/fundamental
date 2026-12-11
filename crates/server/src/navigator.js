@@ -30,6 +30,9 @@
 // markup. Another fragment of the page on screen is the browser's to scroll to; the navigator
 // remembers where the entry left was, and Back and Forward between such entries put the page
 // back where the person left each, or, with nothing remembered, at the entry's fragment.
+// It moves focus into the content it puts in, as a page load starts the keyboard at the top: to
+// the field that asks for it with `autofocus`, else to the new content's first heading, else to
+// the element that holds the content, without scrolling. It adds no element to announce a page.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -585,6 +588,52 @@
     return arrived;
   }
 
+  // Moves focus into the content just put in, as a page load starts the keyboard at the top of
+  // the document: to the element there that asks for it with `autofocus`; else to the content's
+  // first `h1`; else to `holder`, the element that holds the content. The heading and the
+  // holder are made focusable with `tabindex="-1"`, which keeps them out of the Tab order, so
+  // the next Tab reaches what follows in the content, not the shell. Focus moves without
+  // scrolling: the page stays where `place` put it. Focus on the new heading is what tells a
+  // screen reader the page changed; nothing is added to the page to announce it. Each fallback
+  // (an `autofocus` that cannot take focus, content without an `h1`, a target that does not
+  // take focus) is logged with the address and where focus went.
+  function focusArrived(holder, arrived) {
+    const first = (selector) => {
+      for (const element of arrived) {
+        const found = element.matches(selector) ? element : element.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    };
+    const asking = first("[autofocus]");
+    if (asking) {
+      asking.focus({ preventScroll: true });
+      if (document.activeElement === asking) return;
+    }
+    const heading = first("h1");
+    const target = heading ?? holder;
+    const goesTo = heading ? "heading" : "holder";
+    if (asking) {
+      console.info(
+        `fundamental: the element with autofocus cannot take focus; focus goes to the ${goesTo}.`,
+        { url: location.href, element: asking.localName, target: target.localName },
+      );
+    } else if (!heading) {
+      console.info(
+        "fundamental: the new content has no h1; focus goes to the holder.",
+        { url: location.href, target: target.localName },
+      );
+    }
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== target) {
+      console.info(
+        `fundamental: the ${goesTo} did not take focus; focus stays where it was.`,
+        { url: location.href, target: target.localName, focused: document.activeElement?.localName },
+      );
+    }
+  }
+
   // Brings the islands in `arrived` to life, parents before their children, as the first load
   // does. A page without a bundle has none to bring to life.
   async function hydrate(arrived) {
@@ -787,6 +836,7 @@
     entryOnScreen = entryKey();
     place(cause, url.hash);
     followHead(answer);
+    focusArrived(opening.parentElement ?? document.body, swapped);
     await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
   }
 
