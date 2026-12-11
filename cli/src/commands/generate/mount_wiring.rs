@@ -5,7 +5,7 @@ use std::path::Path;
 use syn::Error;
 use tracing::{debug, info, instrument, warn};
 
-use super::{MountInsert, MountKind, MountList, MountedItem, added_import, bare_name, imported_as};
+use super::{MountInsert, MountList, MountedItem, added_import, bare_name, imported_as};
 use crate::CliResult;
 use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
@@ -100,21 +100,14 @@ impl MountWiring {
     /// When no app was chosen, prints `note` and the lines that list the item in a server's
     /// mount list, for the developer to paste; otherwise prints nothing.
     ///
-    /// For an action they are [`MountedItem::paste`]'s, `use domain_shop::Mine;` then
-    /// `fundamental::mount_actions! { Mine }`, which compile pasted into a web app as into an API
-    /// app. Any other item is named by its path in the bare macro, as before:
-    /// `mount_slices! { domain_shop::slices::Mine }`.
+    /// The lines are [`MountedItem::unwired`]'s, one code line each.
     pub(crate) fn print_unwired(&self, ui: &Ui, note: &str) {
         if !self.wires_nothing() {
             return;
         }
         ui.note(note);
-        let list = self.item.kind().server_list();
-        match self.item.kind() {
-            MountKind::Action => self.print_paste(ui, list),
-            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
-                ui.code(format!("{}! {{ {} }}", list.macro_name(), self.item.path()));
-            }
+        for line in self.item.unwired() {
+            ui.code(line);
         }
     }
 
@@ -265,7 +258,7 @@ impl MountWiring {
         ui.status(format!(
             "the app {app} assembles no authorization schema yet: run `fun add authz --app {app}`, which writes {shown} assembling every namespace of its domains, this one among them:"
         ));
-        ui.code(MountList::Namespaces.line(self.item.path()));
+        self.print_paste(ui, MountList::Namespaces);
     }
 
     /// Makes the native crate of the app at `dir` depend on the domain, asking for the feature

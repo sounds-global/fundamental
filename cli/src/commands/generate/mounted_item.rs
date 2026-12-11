@@ -73,9 +73,25 @@ impl MountedItem {
     /// holds it, in the form the generator writes: for an action its [`Self::import`] then the
     /// list naming it bare, `use domain_acme::CreateInvoice;` and
     /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
-    /// its path. Every line `fun` prints for the developer to add the item by hand comes from here.
+    /// its path. Printed beside a list `fun` could not edit, for an app that serves the item.
     pub(crate) fn paste(&self, list: MountList) -> impl Iterator<Item = String> {
         self.import().into_iter().chain([list.line(self.entry())])
+    }
+
+    /// The lines printed for the developer to paste when no app was chosen to serve the item,
+    /// naming it in its server list: for an action its [`Self::paste`], `use domain_acme::CreateInvoice;`
+    /// then `fundamental::mount_actions! { CreateInvoice }`, which compile in a web app as in an
+    /// API app; for any other item the bare macro naming it by its path,
+    /// `mount_slices! { domain_acme::slices::Mine }`.
+    pub(crate) fn unwired(&self) -> impl Iterator<Item = String> {
+        let list = self.kind.server_list();
+        let line = match self.kind {
+            MountKind::Action => list.line(self.entry()),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
+                format!("{}! {{ {} }}", list.macro_name(), self.path)
+            }
+        };
+        self.import().into_iter().chain([line])
     }
 }
 
@@ -182,6 +198,46 @@ mod tests {
             .paste(MountList::Actions)
             .collect::<Vec<_>>()
             .join("\n");
+        parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
+    }
+
+    #[test]
+    fn an_action_left_unwired_is_its_import_then_its_server_list_naming_it_bare() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.unwired().collect::<Vec<_>>(),
+            [
+                "use domain_shop::Mine;",
+                "fundamental::mount_actions! { Mine }"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slice_left_unwired_is_the_bare_macro_naming_it_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.unwired().collect::<Vec<_>>(),
+            ["mount_slices! { domain_shop::slices::Mine }"]
+        );
+    }
+
+    #[test]
+    fn the_lines_printed_for_an_unwired_action_parse_as_rust() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        let source = item.unwired().collect::<Vec<_>>().join("\n");
         parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
     }
 }
