@@ -14,7 +14,9 @@ holds it to them too.
   such as its own CI lanes and internal conventions. They travel with the code and are reviewed
   in the pull request of the ticket that needed them.
 
-When it is not clear which a finding is, it is a note about this project: that keeps it private.
+A note is general by default: if another project could reuse it, it goes to the shared notes. When
+it is not clear which a finding is, it is a general note. A general note still names no customer,
+person or secret.
 
 ## Structure
 
@@ -50,8 +52,8 @@ general note in its own pull request on the shared repository.
 Before a ticket is implemented, its session looks up what the stack already offers and how it is
 meant to be used, in this order, and stops as soon as its questions are answered:
 
-1. the notes in this folder;
-2. the shared notes for the stacks involved, and `engineering/`;
+1. the shared notes for the stacks involved, and `engineering/`;
+2. the notes in this folder;
 3. the source of the stack, through Gortex;
 4. the technology's own documentation online.
 
