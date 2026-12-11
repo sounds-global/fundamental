@@ -196,6 +196,7 @@
   // The element the fragment `hash` (`#…`, or empty) names, as the browser finds it: the
   // element whose id is the fragment as written, else the one whose id is the fragment
   // percent-decoded. Only ever an id: never a selector, never markup. Null when it names none.
+  // A fragment that cannot be percent-decoded is looked up only as written, which is logged.
   function indicated(hash) {
     const fragment = hash.slice(1);
     if (fragment === "") return null;
@@ -204,7 +205,11 @@
     let decoded;
     try {
       decoded = decodeURIComponent(fragment);
-    } catch {
+    } catch (error) {
+      console.info(
+        "fundamental: the address's fragment cannot be percent-decoded; it is looked up only as written.",
+        { url: location.href, fragment, error },
+      );
       return null;
     }
     return document.getElementById(decoded);
@@ -218,7 +223,7 @@
     if (hash === "") return;
     const target = indicated(hash);
     if (target === null) {
-      console.info("fundamental: the address's fragment names no element; the page stays where it is.", {
+      console.info(`fundamental: the address's fragment ${hash} names no element; the page stays where it is.`, {
         url: location.href,
       });
       return;
@@ -246,11 +251,24 @@
 
   // Puts the page on screen back where the person left the entry Back or Forward made the
   // current one, among entries of that same page: where it was remembered, else at the entry's
-  // fragment, else where it is.
+  // fragment, else where it is. With nothing remembered, which is logged with why: the entry
+  // has no key, or the tab holds no positions for its key (it was reloaded since).
   function restore() {
     const left = entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
-    if (left === undefined) reach(location.hash);
-    else put(left);
+    if (left !== undefined) {
+      put(left);
+      return;
+    }
+    console.info(
+      "fundamental: no scroll positions are remembered for this entry; the page goes to its fragment, or stays where it is.",
+      {
+        url: location.href,
+        entry: entryOnScreen,
+        why: entryOnScreen === null ? "the entry has no key" : "no positions are held for its key",
+        cause: CAUSE.HISTORY,
+      },
+    );
+    reach(location.hash);
   }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
@@ -553,6 +571,10 @@
     }
     if (added) {
       entryOnScreen = entryKey();
+      console.debug(
+        "fundamental: the browser added this entry for a fragment of the page on screen; it is given a key, and the browser's scrolling stands.",
+        { url: location.href, entry: entryOnScreen, hash: location.hash },
+      );
       return;
     }
     remember(entryOnScreen, CAUSE.HISTORY);

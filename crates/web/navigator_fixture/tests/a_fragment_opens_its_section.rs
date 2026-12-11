@@ -159,25 +159,39 @@ async fn a_fragment_that_names_nothing_opens_the_page_at_the_top() {
         every_frame_at(page, "Long", 0).await;
         let hash: String = page.eval("location.hash").await.expect("the address");
         assert_eq!(hash, "#nowhere");
+        let console = page.console();
+        assert!(
+            console.iter().any(|line| line.level == "info"
+                && line.text.contains("fragment #nowhere names no element")),
+            "the navigator says the fragment names nothing: {console:?}"
+        );
         assert_no_console_error(page);
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_fragment_holding_markup_or_a_selector_finds_nothing() {
+async fn a_fragment_holding_markup_never_runs_it() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
-        for link in ["#to-markup", "#to-selector"] {
-            open(page, fixture, "/longer").await;
-            watch_frames(page, &WINDOW).await;
-            follow(page, link, "Long").await;
-            every_frame_at(page, "Long", 0).await;
-            let ran: bool = page
-                .eval("window.__ran === true")
-                .await
-                .expect("the window is read");
-            assert!(!ran, "the fragment of {link} was never put into the page");
-        }
+        open(page, fixture, "/longer").await;
+        follow(page, "#to-markup", "Long").await;
+        let ran: bool = page
+            .eval("window.__ran === true")
+            .await
+            .expect("the window is read");
+        assert!(!ran, "the fragment's markup was never put into the page");
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fragment_holding_a_selector_opens_the_page_at_the_top() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/longer").await;
+        watch_frames(page, &WINDOW).await;
+        follow(page, "#to-selector", "Long").await;
+        every_frame_at(page, "Long", 0).await;
         assert_no_console_error(page);
     })
     .await;
