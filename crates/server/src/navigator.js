@@ -42,6 +42,14 @@
 // the field that asks for it with `autofocus`, else to the new content's first heading, else to
 // the element that holds the content, without scrolling. It adds no element to announce a page.
 //
+// It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
+// the moment a navigation starts until its answer is applied or handed to a full page load, and
+// `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
+// and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
+// its end, the outcome (`swap`, `load`, or `superseded` for one a newer navigation or Back to
+// the page on screen dropped). It shows nothing itself: the page on screen stays in place and
+// usable until the answer is applied.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -150,6 +158,32 @@
 
   // The navigation under way, so a newer one supersedes it.
   let current = null;
+
+  // The newest navigation begun and not yet ended: the one `data-navigation` is `pending` for.
+  let active = null;
+
+  // How a navigation ends: its answer applied, handed to a full page load, or dropped for a
+  // newer navigation (or Back to the page on screen).
+  const OUTCOME = Object.freeze({ SWAP: "swap", LOAD: "load", SUPERSEDED: "superseded" });
+
+  // Publishes the navigation state on the element and as an event, as hydration does. The
+  // attribute is the race-free half; the event carries the same state beside the destination,
+  // the cause and, at an end, the outcome: nothing from the answer.
+  function declare(navigation, state, outcome) {
+    root.setAttribute("data-navigation", state);
+    const detail = { state, destination: navigation.url, cause: navigation.cause };
+    if (outcome !== undefined) detail.outcome = outcome;
+    document.dispatchEvent(new CustomEvent("fundamental:navigation", { detail, bubbles: true }));
+  }
+
+  // Ends `navigation` once, with `outcome`. The state goes back to `idle` unless a newer
+  // navigation is under way, which keeps it `pending`.
+  function finish(navigation, outcome) {
+    if (navigation.ended) return;
+    navigation.ended = true;
+    if (active === navigation) active = null;
+    declare(navigation, active ? "pending" : "idle", outcome);
+  }
 
   // The key of the entry whose content is on screen: the entry Back or Forward leaves, which is
   // no longer the current one when `popstate` arrives.
@@ -968,12 +1002,43 @@
     history.pushState({ [ENTRY]: newKey() }, "", arrivedAt.href);
   }
 
-  // Shows the page at `url` in place of the content on screen. `cause` is the `CAUSE` that
-  // asked for it.
+  // Shows the page at `url` in place of the content on screen, and declares it. `cause` is the
+  // `CAUSE` that asked for it. However `show` ends, the navigation ends with it: the state is
+  // never left on `pending`.
   async function navigate(url, cause) {
-    if (current) current.abort(SUPERSEDED);
+    const older = current;
     const navigation = new AbortController();
+    navigation.url = url.href;
+    navigation.cause = cause;
+    navigation.ended = false;
     current = navigation;
+    active = navigation;
+    if (older) {
+      older.abort(SUPERSEDED);
+      finish(older, OUTCOME.SUPERSEDED);
+    }
+    declare(navigation, "pending");
+    let outcome;
+    try {
+      outcome = await show(url, cause, navigation);
+    } catch (error) {
+      if (navigation.signal.aborted) {
+        outcome = OUTCOME.SUPERSEDED;
+      } else {
+        if (current === navigation) current = null;
+        console.error("fundamental: a navigation failed; the page is loaded whole.", {
+          url: url.href,
+          error,
+        });
+        loadWhole(url, cause);
+        outcome = OUTCOME.LOAD;
+      }
+    }
+    finish(navigation, outcome);
+  }
+
+  // Fetches and applies the page at `url` for `navigation`; answers its `OUTCOME`.
+  async function show(url, cause, navigation) {
     // Only this origin is asked: a redirect to another one fails the request rather than send it
     // there, and the address clicked is then loaded whole, where the browser follows it.
     let response;
@@ -985,7 +1050,7 @@
         signal: navigation.signal,
       });
     } catch (error) {
-      if (dropped(navigation, url)) return;
+      if (dropped(navigation, url)) return OUTCOME.SUPERSEDED;
       if (current === navigation) current = null;
       fallBack(
         url,
@@ -993,9 +1058,9 @@
         "the navigation render could not be fetched: the request failed, or was redirected to another origin",
         { error },
       );
-      return;
+      return OUTCOME.LOAD;
     }
-    if (current !== navigation) return;
+    if (current !== navigation) return OUTCOME.SUPERSEDED;
     const arrivedAt = new URL(response.url || url);
     // The request's same-origin mode already fails a redirect to another origin before any
     // answer exists. This check stays as a second guard, so no change to how the request is
@@ -1005,24 +1070,24 @@
     if (arrivedAt.origin !== location.origin) {
       current = null;
       fallBack(url, cause, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
-      return;
+      return OUTCOME.LOAD;
     }
     const distrusted = distrust(response);
     if (distrusted) {
       current = null;
       handOver(url, cause, ...distrusted);
-      return;
+      return OUTCOME.LOAD;
     }
     let text;
     try {
       text = await response.text();
     } catch (error) {
-      if (dropped(navigation, url)) return;
+      if (dropped(navigation, url)) return OUTCOME.SUPERSEDED;
       if (current === navigation) current = null;
       fallBack(url, cause, "the navigation render could not be read", { error });
-      return;
+      return OUTCOME.LOAD;
     }
-    if (current !== navigation) return;
+    if (current !== navigation) return OUTCOME.SUPERSEDED;
     current = null;
     const answer = new DOMParser().parseFromString(text, "text/html");
     const onPage = slots(document);
@@ -1037,14 +1102,14 @@
     }
     if (shared < 0) {
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
-      return;
+      return OUTCOME.LOAD;
     }
     const incoming = inAnswer[shared];
     if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
-      return;
+      return OUTCOME.LOAD;
     }
     // The entry being left is the one whose content is on screen: Back and Forward have already
     // made another entry the current one, and so has a Back still on its way when a link is
@@ -1059,7 +1124,7 @@
     const swapped = opening ? await swap(opening, incoming) : null;
     if (!swapped) {
       fallBack(url, cause, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
-      return;
+      return OUTCOME.LOAD;
     }
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
@@ -1069,6 +1134,7 @@
     followHead(answer);
     focusArrived(opening.parentElement ?? document.body, swapped);
     await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
+    return OUTCOME.SWAP;
   }
 
   // A click on a link the navigator takes shows its page. A link to another fragment of the
@@ -1099,8 +1165,10 @@
       return;
     }
     if (current) {
-      current.abort(RETURNED);
+      const returned = current;
+      returned.abort(RETURNED);
       current = null;
+      finish(returned, OUTCOME.SUPERSEDED);
     }
     if (added) {
       entryOnScreen = entryKey();

@@ -11,7 +11,18 @@ const LIVE_RELOAD_CLIENT: &str = "<script type=\"module\" src=\"/_fundamental/li
 /// Builds the document markup that boots a page's islands from the bundle served at `js_url`.
 ///
 /// It belongs in `<head>`: the bootstrap refuses a page with a second hydration element.
-/// `data-hydration` on `<html>` reads `pending`, `complete` or `failed`.
+/// `data-hydration` on `<html>` reads `pending`, `complete` or `failed`, and the document gets a
+/// `fundamental:hydration` event, with the same word as `detail.state`, each time it changes.
+///
+/// The navigator declares its own state the same way. `data-navigation` on `<html>` reads
+/// `pending` from the moment a navigation starts until its answer is applied or handed to a full
+/// page load, and `idle` otherwise. The document gets a `fundamental:navigation` event when a
+/// navigation starts and when it ends. Its `detail` holds `state` (what the attribute reads once
+/// the event is sent), `destination` (the address asked for, on the app's own origin) and `cause`
+/// (`link` or `history`), and, on the event that ends the navigation, `outcome`: `swap`, `load`
+/// (handed to a full page load) or `superseded` (dropped for a newer navigation, which keeps the
+/// state `pending`). Nothing from the answer is carried. The page on screen stays in place and
+/// usable while the state is `pending`.
 ///
 /// ```
 /// # extern crate fundamental_web;
