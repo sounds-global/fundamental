@@ -4,11 +4,12 @@ use super::AddAppArgs;
 use crate::commands::new::{CheckedScaffoldFiles, app_crate_scaffold};
 use crate::commands::scaffold::{PlanResolver, ProjectName, ProjectPlan, ScaffoldPrompts};
 use crate::engine::Engine;
-use crate::helpers::{Manifest, Project, StagedDomains, WorkerSample, WorkspaceManifest};
+use crate::helpers::{
+    Manifest, Project, SqlxSqlitePatch, StagedDomains, WorkerSample, WorkspaceManifest,
+};
 use crate::ui::Ui;
 use crate::{CliResult, CommandContext};
 use fundamental::Validate;
-use std::path::Path;
 use tracing::{debug, instrument};
 
 /// Scaffold `apps/<name>/`, register it in `fun.toml` and the workspace, as a `fun new` app.
@@ -21,8 +22,9 @@ use tracing::{debug, instrument};
 /// failed prompt, or an unwritable file. No file of the app crate is ever replaced. A feature a
 /// domain lacks is added to it, and reported. A worker's sample message is written into the
 /// `events` module of the app's first domain, with the module and its feature when the domain
-/// lacks them; one the domain already has is kept. A database that pulls sqlx adds the
-/// `sqlx-sqlite` patch to a workspace that lacks it, and reports it.
+/// lacks them; one the domain already has is kept. An app that pulls sqlx, through a server
+/// surface or a SQL database, adds the `sqlx-sqlite` patch to a workspace that lacks it, and
+/// reports it.
 #[instrument(
     skip(args, ctx),
     fields(name = %args.name, domain = ?args.domain, yes = args.yes)
@@ -82,34 +84,30 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
     }
     manifest.save()?;
 
-    WorkspaceManifest::list_workspace_members(project.root(), &plan.workspace_members())?;
-    patch_sqlx_when_brought(project.root(), &plan.databases, prompts.ui())?;
+    WorkspaceManifest::list_workspace_members(
+        project.root(),
+        &plan.workspace_members(),
+        sqlx_sqlite_patch(&plan),
+        prompts.ui(),
+    )?;
 
     print_success(prompts.ui(), &plan);
     Ok(())
 }
 
-/// Adds the `sqlx-sqlite` patch to the workspace rooted at `root` when one of `databases`
-/// brings sqlx, reporting it on `ui`; when none does, that is logged with the engines that
-/// chose it.
-///
-/// # Errors
-/// What [`WorkspaceManifest::add_sqlx_sqlite_patch`] refuses.
-#[instrument(skip_all, fields(root = %root.display(), engines = ?databases))]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "the `tracing` span and event expand past the threshold whatever the body holds"
-)]
-fn patch_sqlx_when_brought(root: &Path, databases: &[Engine], ui: &Ui) -> CliResult<()> {
-    if databases.iter().any(Engine::brings_sqlx) {
-        WorkspaceManifest::add_sqlx_sqlite_patch(root, ui)?;
-    } else {
+/// The `sqlx-sqlite` patch the app `plan` describes asks of the workspace: ensured when it
+/// [brings sqlx](ProjectPlan::brings_sqlx); when it does not, that is logged with the surfaces
+/// and engines that chose it.
+fn sqlx_sqlite_patch(plan: &ProjectPlan) -> SqlxSqlitePatch {
+    let patch = SqlxSqlitePatch::when(plan.brings_sqlx());
+    if patch == SqlxSqlitePatch::Leave {
         debug!(
-            engines = ?databases,
-            "no database brings sqlx; the sqlx-sqlite patch is not checked"
+            surfaces = ?plan.surfaces(),
+            engines = ?plan.databases,
+            "neither a surface nor a database brings sqlx; the sqlx-sqlite patch is not checked"
         );
     }
-    Ok(())
+    patch
 }
 
 /// The files of the app crate `plan` describes, under its path, once none of them is found there
@@ -247,10 +245,7 @@ fn databases_label(plan: &ProjectPlan) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::PathBuf;
-
-    use tempfile::TempDir;
 
     use super::*;
     use crate::helpers::{DomainAddition, DomainModule, ShopProject, logged};
@@ -314,37 +309,39 @@ mod tests {
     }
 
     #[test]
-    fn databases_that_bring_no_sqlx_leave_the_manifest_alone_and_say_why() {
+    fn a_native_app_whose_databases_bring_no_sqlx_leaves_the_patch_and_says_why() {
+        let shop = ShopProject::new();
         for databases in [vec![Engine::CqlDb], vec![]] {
-            let tmp = TempDir::new().unwrap();
-            let manifest = tmp.path().join("Cargo.toml");
-            fs::write(&manifest, "[workspace]\n").unwrap();
-            let (patched, logs) =
-                logged(|| patch_sqlx_when_brought(tmp.path(), &databases, &Ui::new(true)));
-            patched.unwrap();
-            assert_eq!(fs::read_to_string(&manifest).unwrap(), "[workspace]\n");
+            let plan = plan_of(&shop, &[Surface::Native]).with_databases(databases.clone());
+            let (patch, logs) = logged(|| sqlx_sqlite_patch(&plan));
+            assert_eq!(patch, SqlxSqlitePatch::Leave, "{databases:?}");
             assert!(
-                logs.contains("no database brings sqlx"),
+                logs.contains("neither a surface nor a database brings sqlx"),
                 "{databases:?}: {logs}"
             );
             assert!(
                 logs.contains(&format!("engines={databases:?}")),
                 "{databases:?}: {logs}"
             );
+            assert!(logs.contains("surfaces=[Native]"), "{databases:?}: {logs}");
         }
     }
 
     #[test]
-    fn a_sql_database_patches_sqlx_sqlite_into_the_manifest() {
-        let tmp = TempDir::new().unwrap();
-        let manifest = tmp.path().join("Cargo.toml");
-        fs::write(&manifest, "[workspace]\n").unwrap();
-        patch_sqlx_when_brought(tmp.path(), &[Engine::SqlDb], &Ui::new(true)).unwrap();
-        assert!(
-            fs::read_to_string(&manifest)
-                .unwrap()
-                .contains("sqlx-sqlite")
-        );
+    fn a_sql_database_or_a_server_surface_ensures_the_sqlx_sqlite_patch() {
+        let shop = ShopProject::new();
+        for plan in [
+            plan_of(&shop, &[Surface::Native]).with_databases(vec![Engine::SqlDb]),
+            plan_of(&shop, &[Surface::Api]),
+        ] {
+            assert_eq!(
+                sqlx_sqlite_patch(&plan),
+                SqlxSqlitePatch::Ensure,
+                "{:?} {:?}",
+                plan.surfaces(),
+                plan.databases
+            );
+        }
     }
 
     #[test]

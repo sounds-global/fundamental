@@ -13,7 +13,7 @@ use crate::commands::new::CheckedScaffoldFiles;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainCargoFeature, DomainFeature, FeatureListEdit, Manifest,
-    Project, StagedDomains, WorkerSample, WorkspaceManifest, write_file,
+    Project, SqlxSqlitePatch, StagedDomains, WorkerSample, WorkspaceManifest, write_file,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext, Surface};
@@ -28,7 +28,9 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 /// replaced. A domain that lacks the feature (`sync-server` for the sync surface, `events` for a
 /// worker) has it added, and the output says so. A worker's sample message is written into the
 /// `events` module of the app's first domain, which is added when the domain lacks it. A
-/// `--domain` given to any other surface than web is ignored, and the output says so.
+/// `--domain` given to any other surface than web is ignored, and the output says so. A server
+/// surface, which pulls sqlx, adds the `sqlx-sqlite` patch to a workspace that lacks it, and
+/// reports it; the native surface never does.
 ///
 /// # Errors
 /// A [`CliError`] if the project or app cannot be found, the surface is already declared, a
@@ -76,10 +78,31 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
             print_web_guidance(ui, &args.app, tailwind, &domains);
         }
         SurfaceRoute::Native(files) => add_native(&project, &args, &files, ui)?,
-        SurfaceRoute::BuilderLine => add_builder_line(&project, &manifest, &args, ui)?,
+        SurfaceRoute::BuilderLine => {
+            add_builder_line(&project, &manifest, &args, ui)?;
+            WorkspaceManifest::list_workspace_members(
+                project.root(),
+                &[] as &[&str],
+                sqlx_sqlite_patch(args.kind),
+                ui,
+            )?;
+        }
     }
     ui.blank();
     Ok(())
+}
+
+/// The `sqlx-sqlite` patch adding the surface `kind` asks of the workspace: ensured when it
+/// [brings sqlx](Surface::brings_sqlx); when it does not, that is logged with the kind.
+fn sqlx_sqlite_patch(kind: Surface) -> SqlxSqlitePatch {
+    let patch = SqlxSqlitePatch::when(kind.brings_sqlx());
+    if patch == SqlxSqlitePatch::Leave {
+        debug!(
+            kind = kind.as_str(),
+            "the surface brings no sqlx; the sqlx-sqlite patch is not checked"
+        );
+    }
+    patch
 }
 
 /// The way a surface is added to its app, with what that way needs resolved before `fun.toml` or
@@ -190,7 +213,7 @@ fn add_native(
     files: &CheckedScaffoldFiles,
     ui: &Ui,
 ) -> CliResult<()> {
-    write_native_tree(project, &args.app, files)?;
+    write_native_tree(project, &args.app, files, sqlx_sqlite_patch(args.kind), ui)?;
     print_added(ui, args);
     print_native_guidance(ui, &args.app);
     Ok(())
@@ -210,10 +233,20 @@ fn add_web(
 ) -> CliResult<()> {
     let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
         || manifest.has_surface(&args.app, Surface::Native);
-    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, domains)? {
+    let islands = if app_crate_bundle {
+        None
+    } else {
+        write_islands_crate(project.root(), &args.app, domains)?
+    };
+    WorkspaceManifest::list_workspace_members(
+        project.root(),
+        islands.as_slice(),
+        sqlx_sqlite_patch(args.kind),
+        ui,
+    )?;
+    if let Some(islands) = islands {
         ui.status(format!(
-            "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
-            args.app
+            "wrote {islands}: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/"
         ));
     }
     print_added(ui, args);
@@ -388,20 +421,19 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
     })
 }
 
-/// Write `apps/<app>/islands` and register it; one already there is left alone (`Ok(false)`).
+/// Write `apps/<app>/islands`, returning the workspace member the caller lists; one already
+/// there is left alone (`Ok(None)`).
 ///
 /// # Errors
-/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
-/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
-/// its `workspace` is not a table or its `members` not an array.
+/// [`CliError::FileIo`] if a file cannot be written.
 #[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
-fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
+fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<Option<String>> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
     use crate::helpers::sanitize_crate_name;
 
     let islands = root.join("apps").join(app).join("islands");
     if islands.join("Cargo.toml").exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let app_crate = sanitize_crate_name(app);
     write_file(
@@ -412,8 +444,7 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
         &islands.join("src").join("lib.rs"),
         &islands_lib_rs(app, &app_crate, domains),
     )?;
-    WorkspaceManifest::list_workspace_members(root, &[format!("apps/{app}/islands")])?;
-    Ok(true)
+    Ok(Some(format!("apps/{app}/islands")))
 }
 
 /// The files of `apps/<app>/native`, generated against the app's domains, once none of them is
@@ -453,7 +484,13 @@ fn planned_native_crate(
 /// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
 /// its `workspace` is not a table or its `members` not an array.
 #[instrument(skip_all, fields(app = %app))]
-fn write_native_tree(project: &Project, app: &str, files: &CheckedScaffoldFiles) -> CliResult<()> {
+fn write_native_tree(
+    project: &Project,
+    app: &str,
+    files: &CheckedScaffoldFiles,
+    sqlx_sqlite: SqlxSqlitePatch,
+    ui: &Ui,
+) -> CliResult<()> {
     files.write_new()?;
     WorkspaceManifest::list_workspace_members(
         project.root(),
@@ -461,6 +498,8 @@ fn write_native_tree(project: &Project, app: &str, files: &CheckedScaffoldFiles)
             format!("apps/{app}/native"),
             format!("apps/{app}/native/hooks"),
         ],
+        sqlx_sqlite,
+        ui,
     )?;
     Ok(())
 }
@@ -1199,7 +1238,15 @@ mod tests {
         let files =
             planned_native_crate(shop.project(), &manifest, "www").expect("none in the way");
 
-        let (written, logs) = logged(|| write_native_tree(shop.project(), "www", &files));
+        let (written, logs) = logged(|| {
+            write_native_tree(
+                shop.project(),
+                "www",
+                &files,
+                SqlxSqlitePatch::Leave,
+                &Ui::new(true),
+            )
+        });
 
         written.expect("written");
         assert_span(&logs, "write_native_tree", &[("app", "www")]);
@@ -1331,13 +1378,35 @@ mod tests {
         let root = workspace();
         let wrote =
             write_islands_crate(root.path(), "www", &AppDomains::single()).expect("written");
-        assert!(wrote);
+        assert_eq!(wrote.as_deref(), Some("apps/www/islands"));
         let toml = fs::read_to_string(root.path().join("apps/www/islands/Cargo.toml"))
             .expect("the manifest");
         assert!(toml.contains("name = \"www_islands\""), "{toml}");
         assert!(root.path().join("apps/www/islands/src/lib.rs").is_file());
-        let members = fs::read_to_string(root.path().join("Cargo.toml")).expect("the workspace");
-        assert!(members.contains("\"apps/www/islands\""), "{members}");
+    }
+
+    #[test]
+    fn the_native_surface_leaves_the_sqlx_sqlite_patch_and_says_why() {
+        let (patch, logs) = logged(|| sqlx_sqlite_patch(Surface::Native));
+        assert_eq!(patch, SqlxSqlitePatch::Leave);
+        assert!(
+            logs.contains("the surface brings no sqlx; the sqlx-sqlite patch is not checked"),
+            "{logs}"
+        );
+        assert!(logs.contains("kind=\"native\""), "{logs}");
+    }
+
+    #[test]
+    fn every_server_surface_ensures_the_sqlx_sqlite_patch() {
+        for kind in [
+            Surface::Worker,
+            Surface::Socket,
+            Surface::Api,
+            Surface::Web,
+            Surface::Sync,
+        ] {
+            assert_eq!(sqlx_sqlite_patch(kind), SqlxSqlitePatch::Ensure, "{kind:?}");
+        }
     }
 
     #[test]
@@ -1348,7 +1417,7 @@ mod tests {
         fs::write(islands.join("Cargo.toml"), "# mine").expect("the developer's");
         let wrote = write_islands_crate(root.path(), "www", &AppDomains::single())
             .expect("nothing to write");
-        assert!(!wrote);
+        assert_eq!(wrote, None);
         assert_eq!(
             fs::read_to_string(islands.join("Cargo.toml")).expect("kept"),
             "# mine"

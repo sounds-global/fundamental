@@ -9,14 +9,16 @@ use crate::commands::new::domain_crate_scaffold;
 use crate::commands::scaffold::{PlanResolver, ProjectPlan, ScaffoldPrompts};
 use crate::helpers::{
     AppDomains, CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainCrate,
-    DomainName, ExistingDomain, Manifest, Project, WorkspaceManifest,
+    DomainName, ExistingDomain, Manifest, Project, SqlxSqlitePatch, WorkspaceManifest,
 };
 use crate::ui::Ui;
 use crate::{CliError, CliResult, CommandContext};
 
 /// Scaffold `domain/<name>/` as `fun new` scaffolds its domain for the same `--with`, register it
 /// as a workspace member and a workspace dependency, make it depend on each `--on` domain, and
-/// add it to each `--app` app, asking it for the features the app asks of its first domain.
+/// add it to each `--app` app, asking it for the features the app asks of its first domain. A
+/// domain that declares a feature pulling sqlx (`events`, `sync-server`) adds the `sqlx-sqlite`
+/// patch to a workspace that lacks it, and reports it.
 ///
 /// Every refusal comes before anything is written.
 ///
@@ -86,7 +88,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     for base in &addition.plan.bases {
         info!(on = base.package(), "the domain now depends on another");
     }
-    register_in_workspace(&project, &domain)?;
+    register_in_workspace(&project, &domain, addition.sqlx_sqlite_patch(), ui)?;
     for wiring in &wired {
         wiring.save(&domain)?;
     }
@@ -175,26 +177,36 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
     }
 }
 
-/// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
+/// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`,
+/// and makes the `sqlx-sqlite` patch as `sqlx_sqlite` says, reporting on `ui` a patch it added.
 ///
-/// The root `Cargo.toml` is read once, takes both edits and is written once, so a failed edit
+/// The root `Cargo.toml` is read once, takes every edit and is written once, so a failed edit
 /// leaves it as it was.
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the root `Cargo.toml` cannot be read or written,
 /// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
 /// `workspace` or `dependencies` entry is not a table or its `members` not an array.
-#[instrument(skip_all, fields(package = domain.package()))]
+#[instrument(skip(project, domain, ui), fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
-fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<()> {
+fn register_in_workspace(
+    project: &Project,
+    domain: &DomainCrate,
+    sqlx_sqlite: SqlxSqlitePatch,
+    ui: &Ui,
+) -> CliResult<()> {
     let mut workspace = WorkspaceManifest::load(project.root())?;
     workspace.ensure_workspace_member(domain.dir())?;
     workspace.declare_workspace_path_dependency(domain.package(), domain.dir())?;
+    let patched = workspace.make_sqlx_sqlite_patch(sqlx_sqlite)?;
     workspace.save()?;
     info!(dir = domain.dir(), "registered the domain in the workspace");
+    if patched {
+        WorkspaceManifest::report_sqlx_sqlite_patch_added(ui);
+    }
     Ok(())
 }
 
@@ -365,6 +377,29 @@ struct DomainAdditionPlan {
 }
 
 impl DomainAdditionPlan {
+    /// The `sqlx-sqlite` patch the new domain asks of the workspace: ensured when it declares a
+    /// feature that [brings sqlx](DomainCargoFeature::brings_sqlx), for its contents or for the
+    /// apps it is added to; when it declares none, that is logged with the features it declares.
+    fn sqlx_sqlite_patch(&self) -> SqlxSqlitePatch {
+        let features = DomainContent::features_of(
+            self.plan.contents.as_slice(),
+            self.plan.asked_features.iter().copied(),
+        );
+        let patch = SqlxSqlitePatch::when(
+            features
+                .iter()
+                .copied()
+                .any(DomainCargoFeature::brings_sqlx),
+        );
+        if patch == SqlxSqlitePatch::Leave {
+            debug!(
+                ?features,
+                "the domain declares no feature that brings sqlx; the sqlx-sqlite patch is not checked"
+            );
+        }
+        patch
+    }
+
     /// The review shown before anything is written.
     fn print_review(&self, ui: &Ui) {
         let domain = self.plan.scaffolded_domain();
@@ -586,6 +621,52 @@ mod tests {
              domain_shop = { workspace = true, features = [\"server\", \"events\"] }\n",
         );
         shop
+    }
+
+    /// The plan of adding `billing` holding `contents`, asked `asked` by the apps it is added to.
+    fn addition_of(
+        contents: Vec<DomainContent>,
+        asked: Vec<DomainCargoFeature>,
+    ) -> DomainAdditionPlan {
+        DomainAdditionPlan {
+            plan: ProjectPlan::new(
+                "shop",
+                std::path::PathBuf::from("shop"),
+                &[],
+                AppDomains::one(billing()),
+            )
+            .with_contents(contents)
+            .with_asked_features(asked),
+            apps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_domain_declaring_nothing_that_brings_sqlx_leaves_the_patch_and_says_why() {
+        let addition = addition_of(
+            vec![DomainContent::Actions],
+            vec![DomainCargoFeature::Server],
+        );
+        let (patch, logs) = logged(|| addition.sqlx_sqlite_patch());
+        assert_eq!(patch, SqlxSqlitePatch::Leave);
+        assert!(
+            logs.contains(
+                "the domain declares no feature that brings sqlx; the sqlx-sqlite patch is not checked"
+            ),
+            "{logs}"
+        );
+        assert!(logs.contains("features=[Server]"), "{logs}");
+    }
+
+    #[test]
+    fn a_domain_declaring_events_or_the_sync_server_ensures_the_patch() {
+        for addition in [
+            addition_of(vec![DomainContent::Events], vec![]),
+            addition_of(vec![DomainContent::Slices], vec![]),
+            addition_of(vec![], vec![DomainCargoFeature::SyncServer]),
+        ] {
+            assert_eq!(addition.sqlx_sqlite_patch(), SqlxSqlitePatch::Ensure);
+        }
     }
 
     #[test]

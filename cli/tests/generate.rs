@@ -2648,6 +2648,78 @@ fn generate_event_takes_no_force_flag() {
     assert_takes_no_force_flag(&["generate", "event", "order_placed", "--force"]);
 }
 
+/// Runs `fun <args>` in a library-only project, whose workspace has no `sqlx-sqlite` patch, and
+/// asserts the root `Cargo.toml` then patches it once and the output says it was added.
+fn assert_adds_the_sqlx_sqlite_patch(args: &[&str]) {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
+
+    let out = run_in(&root, args);
+    assert!(out.status.success(), "fun {args:?} failed: {out:?}");
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(
+        manifest.matches("[patch.crates-io]").count(),
+        1,
+        "{manifest}"
+    );
+    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("added the `sqlx-sqlite` patch to Cargo.toml"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn generating_an_event_into_a_domain_without_events_adds_the_sqlx_sqlite_patch() {
+    assert_adds_the_sqlx_sqlite_patch(&["generate", "event", "order_placed"]);
+}
+
+#[test]
+fn generating_a_projection_into_a_domain_without_the_sync_server_adds_the_sqlx_sqlite_patch() {
+    assert_adds_the_sqlx_sqlite_patch(&[
+        "generate",
+        "projection",
+        "summary",
+        "--source",
+        "Message",
+    ]);
+}
+
+#[test]
+fn generating_a_slice_into_a_domain_without_the_sync_server_adds_the_sqlx_sqlite_patch() {
+    assert_adds_the_sqlx_sqlite_patch(&["generate", "slice", "mine"]);
+}
+
+#[test]
+fn generating_a_sql_model_into_a_domain_without_the_sql_feature_adds_the_sqlx_sqlite_patch() {
+    assert_adds_the_sqlx_sqlite_patch(&["generate", "model", "Post", "--db", "sql"]);
+}
+
+#[test]
+fn generating_an_action_adds_no_sqlx_sqlite_patch() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = run_in(&root, &["generate", "action", "greet"]);
+    assert!(out.status.success(), "generate action failed: {out:?}");
+
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn generating_a_cql_model_adds_no_sqlx_sqlite_patch() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, &["generate", "model", "Post", "--db", "cql"]);
+    assert!(out.status.success(), "generate model failed: {out:?}");
+
+    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
+}
+
 #[test]
 fn an_event_subject_with_a_wildcard_is_refused_and_writes_nothing() {
     let (_tmp, root) = new_project("acme", &["--yes"]);

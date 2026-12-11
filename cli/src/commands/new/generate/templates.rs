@@ -4,7 +4,6 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
-use crate::engine::Engine;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -107,7 +106,7 @@ pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
              tauri-plugin = \"2\"\n",
         );
     }
-    if uses_sql(plan) {
+    if plan.brings_sqlx() {
         out.push_str(&sql_sqlite_patch());
     }
     out.push_str(&readability_lints_toml());
@@ -173,16 +172,6 @@ pub(super) fn nextest_toml() -> String {
      [profile.agent.junit]\n\
      path = \"junit.xml\"\n"
         .to_string()
-}
-
-/// Whether the plan pulls sqlx, and so needs the `sqlx-sqlite` patch; every server surface does.
-fn uses_sql(plan: &ProjectPlan) -> bool {
-    plan.databases.iter().any(Engine::brings_sqlx)
-        || plan.web
-        || plan.worker
-        || plan.socket
-        || plan.api
-        || plan.sync
 }
 
 /// sqlx and rusqlite cannot co-resolve `libsqlite3-sys`, and `[patch]` never propagates, so every consumer repeats it.
