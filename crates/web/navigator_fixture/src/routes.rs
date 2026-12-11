@@ -4,10 +4,11 @@
 use fundamental::AnyError;
 use fundamental::api::Redirect;
 use fundamental::web::{
-    BUILD_META, HttpContext, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, Route, Router,
+    BUILD_META, HttpContext, Method, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, Route, Router,
     ServerError, StaticAsset, StaticSource,
 };
 use fundamental_navigator_fixture_islands::RECORDS;
+use serde_json::Value;
 
 use crate::fixture::Served;
 use crate::pages::register_pages;
@@ -94,6 +95,9 @@ const NEXT_BUILD: &str = "the-next-release";
 /// Where `/moved` sends a reader: a page of the app.
 const MOVED_TO: &str = "/second?from=moved";
 
+/// Where `/post/redirect` sends a reader once the form is saved: a page of the app.
+const POSTED_TO: &str = "/second?from=post";
+
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
 /// route a page's island or form asks the server for, what a probe island reads, the stylesheets
 /// the described pages and the scrolling pages link, the files of `served/`, the answers a
@@ -139,6 +143,7 @@ pub(crate) fn routes(
         )?
         .live_reload_when(development)?;
     router = navigation_answers(router)?;
+    router = form_actions(router)?;
     // What a test asks for to let the held answers of `/slow` go.
     router = router.route(Route::get(
         LET_GO,
@@ -223,6 +228,59 @@ fn navigation_answers(router: Router<PageState>) -> Result<Router<PageState>, An
                 Ok::<_, AnyError>(String::new())
             },
         ))?)
+}
+
+/// `router` with the actions the forms of `/post` send to, each a `POST` of an urlencoded form:
+/// `/post/redirect` saves and sends the reader on to `/second?from=post`; `/post/errors` refuses
+/// the form, which the error page shows again with its error; `/post/fails` fails (a `500`, the
+/// error page); `/post/plain` answers with JSON, which is no navigation render; and
+/// `/post/to-plain` redirects to `/plain`, a page that is none either.
+///
+/// # Errors
+/// When one of them cannot be routed.
+fn form_actions(router: Router<PageState>) -> Result<Router<PageState>, AnyError> {
+    Ok(
+        router
+            .route(Route::action_form(
+                Method::Post,
+                "/post/redirect",
+                |ctx: HttpContext<PageState>, _: Value| async move {
+                    ctx.redirect(Redirect::see_other(POSTED_TO)?);
+                    Ok::<_, AnyError>(String::new())
+                },
+            ))?
+            .route(Route::action_form(
+                Method::Post,
+                "/post/errors",
+                |_: HttpContext<PageState>, _: Value| async move {
+                    Err::<String, _>(AnyError::new(ServerError::deserialize(
+                        "the text is refused",
+                    )))
+                },
+            ))?
+            .route(Route::action_form(
+                Method::Post,
+                "/post/fails",
+                |_: HttpContext<PageState>, _: Value| async move {
+                    Err::<String, _>(AnyError::new(ServerError::internal("the action failed")))
+                },
+            ))?
+            .route(Route::action_form(
+                Method::Post,
+                "/post/plain",
+                |_: HttpContext<PageState>, _: Value| async move {
+                    Ok::<_, AnyError>("saved".to_owned())
+                },
+            ))?
+            .route(Route::action_form(
+                Method::Post,
+                "/post/to-plain",
+                |ctx: HttpContext<PageState>, _: Value| async move {
+                    ctx.redirect(Redirect::see_other("/plain")?);
+                    Ok::<_, AnyError>(String::new())
+                },
+            ))?,
+    )
 }
 
 /// `/second` of this server on another origin: `localhost` at the port the request reached,
