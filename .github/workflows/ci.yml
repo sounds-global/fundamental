@@ -17,103 +17,180 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# A pull request that changes only Markdown outside the build still gets every required check, by
+# the same name: each job below runs, skips its steps and succeeds. `BUILD` is true unless
+# `changes` says so, so a failed `changes` runs everything. See
+# practices/github-actions/required-checks.md.
 jobs:
-  lint:
-    name: format and lints
+  changes:
+    name: what the change touches
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ] \
+            && git diff --name-only --no-renames "$BASE...$HEAD" | bash .github/scripts/docs-only.sh; then
+            echo "Only Markdown outside the build changed."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: format and lints
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
+    steps:
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: system libraries
+        if: env.BUILD == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev librsvg2-dev libxdo-dev \
             libayatana-appindicator3-dev libdbus-1-dev libudev-dev libssl-dev pkg-config libtss2-dev
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: env.BUILD == 'true'
+        run: cargo fmt --all --check
+      - if: env.BUILD == 'true'
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: tests
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
       CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
       # Every test binary of the workspace needs more disk than the runner leaves free. Deleting
       # takes about two minutes, so it runs behind the set-up and the build waits for it.
       - name: free disk space, in the background
+        if: env.BUILD == 'true'
         run: |
           nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL /usr/local/share/boost > /tmp/free-disk.log 2>&1 &
           echo $! > /tmp/free-disk.pid
-      - uses: actions/checkout@v4
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: system libraries
+        if: env.BUILD == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev librsvg2-dev libxdo-dev \
             libayatana-appindicator3-dev libdbus-1-dev libudev-dev libssl-dev pkg-config libtss2-dev swtpm
-      - uses: taiki-e/install-action@v2
+      - if: env.BUILD == 'true'
+        uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - run: cargo fetch --locked
+      - if: env.BUILD == 'true'
+        run: cargo fetch --locked
       - name: wait for the disk space
+        if: env.BUILD == 'true'
         run: |
           pid=$(cat /tmp/free-disk.pid)
           while [ -e "/proc/$pid" ]; do sleep 2; done
           cat /tmp/free-disk.log
           df -h /
-      - run: cargo nextest run --workspace
-      - run: cargo test --doc --workspace --all-features
+      - if: env.BUILD == 'true'
+        run: cargo nextest run --workspace
+      - if: env.BUILD == 'true'
+        run: cargo test --doc --workspace --all-features
 
   docs:
     name: reference docs
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v4
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: system libraries
+        if: env.BUILD == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev librsvg2-dev libxdo-dev \
             libayatana-appindicator3-dev libdbus-1-dev libudev-dev libssl-dev pkg-config libtss2-dev
-      - run: cargo doc --no-deps --all-features
+      - if: env.BUILD == 'true'
+        run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
       # Run at the root, the command above documents only the umbrella crate, not the CLI.
-      - run: cargo doc --no-deps -p fundamental_cli
+      - if: env.BUILD == 'true'
+        run: cargo doc --no-deps -p fundamental_cli
         env:
           RUSTDOCFLAGS: -D warnings
 
   browser:
     name: every browser build compiles
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v4
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: each crate with a hydrate feature, for wasm32
+        if: env.BUILD == 'true'
         run: |
           crates=$(cargo metadata --format-version 1 --no-deps | jq -r '
             .workspace_members as $members
@@ -124,65 +201,86 @@ jobs:
 
   messages:
     name: every crate's messages
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v4
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
+      - if: env.BUILD == 'true'
+        run: cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
 
   bench:
     name: instruction counts within the baseline
+    needs: changes
+    if: ${{ !cancelled() }}
     # It runs on main too, only so main saves the caches below: a pull request can restore a
     # cache main saved, never one another pull request saved.
     # arm64: the baseline is `benches/baseline/aarch64.json`.
     runs-on: ubuntu-24.04-arm
     env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
       BENCH_IMAGE: /tmp/bench-image.tar.zst
     steps:
-      - uses: actions/checkout@v4
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The counting image (valgrind and gungraun-runner) is named for the toolchain and the
       # gungraun version, so these two files decide when it changes.
       - name: restore the counting image
+        if: env.BUILD == 'true'
         id: image
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.BENCH_IMAGE }}
           key: bench-image-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: load the counting image
-        if: steps.image.outputs.cache-hit == 'true'
+        if: env.BUILD == 'true' && steps.image.outputs.cache-hit == 'true'
         run: zstd -dc "$BENCH_IMAGE" | docker load
       # What the container builds, so a run compiles only the workspace and not its 600 dependencies.
       - name: restore the container's build
+        if: env.BUILD == 'true'
         id: build
         uses: actions/cache/restore@v4
         with:
           path: target/bench-container
           key: bench-build-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: bench-build-
-      - run: cargo run --locked --quiet -p fundamental_cli --bin fun -- bench
+      - if: env.BUILD == 'true'
+        run: cargo run --locked --quiet -p fundamental_cli --bin fun -- bench
       - name: keep the counting image
-        if: "!cancelled() && github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true'"
+        if: "!cancelled() && env.BUILD == 'true' && github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true'"
         run: |
           image=$(docker image ls --format '{{.Repository}}:{{.Tag}}' fundamental-bench | head -n 1)
           echo "saving $image"
           docker save "$image" | zstd -T0 -3 -o "$BENCH_IMAGE"
-      - if: "!cancelled() && github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true'"
+      - if: "!cancelled() && env.BUILD == 'true' && github.ref == 'refs/heads/main' && steps.image.outputs.cache-hit != 'true'"
         uses: actions/cache/save@v4
         with:
           path: ${{ env.BENCH_IMAGE }}
           key: ${{ steps.image.outputs.cache-primary-key }}
-      - if: "!cancelled() && github.ref == 'refs/heads/main' && steps.build.outputs.cache-hit != 'true'"
+      - if: "!cancelled() && env.BUILD == 'true' && github.ref == 'refs/heads/main' && steps.build.outputs.cache-hit != 'true'"
         uses: actions/cache/save@v4
         with:
           path: target/bench-container
