@@ -144,7 +144,7 @@ where
     #[instrument(
         name = "jobs.drain",
         skip(self),
-        fields(claimed, fired, postponed, deferred, failed_buckets),
+        fields(claimed, fired, postponed, deferred, repeated, failed_buckets),
         err(Debug)
     )]
     #[expect(clippy::too_many_lines, reason = "readability baseline")]
@@ -196,16 +196,23 @@ where
         }
         let span = Span::current();
         span.record("claimed", total.claimed);
-        let (fired, postponed, deferred) = verdicts.totals();
+        let VerdictTotals {
+            fired,
+            postponed,
+            deferred,
+            repeated,
+        } = verdicts.totals();
         span.record("fired", fired);
         span.record("postponed", postponed);
         span.record("deferred", deferred);
-        // A deferral is an answered attempt, but must not read as a fire every cycle.
-        total.relayed = fired;
+        span.record("repeated", repeated);
+        // A deferral is an answered attempt, but must not read as a fire every cycle; a repeated
+        // run committed its effect, so it is one.
+        total.relayed = fired + repeated;
         if total.claimed > 0 {
             info!(
                 claimed = total.claimed,
-                fired, postponed, deferred, "job drain tick answered"
+                fired, postponed, deferred, repeated, "job drain tick answered"
             );
         }
         span.record("failed_buckets", failed);
@@ -390,6 +397,7 @@ fn tick_verdict(
 #[derive(Default)]
 struct Verdicts {
     fired: AtomicUsize,
+    repeated: AtomicUsize,
     postponed: AtomicUsize,
     deferred: AtomicUsize,
 }
@@ -398,6 +406,7 @@ impl Verdicts {
     fn count(&self, outcome: FireOutcome) {
         let counter = match outcome {
             FireOutcome::Fired => &self.fired,
+            FireOutcome::Repeated => &self.repeated,
             FireOutcome::Postponed => &self.postponed,
             FireOutcome::Deferred => &self.deferred,
             FireOutcome::AlreadyFired
@@ -408,13 +417,22 @@ impl Verdicts {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn totals(&self) -> (usize, usize, usize) {
-        (
-            self.fired.load(Ordering::Relaxed),
-            self.postponed.load(Ordering::Relaxed),
-            self.deferred.load(Ordering::Relaxed),
-        )
+    fn totals(&self) -> VerdictTotals {
+        VerdictTotals {
+            fired: self.fired.load(Ordering::Relaxed),
+            postponed: self.postponed.load(Ordering::Relaxed),
+            deferred: self.deferred.load(Ordering::Relaxed),
+            repeated: self.repeated.load(Ordering::Relaxed),
+        }
     }
+}
+
+/// What one tick's relay answered, by verdict.
+struct VerdictTotals {
+    fired: usize,
+    postponed: usize,
+    deferred: usize,
+    repeated: usize,
 }
 
 /// The relay one tick drains through: fires each job and counts what it answered.
