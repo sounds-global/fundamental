@@ -125,7 +125,7 @@ async fn the_islands_that_arrive_are_brought_to_life() {
             .eval("window.__standIn.hydrated")
             .await
             .expect("reads the stand-in's record");
-        assert_eq!(hydrated, ["ShellCounter", "PageCounter"]);
+        assert_eq!(hydrated, ["ShellCounter", "ShellAddress", "PageCounter"]);
         assert_no_console_error(page);
     })
     .await;

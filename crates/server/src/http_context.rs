@@ -26,6 +26,7 @@ use crate::{
 pub struct HttpContext<S> {
     state: S,
     request_id: String,
+    path: String,
     query: String,
     params: PathParams,
     principal: Option<AuthenticatedPrincipal>,
@@ -64,6 +65,7 @@ impl<S> HttpContext<S> {
         Self {
             state,
             request_id: request_id.into(),
+            path: String::new(),
             query: String::new(),
             params: PathParams::new(),
             principal: None,
@@ -213,6 +215,19 @@ impl<S> HttpContext<S> {
     pub fn with_params(mut self, params: PathParams) -> Self {
         self.params = params;
         self
+    }
+
+    /// Attaches the path the request was made at, as the browser shows it.
+    #[must_use]
+    pub fn with_path(mut self, path: impl Into<String>) -> Self {
+        self.path = path.into();
+        self
+    }
+
+    /// The path the request was made at, as the browser shows it; empty when none was attached.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// Attaches the raw URL query string (everything after `?`).
@@ -503,6 +518,7 @@ impl<S> HttpContext<S> {
         let Self {
             state,
             request_id,
+            path,
             query,
             params,
             principal,
@@ -528,6 +544,7 @@ impl<S> HttpContext<S> {
         HttpContext {
             state: Sub::from_ref(&state),
             request_id,
+            path,
             query,
             params,
             principal,
@@ -578,6 +595,27 @@ mod tests {
         let ctx = HttpContext::new(State { name: "db" }, "req-1");
         assert_eq!(ctx.state().name, "db");
         assert_eq!(ctx.request_id(), "req-1");
+    }
+
+    #[test]
+    fn the_path_is_empty_until_one_is_attached() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1");
+        assert_eq!(ctx.path(), "");
+    }
+
+    #[test]
+    fn the_attached_path_is_read_back_as_given() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_path("/people/ada");
+        assert_eq!(ctx.path(), "/people/ada");
+        let replaced = ctx.with_path(String::from("/teams"));
+        assert_eq!(replaced.path(), "/teams");
+    }
+
+    #[test]
+    fn the_path_survives_projecting_the_state() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_path("/people/ada");
+        let projected: HttpContext<State> = ctx.project();
+        assert_eq!(projected.path(), "/people/ada");
     }
 
     #[test]

@@ -9,6 +9,19 @@ The first public release.
 
 ### Added
 
+- A `POST` form goes through the navigator and shows its result without a page refresh. The form
+  is sent once, with the fields and the pressed button's name and value as the browser would send
+  them (a `formmethod` on the button is honoured). When the action redirects after saving, the
+  page it redirects to is shown at its address as a new history entry, so a reload loads that
+  page and sends no form again. When the action answers with the form and its errors, they are
+  shown in place of the entry, at the action's address, with the fields as the server rendered
+  them, whatever the status, as long as the answer is a navigation render. A `POST` is never sent
+  a second time: an answer that was redirected and cannot be applied is a full page load of the
+  address it ended on, and any other answer that cannot be applied reloads the page on screen and
+  names its status in one console warning, in every build. A multipart or plain-text form, a form
+  with a `target`, and a form sent before the islands are live stay the browser's. The navigator
+  does not log the fields and keeps no copy of them after the request. The navigation events name
+  the cause `form`, and with scripting off the same forms end in the same state.
 - The navigator fetches a link's page ahead. When the pointer rests on a link it would take for a
   moment, or the link is touched or focused, its navigation render is fetched and kept in the
   tab's memory for about ten seconds; the next click on that link shows it with no new request.
@@ -25,7 +38,7 @@ The first public release.
   one history entry. The button the person pressed counts: its name and value are in the query
   string, the other buttons' are not. The browser keeps a submit event a handler already
   cancelled, a form with a `target` other than `_self`, an action on another origin or with a
-  scheme other than `http` or `https`, a form that is not `GET` (`POST`, and `method="dialog"`,
+  scheme other than `http` or `https`, a form that is neither `GET` nor `POST` (`method="dialog"`,
   which closes its dialog), a form with a field only the browser can send (an image button, a
   `dirname`), and its own validation: a form with an invalid field sends nothing.
   The navigation events name the cause `form`. With scripting off the same form ends on the same
@@ -277,6 +290,11 @@ The first public release.
   fraction of a second, with the existing `JobError::InvalidKinds` (`JOBS_002`): the problem
   names the kind and the bound and comes with the other problems of the kind set. Nothing
   fires differently yet.
+- `ScheduleJobs::schedule`, `reschedule` and `cancel` refuse a repeating kind, whether it is an
+  enum variant or a `#[job]` marker, with the new `JobError::RepeatingKind` (`JOBS_025`), before
+  any write: application code can neither move a repeating job off its grid nor stop it, and the
+  job table is left as it was. `hold` works on a repeating kind as on any job, and one-shot kinds
+  behave as before. `JobError` is non-exhaustive, so a match on it needs no new arm.
 - `fundamental_jobs::JobsDrain::arm_repeating`, which arms the repeating jobs a drain serves, by
   the database's clock. For each repeating kind served, no row creates one about the kind's own
   stored name, due at the next occurrence; a pending row due later than the next occurrence is

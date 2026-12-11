@@ -77,6 +77,7 @@ where
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     PageContext::new(params, ctx.request_id())
+        .with_path(ctx.path())
         .with_query(ctx.query_raw())
         .with_route_template(ctx.route_template().map(str::to_owned))
         .with_principal(ctx.principal_opt().cloned())
@@ -279,6 +280,12 @@ mod tests {
             rendered.body().contains("next=%2Fclients&amp;page=2"),
             "rendered: {rendered:?}"
         );
+    }
+
+    #[test]
+    fn the_requests_path_reaches_the_page() {
+        let ctx = context().with_path("/people/ada");
+        assert_eq!(page_context(&ctx).path(), "/people/ada");
     }
 
     #[test]
