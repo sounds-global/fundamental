@@ -362,6 +362,22 @@ pub enum AuthzError {
         excess: String,
     },
 
+    /// A check of many questions was asked more questions than one call answers.
+    ///
+    /// Refused before any tuple is read; nothing is truncated.
+    #[error(
+        code = "AUTHZ_031",
+        message = "Too many authorization questions in one check",
+        developer_message = "{asked} questions were asked in one call; one call answers at most {limit}. Ask them in several calls.",
+        status = 500
+    )]
+    TooManyQuestions {
+        /// How many questions were asked.
+        asked: usize,
+        /// The most one call answers.
+        limit: usize,
+    },
+
     /// A storage-backend operation failed, forwarded with its own code, message and status.
     #[error(transparent)]
     Storage(#[from] DatabaseError),
