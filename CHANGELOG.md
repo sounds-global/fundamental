@@ -134,6 +134,13 @@ The first public release.
   set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
   as it is. Values are written as attributes and text, never parsed as markup, and structured
   data arrives as a data block, which never runs.
+- **Breaking:** in `fundamental_jobs`, a repeating job that answers done is due again. The fire
+  transaction sets the row due at the next occurrence after the fire's instant by the database's
+  clock, with its attempts reset and its last error cleared, instead of writing the fired mark;
+  occurrences missed meanwhile are not replayed. The attempt answers the new
+  `FireOutcome::Repeated`, which the drain counts apart (`repeated` in its log and span) and
+  which the fire's span records as `next_due`. `FireOutcome` is not non-exhaustive: a `match` on
+  it outside the crate adds the `Repeated` arm. One-shot jobs are unchanged.
 - **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
   its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
   return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie

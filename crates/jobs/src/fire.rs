@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Fire {
-    /// The effect committed; the job is fired and never armed again.
+    /// The effect committed. A one-shot job is fired and never armed again; a repeating job is
+    /// due again at its next occurrence.
     Done,
     /// Due again at this instant, its attempts reset, as
     /// [`reschedule`](crate::ScheduleJobs::reschedule) leaves it.

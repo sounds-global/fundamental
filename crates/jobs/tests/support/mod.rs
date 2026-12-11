@@ -32,7 +32,7 @@ mod start_up_log;
 #[warn(unused_imports)]
 mod stored_jobs;
 
-pub use deadlines::{Deadline, OldDeadline};
+pub use deadlines::{Deadline, OldDeadline, Ticking};
 pub use drain::{drain, drain_until_idle, quick};
 pub use effects::{Effect, effects, effects_for};
 pub use parking::Parking;
