@@ -424,7 +424,7 @@
       : slots(document).find((node) => keyOf(node) === keyOf(incoming));
     const swapped = opening ? swap(opening, incoming) : null;
     if (!swapped) {
-      fallBack(url, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
+      fallBack(url, cause, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
       return;
     }
     arrivedAt.hash = url.hash;
