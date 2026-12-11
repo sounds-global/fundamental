@@ -12,7 +12,7 @@ use fundamental::web::prelude::*;
 /// - `#required`: a required field, empty.
 /// - `#targeted`: a form with `target="_blank"`.
 /// - `#foreign`: a form whose action is on another origin.
-/// - `#posted`: a `POST` form.
+/// - `#posted`: a multipart `POST` form, which only the browser sends.
 /// - `#directed`: a field with a `dirname`, which only the browser can send.
 /// - `#pictured`: an image button (`#pictured-go`), whose click position only the browser sends.
 /// - `#dialog`: a closed `<dialog>` holding a `GET` form (`#in-dialog`) and a form with
@@ -44,7 +44,7 @@ pub fn page() -> impl IntoView {
             <input id="foreign-q" type="text" name="q" value="x" />
             <button id="foreign-go" type="submit">"Search"</button>
         </form>
-        <form id="posted" method="post" action="/filtered">
+        <form id="posted" method="post" action="/filtered" enctype="multipart/form-data">
             <input id="posted-q" type="text" name="q" value="x" />
             <button id="posted-go" type="submit">"Send"</button>
         </form>

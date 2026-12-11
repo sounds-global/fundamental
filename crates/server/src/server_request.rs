@@ -200,7 +200,9 @@ impl<S> ServerRequest<S> {
         self
     }
 
-    /// The request an error page renders with: a `GET` of the same path, language, preferences, origin and id, nothing else.
+    /// The request an error page renders with: a `GET` of the same path, language, preferences, origin and id, and the
+    /// navigation request header when the request has it, so a form the navigator sent is answered
+    /// with a navigation render; nothing else.
     pub(crate) fn for_error_page(&self) -> Self
     where
         S: Clone,
@@ -218,7 +220,12 @@ impl<S> ServerRequest<S> {
             locale: self.locale.clone(),
             preferences: self.preferences.clone(),
             address: None,
-            headers: RequestHeaders::new(),
+            headers: self
+                .headers
+                .get(crate::NAVIGATE_HEADER)
+                .map(|value| (crate::NAVIGATE_HEADER.to_owned(), value.to_owned()))
+                .into_iter()
+                .collect(),
             peer: None,
             authority: self.authority.clone(),
             shown_error: None,

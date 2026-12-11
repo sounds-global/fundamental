@@ -49,7 +49,12 @@
 //! `/search` (`pages/search.rs`), titled "Search", a `GET` form for each case the navigator takes
 //! or leaves to the browser: a plain one, one with named submit buttons and a `formaction`, one
 //! with a required field, one with a `target`, one to another origin, a `POST` one, and a
-//! `<dialog>` holding a `GET` form and a `method="dialog"` one; they go to `/filtered`;
+//! `<dialog>` holding a `GET` form and a `method="dialog"` one; they go to `/filtered`; `/post`
+//! (`pages/post.rs`), titled "Post", a `POST` form for each case the navigator takes or leaves to
+//! the browser, whose actions `src/routes.rs` serves: `/post/redirect` (a redirect to
+//! `/second?from=post`), `/post/errors` (a refusal, which the error page shows again with the
+//! form), `/post/fails` (a `500`), `/post/plain` (JSON, no navigation render) and
+//! `/post/to-plain` (a redirect to `/plain`);
 //! `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
 //! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
