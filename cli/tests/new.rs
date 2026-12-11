@@ -640,7 +640,10 @@ fn generated_comments_name_the_domain_by_its_package() {
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("// List each `domain_shop::<Action>` this app serves"),
+        lib.contains(
+            "//     use domain_shop::CreateThing;\n\
+             //     fundamental::mount_actions! { CreateThing }\n"
+        ),
         "{lib}"
     );
 }
@@ -2022,9 +2025,18 @@ fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_i
 
     let stdout = add_web_surface(&root);
     assert!(
-        stdout.contains("mount_actions! { domain_app::CreateThing }"),
+        stdout.contains("use domain_app::CreateThing;")
+            && stdout.contains("fundamental::mount_actions! { CreateThing }"),
         "{stdout}"
     );
+}
+
+#[test]
+fn the_mount_hint_for_a_web_surface_added_to_a_new_project_lists_no_action_by_its_crate_path() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_web_surface(&root);
+    assert!(!stdout.contains("domain_app::CreateThing }"), "{stdout}");
 }
 
 #[test]
@@ -2494,15 +2506,29 @@ fn a_web_surface_adds_the_server_feature_a_domain_lacks_and_reports_it() {
 }
 
 #[test]
-fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
+fn the_mount_example_for_a_web_surface_added_with_two_domains_imports_each_in_order() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let shared = stdout.find("use domain_shared::CreateSharedThing;");
+    let billing = stdout.find("use domain_billing::CreateBillingThing;");
+    assert!(
+        matches!((shared, billing), (Some(shared), Some(billing)) if shared < billing),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_mount_example_for_a_web_surface_added_with_two_domains_lists_each_bare() {
     let (_tmp, root) = two_domain_project();
     let out = add_web_surface_with(&root, "shared,billing");
     assert!(out.status.success(), "add surface failed: {out:?}");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout
-            .contains("mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"),
+        stdout.contains("fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }"),
         "{stdout}"
     );
 }

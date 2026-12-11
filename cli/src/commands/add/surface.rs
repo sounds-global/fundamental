@@ -8,7 +8,7 @@ use tracing::{Span, debug, instrument, warn};
 
 use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
-use crate::commands::generate::{MountKind, MountedItem};
+use crate::commands::generate::MountedItem;
 use crate::commands::new::CheckedScaffoldFiles;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
@@ -644,7 +644,9 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domains: &AppDomains) 
     ui.blank();
     ui.detail("Declare the domain actions this app mounts — `mount_actions!` generates the");
     ui.detail("browser stubs, so no build-time source scan is involved:");
-    ui.code(mount_actions_example(domains));
+    for line in MountedItem::sample_mount(domains) {
+        ui.code(line);
+    }
     ui.blank();
     ui.detail(format!(
         "Write pages under apps/{app}/pages/ (a `page` fn per file):"
@@ -689,23 +691,6 @@ fn server_capability_comment(domains: &AppDomains) -> String {
         "# {} is a domain crate's server capability (its `#[action]`",
         features.join(" or ")
     )
-}
-
-/// The `mount_actions!` example, with one action of each domain under the domain's own name.
-///
-/// Each entry is built by [`MountedItem`] as an action, so it is the path `fun generate action`
-/// writes into a mount list: the marker type re-exported at the domain crate's root
-/// (`domain_shop::CreateThing`).
-fn mount_actions_example(domains: &AppDomains) -> String {
-    let actions: Vec<String> = domains
-        .iter()
-        .map(|domain| {
-            MountedItem::new(MountKind::Action, domain, "CreateThing")
-                .path()
-                .to_owned()
-        })
-        .collect();
-    format!("fundamental::mount_actions! {{ {} }}", actions.join(", "))
 }
 
 #[cfg(test)]
@@ -1316,22 +1301,6 @@ mod tests {
         assert_eq!(
             server_capability_comment(&AppDomains::scaffolded_as(&["shared", "billing"])),
             "# `domain_shared/server` or `domain_billing/server` is a domain crate's server capability (its `#[action]`"
-        );
-    }
-
-    #[test]
-    fn the_mount_example_names_an_action_of_the_one_domain() {
-        assert_eq!(
-            mount_actions_example(&AppDomains::single()),
-            "fundamental::mount_actions! { domain::CreateThing }"
-        );
-    }
-
-    #[test]
-    fn the_mount_example_names_an_action_of_each_of_several_domains() {
-        assert_eq!(
-            mount_actions_example(&AppDomains::scaffolded_as(&["shared", "billing"])),
-            "fundamental::mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"
         );
     }
 

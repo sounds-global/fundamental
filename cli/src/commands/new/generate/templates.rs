@@ -4,6 +4,7 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
+use crate::commands::generate::MountedItem;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -503,14 +504,20 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
     } else {
         ""
     };
+    // The sample is the lines `fun generate action` prints, so it compiles when uncommented.
+    let sample: String = MountedItem::sample_mount(&plan.domains)
+        .iter()
+        .map(|line| format!("//     {line}\n"))
+        .collect();
     format!(
         "//! `{app}` app: browser (wasm) entry, built with `--features hydrate`.\n\n\
          #[cfg(feature = \"hydrate\")]\n\
          include!(concat!(env!(\"OUT_DIR\"), \"/hydrate.rs\"));\n\n\
-         // List each {actions} this app serves; an unlisted one has no stub to call.\n\
+         // List each action this app serves by its bare name, with its marker imported by\n\
+         // name; an unlisted one has no stub to call:\n\
+         {sample}\
          fundamental::mount_actions! {{}}\n\
          {slices}{server}",
-        actions = plan.domains.paths("<Action>"),
     )
 }
 
@@ -669,6 +676,7 @@ mod tests {
     use crate::commands::new::islands_lib_rs;
     use crate::helpers::{AppDomains, CrateManifest, DomainCrate, DomainName};
     use std::path::{Path, PathBuf};
+    use syn::parse_file;
     use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
@@ -715,7 +723,7 @@ mod tests {
     }
 
     fn parses(name: &str, src: &str) {
-        if let Err(e) = syn::parse_file(src) {
+        if let Err(e) = parse_file(src) {
             panic!("generated {name} is invalid: {e}\n{src}");
         }
     }
@@ -871,8 +879,11 @@ mod tests {
             lib.contains("#[cfg(feature = \"ssr\")]\nfundamental::mount_workers! { on_hello }"),
             "{lib}"
         );
+        // Declared once; the commented sample above it declares nothing.
         assert_eq!(
-            lib.matches("fundamental::mount_actions!").count(),
+            lib.lines()
+                .filter(|line| line.starts_with("fundamental::mount_actions!"))
+                .count(),
             1,
             "{lib}"
         );
@@ -976,7 +987,7 @@ mod tests {
             ("pages/index.rs", web_page_index_rs(true)),
             ("pages/index.rs", web_page_index_rs(false)),
         ] {
-            syn::parse_file(&src)
+            parse_file(&src)
                 .unwrap_or_else(|e| panic!("generated web {name} is invalid: {e}\n{src}"));
         }
     }
@@ -1067,9 +1078,14 @@ mod tests {
     #[test]
     fn the_comments_of_a_web_app_beside_two_domains_name_each() {
         let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
-        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
-            lib.contains("// List each `domain_shared::<Action>` or `domain_billing::<Action>` this app serves;"),
+            lib.contains(
+                "//     use domain_shared::CreateSharedThing;\n\
+                 //     use domain_billing::CreateBillingThing;\n\
+                 //     fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
         assert!(
@@ -1105,7 +1121,14 @@ mod tests {
     #[test]
     fn the_actions_comment_beside_the_single_domain_crate_names_it_domain() {
         let lib = web_lib_rs(&beside_the_single_domain());
-        assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
+        assert!(
+            lib.contains(
+                "//     use domain::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
+            "{lib}"
+        );
     }
 
     #[test]
@@ -1115,12 +1138,30 @@ mod tests {
     }
 
     #[test]
+    fn a_web_library_with_its_sample_mount_parses() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+    }
+
+    #[test]
     fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(
-            lib.contains("// List each `domain_demo::<Action>`"),
+            lib.contains(
+                "// List each action this app serves by its bare name, with its marker imported by\n\
+                 // name; an unlisted one has no stub to call:\n\
+                 //     use domain_demo::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
+    }
+
+    #[test]
+    fn the_actions_comment_in_a_web_library_names_no_action_by_a_crate_path() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(!lib.contains("domain_demo::<Action>"), "{lib}");
     }
 
     #[test]
@@ -1164,13 +1205,13 @@ mod tests {
     fn live_boot_variants_parse_and_match_their_surfaces() {
         let native_sync = plan(&[Surface::Web, Surface::Native, Surface::Sync]);
         let src = web_live_boot_rs(&native_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(src.contains("provide_live_hosted();"), "{src}");
         assert!(src.contains("#[cfg(feature = \"tauri\")]"), "{src}");
 
         let web_sync = plan(&[Surface::Web, Surface::Sync]);
         let src = web_live_boot_rs(&web_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(!src.contains("host_sync_config"), "{src}");
         assert!(src.contains("your session token"), "{src}");
         assert!(src.contains("ws://localhost:9100"), "{src}");
