@@ -288,3 +288,52 @@ impl<S> ServerRequest<S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NAVIGATE_HEADER;
+
+    fn error_page_of(headers: RequestHeaders) -> ServerRequest<()> {
+        ServerRequest::new(Method::Post, "/orders", ())
+            .with_body(b"field=value".to_vec())
+            .with_headers(headers)
+            .for_error_page()
+    }
+
+    #[test]
+    fn an_error_page_keeps_the_navigation_header_of_the_request() {
+        let headers: RequestHeaders = [(NAVIGATE_HEADER.to_owned(), "1".to_owned())]
+            .into_iter()
+            .collect();
+
+        let page = error_page_of(headers);
+
+        assert_eq!(page.headers().get(NAVIGATE_HEADER), Some("1"));
+    }
+
+    #[test]
+    fn an_error_page_of_a_request_without_the_navigation_header_has_none() {
+        let headers: RequestHeaders = [("Accept".to_owned(), "text/html".to_owned())]
+            .into_iter()
+            .collect();
+
+        let page = error_page_of(headers);
+
+        assert_eq!(page.headers().get(NAVIGATE_HEADER), None);
+        assert_eq!(
+            page.headers().get("Accept"),
+            None,
+            "no other header is forwarded"
+        );
+    }
+
+    #[test]
+    fn an_error_page_is_a_get_of_the_same_path_without_the_body() {
+        let page = error_page_of(RequestHeaders::new());
+
+        assert!(matches!(page.method(), Method::Get));
+        assert_eq!(page.path(), "/orders");
+        assert!(page.into_parts().body.is_empty());
+    }
+}

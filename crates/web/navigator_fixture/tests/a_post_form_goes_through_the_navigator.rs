@@ -103,18 +103,65 @@ async fn a_form_that_redirects_is_sent_once_and_shows_the_page_it_redirects_to()
         // The fields and the pressed button, as the browser sends them.
         assert_eq!(posts[0].body.as_deref(), Some("text=milk&send=yes"));
         assert_eq!(posts[0].status, Some(303));
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_is_declared_as_a_navigation_caused_by_the_form() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/post").await;
+        watch_navigation(page).await;
+        page.click("#redirecting-go")
+            .await
+            .expect("the button is pressed");
+        until_at(page, "/second").await;
+
         assert_eq!(
             navigation_seen(page).await,
             ["pending:form:", "idle:form:swap"],
             "the cause is the form"
         );
+    })
+    .await;
+}
 
-        // A reload loads the page the redirect led to: no form is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_after_a_redirected_form_loads_the_page_and_sends_nothing() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/post").await;
+        page.click("#redirecting-go")
+            .await
+            .expect("the button is pressed");
+        until_at(page, "/second").await;
+
         let requests = page.requests().len();
         run(page, "location.reload()").await;
         until_live(page).await;
         assert_eq!(at(page).await["path"], "/second");
         assert!(posts_since(page, requests).is_empty());
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_press_while_the_form_is_on_its_way_sends_nothing() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/post").await;
+        let requests = page.requests().len();
+        // Both submits happen before the first answer can arrive.
+        run(
+            page,
+            "(() => { const form = document.querySelector('#redirecting-go').form; \
+             form.requestSubmit(); form.requestSubmit(); })()",
+        )
+        .await;
+        until_at(page, "/second").await;
+
+        let posts = posts_since(page, requests);
+        assert_eq!(posts.len(), 1, "the form was sent once: {posts:?}");
         assert_no_console_error(page);
     })
     .await;

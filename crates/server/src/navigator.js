@@ -646,6 +646,11 @@
     return [new URL(location.href), RELOAD];
   }
 
+  // The line a `POST`'s answer that cannot be applied says, with the status it had.
+  function withStatus(reason, status) {
+    return `${reason}; its status is ${status}`;
+  }
+
   // Says in one console line why a navigation could not swap the content, then loads the
   // address whole. A warning, not an error: the person still gets the page.
   function fallBack(url, cause, reason, detail) {
@@ -1365,7 +1370,7 @@
     const own = post && !result.reached?.redirected;
     const status = result.reached ? { status: result.reached.status } : {};
     // The status is in the line's text too, which is all a reader of the console is sure to see.
-    const said = (reason) => (own && result.reached ? `${reason}; its status is ${status.status}` : reason);
+    const said = (reason) => (own && result.reached ? withStatus(reason, status.status) : reason);
     if (result.failure) {
       if (dropped(navigation, url)) return { outcome: OUTCOME.SUPERSEDED };
       if (current === navigation) current = null;
@@ -1448,20 +1453,25 @@
   async function show(url, cause, answered, post) {
     const { text, arrivedAt } = answered;
     const own = post !== null && !answered.redirected;
-    const giveUp = (quiet, reason, detail) => {
+    const giveUp = (reason, detail) => {
       const [address, how] = landing(url, cause, post, answered);
-      if (quiet && !own) handOver(address, how, reason, detail);
-      else if (own) {
-        fallBack(address, how, `${reason}; its status is ${answered.status}`, {
+      if (own) {
+        fallBack(address, how, withStatus(reason, answered.status), {
           status: answered.status,
           ...detail,
         });
       } else fallBack(address, how, reason, detail);
     };
+    // Hands the address over without a warning, unless the answer is a `POST`'s, which is always said.
+    const giveUpQuietly = (reason, detail) => {
+      if (own) return giveUp(reason, detail);
+      const [address, how] = landing(url, cause, post, answered);
+      handOver(address, how, reason, detail);
+    };
     const answer = new DOMParser().parseFromString(text, "text/html");
     const apart = mixes(answer);
     if (apart) {
-      giveUp(true, ...apart);
+      giveUpQuietly(...apart);
       return OUTCOME.LOAD;
     }
     const onPage = slots(document);
@@ -1475,7 +1485,7 @@
       shared += 1;
     }
     if (shared < 0) {
-      giveUp(false, "the new page shares no slot with the page on screen", {});
+      giveUp("the new page shares no slot with the page on screen", {});
       return OUTCOME.LOAD;
     }
     if (shared + 1 === onPage.length && shared + 1 === inAnswer.length) {
@@ -1494,7 +1504,7 @@
     }
     const incoming = inAnswer[shared];
     if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
-      giveUp(false, "the deepest shared slot has no closing comment", {
+      giveUp("the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
       return OUTCOME.LOAD;
@@ -1511,7 +1521,7 @@
       : slots(document).find((node) => keyOf(node) === keyOf(incoming));
     const swapped = opening ? await swap(opening, incoming) : null;
     if (!swapped) {
-      giveUp(false, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
+      giveUp("the patched shell lost the shared slot", { slot: keyOf(incoming) });
       return OUTCOME.LOAD;
     }
     arrivedAt.hash = url.hash;
@@ -1683,6 +1693,12 @@
   document.addEventListener("submit", (event) => {
     const sending = sent(event);
     if (!sending) return;
+    // A `POST` is sent once: while one is on its way a second press sends nothing, so the
+    // server never sees the form twice.
+    if (sending.post && active?.post) {
+      event.preventDefault();
+      return;
+    }
     if (sending.post) {
       const hydration = root.getAttribute("data-hydration");
       if (hydration === "pending" || hydration === "failed") return;
