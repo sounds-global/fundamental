@@ -12,7 +12,8 @@ use fundamental_auth::{
 };
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{
-    CheckResponse, DynAuthorizer, ExpandResponse, HasAuthorizer, ListObjectsResponse,
+    CheckManyResponse, CheckResponse, DynAuthorizer, ExpandResponse, HasAuthorizer,
+    ListObjectsResponse, Questions,
 };
 use fundamental_authz::middleware::Authorized;
 use fundamental_authz::schema::{NamespaceName, RelationName, SchemaHash};
@@ -87,6 +88,28 @@ impl DynAuthorizer for StubAuthorizer {
         } else {
             Ok(CheckResponse {
                 allowed: lock(&self.grants).contains(&question),
+                evaluated_at: zookie(),
+            })
+        };
+        Box::pin(async move { answer })
+    }
+
+    fn check_many<'a>(
+        &'a self,
+        questions: Questions,
+        _consistency: Consistency,
+    ) -> Boxed<'a, CheckManyResponse> {
+        let answer = if self.failing.load(Ordering::SeqCst) {
+            Err(AuthzError::StorageDecode("the tuple store is down".into()))
+        } else {
+            let grants = lock(&self.grants);
+            Ok(CheckManyResponse {
+                answers: questions
+                    .iter()
+                    .map(|(object, relation, subject)| {
+                        grants.contains(&format!("{object}#{}@{subject}", relation.as_str()))
+                    })
+                    .collect(),
                 evaluated_at: zookie(),
             })
         };

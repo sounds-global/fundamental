@@ -3,10 +3,13 @@
 #![allow(missing_docs, reason = "test binary")]
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use fundamental_authz::AuthzError;
-use fundamental_authz::authorizer::Questions;
+use fundamental_authz::authorizer::{
+    Authorizer, DynAuthorizer, HasAuthorizer, NativeEngine, Questions,
+};
 use fundamental_authz::backend::MemoryTupleStore;
 use fundamental_authz::engine::{Engine, EvalLimits, TransitiveClosureIndex};
 use fundamental_authz::schema::{
@@ -21,6 +24,12 @@ use fundamental_authz::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 use fundamental_core::Error as _;
 use fundamental_macros::Namespace;
 use fundamental_sql_memory::MemoryDatabase;
+use tracing::Subscriber;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::registry::{LookupSpan, Registry};
 
 // ── The store: the memory store, with every read it serves recorded ───────────────────────
 
@@ -30,6 +39,10 @@ struct RecordingStore {
     inner: MemoryTupleStore,
     reads: Arc<Mutex<Vec<String>>>,
     fail_at: Option<usize>,
+    /// The consistency of every read scope opened, in order.
+    scopes: Arc<Mutex<Vec<Consistency>>>,
+    /// Tuples another writer commits while the next edge is read.
+    meanwhile: Arc<Mutex<Vec<RelationTuple>>>,
 }
 
 impl RecordingStore {
@@ -38,6 +51,8 @@ impl RecordingStore {
             inner: MemoryTupleStore::new(MemoryDatabase::new()),
             reads: Arc::new(Mutex::new(Vec::new())),
             fail_at: None,
+            scopes: Arc::new(Mutex::new(Vec::new())),
+            meanwhile: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -46,6 +61,19 @@ impl RecordingStore {
             fail_at: Some(read),
             ..Self::new()
         }
+    }
+
+    /// Has another writer commit `tuples` while the next edge is read.
+    fn write_meanwhile(&self, tuples: &[RelationTuple]) {
+        self.meanwhile
+            .lock()
+            .expect("not poisoned")
+            .extend_from_slice(tuples);
+    }
+
+    /// The consistency of every read scope this store opened, in order.
+    fn scopes(&self) -> Vec<Consistency> {
+        self.scopes.lock().expect("not poisoned").clone()
     }
 
     fn reads(&self) -> Vec<String> {
@@ -79,6 +107,10 @@ impl TupleStore for RecordingStore {
         F: Fn(Arc<Self::Scope>) -> ScopedEval<'a, T> + Send + Sync + 'a,
         T: Send + 'a,
     {
+        self.scopes
+            .lock()
+            .expect("not poisoned")
+            .push(consistency.clone());
         self.inner.evaluate(consistency, body).await
     }
 
@@ -90,6 +122,10 @@ impl TupleStore for RecordingStore {
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
         self.record(format!("edge {object}#{relation}@{subject}"))?;
+        let meanwhile = std::mem::take(&mut *self.meanwhile.lock().expect("not poisoned"));
+        if !meanwhile.is_empty() {
+            self.inner.write(&meanwhile).await?;
+        }
         self.inner.read_edge(scope, object, relation, subject).await
     }
 
@@ -774,6 +810,296 @@ async fn a_failing_store_fails_the_whole_call() {
         answers(&e, &questions).await,
         Err(AuthzError::StorageDecode(_))
     ));
+}
+
+// ── Through the authorizer ───────────────────────────────────────────────────────────────
+
+/// The authorizer over the recording store, granted `tuples`.
+async fn authorizer_with(
+    store: RecordingStore,
+    tuples: &[RelationTuple],
+) -> NativeEngine<RecordingStore> {
+    NativeEngine::from_engine(engine_with(store, tuples).await)
+}
+
+#[tokio::test]
+async fn the_authorizer_answers_every_question_from_one_read_scope_in_the_order_asked() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(
+        store.clone(),
+        &[
+            tuple(obj("document", "readme"), "owner", user("bob")),
+            tuple(obj("group", "eng"), "member", user("alice")),
+        ],
+    )
+    .await;
+    let questions = ask(&[
+        (obj("group", "eng"), "member", user("bob")),
+        (obj("document", "readme"), "editor", user("bob")),
+        (obj("group", "eng"), "member", user("alice")),
+        (obj("group", "eng"), "member", user("bob")),
+    ]);
+
+    let response = Authorizer::check_many(&authz, questions, Consistency::default())
+        .await
+        .expect("answered");
+
+    assert_eq!(response.answers, vec![false, true, true, false]);
+    assert_eq!(store.scopes().len(), 1, "one read scope");
+}
+
+#[tokio::test]
+async fn the_authorizer_reads_at_the_consistency_it_is_given() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    let written = Authorizer::write(
+        &authz,
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await
+    .expect("granted");
+    let questions = ask(&[(obj("document", "readme"), "owner", user("bob"))]);
+
+    let fresh = Consistency::AtLeastAsFresh(written);
+    let response = Authorizer::check_many(&authz, questions.clone(), fresh.clone())
+        .await
+        .expect("answered");
+    assert_eq!(response.answers, vec![true]);
+    Authorizer::check_many(&authz, questions, Consistency::FullConsistency)
+        .await
+        .expect("answered");
+
+    assert_eq!(store.scopes(), vec![fresh, Consistency::FullConsistency]);
+}
+
+#[tokio::test]
+async fn the_authorizer_never_consults_the_set_index() {
+    // The index covers the question and says alice is a member; the store holds nothing.
+    let indexed = [tuple(obj("group", "eng"), "member", user("alice"))];
+    let index = Arc::new(TransitiveClosureIndex::build(
+        &schema(),
+        &indexed,
+        HybridClock::now(),
+    ));
+    let authz = NativeEngine::from_engine(engine(&[]).await.with_set_index(index));
+    let single = Authorizer::check(
+        &authz,
+        obj("group", "eng"),
+        rn("member"),
+        user("alice"),
+        CaveatContext::new(),
+        Consistency::default(),
+    )
+    .await
+    .expect("a single check");
+    assert!(single.allowed, "a single check is answered by the index");
+
+    let questions = ask(&[(obj("group", "eng"), "member", user("alice"))]);
+    let response = Authorizer::check_many(&authz, questions, Consistency::default())
+        .await
+        .expect("answered");
+    assert_eq!(response.answers, vec![false]);
+}
+
+#[tokio::test]
+async fn every_answer_comes_from_the_one_read_point() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    // Another writer grants both while the first question is being read.
+    store.write_meanwhile(&[
+        tuple(obj("document", "readme"), "owner", user("bob")),
+        tuple(obj("document", "plan"), "owner", user("bob")),
+    ]);
+    let questions = ask(&[
+        (obj("document", "readme"), "owner", user("bob")),
+        (obj("document", "plan"), "owner", user("bob")),
+    ]);
+
+    let during = Authorizer::check_many(&authz, questions.clone(), Consistency::default())
+        .await
+        .expect("answered");
+    assert_eq!(during.answers, vec![false, false], "neither grant is seen");
+
+    let after = Authorizer::check_many(&authz, questions, Consistency::default())
+        .await
+        .expect("answered");
+    assert_eq!(after.answers, vec![true, true], "both grants are seen");
+}
+
+#[tokio::test]
+async fn an_engine_error_fails_the_authorizers_call_with_that_error() {
+    let granted = [tuple(obj("document", "readme"), "owner", user("bob"))];
+    let unknown_relation = ask(&[answerable(), (obj("document", "x"), "ghost", user("bob"))]);
+    let authz = authorizer_with(RecordingStore::new(), &granted).await;
+    assert!(matches!(
+        Authorizer::check_many(&authz, unknown_relation, Consistency::default()).await,
+        Err(AuthzError::UndefinedRelation { .. })
+    ));
+
+    // The first question is decided on its first read; the second fails on its third.
+    let authz = authorizer_with(RecordingStore::failing_at(4), &granted).await;
+    let questions = ask(&[
+        answerable(),
+        (obj("document", "plan"), "owner", user("bob")),
+    ]);
+    assert!(matches!(
+        Authorizer::check_many(&authz, questions, Consistency::default()).await,
+        Err(AuthzError::StorageDecode(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_authorizer_refuses_a_set_over_the_limit_before_a_read_scope_opens() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    let over = (0..Questions::LIMIT).fold(ask(&[answerable()]), |questions, _| {
+        questions.and(obj("document", "readme"), rn("owner"), user("bob"))
+    });
+
+    let refused = Authorizer::check_many(&authz, over, Consistency::default())
+        .await
+        .expect_err("one over the limit");
+
+    assert!(matches!(
+        refused,
+        AuthzError::TooManyQuestions { asked: 257, .. }
+    ));
+    assert!(store.scopes().is_empty(), "no read scope was opened");
+    assert!(store.reads().is_empty(), "nothing was read");
+}
+
+#[tokio::test]
+async fn many_questions_are_asked_through_the_object_safe_handle_in_app_state() {
+    #[derive(Clone)]
+    struct AppState {
+        authz: Arc<dyn DynAuthorizer>,
+    }
+    impl HasAuthorizer for AppState {
+        fn authorizer(&self) -> &dyn DynAuthorizer {
+            self.authz.as_ref()
+        }
+    }
+
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+    let state = AppState {
+        authz: Arc::new(authz),
+    };
+    let questions = ask(&[
+        (obj("document", "readme"), "editor", user("bob")),
+        (obj("document", "readme"), "owner", user("alice")),
+    ]);
+
+    let response = state
+        .authorizer()
+        .check_many(questions, Consistency::default())
+        .await
+        .expect("answered");
+
+    assert_eq!(response.answers, vec![true, false]);
+    assert_eq!(response.evaluated_at.backend(), BackendTag::Memory);
+}
+
+// ── The call's span ──────────────────────────────────────────────────────────────────────
+
+/// One span: its id, its module, its name, and the fields it was given or later recorded.
+type OpenedSpan = (u64, &'static str, &'static str, BTreeMap<String, String>);
+
+/// Every span opened while it is a layer of the default subscriber.
+#[derive(Clone, Default)]
+struct Spans(Arc<Mutex<Vec<OpenedSpan>>>);
+
+impl Spans {
+    /// The name and fields of every span opened outside the tuple store, whose reads open
+    /// spans of their own as they do for a single check.
+    fn above_the_store(&self) -> Vec<(&'static str, BTreeMap<String, String>)> {
+        self.0
+            .lock()
+            .expect("not poisoned")
+            .iter()
+            .filter(|(_, target, _, _)| !target.starts_with("fundamental_authz::backend"))
+            .map(|(_, _, name, fields)| (*name, fields.clone()))
+            .collect()
+    }
+}
+
+struct FieldValues<'a>(&'a mut BTreeMap<String, String>);
+
+impl Visit for FieldValues<'_> {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+
+impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Spans {
+    fn on_new_span(&self, span: &Attributes<'_>, id: &Id, _ctx: Context<'_, S>) {
+        let mut fields = BTreeMap::new();
+        span.record(&mut FieldValues(&mut fields));
+        self.0.lock().expect("not poisoned").push((
+            id.into_u64(),
+            span.metadata().target(),
+            span.metadata().name(),
+            fields,
+        ));
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, _ctx: Context<'_, S>) {
+        let mut opened = self.0.lock().expect("not poisoned");
+        // The latest span with this id: the registry reuses the id of a closed span.
+        if let Some((_, _, _, fields)) = opened
+            .iter_mut()
+            .rev()
+            .find(|(opened, _, _, _)| *opened == id.into_u64())
+        {
+            values.record(&mut FieldValues(fields));
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_span_per_call_carries_the_counts_and_no_question() {
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+    let questions = ask(&[
+        (obj("document", "readme"), "owner", user("bob")),
+        (obj("document", "readme"), "editor", user("bob")),
+        (obj("document", "plan"), "owner", user("bob")),
+    ]);
+    let spans = Spans::default();
+
+    {
+        // The default level: what an app logs unless it asks for more.
+        let subscriber = Registry::default().with(spans.clone().with_filter(LevelFilter::INFO));
+        let _default = tracing::subscriber::set_default(subscriber);
+        Authorizer::check_many(&authz, questions, Consistency::default())
+            .await
+            .expect("answered");
+    }
+
+    // One span for the call, none per question, and it carries counts only.
+    let spans = spans.above_the_store();
+    let [(name, call)] = spans.as_slice() else {
+        panic!("one span for the call: {spans:?}");
+    };
+    assert_eq!(*name, "authz.check_many");
+    assert_eq!(
+        call.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["allowed", "questions", "reads"]
+    );
+    assert_eq!(call.get("questions").map(String::as_str), Some("3"));
+    assert_eq!(call.get("allowed").map(String::as_str), Some("2"));
+    let reads: usize = call
+        .get("reads")
+        .expect("the reads used")
+        .parse()
+        .expect("a count");
+    assert!(reads > 0, "{reads} reads");
 }
 
 // ── The size limit ───────────────────────────────────────────────────────────────────────

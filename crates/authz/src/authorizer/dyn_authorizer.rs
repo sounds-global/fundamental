@@ -3,13 +3,17 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::{Authorizer, CheckResponse, ExpandResponse, ListObjectsResponse};
+use super::{
+    Authorizer, CheckManyResponse, CheckResponse, ExpandResponse, ListObjectsResponse, Questions,
+};
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
 use crate::tuple::{CaveatContext, ObjectRef, RelationTuple, SubjectRef};
 use crate::zookie::{Consistency, Zookie};
 
 type CheckFuture<'a> = Pin<Box<dyn Future<Output = Result<CheckResponse, AuthzError>> + Send + 'a>>;
+type CheckManyFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<CheckManyResponse, AuthzError>> + Send + 'a>>;
 type ExpandFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ExpandResponse, AuthzError>> + Send + 'a>>;
 type ListFuture<'a> =
@@ -31,6 +35,14 @@ pub trait DynAuthorizer: Send + Sync {
         context: CaveatContext,
         consistency: Consistency,
     ) -> CheckFuture<'a>;
+
+    /// See [`Authorizer::check_many`](super::Authorizer::check_many): answers many questions
+    /// in one read scope, to draw a page. It never protects: an action keeps its own guard.
+    fn check_many<'a>(
+        &'a self,
+        questions: Questions,
+        consistency: Consistency,
+    ) -> CheckManyFuture<'a>;
 
     /// See [`Authorizer::expand`](super::Authorizer::expand).
     fn expand<'a>(
@@ -76,6 +88,14 @@ impl<A: Authorizer> DynAuthorizer for A {
             context,
             consistency,
         ))
+    }
+
+    fn check_many<'a>(
+        &'a self,
+        questions: Questions,
+        consistency: Consistency,
+    ) -> CheckManyFuture<'a> {
+        Box::pin(Authorizer::check_many(self, questions, consistency))
     }
 
     fn expand<'a>(
