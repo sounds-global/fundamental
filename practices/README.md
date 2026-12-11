@@ -14,7 +14,7 @@ holds it to them too.
   such as its own CI lanes and internal conventions. They travel with the code and are reviewed
   in the pull request of the ticket that needed them.
 
-When it is not clear which a finding is, it is a general note.
+When it is not clear which a finding is, it is a note about this project: that keeps it private.
 
 ## Structure
 

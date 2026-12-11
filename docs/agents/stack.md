@@ -1,6 +1,7 @@
 # Stack
 
-The shared practice notes and the stacks this repository uses. A session looks a ticket's stacks up
+The shared practice notes and the stacks this repository is built with, Fundamental's own among
+them (its source is this repository). A session looks a ticket's stacks up
 here before it implements: the project's practice notes in `practices/` first, then the shared
 notes for these stacks, then the stack's source through Gortex, then its documentation online. See
 `practices/README.md`.
@@ -31,4 +32,4 @@ source means the stack is looked up from the notes and its documentation only.
 | nats | | | https://docs.rs/async-nats/latest/async_nats/ |
 | opentelemetry | | | https://opentelemetry.io/docs/languages/rust/ |
 | github-actions | | | https://docs.github.com/en/actions |
-| fundamental | | | https://github.com/sounds-global/fundamental |
+| fundamental | fundamental | | https://github.com/sounds-global/fundamental#readme |

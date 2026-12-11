@@ -2,6 +2,8 @@
 # Reads a change's paths, one per line, and exits 0 when every one is Markdown that no build reads,
 # so CI's required checks can pass without building. Any other path, or no path at all, exits 1,
 # and the reason (the first path that needs a build, or the empty change) goes to stderr.
+# The case below is the whole list of what the build reads: a new Markdown file the build
+# includes (an `include_str!` of a `.md` outside these folders) is added to it.
 # See github-actions/required-checks in the shared practice notes (docs/agents/stack.md).
 set -u
 
