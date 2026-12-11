@@ -1,6 +1,6 @@
 //! [`MountedItem`]: a generated item, as an app's mount lists name it.
 
-use super::MountKind;
+use super::{MountKind, bare_name};
 use crate::helpers::{DomainCrate, DomainModule};
 
 /// What a generator made, and the path a mount list names it by.
@@ -68,11 +68,6 @@ impl MountedItem {
     pub(crate) fn name(&self) -> &str {
         bare_name(&self.path)
     }
-}
-
-/// The last segment of the path `path`: `CreateInvoice` for `domain_acme::CreateInvoice`.
-pub(crate) fn bare_name(path: &str) -> &str {
-    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.

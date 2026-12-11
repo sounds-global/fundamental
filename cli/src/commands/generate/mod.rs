@@ -3,6 +3,7 @@
 mod action;
 mod action_template;
 mod added_import;
+mod bare_name;
 mod domain_module_file;
 mod event;
 mod event_subject;
@@ -53,6 +54,7 @@ pub(crate) use generate_slice_args::GenerateSliceArgs;
 pub(crate) use run::run;
 
 pub(super) use added_import::added_import;
+pub(super) use bare_name::bare_name;
 pub(super) use domain_module_file::DomainModuleFile;
 pub(super) use event_subject::EventSubject;
 pub(super) use field::Field;
@@ -67,7 +69,7 @@ pub(super) use mount_insert::MountInsert;
 pub(super) use mount_kind::MountKind;
 pub(super) use mount_list::MountList;
 pub(super) use mount_wiring::MountWiring;
-pub(super) use mounted_item::{MountedItem, bare_name};
+pub(super) use mounted_item::MountedItem;
 pub(super) use pascalize::pascalize;
 pub(super) use projection_source::ProjectionSource;
 pub(super) use source_language::SourceLanguage;

@@ -1,6 +1,6 @@
 //! [`imported_as`]: the paths a source file's top-level `use` items import under one name.
 
-use syn::{Ident, Item, UseTree, parse_file};
+use syn::{Error, Ident, Item, UseTree, parse_file};
 
 /// The paths the top-level `use` items of `source` import under `name`, such as
 /// `["domain_acme::CreateInvoice"]` for `CreateInvoice` in a file that has
@@ -9,8 +9,8 @@ use syn::{Ident, Item, UseTree, parse_file};
 /// A renamed import counts under the name after `as`; a glob imports nothing by name.
 ///
 /// # Errors
-/// The [`syn::Error`] that says where and why `source` does not parse as Rust.
-pub(crate) fn imported_as(source: &str, name: &str) -> Result<Vec<String>, syn::Error> {
+/// The [`Error`] that says where and why `source` does not parse as Rust.
+pub(crate) fn imported_as(source: &str, name: &str) -> Result<Vec<String>, Error> {
     let file = parse_file(source)?;
     let mut bound = Vec::new();
     for item in &file.items {

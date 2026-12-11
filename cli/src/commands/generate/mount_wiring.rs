@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use syn::Error;
 use tracing::{debug, info, instrument, warn};
 
 use super::{MountInsert, MountList, MountedItem, added_import, bare_name, imported_as};
@@ -391,9 +392,9 @@ fn insert_item(path: &Path, list: MountList, source: &str, item: &MountedItem) -
     }
 }
 
-/// What the file a parse of it failed with, `error`, comes to: left as it is, with a reason that
-/// says where the parse failed and why.
-fn unparsed(error: &syn::Error) -> MountInsert {
+/// The [`MountInsert::Unparsed`] for a file whose parse failed with `error`, its reason giving the
+/// line and 1-based column of the failure.
+fn unparsed(error: &Error) -> MountInsert {
     let at = error.span().start();
     MountInsert::Unparsed {
         why: format!(
