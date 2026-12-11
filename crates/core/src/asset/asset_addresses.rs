@@ -41,6 +41,11 @@ impl AssetAddresses {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Every versioned asset's path and version, in the order of their paths.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &AssetVersion)> {
+        self.0.iter().map(|(path, version)| (&**path, version))
+    }
 }
 
 #[cfg(test)]
@@ -69,5 +74,14 @@ mod tests {
         addresses.remove("/theme.js");
         assert_eq!(addresses.url("/theme.js").to_string(), "/theme.js");
         assert!(addresses.is_empty());
+    }
+
+    #[test]
+    fn the_assets_are_listed_in_the_order_of_their_paths() {
+        let mut addresses = AssetAddresses::default();
+        addresses.insert("/b.js", version());
+        addresses.insert("/a.css", version());
+        let paths: Vec<&str> = addresses.iter().map(|(path, _)| path).collect();
+        assert_eq!(paths, ["/a.css", "/b.js"]);
     }
 }

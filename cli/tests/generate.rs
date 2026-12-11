@@ -30,7 +30,7 @@ fn new_project(name: &str, extra: &[&str]) -> (TempDir, PathBuf) {
 fn run_in(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fun"))
         .args(args)
-        // Offline: a generated project's `fundamental` is a git-over-SSH dependency cargo would fetch.
+        // Offline: a generated project's `fundamental` is an https git dependency cargo would fetch.
         .env("CARGO_NET_OFFLINE", "true")
         .current_dir(root)
         .output()
@@ -444,7 +444,7 @@ fn a_generated_actions_mount_hint_names_the_domain_by_its_package() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::Greet }"),
+        stdout.contains("use domain_acme::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -556,7 +556,7 @@ fn a_generated_actions_mount_hint_names_the_single_domain_crate() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain::Greet }"),
+        stdout.contains("use domain::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -1352,30 +1352,17 @@ fn webkit2gtk_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Points `fundamental` and the `sqlx-sqlite` stub at this checkout, for an offline build.
+/// Points `fundamental` at this checkout, for an offline build.
 fn point_at_local_repo(root: &Path) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("cli crate has a parent (the workspace root)");
-    let stub = repo.join("vendor/sqlx-sqlite-stub");
     let git = "https://github.com/sounds-global/fundamental";
     let cargo_path = root.join("Cargo.toml");
-    let mut cargo = read(&cargo_path)
-        .replace(
-            &format!("fundamental = {{ git = \"{git}\" }}"),
-            &format!("fundamental = {{ path = \"{}\" }}", repo.display()),
-        )
-        .replace(
-            &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-            &format!("sqlx-sqlite = {{ path = \"{}\" }}", stub.display()),
-        );
-    // A db-less project has no `sqlx-sqlite` patch yet, but a YSQL model needs one.
-    if !cargo.contains("sqlx-sqlite") {
-        cargo.push_str(&format!(
-            "\n[patch.crates-io]\nsqlx-sqlite = {{ path = \"{}\" }}\n",
-            stub.display()
-        ));
-    }
+    let cargo = read(&cargo_path).replace(
+        &format!("fundamental = {{ git = \"{git}\" }}"),
+        &format!("fundamental = {{ path = \"{}\" }}", repo.display()),
+    );
     fs::write(&cargo_path, cargo).unwrap();
 
     // A domain with messages builds them with `fundamental_messages_build`, a build dependency.
@@ -1713,8 +1700,78 @@ fn an_action_generated_for_an_app_is_added_to_its_action_mount_list() {
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice }\n"),
         "{lib}"
+    );
+}
+
+/// A web project `acme` whose app `main` serves actions from `fun new`.
+fn web_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "web", "--yes"])
+}
+
+#[test]
+fn an_action_generated_for_a_web_app_is_imported_and_listed_by_its_bare_name() {
+    let (_tmp, root) = web_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice }\n")
+            && !lib.contains("domain_acme::CreateInvoice }"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_second_action_joins_the_first_with_its_own_import() {
+    let (_tmp, root) = web_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    generated_stdout(&root, &["action", "send_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\nuse domain_acme::SendInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice, SendInvoice }\n"),
+        "{lib}"
+    );
+}
+
+/// A web app serving a generated action compiles for the server and for the browser.
+#[test]
+fn an_action_wired_into_a_web_app_builds() {
+    let (_tmp, root) = web_project();
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        server.status.success(),
+        "the web app serving the generated action must compile for the server:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "main",
+            "--lib",
+            "--no-default-features",
+            "--features",
+            "hydrate",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&browser.stderr);
+    assert!(
+        browser.status.success() && !stderr.contains("unused import"),
+        "the web app serving the generated action must compile for the browser:\n{stderr}"
     );
 }
 
@@ -1769,9 +1826,9 @@ fn an_action_wired_into_an_app_is_not_left_to_paste() {
     let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
 
     assert!(
-        stdout.contains(
-            "added domain_acme::CreateInvoice to `mount_actions!` in apps/main/src/lib.rs"
-        ) && !stdout.contains("serve it"),
+        stdout.contains("added `use domain_acme::CreateInvoice;` to apps/main/src/lib.rs")
+            && stdout.contains("added CreateInvoice to `mount_actions!` in apps/main/src/lib.rs")
+            && !stdout.contains("serve it"),
         "{stdout}"
     );
 }
@@ -1785,9 +1842,22 @@ fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() 
 
     assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::CreateInvoice }"),
+        stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
+}
+
+/// Asserts that no `mount_actions!` line in `stdout` lists an entry by a path: in a web app the
+/// list reaches each marker from its generated `actions` module, where a crate name is not found.
+fn assert_no_crate_qualified_action_entry(stdout: &str) {
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once("mount_actions! {") {
+            let entries = rest.split('}').next().unwrap_or_default();
+            assert!(!entries.contains("::"), "{line}\n{stdout}");
+        }
+    }
 }
 
 #[test]
@@ -1804,7 +1874,8 @@ fn an_action_generated_for_several_apps_is_added_to_each() {
     for app in ["main", "admin"] {
         let lib = read(&root.join(format!("apps/{app}/src/lib.rs")));
         assert!(
-            lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+            lib.contains("\nuse domain_acme::CreateInvoice;\n")
+                && lib.contains("fundamental::mount_actions! { CreateInvoice }\n"),
             "{app}: {lib}"
         );
     }
@@ -1825,6 +1896,103 @@ fn an_action_already_in_an_apps_mount_list_is_not_added_twice() {
     assert_eq!(read(&lib_path), listed);
     assert!(
         stdout.contains("already lists domain_acme::CreateInvoice"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn an_action_imported_and_listed_by_its_bare_name_is_not_added_twice() {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    fs::remove_file(root.join("domain/acme/src/actions/create_invoice.rs")).unwrap();
+    let listed = read(&lib_path);
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&lib_path), listed);
+    assert!(stdout.contains("already lists CreateInvoice"), "{stdout}");
+}
+
+/// The project `acme` whose API app `main` lists `domain_acme::SendInvoice` crate-qualified, as
+/// an older `fun` wrote it, then is given the action `create_invoice`; the library after.
+fn action_beside_a_crate_qualified_entry() -> (TempDir, PathBuf, String) {
+    let (tmp, root) = api_project();
+    generated_stdout(&root, &["action", "send_invoice"]);
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let older = read(&lib_path).replace(
+        "fundamental::mount_actions! {}",
+        "fundamental::mount_actions! { domain_acme::SendInvoice }",
+    );
+    fs::write(&lib_path, older).unwrap();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&lib_path);
+    (tmp, root, lib)
+}
+
+#[test]
+fn a_crate_qualified_entry_is_left_as_it_is_beside_a_new_action() {
+    let (_tmp, _root, lib) = action_beside_a_crate_qualified_entry();
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains(
+                "fundamental::mount_actions! { domain_acme::SendInvoice, CreateInvoice }\n"
+            ),
+        "{lib}"
+    );
+}
+
+/// An API app listing one action crate-qualified and one by its bare name compiles.
+#[test]
+fn an_action_beside_a_crate_qualified_entry_builds() {
+    let (_tmp, root, _lib) = action_beside_a_crate_qualified_entry();
+    point_at_local_repo(&root);
+
+    let checked = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        checked.status.success(),
+        "the API app serving both spellings must compile:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn an_action_whose_name_another_domain_serves_leaves_the_app_and_says_what_to_add() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["action", "create_thing", "--app", "main"]);
+    let added = run_in(
+        &root,
+        &["add", "domain", "billing", "--app", "main", "--yes"],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let before = read(&lib_path);
+
+    let stdout = generated_stdout(
+        &root,
+        &[
+            "action",
+            "create_thing",
+            "--domain",
+            "billing",
+            "--app",
+            "main",
+        ],
+    );
+
+    assert_eq!(read(&lib_path), before);
+    assert!(
+        root.join("domain/billing/src/actions/create_thing.rs")
+            .is_file()
+    );
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("the name CreateThing is taken")
+            && stdout.contains("use domain_billing::CreateThing;")
+            && stdout.contains("fundamental::mount_actions! { CreateThing }")
+            && !stdout.contains(" as "),
         "{stdout}"
     );
 }
@@ -1855,9 +2023,11 @@ fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warni
     assert!(
         stdout.contains("warning:")
             && stdout.contains("the list does not close on the line it opens")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
@@ -1869,9 +2039,11 @@ fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
     assert!(
         stdout.contains("warning:")
             && stdout.contains("it declares no such list")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
@@ -1923,9 +2095,11 @@ fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line
     assert!(
         stdout.contains("warning:")
             && stdout.contains("no surface that serves the new action")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
@@ -1952,7 +2126,8 @@ fn an_action_is_wired_into_an_app_of_an_older_project_by_the_single_domain_crate
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("fundamental::mount_actions! { domain::Greet }\n"),
+        lib.contains("\nuse domain::Greet;\n")
+            && lib.contains("fundamental::mount_actions! { Greet }\n"),
         "{lib}"
     );
 }
@@ -2473,6 +2648,51 @@ fn generate_event_refuses_to_overwrite_an_existing_event() {
 #[test]
 fn generate_event_takes_no_force_flag() {
     assert_takes_no_force_flag(&["generate", "event", "order_placed", "--force"]);
+}
+
+/// Runs `fun <args>` in a library-only project and asserts the root `Cargo.toml` still patches no
+/// crate and the output names no `sqlx-sqlite` patch.
+fn assert_adds_no_patch(args: &[&str]) {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let out = run_in(&root, args);
+    assert!(out.status.success(), "fun {args:?} failed: {out:?}");
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(!manifest.contains("[patch"), "{manifest}");
+    assert!(!manifest.contains("sqlx-sqlite"), "{manifest}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn generating_an_event_into_a_domain_without_events_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "event", "order_placed"]);
+}
+
+#[test]
+fn generating_a_projection_into_a_domain_without_the_sync_server_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "projection", "summary", "--source", "Message"]);
+}
+
+#[test]
+fn generating_a_slice_into_a_domain_without_the_sync_server_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "slice", "mine"]);
+}
+
+#[test]
+fn generating_a_sql_model_into_a_domain_without_the_sql_feature_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "model", "Post", "--db", "sql"]);
+}
+
+#[test]
+fn generating_an_action_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "action", "greet"]);
+}
+
+#[test]
+fn generating_a_cql_model_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "model", "Post", "--db", "cql"]);
 }
 
 #[test]

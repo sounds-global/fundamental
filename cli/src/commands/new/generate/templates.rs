@@ -4,6 +4,7 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
+use crate::commands::generate::MountedItem;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -106,9 +107,6 @@ pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
              tauri-plugin = \"2\"\n",
         );
     }
-    if uses_sql(plan) {
-        out.push_str(&sql_sqlite_patch());
-    }
     out.push_str(&readability_lints_toml());
     out.push_str(TEST_PROFILE);
     out
@@ -172,21 +170,6 @@ pub(super) fn nextest_toml() -> String {
      [profile.agent.junit]\n\
      path = \"junit.xml\"\n"
         .to_string()
-}
-
-/// Whether the plan pulls sqlx, and so needs the `sqlx-sqlite` patch; every server surface does.
-fn uses_sql(plan: &ProjectPlan) -> bool {
-    plan.databases.iter().any(|e| e.feature() != "cql")
-        || plan.web
-        || plan.worker
-        || plan.socket
-        || plan.api
-        || plan.sync
-}
-
-/// sqlx and rusqlite cannot co-resolve `libsqlite3-sys`, and `[patch]` never propagates, so every consumer repeats it.
-fn sql_sqlite_patch() -> String {
-    format!("\n[patch.crates-io]\nsqlx-sqlite = {{ git = \"{FUNDAMENTAL_GIT}\" }}\n")
 }
 
 /// The root `.gitignore`.
@@ -513,14 +496,20 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
     } else {
         ""
     };
+    // The sample is the lines `fun generate action` prints, so it compiles when uncommented.
+    let sample: String = MountedItem::sample_mount(&plan.domains)
+        .iter()
+        .map(|line| format!("//     {line}\n"))
+        .collect();
     format!(
         "//! `{app}` app: browser (wasm) entry, built with `--features hydrate`.\n\n\
          #[cfg(feature = \"hydrate\")]\n\
          include!(concat!(env!(\"OUT_DIR\"), \"/hydrate.rs\"));\n\n\
-         // List each {actions} this app serves; an unlisted one has no stub to call.\n\
+         // List each action this app serves by its bare name, with its marker imported by\n\
+         // name; an unlisted one has no stub to call:\n\
+         {sample}\
          fundamental::mount_actions! {{}}\n\
          {slices}{server}",
-        actions = plan.domains.paths("<Action>"),
     )
 }
 
@@ -581,10 +570,29 @@ pub(super) fn web_live_boot_rs(plan: &ProjectPlan) -> String {
 
 /// The sample home page (`pages/index.rs`), served at `/`.
 pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
-    let place = if islands_crate {
-        "// Write an `#[island]` in `apps/<app>/islands` and render it from `page`; never in `pages/`.\n"
+    // With an islands crate, the island lives where the browser bundle links it (a crate the
+    // islands crate uses), so the sample is `pub` for the page to import it from there.
+    let sample = if islands_crate {
+        format!(
+            "// Write an `#[island]` in a crate the app's islands crate uses, the domain crate by default:\n\
+             // the page renders it from that crate. It is written there, never in `pages/`. That crate\n\
+             // needs a direct `leptos` dependency with the `islands` feature, an `ssr` feature and\n\
+             // a `hydrate` feature. Put this sample in that crate:\n\
+             //\n\
+             {counter}\
+             //\n\
+             // Then in `page`, with `Counter` imported from that crate: view! {{ <main><Counter/></main> }}\n",
+            counter = sample_counter_island("pub ")
+        )
     } else {
-        "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n"
+        format!(
+            "// Write an `#[island]` component and render it from `page`, never on `page` itself.\n\
+             //\n\
+             {counter}\
+             //\n\
+             // Then in `page`: view! {{ <main><Counter/></main> }}\n",
+            counter = sample_counter_island("")
+        )
     };
     format!(
         "//! The home page, served at `/`.\n\n\
@@ -593,19 +601,22 @@ pub(super) fn web_page_index_rs(islands_crate: bool) -> String {
          pub fn page() -> impl IntoView {{\n\
          \x20   view! {{ <main><h1>\"Welcome to Fundamental\"</h1></main> }}\n\
          }}\n\n\
-         {place}\
-         //\n\
-         // #[island]\n\
-         // fn Counter() -> impl IntoView {{\n\
+         {sample}"
+    )
+}
+
+/// The sample page's commented-out `Counter` island, declared with the visibility `vis`.
+fn sample_counter_island(vis: &str) -> String {
+    format!(
+        "// #[island]\n\
+         // {vis}fn Counter() -> impl IntoView {{\n\
          //     let (count, set) = signal(0);\n\
          //     view! {{\n\
          //         <button on:click=move |_| set.update(|n| *n += 1)>\n\
          //             \"clicks: \" {{move || count.get()}}\n\
          //         </button>\n\
          //     }}\n\
-         // }}\n\
-         //\n\
-         // Then in `page`: view! {{ <main><Counter/></main> }}\n"
+         // }}\n"
     )
 }
 
@@ -654,8 +665,10 @@ mod tests {
     use super::super::app_templates::{app_cargo_toml, app_lib_rs, app_main_rs};
     use super::*;
     use crate::Surface;
+    use crate::commands::new::islands_lib_rs;
     use crate::helpers::{AppDomains, CrateManifest, DomainCrate, DomainName};
     use std::path::{Path, PathBuf};
+    use syn::parse_file;
     use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
@@ -702,7 +715,7 @@ mod tests {
     }
 
     fn parses(name: &str, src: &str) {
-        if let Err(e) = syn::parse_file(src) {
+        if let Err(e) = parse_file(src) {
             panic!("generated {name} is invalid: {e}\n{src}");
         }
     }
@@ -858,8 +871,11 @@ mod tests {
             lib.contains("#[cfg(feature = \"ssr\")]\nfundamental::mount_workers! { on_hello }"),
             "{lib}"
         );
+        // Declared once; the commented sample above it declares nothing.
         assert_eq!(
-            lib.matches("fundamental::mount_actions!").count(),
+            lib.lines()
+                .filter(|line| line.starts_with("fundamental::mount_actions!"))
+                .count(),
             1,
             "{lib}"
         );
@@ -897,6 +913,63 @@ mod tests {
     }
 
     #[test]
+    fn the_sample_page_sends_an_island_to_a_crate_the_islands_crate_uses() {
+        let page = web_page_index_rs(true);
+        assert!(!page.contains("apps/<app>/islands"), "{page}");
+        assert!(
+            page.contains("a crate the app's islands crate uses, the domain crate by default"),
+            "{page}"
+        );
+        assert!(page.contains("renders it from that crate"), "{page}");
+        assert!(page.contains("never in `pages/`"), "{page}");
+    }
+
+    #[test]
+    fn the_islands_crate_header_sends_an_island_where_the_sample_page_does() {
+        let header = islands_lib_rs("my-site", "my_site", &AppDomains::single());
+        assert!(
+            header.contains("an `#[island]` lives in a crate this one uses"),
+            "{header}"
+        );
+    }
+
+    #[test]
+    fn the_sample_page_names_what_the_islands_home_crate_needs() {
+        let page = web_page_index_rs(true);
+        assert!(
+            page.contains("a direct `leptos` dependency with the `islands` feature"),
+            "{page}"
+        );
+        assert!(page.contains("an `ssr` feature"), "{page}");
+        assert!(page.contains("a `hydrate` feature"), "{page}");
+        assert!(page.contains("// #[island]\n// pub fn Counter()"), "{page}");
+    }
+
+    #[test]
+    fn the_sample_page_of_a_web_app_without_an_islands_crate_is_unchanged() {
+        let expected = "//! The home page, served at `/`.\n\n\
+             use fundamental::web::prelude::*;\n\n\
+             /// The page rendered at `/`. Add more files under `pages/` for more routes.\n\
+             pub fn page() -> impl IntoView {\n\
+             \x20   view! { <main><h1>\"Welcome to Fundamental\"</h1></main> }\n\
+             }\n\n\
+             // Write an `#[island]` component and render it from `page`, never on `page` itself.\n\
+             //\n\
+             // #[island]\n\
+             // fn Counter() -> impl IntoView {\n\
+             //     let (count, set) = signal(0);\n\
+             //     view! {\n\
+             //         <button on:click=move |_| set.update(|n| *n += 1)>\n\
+             //             \"clicks: \" {move || count.get()}\n\
+             //         </button>\n\
+             //     }\n\
+             // }\n\
+             //\n\
+             // Then in `page`: view! { <main><Counter/></main> }\n";
+        assert_eq!(web_page_index_rs(false), expected);
+    }
+
+    #[test]
     fn web_app_sources_parse() {
         let plan = plan(&[Surface::Web]);
         for (name, src) in [
@@ -906,7 +979,7 @@ mod tests {
             ("pages/index.rs", web_page_index_rs(true)),
             ("pages/index.rs", web_page_index_rs(false)),
         ] {
-            syn::parse_file(&src)
+            parse_file(&src)
                 .unwrap_or_else(|e| panic!("generated web {name} is invalid: {e}\n{src}"));
         }
     }
@@ -997,9 +1070,14 @@ mod tests {
     #[test]
     fn the_comments_of_a_web_app_beside_two_domains_name_each() {
         let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
-        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
-            lib.contains("// List each `domain_shared::<Action>` or `domain_billing::<Action>` this app serves;"),
+            lib.contains(
+                "//     use domain_shared::CreateSharedThing;\n\
+                 //     use domain_billing::CreateBillingThing;\n\
+                 //     fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
         assert!(
@@ -1035,7 +1113,14 @@ mod tests {
     #[test]
     fn the_actions_comment_beside_the_single_domain_crate_names_it_domain() {
         let lib = web_lib_rs(&beside_the_single_domain());
-        assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
+        assert!(
+            lib.contains(
+                "//     use domain::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
+            "{lib}"
+        );
     }
 
     #[test]
@@ -1045,12 +1130,30 @@ mod tests {
     }
 
     #[test]
+    fn a_web_library_with_its_sample_mount_parses() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+    }
+
+    #[test]
     fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(
-            lib.contains("// List each `domain_demo::<Action>`"),
+            lib.contains(
+                "// List each action this app serves by its bare name, with its marker imported by\n\
+                 // name; an unlisted one has no stub to call:\n\
+                 //     use domain_demo::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
+    }
+
+    #[test]
+    fn the_actions_comment_in_a_web_library_names_no_action_by_a_crate_path() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        assert!(!lib.contains("domain_demo::<Action>"), "{lib}");
     }
 
     #[test]
@@ -1094,13 +1197,13 @@ mod tests {
     fn live_boot_variants_parse_and_match_their_surfaces() {
         let native_sync = plan(&[Surface::Web, Surface::Native, Surface::Sync]);
         let src = web_live_boot_rs(&native_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(src.contains("provide_live_hosted();"), "{src}");
         assert!(src.contains("#[cfg(feature = \"tauri\")]"), "{src}");
 
         let web_sync = plan(&[Surface::Web, Surface::Sync]);
         let src = web_live_boot_rs(&web_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(!src.contains("host_sync_config"), "{src}");
         assert!(src.contains("your session token"), "{src}");
         assert!(src.contains("ws://localhost:9100"), "{src}");
@@ -1152,32 +1255,20 @@ mod tests {
     }
 
     #[test]
-    fn sql_plan_emits_the_sqlx_sqlite_patch() {
+    fn no_workspace_patches_a_crate_whatever_its_surfaces_and_databases() {
         use crate::engine::Engine;
 
-        let workspace =
-            workspace_cargo_toml(&plan(&[Surface::Web]).with_databases(vec![Engine::SqlDb]));
-        assert!(workspace.contains("[patch.crates-io]"), "{workspace}");
-        assert!(
-            workspace.contains(&format!("sqlx-sqlite = {{ git = \"{FUNDAMENTAL_GIT}\" }}")),
-            "{workspace}"
-        );
-    }
-
-    #[test]
-    fn every_app_with_a_server_surface_emits_the_sqlx_sqlite_patch() {
-        use crate::engine::Engine;
-
-        let workspace =
-            workspace_cargo_toml(&plan(&[Surface::Api]).with_databases(vec![Engine::CqlDb]));
-        assert!(workspace.contains("sqlx-sqlite"), "{workspace}");
-        assert!(workspace_cargo_toml(&plan(&[Surface::Worker])).contains("[patch.crates-io]"));
-    }
-
-    #[test]
-    fn an_appless_plan_omits_the_sqlx_sqlite_patch() {
-        let workspace = workspace_cargo_toml(&plan(&[]));
-        assert!(!workspace.contains("[patch.crates-io]"), "{workspace}");
+        for plan in [
+            plan(&[]),
+            plan(&[Surface::Web]),
+            plan(&[Surface::Web]).with_databases(vec![Engine::SqlDb]),
+            plan(&[Surface::Api]).with_databases(vec![Engine::CqlDb]),
+            plan(&[Surface::Worker, Surface::Sync, Surface::Native]),
+        ] {
+            let workspace = workspace_cargo_toml(&plan);
+            assert!(!workspace.contains("[patch"), "{workspace}");
+            assert!(!workspace.contains("sqlx-sqlite"), "{workspace}");
+        }
     }
 
     #[test]

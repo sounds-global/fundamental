@@ -8,7 +8,7 @@ use tracing::{Span, debug, instrument, warn};
 
 use super::app_lib;
 use super::{AddSurfaceArgs, SurfaceAddition};
-use crate::commands::generate::{MountKind, MountedItem};
+use crate::commands::generate::MountedItem;
 use crate::commands::new::CheckedScaffoldFiles;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::helpers::{
@@ -210,10 +210,15 @@ fn add_web(
 ) -> CliResult<()> {
     let app_crate_bundle = manifest.has_surface(&args.app, Surface::Sync)
         || manifest.has_surface(&args.app, Surface::Native);
-    if !app_crate_bundle && write_islands_crate(project.root(), &args.app, domains)? {
+    let islands = if app_crate_bundle {
+        None
+    } else {
+        write_islands_crate(project.root(), &args.app, domains)?
+    };
+    WorkspaceManifest::list_workspace_members(project.root(), islands.as_slice())?;
+    if let Some(islands) = islands {
         ui.status(format!(
-            "wrote apps/{}/islands: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/",
-            args.app
+            "wrote {islands}: the browser bundle is built from it; keep each `#[island]` in a crate it uses, never in pages/"
         ));
     }
     print_added(ui, args);
@@ -388,20 +393,19 @@ fn with_surface(path: &Path, addition: &SurfaceAddition<'_>) -> Option<String> {
     })
 }
 
-/// Write `apps/<app>/islands` and register it; one already there is left alone (`Ok(false)`).
+/// Write `apps/<app>/islands`, returning the workspace member the caller lists; one already
+/// there is left alone (`Ok(None)`).
 ///
 /// # Errors
-/// [`CliError::FileIo`] if a file or the workspace manifest cannot be read or written,
-/// [`CliError::TomlSyntax`] if the workspace manifest is not TOML, or [`CliError::TomlParse`] if
-/// its `workspace` is not a table or its `members` not an array.
+/// [`CliError::FileIo`] if a file cannot be written.
 #[instrument(skip(domains), fields(root = %root.display(), domains = %domains.packages()))]
-fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<bool> {
+fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResult<Option<String>> {
     use crate::commands::new::{islands_cargo_toml, islands_lib_rs};
     use crate::helpers::sanitize_crate_name;
 
     let islands = root.join("apps").join(app).join("islands");
     if islands.join("Cargo.toml").exists() {
-        return Ok(false);
+        return Ok(None);
     }
     let app_crate = sanitize_crate_name(app);
     write_file(
@@ -412,8 +416,7 @@ fn write_islands_crate(root: &Path, app: &str, domains: &AppDomains) -> CliResul
         &islands.join("src").join("lib.rs"),
         &islands_lib_rs(app, &app_crate, domains),
     )?;
-    WorkspaceManifest::list_workspace_members(root, &[format!("apps/{app}/islands")])?;
-    Ok(true)
+    Ok(Some(format!("apps/{app}/islands")))
 }
 
 /// The files of `apps/<app>/native`, generated against the app's domains, once none of them is
@@ -605,7 +608,9 @@ fn print_web_guidance(ui: &Ui, app: &str, tailwind: bool, domains: &AppDomains) 
     ui.blank();
     ui.detail("Declare the domain actions this app mounts — `mount_actions!` generates the");
     ui.detail("browser stubs, so no build-time source scan is involved:");
-    ui.code(mount_actions_example(domains));
+    for line in MountedItem::sample_mount(domains) {
+        ui.code(line);
+    }
     ui.blank();
     ui.detail(format!(
         "Write pages under apps/{app}/pages/ (a `page` fn per file):"
@@ -650,23 +655,6 @@ fn server_capability_comment(domains: &AppDomains) -> String {
         "# {} is a domain crate's server capability (its `#[action]`",
         features.join(" or ")
     )
-}
-
-/// The `mount_actions!` example, with one action of each domain under the domain's own name.
-///
-/// Each entry is built by [`MountedItem`] as an action, so it is the path `fun generate action`
-/// writes into a mount list: the marker type re-exported at the domain crate's root
-/// (`domain_shop::CreateThing`).
-fn mount_actions_example(domains: &AppDomains) -> String {
-    let actions: Vec<String> = domains
-        .iter()
-        .map(|domain| {
-            MountedItem::new(MountKind::Action, domain, "CreateThing")
-                .path()
-                .to_owned()
-        })
-        .collect();
-    format!("fundamental::mount_actions! {{ {} }}", actions.join(", "))
 }
 
 #[cfg(test)]
@@ -1273,22 +1261,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mount_example_names_an_action_of_the_one_domain() {
-        assert_eq!(
-            mount_actions_example(&AppDomains::single()),
-            "fundamental::mount_actions! { domain::CreateThing }"
-        );
-    }
-
-    #[test]
-    fn the_mount_example_names_an_action_of_each_of_several_domains() {
-        assert_eq!(
-            mount_actions_example(&AppDomains::scaffolded_as(&["shared", "billing"])),
-            "fundamental::mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"
-        );
-    }
-
-    #[test]
     fn a_sync_surface_asks_each_of_the_apps_domains_for_its_slices() {
         let shop = ShopProject::beside_a_bare_billing();
         shop.put(
@@ -1331,13 +1303,11 @@ mod tests {
         let root = workspace();
         let wrote =
             write_islands_crate(root.path(), "www", &AppDomains::single()).expect("written");
-        assert!(wrote);
+        assert_eq!(wrote.as_deref(), Some("apps/www/islands"));
         let toml = fs::read_to_string(root.path().join("apps/www/islands/Cargo.toml"))
             .expect("the manifest");
         assert!(toml.contains("name = \"www_islands\""), "{toml}");
         assert!(root.path().join("apps/www/islands/src/lib.rs").is_file());
-        let members = fs::read_to_string(root.path().join("Cargo.toml")).expect("the workspace");
-        assert!(members.contains("\"apps/www/islands\""), "{members}");
     }
 
     #[test]
@@ -1348,7 +1318,7 @@ mod tests {
         fs::write(islands.join("Cargo.toml"), "# mine").expect("the developer's");
         let wrote = write_islands_crate(root.path(), "www", &AppDomains::single())
             .expect("nothing to write");
-        assert!(!wrote);
+        assert_eq!(wrote, None);
         assert_eq!(
             fs::read_to_string(islands.join("Cargo.toml")).expect("kept"),
             "# mine"

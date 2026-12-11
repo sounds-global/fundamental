@@ -24,9 +24,19 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A pull request that changes only Markdown outside the build still gets its required check, by
+# the same name: the job runs, skips its steps and succeeds. It is not skipped as a whole, since a
+# skipped matrix job is named with `${{ matrix.os }}` unexpanded. See
+# github-actions/required-checks in the shared practice notes (docs/agents/stack.md).
 jobs:
+  # The decision is changes.yml's, shared with ci.yml.
+  changes:
+    uses: ./.github/workflows/changes.yml
+
   native:
     name: native surfaces (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() }}
     strategy:
       # One OS's failure must not hide another's.
       fail-fast: false
@@ -41,18 +51,26 @@ jobs:
           || '["windows-latest","macos-latest"]'
           ) }}
     runs-on: ${{ matrix.os }}
+    env:
+      BUILD: ${{ needs.changes.outputs.code != 'false' }}
     steps:
-      - uses: actions/checkout@v4
+      - if: env.BUILD != 'true'
+        run: echo "Only Markdown outside the build changed; nothing to check."
+      - if: env.BUILD == 'true'
+        uses: actions/checkout@v4
       - name: toolchain
+        if: env.BUILD == 'true'
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: env.BUILD == 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The keychain test asks `cargo tree --offline` about the whole workspace.
-      - run: cargo fetch --locked
+      - if: env.BUILD == 'true'
+        run: cargo fetch --locked
 
       - name: system libraries (Linux)
-        if: runner.os == 'Linux'
+        if: env.BUILD == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -61,18 +79,19 @@ jobs:
             libtss2-dev swtpm dbus gnome-keyring
 
       - name: the client identity, in a real TLS handshake
+        if: env.BUILD == 'true'
         run: cargo test -p fundamental_native --features client-identity --test client_identity
 
       - name: the device key and its certificate request
-        if: runner.os != 'Linux'
+        if: env.BUILD == 'true' && runner.os != 'Linux'
         run: cargo test -p fundamental_keys --features client-identity
 
       # GitHub's image runs no Secret Service; the keyring test needs an unlocked gnome-keyring.
       - name: the device key and its certificate request (Linux, against gnome-keyring)
-        if: runner.os == 'Linux'
+        if: env.BUILD == 'true' && runner.os == 'Linux'
         run: |
           dbus-run-session -- sh -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test -p fundamental_keys --features client-identity'
 
       - name: the device key in a TPM, against swtpm
-        if: runner.os == 'Linux'
+        if: env.BUILD == 'true' && runner.os == 'Linux'
         run: cargo test -p fundamental_keys --features client-tpm --test tpm_device_key

@@ -640,7 +640,10 @@ fn generated_comments_name_the_domain_by_its_package() {
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("// List each `domain_shop::<Action>` this app serves"),
+        lib.contains(
+            "//     use domain_shop::CreateThing;\n\
+             //     fundamental::mount_actions! { CreateThing }\n"
+        ),
         "{lib}"
     );
 }
@@ -1005,6 +1008,87 @@ fn output_speaks_the_structured_bar_language() {
     );
 }
 
+/// The `git` URL of the dependency at `path` (tables, then the dependency) in the manifest at
+/// `manifest`.
+fn git_url_of(manifest: &Path, path: &[&str]) -> String {
+    let table: Table = read(manifest).parse().unwrap();
+    let mut value = &toml::Value::Table(table);
+    for key in path {
+        value = value
+            .get(key)
+            .unwrap_or_else(|| panic!("{} has no {path:?}", manifest.display()));
+    }
+    value
+        .get("git")
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("{path:?} in {} names no git URL", manifest.display()))
+        .to_owned()
+}
+
+/// Runs `fun new acme --yes` and returns the run's stdout with the `fundamental` git URL its
+/// workspace manifest was written with. The `TempDir` holds the project and must outlive the
+/// test's use of it.
+fn new_acme_note_and_url() -> (TempDir, String, String) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let stdout = run_new_capture("acme", &root, &["--yes"]);
+    let url = git_url_of(
+        &root.join("Cargo.toml"),
+        &["workspace", "dependencies", "fundamental"],
+    );
+    (tmp, stdout, url)
+}
+
+#[test]
+fn the_url_written_is_https() {
+    let (_tmp, _stdout, url) = new_acme_note_and_url();
+    assert!(
+        url.starts_with("https://"),
+        "the URL written is https: {url}"
+    );
+}
+
+#[test]
+fn the_closing_note_names_the_workspace_url() {
+    let (_tmp, stdout, url) = new_acme_note_and_url();
+    assert!(stdout.contains(&url), "the note names {url}: {stdout}");
+}
+
+#[test]
+fn the_closing_note_asks_for_no_ssh_key() {
+    let (_tmp, stdout, _url) = new_acme_note_and_url();
+    assert!(
+        !stdout.contains("SSH") && !stdout.contains("key"),
+        "the note asks for no SSH key: {stdout}"
+    );
+}
+
+#[test]
+fn the_closing_note_keeps_the_local_path_hint() {
+    let (_tmp, stdout, _url) = new_acme_note_and_url();
+    assert!(
+        stdout.contains("`path`"),
+        "the note still says a local checkout can be used through a `path`: {stdout}"
+    );
+}
+
+#[test]
+fn the_native_crate_is_fetched_from_the_same_url_as_the_workspace() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new_capture("acme", &root, &["--surfaces", "web,native", "--yes"]);
+
+    let workspace = git_url_of(
+        &root.join("Cargo.toml"),
+        &["workspace", "dependencies", "fundamental"],
+    );
+    let native = git_url_of(
+        &root.join("apps/main/native/Cargo.toml"),
+        &["build-dependencies", "fundamental_build"],
+    );
+    assert_eq!(native, workspace);
+}
+
 #[test]
 fn quiet_silences_stdout() {
     let tmp = TempDir::new().unwrap();
@@ -1211,29 +1295,17 @@ fn add_surface_then_builds() {
     );
 }
 
-/// Points the git sources at this checkout; `sqlx-sqlite` at its stub directory, `fundamental_build` at its own.
+/// Points the git sources at this checkout; `fundamental_build` and `fundamental_messages_build` at their own.
+/// Every manifest is rewritten, the nested crates' too (an app's islands, native and hooks).
 fn build_against_this_checkout(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let mut manifests = vec![root.join("Cargo.toml")];
     for members in ["apps", "domain"] {
-        if let Ok(crates) = fs::read_dir(root.join(members)) {
-            manifests.extend(
-                crates
-                    .flatten()
-                    .map(|member| member.path().join("Cargo.toml")),
-            );
-        }
+        manifests_under(&root.join(members), &mut manifests);
     }
-    for manifest in manifests.into_iter().filter(|m| m.exists()) {
+    for manifest in manifests {
         let patched = read(&manifest)
-            .replace(
-                &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-                &format!(
-                    "sqlx-sqlite = {{ path = {:?} }}",
-                    repo.join("vendor/sqlx-sqlite-stub")
-                ),
-            )
             .replace(
                 &format!("fundamental_build = {{ git = \"{git}\" }}"),
                 &format!(
@@ -1253,6 +1325,20 @@ fn build_against_this_checkout(root: &Path) {
                 &format!("path = {:?}", repo.display()),
             );
         fs::write(&manifest, patched).unwrap();
+    }
+}
+
+/// Adds the `Cargo.toml` of every crate under `dir`, at any depth, to `found`.
+fn manifests_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            manifests_under(&path, found);
+        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            found.push(path);
+        }
     }
 }
 
@@ -1371,18 +1457,10 @@ fn assert_workspace_resolves(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let workspace_cargo = root.join("Cargo.toml");
-    let local = read(&workspace_cargo)
-        .replace(
-            &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-            &format!(
-                "sqlx-sqlite = {{ path = {:?} }}",
-                repo.join("vendor/sqlx-sqlite-stub")
-            ),
-        )
-        .replace(
-            &format!("git = \"{git}\""),
-            &format!("path = {:?}", repo.display()),
-        );
+    let local = read(&workspace_cargo).replace(
+        &format!("git = \"{git}\""),
+        &format!("path = {:?}", repo.display()),
+    );
     fs::write(&workspace_cargo, local).unwrap();
     let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
     assert!(
@@ -1426,6 +1504,273 @@ fn a_new_project_with_an_app_added_is_a_graph_cargo_resolves() {
     add_billing_app(&root);
 
     assert_workspace_resolves(&root);
+}
+
+/// The `sqlx-sqlite` patch an earlier `fun` wrote, which a workspace keeps until its owner removes it.
+const SQLX_SQLITE_PATCH: &str = "\n[patch.crates-io]\nsqlx-sqlite = { git = \"https://github.com/sounds-global/fundamental\" }\n";
+
+/// A worker project whose workspace still carries the `sqlx-sqlite` patch an earlier `fun` wrote.
+fn patched_worker_project() -> (TempDir, PathBuf) {
+    let (tmp, root) = worker_project();
+    let manifest = root.join("Cargo.toml");
+    let mut text = read(&manifest);
+    assert!(!text.contains("[patch"), "{text}");
+    text.push_str(SQLX_SQLITE_PATCH);
+    fs::write(&manifest, text).unwrap();
+    (tmp, root)
+}
+
+/// Adds the worker app `billing` with the database `db` to the project at `root`; its stdout.
+fn add_billing_app_with_db(root: &Path, db: &str) -> String {
+    let out = fun_in(
+        root,
+        &[
+            "add",
+            "app",
+            "billing",
+            "--surfaces",
+            "worker",
+            "--db",
+            db,
+            "--yes",
+        ],
+    );
+    assert!(out.status.success(), "add app failed: {out:?}");
+    String::from_utf8(out.stdout).expect("stdout is utf-8")
+}
+
+/// rusqlite, which a native app pulls, and sqlx, which a SQL database pulls, resolve together
+/// with no patch. Slow and bounded: `builds` puts it in the `cargo-builds` group of
+/// `.config/nextest.toml`, out of the default run.
+#[test]
+fn a_native_project_given_a_sql_database_builds_a_graph_with_no_patch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("app");
+    run_new("app", &root, &["--surfaces", "native", "--yes"]);
+    let stdout = add_billing_app_with_db(&root, "sql");
+
+    assert_no_patch(&root, &stdout);
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, "native with sql");
+}
+
+/// `fun new <name> <extra> --yes`, pointed at this checkout: its workspace patches no crate, and
+/// cargo resolves it without the warning a patch outside the crate graph prints on every command.
+/// Each `name` resolves in a build directory of its own.
+fn assert_new_project_resolves_with_no_patch(name: &str, extra: &[&str]) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join(name);
+    let mut args = extra.to_vec();
+    args.push("--yes");
+    run_new(name, &root, &args);
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(
+        !manifest.contains("[patch") && !manifest.contains("sqlx-sqlite"),
+        "the {extra:?} workspace patches a crate:\n{manifest}"
+    );
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, &format!("{extra:?}"));
+}
+
+/// Points every manifest of the workspace at `root`, nested crates' too, at this checkout, and
+/// asserts cargo resolves it without the warning a patch outside the crate graph prints on every
+/// command. `label` names the workspace in a failure.
+fn assert_resolves_against_this_checkout_with_no_patch_warning(root: &Path, label: &str) {
+    build_against_this_checkout(root);
+
+    let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
+
+    let stderr = String::from_utf8_lossy(&metadata.stderr);
+    assert!(
+        metadata.status.success(),
+        "the {label} workspace does not resolve:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("was not used in the crate graph"),
+        "the {label} workspace warns of an unused patch:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_new_library_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchlib", &[]);
+}
+
+#[test]
+fn a_new_worker_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchworker", &["--surfaces", "worker"]);
+}
+
+#[test]
+fn a_new_socket_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchsocket", &["--surfaces", "socket"]);
+}
+
+#[test]
+fn a_new_api_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchapi", &["--surfaces", "api"]);
+}
+
+#[test]
+fn a_new_web_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchweb", &["--surfaces", "web"]);
+}
+
+#[test]
+fn a_new_web_project_with_a_sql_database_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchwebsql", &["--surfaces", "web", "--db", "sql"]);
+}
+
+#[test]
+fn a_new_sync_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchsync", &["--surfaces", "sync"]);
+}
+
+#[test]
+fn a_new_native_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchnative", &["--surfaces", "native"]);
+}
+
+/// Runs `fun` with `args` in the project at `root`, which must succeed; its stdout.
+fn fun_stdout(root: &Path, args: &[&str]) -> String {
+    let out = fun_in(root, args);
+    assert!(out.status.success(), "fun {args:?} failed: {out:?}");
+    String::from_utf8(out.stdout).expect("stdout is utf-8")
+}
+
+/// Asserts the workspace at `root` patches no crate and `stdout` names no `sqlx-sqlite` patch.
+fn assert_no_patch(root: &Path, stdout: &str) {
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(!manifest.contains("[patch"), "{manifest}");
+    assert!(!manifest.contains("sqlx-sqlite"), "{manifest}");
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn adding_an_app_adds_no_patch_whatever_its_surfaces_and_database() {
+    for (surfaces, db) in [
+        ("worker", Some("sql")),
+        ("api", None),
+        ("web", None),
+        ("native", None),
+        ("native", Some("cql")),
+    ] {
+        let (_tmp, root) = worker_project();
+        let mut args = vec!["add", "app", "billing", "--surfaces", surfaces, "--yes"];
+        if let Some(db) = db {
+            args.extend(["--db", db]);
+        }
+
+        let stdout = fun_stdout(&root, &args);
+
+        assert_no_patch(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_surface_adds_no_patch() {
+    for kind in ["api", "socket", "sync", "web", "native"] {
+        let (_tmp, root) = worker_project();
+
+        let stdout = fun_stdout(&root, &["add", "surface", kind]);
+
+        assert_no_patch(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_worker_surface_adds_no_patch() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("app");
+    run_new("app", &root, &["--surfaces", "api", "--yes"]);
+
+    let stdout = fun_stdout(&root, &["add", "surface", "worker"]);
+
+    assert_no_patch(&root, &stdout);
+}
+
+#[test]
+fn adding_to_a_workspace_with_the_patch_leaves_the_patch_as_it_was() {
+    let (_tmp, root) = patched_worker_project();
+
+    let stdouts = [
+        fun_stdout(&root, &["add", "surface", "api"]),
+        add_billing_app_with_db(&root, "sql"),
+        fun_stdout(
+            &root,
+            &["add", "domain", "ledger", "--with", "events", "--yes"],
+        ),
+    ];
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
+    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
+    for stdout in stdouts {
+        assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+    }
+}
+
+#[test]
+fn a_refused_surface_leaves_the_workspace_manifest_as_it_was() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(&root, &["add", "surface", "api", "--app", "nowhere"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+}
+
+#[test]
+fn a_refused_app_leaves_the_workspace_manifest_as_it_was() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(&root, &["add", "app", "main", "--surfaces", "api", "--yes"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+}
+
+/// A library-only project, whose workspace has no app.
+fn library_project() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes"]);
+    assert!(!read(&root.join("Cargo.toml")).contains("[patch"));
+    (tmp, root)
+}
+
+#[test]
+fn adding_a_domain_adds_no_patch_whatever_it_declares() {
+    for with in [
+        "events",
+        "slices",
+        "projections",
+        "none",
+        "models,actions,authz,messages",
+    ] {
+        let (_tmp, root) = library_project();
+
+        let stdout = fun_stdout(
+            &root,
+            &["add", "domain", "billing", "--with", with, "--yes"],
+        );
+
+        assert_no_patch(&root, &stdout);
+    }
+}
+
+#[test]
+fn a_refused_domain_leaves_the_workspace_manifest_as_it_was() {
+    let (_tmp, root) = library_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(
+        &root,
+        &["add", "domain", "acme", "--with", "events", "--yes"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
 }
 
 /// Adds the app `billing`, a worker with an API, to the project at `root`.
@@ -1647,9 +1992,18 @@ fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_i
 
     let stdout = add_web_surface(&root);
     assert!(
-        stdout.contains("mount_actions! { domain_app::CreateThing }"),
+        stdout.contains("use domain_app::CreateThing;")
+            && stdout.contains("fundamental::mount_actions! { CreateThing }"),
         "{stdout}"
     );
+}
+
+#[test]
+fn the_mount_hint_for_a_web_surface_added_to_a_new_project_lists_no_action_by_its_crate_path() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = add_web_surface(&root);
+    assert!(!stdout.contains("domain_app::CreateThing }"), "{stdout}");
 }
 
 #[test]
@@ -2119,15 +2473,29 @@ fn a_web_surface_adds_the_server_feature_a_domain_lacks_and_reports_it() {
 }
 
 #[test]
-fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
+fn the_mount_example_for_a_web_surface_added_with_two_domains_imports_each_in_order() {
+    let (_tmp, root) = two_domain_project();
+    let out = add_web_surface_with(&root, "shared,billing");
+    assert!(out.status.success(), "add surface failed: {out:?}");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let shared = stdout.find("use domain_shared::CreateSharedThing;");
+    let billing = stdout.find("use domain_billing::CreateBillingThing;");
+    assert!(
+        matches!((shared, billing), (Some(shared), Some(billing)) if shared < billing),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn the_mount_example_for_a_web_surface_added_with_two_domains_lists_each_bare() {
     let (_tmp, root) = two_domain_project();
     let out = add_web_surface_with(&root, "shared,billing");
     assert!(out.status.success(), "add surface failed: {out:?}");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout
-            .contains("mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"),
+        stdout.contains("fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }"),
         "{stdout}"
     );
 }

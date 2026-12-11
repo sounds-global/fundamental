@@ -1,0 +1,54 @@
+# Called by ci.yml and native.yml as their first job. It decides whether a change needs a build:
+# `code` is `false` only for a pull request that changes nothing but Markdown outside every build
+# input, and `true` otherwise. Every decision, and every fallback to a full build, is logged with
+# its reason. This is the one place the decision lives; docs-only.sh holds the list of what the
+# build reads. main's ruleset requires these checks, which ci.yml and native.yml keep by name:
+# `sign-off`, `format and lints`, `tests`, `reference docs`, `every browser build compiles`,
+# `every crate's messages`, `instruction counts within the baseline` and
+# `native surfaces (ubuntu-latest)`. See github-actions/required-checks in the shared practice
+# notes (docs/agents/stack.md).
+name: changes
+
+on:
+  workflow_call:
+    outputs:
+      code:
+        description: "`false` when the change builds nothing, `true` otherwise."
+        value: ${{ jobs.scope.outputs.code }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    name: what the change touches
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "A $EVENT run builds everything."
+            code=true
+          elif ! paths=$(git diff --name-only --no-renames "$BASE...$HEAD"); then
+            echo "::warning::git diff $BASE...$HEAD failed, so the change builds everything."
+            code=true
+          elif printf '%s\n' "$paths" | bash .github/scripts/docs-only.sh; then
+            echo "Only Markdown outside the build changed."
+            code=false
+          else
+            echo "The change needs a build, so it builds everything."
+            code=true
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"

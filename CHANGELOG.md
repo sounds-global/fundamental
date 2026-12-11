@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- Every page response, a refusal included, names the navigation request header
+  (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
+  hands a navigation render to a page load or a streamed page to the navigator. A navigation
+  render is never stored by a shared cache: a `Cache-Control` that would allow it becomes
+  `private, no-cache`. A page load keeps the cache headers it had.
 - Navigation renders. A page request carrying the `Fundamental-Navigate` header
   (`NAVIGATE_HEADER`) is answered with the same document a page load gets, rendered in order
   with every resource resolved in place, non-blocking ones under a suspense boundary included,
@@ -23,6 +28,17 @@ The first public release.
   header, whatever its value. A header whose value is not visible ASCII now reaches the route
   as present, recorded with `RequestHeaders::with_unreadable`, and `header`, `get`, `get_all`
   and `iter` still never return it.
+- `fundamental_jobs::JobInterval`, how often a repeating job is due: a whole number of seconds
+  from one second up to 366 days. `JobInterval::new` refuses a zero interval, one below a
+  second, one with a fraction of a second and one above 366 days, each with its own
+  `JobIntervalError` variant (`JOBS_020` to `JOBS_023`) and a message that names the bound.
+  `next_occurrence(instant)`
+  answers the smallest whole multiple of the interval since the Unix epoch that lies strictly
+  after `instant`: a 60-second interval is due on every whole minute, a one-day interval at UTC
+  midnight, and an instant on the grid is followed by the next grid instant, never by itself.
+  A next occurrence outside the years 2000 to 2200 the job table holds is refused with
+  `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
+  uses it yet; repeating jobs build on it.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every
@@ -65,6 +81,20 @@ The first public release.
   (`Route::streaming_page`), so a generated app serves the script too. The script is not
   inline, so the content security policy is unchanged. For now it only declares
   `data-navigation="idle"` on `<html>`. `NAVIGATOR_PATH` names its address.
+- Every document names the app's build once, in its head: `<meta name="fundamental-build"
+  content="…">` (`BUILD_META`), put in with the navigator script, so an app's own document gets
+  it without being changed. A navigation render carries the same name in the
+  `Fundamental-Build` header (`BUILD_HEADER`). `BuildName::of` derives the name from the
+  versions of the router's assets, which asset addresses already make public: a 16-character
+  hex digest that two routers with the same asset versions share and that changes with the
+  version of any one asset. It holds no secret, no host name and no time of build. A router
+  with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
+  The name is worked out once per router, when a page first asks for it, and kept until the
+  router's assets change (`Router::build_name`); a request that renders no page never works it
+  out. Every request (`HttpContext::build_name`) and page (`PageContext::with_build_name`,
+  `PageContext::build_name`) reads that one name. A context given no name works it out from its
+  asset addresses.
+  `AssetAddresses::iter` lists a router's versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
   answer came, and `SeenRequest::failed` says whether the request failed: answered with a client
@@ -1150,6 +1180,23 @@ The first public release.
 
 ### Changed
 
+- `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
+  `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
+  `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
+  a SQL database resolves with no patch. The patch `fun` used to write named a version cargo no
+  longer picks, so every cargo command in the project warned that it "was not used in the crate
+  graph". A project created before this change keeps its `[patch.crates-io]` line, which no
+  command touches: delete it when you update `fundamental`. The line points `sqlx-sqlite` at the
+  `fundamental` git repository, which no longer holds a `sqlx-sqlite` package, so once the
+  project's lock moves to a newer `fundamental` commit, cargo refuses to resolve the workspace
+  until the line is gone. This replaces the earlier entries saying that every app workspace
+  carries the patch and that `fun add` and `fun generate` add it.
+- `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
+  the public repository, and keeps the hint that a local checkout is used by changing the `git`
+  line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
+  check your key: the https URL it writes needs no key. The workspace manifest, the native
+  crate's manifest and the note all read the one URL, so they cannot disagree. The files
+  `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
@@ -1396,7 +1443,7 @@ The first public release.
   wired a `Runtime` and gated each surface on `surface_enabled` is gone, and with it a web
   app's `pages/document.rs` (its pages wear the app's document shell) and the per-app tracing
   setup (the `App` installs telemetry). An app crate asks for `fundamental`'s `app` feature
-  and each surface's, so the workspace always carries the `sqlx-sqlite` patch.
+  and each surface's.
 - `fun add surface worker|socket|api|sync` adds the surface's one builder line to `app()` in
   the app's `lib.rs`, right after `fundamental::app!()`, with its handlers, its mount macro
   and its `fundamental` feature, and leaves `main.rs` alone: the line is generated, so the
@@ -1618,6 +1665,58 @@ The first public release.
 
 ### Fixed
 
+- The sample home page (`pages/index.rs`) of a web app with an islands crate, written by
+  `fun new --surfaces web` and `fun add surface web`, no longer says to write an `#[island]` in
+  `apps/<app>/islands`, where the app's pages cannot reach it. It says an island lives in a crate
+  the islands crate uses, the domain crate by default, that the page renders it from that crate,
+  that it is never written in `pages/`, and that this crate needs a direct `leptos` dependency with the
+  `islands` feature, an `ssr` feature and a `hydrate` feature. The commented `Counter` sample is
+  `pub`, to put in that crate. This matches the islands crate's own header and what
+  `fun add surface web` prints. The sample page of an app without an islands crate is unchanged.
+- `fun generate action <name> --app <app>` leaves a web app compiling. It imports the action's
+  marker by name in the app's `src/lib.rs` and lists it by its bare name:
+  `use domain_acme::CreateInvoice;` and `fundamental::mount_actions! { CreateInvoice }`, written
+  in one edit of the file, with the import and the list entry each printed. The form is the
+  same for an API, a web and a native app, for every app `--app main,admin` names and for the
+  apps chosen at a terminal; a project made by an older `fun` imports `domain::<Marker>`. This
+  replaces the earlier statement that `--app` writes
+  `fundamental::mount_actions! { domain_acme::CreateInvoice }`: in a web app `mount_actions!`
+  reaches each marker from its generated `actions` module, where a crate name is not found, so
+  that line failed to build. The bare name also puts the client stub at `actions::<name>`, the
+  call `fun generate action` prints for an island. Entries already in a list are left as they
+  are, and the slice, projection, message and namespace lists are written as before.
+- `fun generate action --app` knows an action an app already serves in either spelling: listed
+  by its path (`domain_acme::CreateInvoice`, as an earlier `fun` wrote it), or imported by name
+  (`use domain_acme::CreateInvoice;`, in a group or alone) and listed bare. Either is reported as
+  already listed and the app's `src/lib.rs` is left byte for byte as it was. When that file
+  already imports or lists a different item under the action's bare name, such as an action of
+  the same name from another domain, it is left as it is: a warning says the name is taken and
+  prints the import and the list entry to add by hand. No alias is written, and the action file
+  is still generated in its domain. A `src/lib.rs` that does not parse as Rust is left with a
+  warning too. Whether the file imports the action is read from its top-level `use` items alone:
+  a file whose only `use domain_acme::CreateInvoice;` sits indented inside a `mod` gets a
+  top-level import with the bare entry, where it was given the bare entry with no import and no
+  longer built.
+- Every action mount line `fun generate action` prints to paste compiles when pasted into the app
+  it is printed for, a web app included: `use domain_acme::CreateInvoice;`, then
+  `fundamental::mount_actions! { CreateInvoice }`, the form `--app` writes. That covers the lines
+  printed when no app is chosen, which named the macro without its `fundamental::` path, the
+  lines beside a mount list that is absent or no longer a plain braced list, and those for an
+  app with no surface that serves actions. No line it prints lists an action by its crate path,
+  and the island call it prints, `actions::create_invoice(req).await`, is the stub those lines
+  produce. The lines printed for slices, projections, events and namespaces are unchanged.
+- The `mount_actions!` example `fun add surface web` prints, and the comment above the empty
+  `mount_actions!` list in the `src/lib.rs` `fun new` writes for a web app, compile when copied
+  into that app: the marker imported by name, then listed bare, the form `fun generate action`
+  writes and prints, from the same function. For one domain, `use domain_acme::CreateThing;`
+  and `fundamental::mount_actions! { CreateThing }`; for several, one import per domain in the
+  order the domains are given, each sample marker named after its domain so the imports do not
+  clash: `use domain_shared::CreateSharedThing;`, `use domain_billing::CreateBillingThing;` and
+  `fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }`. This replaces the
+  earlier statement that the `fun add surface web` hint resolves when copied as written: it
+  listed `domain_<name>::CreateThing` by its crate path, which does not build in a web app,
+  and so did the library comment's `domain_<name>::<Action>`. The setup text of the other
+  surfaces is unchanged.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
@@ -1683,9 +1782,8 @@ The first public release.
   warning with the file's path and the error, instead of leaving the file there without a word.
   The fetch still fails with its own `BUILD_038` error.
 
-- `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
-  one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
-  `fun generate action` writes into a mount list. It used to print
+- The `mount_actions!` hint `fun add surface web` prints names each domain's action by its
+  marker type, one per domain in the order the domains are given. It used to print
   `domain_<name>::actions::create_thing`, a path into a private module that names the action's
   function instead of its marker type.
 - Every failed `fun` command is now logged, once, as one error event under a `command` span
