@@ -74,11 +74,8 @@ impl MountedItem {
     /// list naming it bare, `use domain_acme::CreateInvoice;` and
     /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
     /// its path. Every line `fun` prints for the developer to add the item by hand comes from here.
-    pub(crate) fn paste(&self, list: MountList) -> Vec<String> {
-        self.import()
-            .into_iter()
-            .chain([list.line(self.entry())])
-            .collect()
+    pub(crate) fn paste(&self, list: MountList) -> impl Iterator<Item = String> {
+        self.import().into_iter().chain([list.line(self.entry())])
     }
 }
 
@@ -89,6 +86,8 @@ fn module_path(domain: &DomainCrate, module: DomainModule, pascal: &str) -> Stri
 
 #[cfg(test)]
 mod tests {
+    use syn::parse_file;
+
     use super::*;
 
     #[test]
@@ -151,7 +150,7 @@ mod tests {
             "Mine",
         );
         assert_eq!(
-            item.paste(MountList::Actions),
+            item.paste(MountList::Actions).collect::<Vec<_>>(),
             [
                 "use domain_shop::Mine;",
                 "fundamental::mount_actions! { Mine }"
@@ -167,7 +166,7 @@ mod tests {
             "Mine",
         );
         assert_eq!(
-            item.paste(MountList::Slices),
+            item.paste(MountList::Slices).collect::<Vec<_>>(),
             ["fundamental::mount_slices! { domain_shop::slices::Mine }"]
         );
     }
@@ -179,7 +178,10 @@ mod tests {
             &DomainCrate::scaffolded_as("shop"),
             "Mine",
         );
-        let source = item.paste(MountList::Actions).join("\n");
-        syn::parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
+        let source = item
+            .paste(MountList::Actions)
+            .collect::<Vec<_>>()
+            .join("\n");
+        parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
     }
 }
