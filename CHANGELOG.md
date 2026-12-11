@@ -9,6 +9,16 @@ The first public release.
 
 ### Added
 
+- The navigator fetches a link's page ahead. When the pointer rests on a link it would take for a
+  moment, or the link is touched or focused, its navigation render is fetched and kept in the
+  tab's memory for about ten seconds; the next click on that link shows it with no new request.
+  A fetched page is used once, and this works for signed-in pages, which the old
+  `<link rel=prefetch>` could not serve. Fetching ahead is bounded: one request for an address, at
+  most three at once, none when the browser asks to save data, and none for a link the navigator
+  would not take or one to another origin. A pointer that only passes over a link asks for
+  nothing, and an answer the navigator could not trust is dropped without a trace, so the click
+  asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
+  navigation state, and writes nothing to any storage.
 - A page can tell that a navigation is under way and how it ended, as it can tell how its
   hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
   starts until its answer is applied or handed to a full page load, and `idle` otherwise. The
