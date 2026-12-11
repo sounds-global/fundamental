@@ -26,7 +26,12 @@ async fn fresh() -> MemoryTupleStore {
     MemoryTupleStore::new(MemoryDatabase::new())
 }
 
-store_cases::store_cases!(fresh);
+/// An empty store with nothing it needs kept alive, for the store cases.
+async fn empty() -> (MemoryTupleStore, ()) {
+    (fresh().await, ())
+}
+
+store_cases::store_cases!(empty);
 
 fn computed(relation: &str) -> RewriteIr {
     RewriteIr::ComputedUserset {

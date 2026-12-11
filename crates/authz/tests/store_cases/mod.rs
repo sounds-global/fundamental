@@ -2,18 +2,23 @@
 //!
 //! Each case takes an empty store and asserts what it reads back, never how the store holds its
 //! tuples. A test binary runs the whole set against its store with [`store_cases!`], naming an
-//! `async fn` that returns an empty store. Its name builders are the binary's fixtures too.
+//! `async fn` that returns an empty store and what must outlive it for the case (a container's
+//! test schema, or `()`). Its name builders are the binary's fixtures too.
 
 use std::slice;
 
+use fundamental_authz::AuthzError;
 use fundamental_authz::schema::{CaveatName, CaveatValue, NamespaceName, RelationName};
 use fundamental_authz::tuple::{
     CanonicalId, Caveat, CaveatContext, DirectEdge, ObjectRef, RelationTuple, SubjectRef,
     TupleStore,
 };
 use fundamental_authz::zookie::Consistency;
+use fundamental_db::DatabaseError;
 
 /// One `#[tokio::test]` per store case, each over the empty store `$fresh().await` returns.
+///
+/// `$fresh` returns `(store, held)`; `held` is kept until the case ends.
 macro_rules! store_cases {
     ($fresh:path) => {
         $crate::store_cases::store_cases!(@cases $fresh;
@@ -29,13 +34,15 @@ macro_rules! store_cases {
             a_tuple_written_twice_is_one_tuple_as_given_last,
             a_deleted_tuple_is_gone_and_deleting_it_again_is_not_an_error,
             a_write_during_an_evaluation_is_not_seen_by_it,
+            a_storage_failure_in_an_evaluation_is_its_error_not_an_absence,
         );
     };
     (@cases $fresh:path; $($case:ident),* $(,)?) => {
         $(
             #[tokio::test]
             async fn $case() {
-                crate::store_cases::$case($fresh().await).await;
+                let (store, _held) = $fresh().await;
+                crate::store_cases::$case(store).await;
             }
         )*
     };
@@ -404,5 +411,43 @@ pub(crate) async fn a_write_during_an_evaluation_is_not_seen_by_it<S: TupleStore
         edge(store, &late).await,
         Some(DirectEdge::Unconditional),
         "the next evaluation sees the write"
+    );
+}
+
+pub(crate) async fn a_storage_failure_in_an_evaluation_is_its_error_not_an_absence<
+    S: TupleStore,
+>(
+    store: S,
+) {
+    let granted = RelationTuple::new(object("document", "x"), rel("viewer"), user("bob"));
+    write(&store, slice::from_ref(&granted)).await;
+    let store = &store;
+
+    let outcome = {
+        let granted = granted.clone();
+        store
+            .evaluate(Consistency::default(), move |scope| {
+                let granted = granted.clone();
+                Box::pin(async move {
+                    store
+                        .read_edge(&scope, &granted.object, &granted.relation, &granted.subject)
+                        .await?;
+                    Err::<Option<DirectEdge>, _>(AuthzError::Storage(DatabaseError::Query {
+                        message: "the read failed".to_owned(),
+                        query: None,
+                    }))
+                })
+            })
+            .await
+    };
+
+    assert!(
+        matches!(outcome, Err(AuthzError::Storage(_))),
+        "a failed read is the store's error, never an absence: {outcome:?}"
+    );
+    assert_eq!(
+        edge(store, &granted).await,
+        Some(DirectEdge::Unconditional),
+        "the failure took nothing away"
     );
 }
