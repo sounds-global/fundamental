@@ -105,6 +105,22 @@ impl RetryPolicy {
         now + delta(self.delay_for(attempts, msg_id))
     }
 
+    /// [`retry_at`](Self::retry_at), but never later than `cap` past `now` when a `cap` is given.
+    ///
+    /// A backoff shorter than the cap is kept as it is, jitter included; a longer one is cut to
+    /// the cap. With no cap this is exactly [`retry_at`](Self::retry_at).
+    #[must_use]
+    pub fn retry_at_within(
+        &self,
+        attempts: i64,
+        msg_id: &str,
+        now: DateTime<Utc>,
+        cap: Option<Duration>,
+    ) -> DateTime<Utc> {
+        let delay = self.delay_for(attempts, msg_id);
+        now + delta(cap.map_or(delay, |cap| delay.min(cap)))
+    }
+
     /// The backoff delay for `attempts`, jittered for `msg_id`.
     #[must_use]
     pub fn delay_for(&self, attempts: i64, msg_id: &str) -> Duration {
