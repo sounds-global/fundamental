@@ -1,3 +1,5 @@
+use tracing::debug;
+
 use crate::http_handler::is_form;
 use crate::{FetchSite, HttpContext, Method, NAVIGATE_HEADER, RequestHeaders};
 
@@ -29,7 +31,18 @@ impl Audience {
         match headers.get("sec-fetch-mode") {
             Some("navigate") => Self::Navigation,
             Some(mode) if is_navigator_form_post(method, mode, headers) => Self::Navigation,
-            Some(_) => Self::Programmatic,
+            Some(mode) => {
+                if headers.contains(NAVIGATE_HEADER) {
+                    debug!(
+                        method = ?method,
+                        mode,
+                        sec_fetch_site = ?headers.get("sec-fetch-site"),
+                        content_type = ?headers.get("content-type"),
+                        "navigation request header not honoured; answering as a program"
+                    );
+                }
+                Self::Programmatic
+            }
             None if navigable && accepts_html(headers) => Self::Navigation,
             None => Self::Programmatic,
         }
@@ -146,6 +159,10 @@ mod tests {
                 "{content_type:?}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_post_is_honoured() {
         for method in [Method::Get, Method::Put, Method::Patch, Method::Delete] {
             assert_eq!(
                 Audience::classify(Some(method), &navigator_post(&[])),
