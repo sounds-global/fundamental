@@ -34,4 +34,5 @@ fundamental::mount_actions! { CreateInvoice }
 
 `crates/macros/src/attr/mount_actions.rs` (`render_actions`: each stub's marker path is
 `super::` once per module level, then the listed path; `hook_name`), and the client test
-`crates/web/tests/mount_actions_client.rs`; checked 2026-12-11.
+`crates/web/tests/mount_actions_client.rs`, read at fundamental 0.1.0 with Leptos 0.8; checked
+2026-12-11.
