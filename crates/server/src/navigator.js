@@ -8,8 +8,10 @@
 // content is not on screen show its page the same way, without adding an entry. Every click it
 // does not take is the browser's, and every answer it does not trust ends in a full page load
 // of the address: a request that fails, a 401, a server error, an answer that is no navigation
-// render or not HTML, and one that ended on another origin. In development each such hand-over
-// says why in one console line. A not-found page, and any other client error that is a
+// render or not HTML, and one that ended on another origin. An answer the server sent and the
+// navigator does not trust says why in one console line in development and in none outside it;
+// a request or a read that fails, and an answer that fits no slot of the page on screen, says
+// why in one warning in every build. A not-found page, and any other client error that is a
 // navigation render, is swapped in under the root layout, inside the shell.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
@@ -159,14 +161,19 @@
     else location.assign(url);
   }
 
-  // In development, says in one console line why a navigation could not swap the content; then
-  // loads the address whole. A warning, not an error: the person still gets the page. Outside
-  // development it says nothing.
+  // Says in one console line why a navigation could not swap the content, then loads the
+  // address whole. A warning, not an error: the person still gets the page.
   function fallBack(url, cause, reason, detail) {
-    if (DEVELOPMENT) {
-      console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
-    }
+    console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
     loadWhole(url, cause);
+  }
+
+  // Loads the address whole after an answer `distrust` refused: an answer the server meant to
+  // send, which the page load shows as the server wrote it. In development one console line
+  // says why; outside development none is written.
+  function handOver(url, cause, reason, detail) {
+    if (DEVELOPMENT) fallBack(url, cause, reason, detail);
+    else loadWhole(url, cause);
   }
 
   // Why the answer `response`, which ended at `arrivedAt`, is not one to swap in, with what to
@@ -175,6 +182,9 @@
   // not-found page and any other client error that is a navigation render are trusted: they
   // are swapped in under the root layout, inside the shell.
   function distrust(response, arrivedAt) {
+    // The request's same-origin mode already fails a redirect to another origin before any
+    // answer exists. This check stays as a second guard, so no change to how the request is
+    // made can ever let a foreign answer be read into the shell.
     if (arrivedAt.origin !== location.origin) {
       return ["the answer came from another origin", { answeredFrom: arrivedAt.origin }];
     }
@@ -369,7 +379,7 @@
     const distrusted = distrust(response, arrivedAt);
     if (distrusted) {
       current = null;
-      fallBack(url, cause, ...distrusted);
+      handOver(url, cause, ...distrusted);
       return;
     }
     let text;

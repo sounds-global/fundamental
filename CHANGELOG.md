@@ -20,10 +20,12 @@ The first public release.
   before its body, and asks for `text/html`. A not-found page, and any other client error that
   is a navigation render, stays inside the shell: it is swapped in under the root layout and the
   address is the one clicked. In development each hand-over writes one console line naming its
-  reason, with the address and the answer's status or type, never its content; outside
-  development it writes none. A page knows it is in development when its router serves the development live
-  reload (`Router::live_reload`): the navigator's script tag then carries
-  `data-fundamental-development`.
+  reason, with the address and the answer's status or type, never its content. Outside
+  development an answer the server sent and the navigator does not trust (a `401`, a server
+  error, no navigation render, not HTML) writes none; a request or a read that fails, and an
+  answer that fits no slot of the page on screen, still writes its warning. A page knows it is
+  in development when its router serves the development live reload (`Router::live_reload`):
+  the navigator's script tag then carries `data-fundamental-development`.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,

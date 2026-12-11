@@ -81,6 +81,17 @@ async fn until_a_document_request(page: &Page, before: usize, path: &str) {
     }
 }
 
+/// Opens `/links` and marks its window, lets `arrive` click a link and wait for the new page,
+/// given how many requests the page had made before the click, and checks that the new page
+/// came in a new window: it was loaded whole.
+async fn loaded_whole_after(page: &Page, fixture: &Fixture, arrive: impl AsyncFnOnce(usize)) {
+    open(page, fixture, "/links").await;
+    mark_the_window(page).await;
+    let before = page.requests().len();
+    arrive(before).await;
+    assert!(!the_window_stayed(page).await, "the page was loaded whole");
+}
+
 /// Opens `/links`, clicks the link `selector` and checks that the page whose heading is
 /// `heading` arrived by a full page load of the address that ends with `path`: a document
 /// request for it, and a new window.
@@ -91,18 +102,17 @@ async fn a_full_load_after(
     path: &str,
     heading: &str,
 ) {
-    open(page, fixture, "/links").await;
-    mark_the_window(page).await;
-    let before = page.requests().len();
-    follow(page, selector, heading).await;
-    assert!(!the_window_stayed(page).await, "the page was loaded whole");
-    let requests = since(page, before);
-    assert!(
-        requests
-            .iter()
-            .any(|request| loads_the_document(request, path)),
-        "{requests:?}"
-    );
+    loaded_whole_after(page, fixture, async |before| {
+        follow(page, selector, heading).await;
+        let requests = since(page, before);
+        assert!(
+            requests
+                .iter()
+                .any(|request| loads_the_document(request, path)),
+            "{requests:?}"
+        );
+    })
+    .await;
 }
 
 /// Opens `/links`, clicks the link `selector` and waits until the document at the address that
@@ -113,21 +123,36 @@ async fn a_full_load_of_a_document_after(
     selector: &str,
     path: &str,
 ) {
-    open(page, fixture, "/links").await;
-    mark_the_window(page).await;
-    let before = page.requests().len();
-    page.click(selector).await.expect("the link is clicked");
-    until_a_document_request(page, before, path).await;
-    page.wait_for(
-        &format!(
-            "location.pathname === {} && document.readyState === 'complete'",
-            literal(path)
-        ),
-        UNTIL_SHOWN,
+    loaded_whole_after(page, fixture, async |before| {
+        page.click(selector).await.expect("the link is clicked");
+        until_a_document_request(page, before, path).await;
+        page.wait_for(
+            &format!(
+                "location.pathname === {} && document.readyState === 'complete'",
+                literal(path)
+            ),
+            UNTIL_SHOWN,
+        )
+        .await
+        .expect("the document is shown");
+    })
+    .await;
+}
+
+/// The keys of the slots the page on screen carries, outermost first.
+async fn slot_keys(page: &Page) -> Vec<String> {
+    page.eval(
+        "(() => { \
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_COMMENT); \
+            const keys = []; \
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) { \
+                if (node.data.startsWith('slot:')) keys.push(node.data.slice(5)); \
+            } \
+            return keys; \
+        })()",
     )
     .await
-    .expect("the document is shown");
-    assert!(!the_window_stayed(page).await, "the page was loaded whole");
+    .expect("the page's slots")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -156,7 +181,14 @@ async fn a_request_that_fails_is_handed_to_a_document_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guarded_page_answered_401_ends_in_a_full_load_of_the_gate() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/links").await;
+        let root_layout = slot_keys(page).await[0].clone();
         a_full_load_after(page, fixture, "#guarded", "/guarded", "Sign in first").await;
+        assert_eq!(
+            slot_keys(page).await,
+            [root_layout],
+            "the gate wears the root layout only"
+        );
     })
     .await;
 }
@@ -291,39 +323,112 @@ fn the_navigators_lines(page: &Page) -> Vec<ConsoleLine> {
         .collect()
 }
 
+/// Follows the link `selector` from `/links` to a full page load of the document at `path`, and
+/// checks that the navigator wrote one line for it, which names `reason`.
+async fn writes_one_line_naming(
+    page: &Page,
+    fixture: &Fixture,
+    selector: &str,
+    path: &str,
+    reason: &str,
+) {
+    a_full_load_of_a_document_after(page, fixture, selector, path).await;
+    let lines = the_navigators_lines(page);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].text.contains(reason), "{lines:?}");
+}
+
+/// Follows the link `selector` from `/links` to a full page load of the document at `path`, and
+/// checks that the navigator wrote no line for it.
+async fn writes_no_line(page: &Page, fixture: &Fixture, selector: &str, path: &str) {
+    a_full_load_of_a_document_after(page, fixture, selector, path).await;
+    let lines = the_navigators_lines(page);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn in_development_each_full_load_writes_one_line_that_names_its_reason() {
+async fn in_development_an_answer_with_no_navigation_header_writes_one_line_naming_it() {
     in_development(async |page: &Page, fixture: &Fixture| {
-        for (selector, path, reason) in [
-            (
-                "#plain",
-                "/plain",
-                "carries no Fundamental-Navigation header",
-            ),
-            ("#not-html", "/not-html", "is not HTML"),
-            ("#guarded", "/guarded", "is a 401"),
-            ("#failing", "/failing", "is a server error"),
-            ("#away", "/second", "could not be fetched"),
-        ] {
-            let before = the_navigators_lines(page).len();
-            a_full_load_of_a_document_after(page, fixture, selector, path).await;
-            let lines: Vec<ConsoleLine> = the_navigators_lines(page)
-                .into_iter()
-                .skip(before)
-                .collect();
-            assert_eq!(lines.len(), 1, "{selector}: {lines:?}");
-            assert!(lines[0].text.contains(reason), "{selector}: {lines:?}");
-        }
+        writes_one_line_naming(
+            page,
+            fixture,
+            "#plain",
+            "/plain",
+            "carries no Fundamental-Navigation header",
+        )
+        .await;
     })
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn outside_development_a_full_load_writes_no_line() {
+async fn in_development_an_answer_that_is_not_html_writes_one_line_naming_it() {
+    in_development(async |page: &Page, fixture: &Fixture| {
+        writes_one_line_naming(page, fixture, "#not-html", "/not-html", "is not HTML").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_development_a_401_writes_one_line_naming_it() {
+    in_development(async |page: &Page, fixture: &Fixture| {
+        writes_one_line_naming(page, fixture, "#guarded", "/guarded", "is a 401").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_development_a_server_error_writes_one_line_naming_it() {
+    in_development(async |page: &Page, fixture: &Fixture| {
+        writes_one_line_naming(page, fixture, "#failing", "/failing", "is a server error").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_development_a_redirect_to_another_origin_writes_one_line_naming_it() {
+    in_development(async |page: &Page, fixture: &Fixture| {
+        writes_one_line_naming(page, fixture, "#away", "/second", "could not be fetched").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_development_an_answer_with_no_navigation_header_writes_no_line() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
-        a_full_load_after(page, fixture, "#plain", "/plain", "Plain").await;
-        let lines = the_navigators_lines(page);
-        assert!(lines.is_empty(), "{lines:?}");
+        writes_no_line(page, fixture, "#plain", "/plain").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_development_an_answer_that_is_not_html_writes_no_line() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        writes_no_line(page, fixture, "#not-html", "/not-html").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_development_a_401_writes_no_line() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        writes_no_line(page, fixture, "#guarded", "/guarded").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_development_a_server_error_writes_no_line() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        writes_no_line(page, fixture, "#failing", "/failing").await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_development_a_request_that_fails_still_writes_one_line_naming_it() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        writes_one_line_naming(page, fixture, "#away", "/second", "could not be fetched").await;
     })
     .await;
 }

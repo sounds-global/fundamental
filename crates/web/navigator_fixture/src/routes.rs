@@ -10,6 +10,7 @@ use fundamental::web::{
 use fundamental_navigator_fixture_islands::RECORDS;
 
 use crate::PROBE_PATH;
+use crate::fixture::Served;
 use crate::pages::register_pages;
 
 /// What a probe island's query reads; only the request matters.
@@ -52,14 +53,15 @@ const MOVED_TO: &str = "/second?from=moved";
 /// navigation render that is not HTML), `/moved` (a redirect within the app) and `/away` (a
 /// redirect to another origin).
 ///
-/// In `development`, `served/` is read from disk and the development live reload is mounted, as
+/// Served in development ([`Served::InDevelopment`]), `served/` is read from disk and the development live reload is mounted, as
 /// an app in development serves its files: every page then knows it is in development.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
 /// # Errors
 /// When a generated page cannot be registered, and when `served/` cannot be read.
-pub(crate) fn routes(router: Router<()>, development: bool) -> Result<Router<()>, AnyError> {
+pub(crate) fn routes(router: Router<()>, served: Served) -> Result<Router<()>, AnyError> {
+    let development = served.in_development();
     let mut router = register_pages(router)?
         .static_asset(
             PROBE_PATH,
