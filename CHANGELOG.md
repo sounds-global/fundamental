@@ -295,6 +295,15 @@ The first public release.
   any write: application code can neither move a repeating job off its grid nor stop it, and the
   job table is left as it was. `hold` works on a repeating kind as on any job, and one-shot kinds
   behave as before. `JobError` is non-exhaustive, so a match on it needs no new arm.
+- `fundamental_jobs::JobsDrain::arm_repeating`, which arms the repeating jobs a drain serves, by
+  the database's clock. For each repeating kind served, no row creates one about the kind's own
+  stored name, due at the next occurrence; a pending row due later than the next occurrence is
+  pulled earlier to it; a pending row due at or before it is left; a row carrying a fired mark,
+  from when the kind was one-shot, has the mark cleared and is armed. Arming never moves a job
+  later, never cancels, touches no row of a kind the drain does not serve, and converges on one
+  row when many processes do it at once. Each change is logged at info with the job's name, the
+  interval and the due times; a row left as it was is logged at debug. Nothing calls it yet; the
+  surface will.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every
