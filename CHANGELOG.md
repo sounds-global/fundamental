@@ -257,6 +257,11 @@ The first public release.
   fraction of a second, with the existing `JobError::InvalidKinds` (`JOBS_002`): the problem
   names the kind and the bound and comes with the other problems of the kind set. Nothing
   fires differently yet.
+- `ScheduleJobs::schedule`, `reschedule` and `cancel` refuse a repeating kind, whether it is an
+  enum variant or a `#[job]` marker, with the new `JobError::RepeatingKind` (`JOBS_025`), before
+  any write: application code can neither move a repeating job off its grid nor stop it, and the
+  job table is left as it was. `hold` works on a repeating kind as on any job, and one-shot kinds
+  behave as before. `JobError` is non-exhaustive, so a match on it needs no new arm.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every

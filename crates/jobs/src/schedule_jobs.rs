@@ -29,6 +29,7 @@ pub trait ScheduleJobs {
     ///
     /// # Errors
     ///
+    /// [`JobError::RepeatingKind`] for a repeating kind, before anything is written;
     /// [`JobError::DueOutOfRange`] for a due time outside the years 2000 to 2200, or older than
     /// [`JobsSettings::MIN_RETENTION_HOURS`] by the database's clock;
     /// [`JobError::ClockUnavailable`] when that clock cannot be read; [`JobError::Contended`] when
@@ -44,6 +45,7 @@ pub trait ScheduleJobs {
     ///
     /// # Errors
     ///
+    /// [`JobError::RepeatingKind`] for a repeating kind, before anything is written;
     /// [`JobError::DueOutOfRange`] outside the years 2000 to 2200 or older than
     /// [`JobsSettings::MIN_RETENTION_HOURS`]; [`JobError::ClockUnavailable`] when the database's
     /// clock cannot be read; a store error otherwise.
@@ -58,7 +60,8 @@ pub trait ScheduleJobs {
     ///
     /// # Errors
     ///
-    /// A store error.
+    /// [`JobError::RepeatingKind`] for a repeating kind, before anything is written; a store
+    /// error otherwise.
     fn cancel<K: JobKind>(
         &mut self,
         kind: K,
@@ -90,6 +93,7 @@ impl ScheduleJobs for SqlTransaction {
         subject: &JobSubject,
         due: DateTime<Utc>,
     ) -> Result<Scheduled, JobError> {
+        refuse_repeating(kind)?;
         let due = in_range(kind, due)?;
         after_the_retention_floor(self, kind, due).await?;
         let job = ScheduledJob::pending(kind.value(), subject.as_str(), due);
@@ -151,6 +155,7 @@ impl ScheduleJobs for SqlTransaction {
         subject: &JobSubject,
         due: DateTime<Utc>,
     ) -> Result<Rescheduled, JobError> {
+        refuse_repeating(kind)?;
         let due = in_range(kind, due)?;
         after_the_retention_floor(self, kind, due).await?;
         let pending = key(JobId::of(kind, subject)).filter(Filter::is_null(ScheduledJob::FIRED_AT));
@@ -173,6 +178,7 @@ impl ScheduleJobs for SqlTransaction {
         kind: K,
         subject: &JobSubject,
     ) -> Result<Cancelled, JobError> {
+        refuse_repeating(kind)?;
         let pending = key(JobId::of(kind, subject)).filter(Filter::is_null(ScheduledJob::FIRED_AT));
         let removed = self
             .delete_where(&pending)
@@ -215,6 +221,17 @@ impl ScheduleJobs for SqlTransaction {
         Span::current().record("outcome", format!("{outcome:?}"));
         Ok(outcome)
     }
+}
+
+/// Refuses a repeating kind: its schedule is the jobs surface's, so application code can neither
+/// knock it off its grid nor stop it.
+fn refuse_repeating<K: JobKind>(kind: K) -> Result<(), JobError> {
+    if kind.every().is_some() {
+        return Err(JobError::RepeatingKind {
+            kind: kind.value().to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The job table's row for `job_id`, addressed by its whole key.
