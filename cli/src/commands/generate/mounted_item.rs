@@ -3,9 +3,6 @@
 use super::{MountKind, MountList, bare_name, pascalize};
 use crate::helpers::{AppDomains, DomainCrate, DomainModule};
 
-/// What the package name of a scaffolded domain crate puts before the domain's own name.
-const DOMAIN_PREFIX: &str = "domain_";
-
 /// What a generator made, and the path a mount list names it by.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MountedItem {
@@ -104,7 +101,7 @@ impl MountedItem {
             .iter()
             .map(|domain| {
                 let pascal = if several {
-                    format!("Create{}Thing", domain_pascal(domain))
+                    format!("Create{}Thing", pascalize(domain.own_name()))
                 } else {
                     "CreateThing".to_owned()
                 };
@@ -130,13 +127,6 @@ impl MountedItem {
         };
         pasted.into_iter().flatten().chain(bare)
     }
-}
-
-/// The domain's own name in Pascal case, as an item named after it takes it: `Shared` for
-/// `domain_shared`, `Domain` for the single crate `domain`.
-fn domain_pascal(domain: &DomainCrate) -> String {
-    let name = domain.crate_name();
-    pascalize(name.strip_prefix(DOMAIN_PREFIX).unwrap_or(&name))
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.
