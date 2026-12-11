@@ -35,6 +35,34 @@ async fn menu_is_open(page: &Page) -> bool {
         .expect("the menu is read")
 }
 
+/// Lets `milliseconds` pass in the page.
+async fn pause(page: &Page, milliseconds: u32) {
+    let _: bool = page
+        .eval(&format!(
+            "new Promise((done) => setTimeout(() => done(true), {milliseconds}))"
+        ))
+        .await
+        .expect("the page waits");
+}
+
+/// Whether the page has made a request for an address that ends in `ending`.
+fn asked_for(page: &Page, ending: &str) -> bool {
+    page.requests()
+        .iter()
+        .any(|request| request.url.ends_with(ending))
+}
+
+/// Waits until the page has made a request for an address that ends in `ending`.
+async fn until_asked_for(page: &Page, ending: &str) {
+    for _ in 0..100 {
+        if asked_for(page, ending) {
+            return;
+        }
+        pause(page, 50).await;
+    }
+    panic!("no request for {ending}");
+}
+
 /// Goes back one entry and waits for the page whose heading is `heading`.
 async fn back_to(page: &Page, heading: &str) {
     let _: bool = page
@@ -102,6 +130,32 @@ async fn an_open_menu_closes_when_the_address_changes() {
         follow(page, "nav a[href='/teams/acme']", "The work of acme").await;
         reads(page, "/teams/acme").await;
         assert!(!menu_is_open(page).await, "the menu closed");
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_fetched_ahead_leaves_the_address_as_it_was() {
+    in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/people/ada").await;
+        reads(page, "/people/ada").await;
+        let _: bool = page
+            .eval(
+                "(() => { document.querySelector(\".list a[href='/people/grace']\") \
+                 .dispatchEvent(new PointerEvent('pointerover', \
+                 { bubbles: true, pointerType: 'mouse' })); return true; })()",
+            )
+            .await
+            .expect("the pointer rests on the link");
+        // Wait until the navigator has asked for the page ahead, then give the island time.
+        until_asked_for(page, "/people/grace").await;
+        pause(page, 500).await;
+        assert!(
+            asked_for(page, "/people/grace"),
+            "the page was fetched ahead"
+        );
+        reads(page, "/people/ada").await;
         assert_no_console_error(page);
     })
     .await;
