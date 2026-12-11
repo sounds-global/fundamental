@@ -1,5 +1,15 @@
 // The navigator: a click on a link to another page of this app changes only the content.
 //
+// A `GET` form goes the same way: its fields, the pressed button's name and value among them, are
+// the query string of its action (or of the pressed button's `formaction`), exactly as the
+// browser would send them, and the page at that address is shown as a link's is. A form the
+// navigator leaves to the browser: one whose submit event a handler already cancelled, one with
+// a `target` (its own or its pressed button's) other than `_self`, one whose action is on
+// another origin or is no `http` or `https` address, one that is not `GET` (`POST`, and
+// `method="dialog"`, which closes its dialog), and one with a field the browser alone can send
+// (an image button, a `dirname`). The browser's own validation comes first: a form with an
+// invalid field fires no submit event, so nothing is sent.
+//
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
 // shell, everything outside that slot, is patched in place: a node that is in both pages stays
@@ -62,7 +72,7 @@
 // It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
 // the moment a navigation starts until its answer is applied or handed to a full page load, and
 // `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
-// and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
+// and when it ends, carrying the destination address, the cause (`link`, `form` or `history`) and, at
 // its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on screen,
 // as a change of the query string alone gives; `load`; or `superseded` for one a newer
 // navigation or Back to the page on screen dropped). It shows nothing itself: the page on
@@ -116,9 +126,9 @@
     script: ["type"],
   });
 
-  // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
-  // whose entry is already the current one.
-  const CAUSE = Object.freeze({ LINK: "link", HISTORY: "history" });
+  // What asks for a navigation: a click on a link or a `GET` form sent, which add an entry, or
+  // Back and Forward, whose entry is already the current one.
+  const CAUSE = Object.freeze({ LINK: "link", FORM: "form", HISTORY: "history" });
 
   // What leaves an entry without a navigation: the page being hidden, by a reload, another
   // site, another tab or the browser closing.
@@ -542,6 +552,49 @@
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (url.origin !== location.origin) return null;
     return url;
+  }
+
+  // The address `GET` form `form` goes to when `submitter` sends it (null when it is sent by
+  // Enter in a field and has no button), with its fields as the query string, as the browser
+  // encodes them; or null when the form is the browser's.
+  function sendsTo(form, submitter) {
+    const attribute = (name) => (submitter && submitter.getAttribute(name)) ?? null;
+    const method = attribute("formmethod") !== null ? submitter.formMethod : form.method;
+    if (method !== "get") return null;
+    const target = attribute("formtarget") ?? form.getAttribute("target");
+    if (target && target.toLowerCase() !== "_self") return null;
+    if (submitter instanceof HTMLInputElement && submitter.type === "image") return null;
+    if (form.querySelector("[dirname]") !== null) return null;
+    let url;
+    try {
+      url = new URL(attribute("formaction") !== null ? submitter.formAction : form.action, document.baseURI);
+    } catch (error) {
+      console.warn("fundamental: a form's action could not be read; the browser sends it.", {
+        action: form.getAttribute("action"),
+        error,
+      });
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.origin !== location.origin) return null;
+    // The browser's own encoding of a form's entries: newlines as CRLF, a file as its name, and
+    // `application/x-www-form-urlencoded` for the rest, which `URLSearchParams` writes.
+    const newlines = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
+    const fields = new URLSearchParams();
+    for (const [name, value] of new FormData(form, submitter ?? undefined)) {
+      fields.append(newlines(name), newlines(typeof value === "string" ? value : value.name));
+    }
+    url.search = fields.toString();
+    return url;
+  }
+
+  // The address a form sent takes the navigator to, or null when it is the browser's: a submit
+  // event a handler already cancelled, and every form `sendsTo` leaves to the browser.
+  function sent(event) {
+    if (event.defaultPrevented) return null;
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return null;
+    return sendsTo(form, event.submitter);
   }
 
   // The address loaded whole, as the browser would have loaded it. Back and Forward have made
@@ -1533,6 +1586,15 @@
     }
     event.preventDefault();
     navigate(url, CAUSE.LINK);
+  });
+
+  // A `GET` form the navigator takes shows the page at its address, as a link does. The form is
+  // never sent by the browser then, which is why it is cancelled.
+  document.addEventListener("submit", (event) => {
+    const url = sent(event);
+    if (!url) return;
+    event.preventDefault();
+    navigate(url, CAUSE.FORM);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:
