@@ -52,9 +52,9 @@
 //! `src/scroller.rs` names what scrolls on them ([`WINDOW`], [`PANE`], [`SIDEBAR`]); [`offset`]
 //! reads how far down one is, [`scroll`] scrolls it, [`scroll_to_the_link`] scrolls down to the
 //! page's `#onward`, [`reduce_motion`] asks for reduced motion, and [`watch_frames`],
-//! [`frames_showing`] and [`every_frame_at`] read where it was in each frame the page drew. A probe says in the console what it runs and reads `/probe` with its
-//! query; the bundle's hydration set-up gives every island the async defaults and the page's
-//! `Ticks`.
+//! [`frames_showing`] and [`every_frame_at`] read where it was in each frame the page drew. A
+//! probe says in the console what it runs and reads `/probe` with its query; the bundle's
+//! hydration set-up gives every island the async defaults and the page's `Ticks`.
 //!
 //! # Adding to it
 //!

@@ -162,7 +162,9 @@ async fn a_fragment_that_names_nothing_opens_the_page_at_the_top() {
 async fn a_fragment_holding_markup_never_runs_it() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/longer").await;
+        watch_frames(page, &WINDOW).await;
         follow(page, "#to-markup", "Long").await;
+        every_frame_at(page, "Long", 0).await;
         let ran: bool = page
             .eval("window.__ran === true")
             .await
