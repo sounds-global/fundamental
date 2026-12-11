@@ -57,6 +57,14 @@ The first public release.
   aborted and its answer never applied however late it arrives, and Back pressed while a page
   is loading ends on the page before. An aborted request is no failure: it loads no document
   and logs no error.
+- `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
+  in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
+  the navigation request header with the resource awaited and the document sent whole. It is
+  `navigation/navigate` in `benches/instructions.rs` (with its count in
+  `benches/baseline/aarch64.json`) and in `benches/wall.rs`. `NavigationRender::new` and
+  `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
+  cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
+  step that failed and keeping its cause as the error's source.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation

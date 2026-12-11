@@ -32,6 +32,7 @@ workloads = [
     "dep:fundamental_manifest",
     "dep:fundamental_messages_fixture",
     "dep:tempfile",
+    "dep:futures",
 ]
 live = [
     "workloads",
@@ -74,6 +75,7 @@ fundamental_config = { workspace = true, optional = true }
 fundamental_manifest = { workspace = true, optional = true }
 fundamental_messages_fixture = { path = "../messages/fixture", optional = true }
 tempfile = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 
 # Normal, not dev-dependencies: this crate is dev-only and no engine depends on it.
 fundamental_test_containers = { workspace = true, features = ["sql", "nats"], optional = true }
@@ -93,6 +95,7 @@ chrono = { workspace = true, optional = true }
 
 [dev-dependencies]
 fundamental_bench = { path = ".", features = ["workloads"] }
+fundamental_observability = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 gungraun.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
