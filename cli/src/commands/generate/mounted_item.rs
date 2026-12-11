@@ -1,6 +1,6 @@
 //! [`MountedItem`]: a generated item, as an app's mount lists name it.
 
-use super::{MountKind, bare_name};
+use super::{MountKind, MountList, bare_name};
 use crate::helpers::{DomainCrate, DomainModule};
 
 /// What a generator made, and the path a mount list names it by.
@@ -68,6 +68,32 @@ impl MountedItem {
     pub(crate) fn name(&self) -> &str {
         bare_name(&self.path)
     }
+
+    /// The lines that serve the item from `list`, as a developer pastes them into the file that
+    /// holds it, in the form the generator writes: for an action its [`Self::import`] then the
+    /// list naming it bare, `use domain_acme::CreateInvoice;` and
+    /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
+    /// its path. Printed beside a list `fun` could not edit, for an app that serves the item.
+    pub(crate) fn paste(&self, list: MountList) -> impl Iterator<Item = String> {
+        self.import().into_iter().chain([list.line(self.entry())])
+    }
+
+    /// The lines printed for the developer to paste when no app was chosen to serve the item,
+    /// naming it in its server list: for an action its [`Self::paste`], `use domain_acme::CreateInvoice;`
+    /// then `fundamental::mount_actions! { CreateInvoice }`, which compile in a web app as in an
+    /// API app; for any other item the bare macro naming it by its path,
+    /// `mount_slices! { domain_acme::slices::Mine }`.
+    pub(crate) fn unwired(&self) -> impl Iterator<Item = String> {
+        let list = self.kind.server_list();
+        let (pasted, bare) = match self.kind {
+            MountKind::Action => (Some(self.paste(list)), None),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => (
+                None,
+                Some(format!("{}! {{ {} }}", list.macro_name(), self.path)),
+            ),
+        };
+        pasted.into_iter().flatten().chain(bare)
+    }
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.
@@ -77,6 +103,8 @@ fn module_path(domain: &DomainCrate, module: DomainModule, pascal: &str) -> Stri
 
 #[cfg(test)]
 mod tests {
+    use syn::parse_file;
+
     use super::*;
 
     #[test]
@@ -129,5 +157,88 @@ mod tests {
         );
         assert_eq!(item.import(), None);
         assert_eq!(item.entry(), "domain_shop::slices::Mine");
+    }
+
+    #[test]
+    fn an_action_is_pasted_as_its_import_then_the_list_naming_it_bare() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.paste(MountList::Actions).collect::<Vec<_>>(),
+            [
+                "use domain_shop::Mine;",
+                "fundamental::mount_actions! { Mine }"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slice_is_pasted_as_the_list_naming_it_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.paste(MountList::Slices).collect::<Vec<_>>(),
+            ["fundamental::mount_slices! { domain_shop::slices::Mine }"]
+        );
+    }
+
+    #[test]
+    fn the_lines_pasted_for_an_action_parse_as_rust() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        let source = item
+            .paste(MountList::Actions)
+            .collect::<Vec<_>>()
+            .join("\n");
+        parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
+    }
+
+    #[test]
+    fn an_action_left_unwired_is_its_import_then_its_server_list_naming_it_bare() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.unwired().collect::<Vec<_>>(),
+            [
+                "use domain_shop::Mine;",
+                "fundamental::mount_actions! { Mine }"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slice_left_unwired_is_the_bare_macro_naming_it_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.unwired().collect::<Vec<_>>(),
+            ["mount_slices! { domain_shop::slices::Mine }"]
+        );
+    }
+
+    #[test]
+    fn the_lines_printed_for_an_unwired_action_parse_as_rust() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        let source = item.unwired().collect::<Vec<_>>().join("\n");
+        parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
     }
 }

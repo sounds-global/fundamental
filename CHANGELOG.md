@@ -1692,6 +1692,14 @@ The first public release.
   a file whose only `use domain_acme::CreateInvoice;` sits indented inside a `mod` gets a
   top-level import with the bare entry, where it was given the bare entry with no import and no
   longer built.
+- Every action mount line `fun generate action` prints to paste compiles when pasted into the app
+  it is printed for, a web app included: `use domain_acme::CreateInvoice;`, then
+  `fundamental::mount_actions! { CreateInvoice }`, the form `--app` writes. That covers the lines
+  printed when no app is chosen, which named the macro without its `fundamental::` path, the
+  lines beside a mount list that is absent or no longer a plain braced list, and those for an
+  app with no surface that serves actions. No line it prints lists an action by its crate path,
+  and the island call it prints, `actions::create_invoice(req).await`, is the stub those lines
+  produce. The lines printed for slices, projections, events and namespaces are unchanged.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong

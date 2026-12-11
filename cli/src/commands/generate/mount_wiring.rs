@@ -98,32 +98,24 @@ impl MountWiring {
     }
 
     /// When no app was chosen, prints `note` and the lines that list the item in a server's
-    /// mount list, for the developer to paste: such as `mount_slices! { domain_shop::slices::Mine }`,
-    /// or for an action its import, `use domain_shop::Mine;`, then `mount_actions! { Mine }`;
-    /// otherwise prints nothing.
+    /// mount list, for the developer to paste; otherwise prints nothing.
+    ///
+    /// The lines are [`MountedItem::unwired`]'s, one code line each.
     pub(crate) fn print_unwired(&self, ui: &Ui, note: &str) {
-        if self.wires_nothing() {
-            ui.note(note);
-            self.print_import(ui);
-            ui.code(format!(
-                "{}! {{ {} }}",
-                self.item.kind().server_list().macro_name(),
-                self.item.entry()
-            ));
+        if !self.wires_nothing() {
+            return;
+        }
+        ui.note(note);
+        for line in self.item.unwired() {
+            ui.code(line);
         }
     }
 
-    /// Prints the lines that list the item in `list`, for the developer to paste: its import,
-    /// for an item listed by its bare name, then the list naming it.
+    /// Prints the lines that list the item in `list`, for the developer to paste:
+    /// [`MountedItem::paste`]'s, one code line each.
     fn print_paste(&self, ui: &Ui, list: MountList) {
-        self.print_import(ui);
-        ui.code(list.line(self.item.entry()));
-    }
-
-    /// Prints the item's import, for an item its list names by its bare name; nothing otherwise.
-    fn print_import(&self, ui: &Ui) {
-        if let Some(import) = self.item.import() {
-            ui.code(import);
+        for line in self.item.paste(list) {
+            ui.code(line);
         }
     }
 
@@ -266,7 +258,7 @@ impl MountWiring {
         ui.status(format!(
             "the app {app} assembles no authorization schema yet: run `fun add authz --app {app}`, which writes {shown} assembling every namespace of its domains, this one among them:"
         ));
-        ui.code(MountList::Namespaces.line(self.item.path()));
+        self.print_paste(ui, MountList::Namespaces);
     }
 
     /// Makes the native crate of the app at `dir` depend on the domain, asking for the feature
