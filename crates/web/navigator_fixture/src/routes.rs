@@ -8,6 +8,7 @@ use fundamental::web::{
 use fundamental_navigator_fixture_islands::RECORDS;
 
 use crate::PROBE_PATH;
+use crate::held::{LET_GO, let_go};
 use crate::pages::register_pages;
 
 /// What a probe island's query reads; only the request matters.
@@ -23,8 +24,9 @@ const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title>
 <body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
-/// route a page's island or form asks the server for, what a probe island reads, and the two
-/// answers a navigation ends in a full page load for, `/plain` and `/apart`.
+/// route a page's island or form asks the server for, what a probe island reads, the two
+/// answers a navigation ends in a full page load for, `/plain` and `/apart`, and [`LET_GO`],
+/// which lets the held answers of `/slow` go.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
@@ -43,6 +45,11 @@ pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
             ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
             Ok::<_, AnyError>(APART.to_owned())
         }))?;
+    // What a test asks for to let the held answers of `/slow` go.
+    router = router.route(Route::get(LET_GO, |_: HttpContext<()>, (): ()| async {
+        let_go();
+        Ok::<_, AnyError>("let go".to_owned())
+    }))?;
     // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
     for (record, name) in RECORDS {
         router = router.route(Route::get(

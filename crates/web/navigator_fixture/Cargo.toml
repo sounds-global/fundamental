@@ -21,7 +21,7 @@ fundamental_test_browser.workspace = true
 futures.workspace = true
 hydration_context.workspace = true
 leptos = { workspace = true, features = ["islands", "ssr"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

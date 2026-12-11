@@ -34,7 +34,9 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! island and the probe `after` outside it; and `/slow` (`pages/slow/`), titled "Slow",
+//! linked from the sidebar, whose loader holds its answer back until a test asks for
+//! [`LET_GO`] (`src/held.rs`). A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!
@@ -77,6 +79,7 @@ mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
+mod held;
 mod in_the_browser;
 mod islands;
 mod open;
@@ -91,9 +94,13 @@ pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
 };
+pub use held::LET_GO;
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use open::open;
+
+/// The state every page of the fixture is served over: none.
+pub(crate) type PageState = ();
 
 /// The routes generated from `pages/`.
 mod pages {

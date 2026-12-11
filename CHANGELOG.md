@@ -25,7 +25,11 @@ The first public release.
   one whose answer is not a navigation render is reloaded in place. Each history entry the
   navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
   beside what a page's script stored there; an entry whose state a script set to something other
-  than a plain object keeps that value and goes without a key, with a console warning.
+  than a plain object keeps that value and goes without a key, with a console warning. A newer
+  navigation supersedes an older one: two quick clicks end on the last link, its request
+  aborted and its answer never applied however late it arrives, and Back pressed while a page
+  is loading ends on the page before. An aborted request is no failure: it loads no document
+  and logs no error.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
