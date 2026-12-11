@@ -2,12 +2,14 @@
 //
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
-// shell, everything outside that slot, keeps its nodes. The head follows the new page: its
-// title, and its page values (description, canonical, alternates, social tags, structured
-// data) by key; every other node of the head stays. Back and Forward to an entry whose
-// content is not on screen show its page the same way, without adding an entry. Every click it
-// does not take is the browser's, and every answer it does not expect ends in a full page load
-// of the address.
+// shell, everything outside that slot, is patched in place: a node that is in both pages stays
+// the same node, and only what differs is written. An island in the shell is one unit, known by
+// its component and its props: with both the same it stays the same live instance; else it is
+// disposed and the answer's is brought to life in its place. The head follows the new page: its
+// title, and its page values (description, canonical, alternates, social tags, structured data)
+// by key; every other node of the head stays. Back and Forward to an entry whose content is not
+// on screen show its page the same way, without adding an entry. Every click it does not take is
+// the browser's, and every answer it does not expect ends in a full page load of the address.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
@@ -120,6 +122,10 @@
     if (state === null || typeof state !== "object") return null;
     return typeof state[ENTRY] === "string" ? state[ENTRY] : null;
   }
+
+  // The attributes of `<html>` and `<body>` the client owns: the patch never writes them.
+  const CLIENT_OWNED = new Set(["data-hydration", "data-navigation"]);
+  const NONE_OWNED = new Set();
 
   // The address the content on screen belongs to, without its fragment.
   const shown = () => location.origin + location.pathname + location.search;
@@ -459,6 +465,241 @@
     loadWhole(url, cause);
   }
 
+  const isElement = (node, name) =>
+    node.nodeType === Node.ELEMENT_NODE && node.localName === name;
+
+  // What a node of the page must share with a node of the answer to be kept for it: its kind;
+  // for an element its tag, its id and, for an island, its component and its props; for a
+  // slot's comment its text. An island with the same component and props is one unit: it is
+  // kept, and only the children the server rendered into it are patched (see `patchNode`). One
+  // the answer gives other props, or another component, is another node: the page's is
+  // disposed, and the answer's is copied in and brought to life, so it never shows stale props.
+  function identity(node) {
+    switch (node.nodeType) {
+      case Node.ELEMENT_NODE: {
+        const island = isElement(node, "leptos-island")
+          ? `${node.getAttribute("data-component")}(${node.getAttribute("data-props") ?? ""})`
+          : "";
+        return `<${node.localName}#${node.id}@${island}`;
+      }
+      case Node.COMMENT_NODE:
+        return node.data.startsWith(OPEN) || node.data.startsWith(CLOSE) ? `#${node.data}` : "#comment";
+      default:
+        return `#${node.nodeType}`;
+    }
+  }
+
+  // The children of `parent` the patch compares, in order: every one but a script, which is
+  // never added, written or removed, and with what lies inside the slot `held` opens left out,
+  // as that part is swapped, not patched.
+  function childrenOf(parent, held) {
+    const children = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      if (isElement(node, "script")) continue;
+      children.push(node);
+      if (node === held) {
+        const closing = closingOf(node);
+        if (!closing) break;
+        children.push(closing);
+        node = closing;
+      }
+    }
+    return children;
+  }
+
+  // Writes onto `node` the attributes `source` has, and removes those it lacks, but for `owned`.
+  // Only an attribute whose value differs is written.
+  function patchAttributes(node, source, owned) {
+    for (const { name } of [...node.attributes]) {
+      if (!owned.has(name) && !source.hasAttribute(name)) node.removeAttribute(name);
+    }
+    for (const { name, value } of source.attributes) {
+      if (!owned.has(name) && node.getAttribute(name) !== value) node.setAttribute(name, value);
+    }
+  }
+
+  // Takes `node` off the page, its islands disposed first. A page without a bundle has no
+  // island alive to dispose.
+  function discard(node) {
+    if (node.nodeType === Node.ELEMENT_NODE && typeof window.__disposeWithin === "function") {
+      window.__disposeWithin(node);
+    }
+    node.remove();
+  }
+
+  // A copy of the answer's `node` for the page, with no script in it.
+  function copyOf(node) {
+    const copy = document.importNode(node, true);
+    if (copy.nodeType === Node.ELEMENT_NODE) {
+      for (const script of copy.querySelectorAll("script")) script.remove();
+    }
+    return copy;
+  }
+
+  // Brings the page's `node` in line with the answer's `source`, which has the same identity:
+  // a text or a comment gets the answer's text when it differs; an element its attributes and
+  // its children. An island keeps its own nodes, and only the children the server rendered
+  // into it are patched.
+  function patchNode(node, source, held, arrived) {
+    if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+      if (node.data !== source.data) node.data = source.data;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (isElement(node, "leptos-island")) {
+      patchIslandChildren(node, source, held, arrived);
+      return;
+    }
+    patchAttributes(node, source, NONE_OWNED);
+    patchChildren(node, source, held, arrived);
+  }
+
+  // The `<leptos-children>` elements of `island`, in order: where Leptos puts the children the
+  // server rendered into an island. An island inside it has its own, which are left out.
+  function childrenParts(island) {
+    const parts = [];
+    const walk = (parent) => {
+      for (const child of parent.children) {
+        if (isElement(child, "leptos-children")) parts.push(child);
+        else if (!isElement(child, "leptos-island")) walk(child);
+      }
+    };
+    walk(island);
+    return parts;
+  }
+
+  // Patches the children the server rendered into the kept `island` to the answer's, like any
+  // other content, and leaves the nodes the island renders itself, which hold its state, as they
+  // are. An island that shows another number of children parts than the answer's has hidden or
+  // shown them itself: then no part can be told for which, none is written, as it is the
+  // island's to say where they go, and the navigator says so in the console.
+  function patchIslandChildren(island, source, held, arrived) {
+    const onPage = childrenParts(island);
+    const inAnswer = childrenParts(source);
+    if (onPage.length !== inAnswer.length) {
+      console.info(
+        "fundamental: a kept island shows another number of children parts than the new page's; its children are left as they are.",
+        {
+          component: island.getAttribute("data-component"),
+          onPage: onPage.length,
+          inAnswer: inAnswer.length,
+        },
+      );
+      return;
+    }
+    onPage.forEach((part, index) => patchChildren(part, inAnswer[index], held, arrived));
+  }
+
+  // Whether `a` and `b` hold the same content: the same identity and, for an element, the same
+  // link target and children that hold the same content in turn. Its other attributes are left
+  // out, as they say how the node shows (the active link's `aria-current`, a class) and the
+  // patch writes them: a link stays the same link when it stops being the active one.
+  function alike(a, b) {
+    if (!sameKey(a, b)) return false;
+    if (a.nodeType !== Node.ELEMENT_NODE) return a.isEqualNode(b);
+    const inA = childrenOf(a, null);
+    const inB = childrenOf(b, null);
+    return inA.length === inB.length && inA.every((child, index) => alike(child, inB[index]));
+  }
+
+  // Whether `a` and `b` are the same item of the shell whatever text the patch rewrites in them:
+  // the same identity and, for an element, the same link target. A link whose count changes is
+  // still the same link.
+  const sameKey = (a, b) =>
+    identity(a) === identity(b) &&
+    (a.nodeType !== Node.ELEMENT_NODE || a.getAttribute("href") === b.getAttribute("href"));
+
+  // How closely `a` matches `b`: 2 when they hold the same content, 1 when they are the same
+  // item with other content, 0 otherwise. The content only breaks a tie between items with the
+  // same key, such as two links to one address.
+  function rank(a, b) {
+    if (!sameKey(a, b)) return 0;
+    return alike(a, b) ? 2 : 1;
+  }
+
+  // The closest a node in `nodes` from `from` on matches `node`.
+  function bestAfter(node, nodes, from) {
+    let best = 0;
+    for (let index = from; index < nodes.length && best < 2; index += 1) {
+      best = Math.max(best, rank(node, nodes[index]));
+    }
+    return best;
+  }
+
+  // Brings the children of the page's `parent` in line with those of the answer's `source`, in
+  // order. A child of the page is kept for the next child of the answer with its identity, unless
+  // a closer match tells them apart (see `rank`): a page child a later child of the answer
+  // matches more closely is kept for that one, and one that matches this child less closely
+  // than a later page child does makes way for it. So among siblings of one tag the same item
+  // in both pages (the same link target) stays the same node, even where its text, a count, or
+  // an attribute such as `aria-current` changes. A child of the page that no later child of the
+  // answer has is removed; a child of the answer the page has no node for is copied in at its
+  // place, and its elements are added to `arrived`.
+  function patchChildren(parent, source, held, arrived) {
+    const kept = childrenOf(parent, held.page);
+    const wanted = childrenOf(source, held.answer);
+    const ahead = new Map();
+    for (const node of wanted) {
+      const key = identity(node);
+      ahead.set(key, (ahead.get(key) || 0) + 1);
+    }
+    let at = 0;
+    let last = null;
+    // Whether the page's `candidate`, of `node`'s identity, is removed to keep a later page
+    // child for `node`, the answer's child at `index`.
+    const makesWay = (candidate, node, index) => {
+      const here = rank(candidate, node);
+      return (
+        bestAfter(candidate, wanted, index + 1) <= here && here < bestAfter(node, kept, at + 1)
+      );
+    };
+    // Whether the page's `candidate`, of `node`'s identity, is kept for `node`, the answer's
+    // child at `index`: no later child of the answer matches it more closely.
+    const keptFor = (candidate, node, index) =>
+      rank(candidate, node) >= bestAfter(candidate, wanted, index + 1);
+    for (const [index, node] of wanted.entries()) {
+      const key = identity(node);
+      while (
+        at < kept.length &&
+        (identity(kept[at]) === key
+          ? makesWay(kept[at], node, index)
+          : !ahead.get(identity(kept[at])))
+      ) {
+        discard(kept[at]);
+        at += 1;
+      }
+      ahead.set(key, ahead.get(key) - 1);
+      if (
+        at < kept.length &&
+        identity(kept[at]) === key &&
+        keptFor(kept[at], node, index)
+      ) {
+        patchNode(kept[at], node, held, arrived);
+        last = kept[at];
+        at += 1;
+        continue;
+      }
+      const copy = copyOf(node);
+      if (at < kept.length) kept[at].before(copy);
+      else if (last) last.after(copy);
+      else parent.prepend(copy);
+      if (copy.nodeType === Node.ELEMENT_NODE) arrived.push(copy);
+      last = copy;
+    }
+    for (; at < kept.length; at += 1) discard(kept[at]);
+  }
+
+  // Patches the page's shell in place to the answer's: the attributes of `<html>` and `<body>`
+  // but the client's own, and everything in the body outside the shared slot, whose openings in
+  // the page and in the answer `held` names. Answers the elements copied in.
+  function patchShell(answer, held) {
+    const arrived = [];
+    patchAttributes(document.documentElement, answer.documentElement, CLIENT_OWNED);
+    patchAttributes(document.body, answer.body, CLIENT_OWNED);
+    patchChildren(document.body, answer.body, held, arrived);
+    return arrived;
+  }
+
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
   // and its closing comment in the answer, and answers the elements put in.
   function swap(opening, incoming) {
@@ -557,12 +798,12 @@
     return element;
   }
 
-  // Brings the head in line with `answer`'s: the title is replaced, and each page value is
-  // matched by its key. A value in both is the same node with the answer's value; a value only
-  // the page on screen has is removed; one only the answer has is put in, beside the others.
-  // Every other node of the head stays as it is.
+  // Brings the head in line with `answer`'s: the title is replaced when it differs, and each
+  // page value is matched by its key. A value in both is the same node with the answer's value;
+  // a value only the page on screen has is removed; one only the answer has is put in, beside
+  // the others. Every other node of the head stays as it is.
   function followHead(answer) {
-    document.title = answer.title;
+    if (document.title !== answer.title) document.title = answer.title;
     const head = document.head;
     if (!head || !answer.head) {
       console.warn(
@@ -653,15 +894,26 @@
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
-    // The entry being left is the one whose content is on screen: Back and Forward have already
-    // made another entry the current one, and so has a Back still on its way when a link is
-    // followed.
-    remember(entryOnScreen, cause);
-    const arrived = swap(onPage[shared], inAnswer[shared]);
-    if (!arrived) {
+    const incoming = inAnswer[shared];
+    if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
+      return;
+    }
+    // The entry being left is the one whose content is on screen: Back and Forward have already
+    // made another entry the current one, and so has a Back still on its way when a link is
+    // followed. Its positions are read before the shell or the content changes.
+    remember(entryOnScreen, cause);
+    const patched = patchShell(answer, { page: onPage[shared], answer: incoming });
+    // The patch keeps the slot's opening, unless it copied in an element around it; then the
+    // slot is the copy's.
+    const opening = onPage[shared].isConnected
+      ? onPage[shared]
+      : slots(document).find((node) => keyOf(node) === keyOf(incoming));
+    const swapped = opening ? swap(opening, incoming) : null;
+    if (!swapped) {
+      fallBack(url, cause, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
       return;
     }
     arrivedAt.hash = url.hash;
@@ -670,7 +922,7 @@
     entryOnScreen = entryKey();
     place(cause, url.hash);
     followHead(answer);
-    await hydrate(arrived);
+    await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
   }
 
   // A click on a link the navigator takes shows its page. A link to another fragment of the
