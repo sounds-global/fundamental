@@ -57,6 +57,6 @@ fn bind(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<(String, String)
 
 `cli/src/commands/generate/imported_as.rs` (the `UseTree` walk) and `cli/src/helpers/glob_of.rs`;
 `syn` 2.0.117 (`syn::UseTree`, `syn::parse_file`,
-<https://docs.rs/syn/2.0.117/syn/enum.UseTree.html>), `proc-macro2` `Span::start`
-(<https://docs.rs/proc-macro2/1/proc_macro2/struct.Span.html#method.start>); checked
+<https://docs.rs/syn/2.0.117/syn/enum.UseTree.html>), `proc-macro2` 1.0.106 `Span::start`
+(<https://docs.rs/proc-macro2/1.0.106/proc_macro2/struct.Span.html#method.start>); checked
 2026-12-11.
