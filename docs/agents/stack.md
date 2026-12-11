@@ -30,3 +30,4 @@ source means the stack is looked up from the notes and its documentation only.
 | scylla | | | https://rust-driver.docs.scylladb.com/ |
 | nats | | | https://docs.rs/async-nats/latest/async_nats/ |
 | opentelemetry | | | https://opentelemetry.io/docs/languages/rust/ |
+| github-actions | | | https://docs.github.com/en/actions |
