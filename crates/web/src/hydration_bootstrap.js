@@ -127,14 +127,11 @@
     const tag = node.tagName.toLowerCase();
     if (tag === "leptos-island") {
       const id = node.getAttribute("data-component");
-      if (onFailure) {
-        try {
-          await hydrateIsland(node, id, mod);
-        } catch (error) {
-          onFailure(id, error);
-        }
-      } else {
+      try {
         await hydrateIsland(node, id, mod);
+      } catch (error) {
+        if (!onFailure) throw error;
+        onFailure(id, error);
       }
       for (const child of node.children) await traverse(child, mod, onFailure);
       return;

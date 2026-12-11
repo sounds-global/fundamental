@@ -25,10 +25,9 @@ pub async fn open(page: &Page, fixture: &Fixture, path: &str) {
         panic!("the page at {path} loads: {error:?}");
     }
     if let Err(error) = page.wait_for(HYDRATED, UNTIL_HYDRATED).await {
-        let declared: Option<String> = page
+        let declared: Result<Option<String>, _> = page
             .eval("document.documentElement.dataset.hydration")
-            .await
-            .unwrap_or_default();
+            .await;
         panic!(
             "hydration of {path} did not complete, it is {declared:?}: {error:?}; console: {:?}",
             page.console()

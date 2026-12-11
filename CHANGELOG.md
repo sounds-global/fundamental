@@ -13,7 +13,12 @@ The first public release.
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
   the shell keeps its nodes, the address bar shows the new address as a new history entry, the
-  tab's title is the new page's, and the islands that arrive are brought to life. A click with
+  tab's title is the new page's. The islands that leave are disposed while their nodes are
+  still in the page: their `on_cleanup` runs, their effects stop and their queries make no
+  further request. The islands that arrive are brought to life once their nodes are in the
+  page, parents before their children, each loading its own data; one that throws is logged by
+  its component id and the others still start. The shell's islands are neither disposed nor
+  brought to life again. A click with
   a modifier key or another button, one a handler already cancelled, and a link to another
   origin, another scheme, another `target` than `_self`, with `download` or with
   `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended

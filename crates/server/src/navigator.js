@@ -88,28 +88,52 @@
     loadWhole(url);
   }
 
-  // Disposes the islands between `opening` and `closing` while their nodes are still in the
-  // page: each one's clean-up runs and its effects stop. A page without a bundle has none.
-  function dispose(opening, closing) {
-    if (typeof window.__disposeWithin !== "function") return;
-    for (let node = opening.nextSibling; node && node !== closing; node = node.nextSibling) {
-      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+  // Runs the island bootstrap's hook `name` (`__disposeWithin` or `__hydrateWithin`) on each of
+  // `elements` in turn, awaiting each, and logs `failure` with the element and its island's
+  // component id when one throws; the others still run. A page without a bundle has no hook.
+  async function each(name, elements, failure) {
+    const hook = window[name];
+    if (typeof hook !== "function") return;
+    for (const element of elements) {
       try {
-        window.__disposeWithin(node);
+        await hook(element);
       } catch (error) {
-        console.error("fundamental: an island leaving by navigation was not disposed.", error);
+        console.error(`fundamental: ${failure}`, {
+          element,
+          component: element.getAttribute("data-component"),
+          error,
+        });
       }
     }
+  }
+
+  // The elements between `opening` and `closing`.
+  function elementsBetween(opening, closing) {
+    const found = [];
+    for (let node = opening.nextSibling; node && node !== closing; node = node.nextSibling) {
+      if (node.nodeType === Node.ELEMENT_NODE) found.push(node);
+    }
+    return found;
+  }
+
+  // Disposes the islands between `opening` and `closing` while their nodes are still in the
+  // page: each one's clean-up runs and its effects stop.
+  function dispose(opening, closing) {
+    return each(
+      "__disposeWithin",
+      elementsBetween(opening, closing),
+      "an island leaving by navigation was not disposed.",
+    );
   }
 
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
   // and its closing comment in the answer, and answers the elements put in. The islands that
   // leave are disposed first; the ones that arrive are the caller's to bring to life.
-  function swap(opening, incoming) {
+  async function swap(opening, incoming) {
     const closing = closingOf(opening);
     const incomingClosing = closingOf(incoming);
     if (!closing || !incomingClosing) return null;
-    dispose(opening, closing);
+    await dispose(opening, closing);
     while (opening.nextSibling && opening.nextSibling !== closing) {
       opening.nextSibling.remove();
     }
@@ -125,16 +149,9 @@
   }
 
   // Brings the islands in `arrived` to life, parents before their children, as the first load
-  // does. A page without a bundle has none to bring to life.
-  async function hydrate(arrived) {
-    if (typeof window.__hydrateWithin !== "function") return;
-    for (const element of arrived) {
-      try {
-        await window.__hydrateWithin(element);
-      } catch (error) {
-        console.error("fundamental: an island that arrived by navigation did not start.", error);
-      }
-    }
+  // does.
+  function hydrate(arrived) {
+    return each("__hydrateWithin", arrived, "an island that arrived by navigation did not start.");
   }
 
   async function navigate(url) {
@@ -184,7 +201,7 @@
       fallBack(url, "the new page shares no slot with the page on screen", {});
       return;
     }
-    const arrived = swap(onPage[shared], inAnswer[shared]);
+    const arrived = await swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
       fallBack(url, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),

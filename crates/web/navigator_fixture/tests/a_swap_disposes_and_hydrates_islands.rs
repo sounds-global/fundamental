@@ -20,6 +20,12 @@ const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 /// How long a reactive change has to show what it does, or that it does nothing.
 const SETTLE: Duration = Duration::from_millis(750);
 
+/// The islands of the disposal page's content, each one step when it arrives or leaves.
+const DISPOSAL_ISLANDS: usize = 4;
+
+/// The islands of the home page's content.
+const HOME_ISLANDS: usize = 1;
+
 /// What the stand-in recorded so far, in order.
 async fn steps(page: &Page) -> Vec<String> {
     page.eval("window.__standIn.steps")
@@ -93,9 +99,12 @@ async fn the_shells_island_is_neither_disposed_nor_brought_to_life_again() {
         open(page, fixture, "/").await;
         let before = steps(page).await.len();
         follow(page, "nav a[href='/disposal']", "Disposal").await;
-        until_steps(page, before + 1 + 4).await;
+        let home_left_disposal_arrived = before + HOME_ISLANDS + DISPOSAL_ISLANDS;
+        until_steps(page, home_left_disposal_arrived).await;
         follow(page, "nav a[href='/']", "Home").await;
-        let recorded = until_steps(page, before + 1 + 4 + 4 + 1).await;
+        let disposal_left_home_arrived =
+            home_left_disposal_arrived + DISPOSAL_ISLANDS + HOME_ISLANDS;
+        let recorded = until_steps(page, disposal_left_home_arrived).await;
         let shell: Vec<&String> = recorded[before..]
             .iter()
             .filter(|step| step.contains("ShellCounter"))
@@ -196,7 +205,7 @@ async fn shows(page: &Page, name: &str) {
         .wait_for(&format!("{SHOWN} === {}", literal(name)), UNTIL_SHOWN)
         .await
     {
-        let shown: Option<String> = page.eval(SHOWN).await.unwrap_or_default();
+        let shown: Result<Option<String>, _> = page.eval(SHOWN).await;
         panic!("the island never showed {name}, it shows {shown:?}: {error}");
     }
 }
