@@ -3,31 +3,10 @@
 
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, open,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, mark, marked,
+    open,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-
-/// Puts a mark on the first element `selector` matches: a property of the node itself, which
-/// no other node built from the same HTML carries.
-async fn mark(page: &Page, selector: &str) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ document.querySelector({}).__mark = 'kept'; return true; }})()",
-            literal(selector)
-        ))
-        .await
-        .expect("the node is marked");
-}
-
-/// Whether the first element `selector` matches is the node [`mark`] marked.
-async fn marked(page: &Page, selector: &str) -> bool {
-    page.eval(&format!(
-        "document.querySelector({})?.__mark === 'kept'",
-        literal(selector)
-    ))
-    .await
-    .expect("the node is read")
-}
 
 /// The requests the page made after its first `before`.
 fn since(page: &Page, before: usize) -> Vec<SeenRequest> {
