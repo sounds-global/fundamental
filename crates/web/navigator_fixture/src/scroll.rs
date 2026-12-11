@@ -1,9 +1,3 @@
-//! Scrolling something on a fixture page, as a person's wheel does.
-
-
-use crate::{Scroller, offset};
-
-/// When the page cannot be scrolled there.
 //! Scrolling something on a fixture page to an offset.
 
 use fundamental_test_browser::Page;

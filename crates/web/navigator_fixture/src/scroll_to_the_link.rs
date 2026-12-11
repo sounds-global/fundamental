@@ -1,11 +1,3 @@
-//! Scrolling down to the link at the end of a long fixture page.
-
-
-use crate::{Scroller, offset};
-
-/// Scrolls down to the link at the end of the page (`#onward`), at once, as a person does
-/// before following it, and answers how far down `scroller` is then.
-/// When the page cannot be scrolled, or `scroller` is still at the top.
 //! Scrolling a long fixture page down to the link at its end.
 
 use fundamental_test_browser::Page;
