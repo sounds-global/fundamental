@@ -25,6 +25,17 @@ const REDESCRIBED_STYLESHEET_PATH: &str = "/redescribed.css";
 /// The stylesheet only `/redescribed` links, which a navigation to it never adds to the head.
 const REDESCRIBED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
 
+/// Where the stylesheet of the long pages and of the pane's pages is served, which they link.
+pub(crate) const SCROLL_STYLESHEET_PATH: &str = "/scroll.css";
+
+/// The stylesheet of the long pages and of the pane's pages: the pane's shell is fixed, its
+/// sidebar and its content pane each scroll and the window does not, and every scroll the page
+/// asks for is smooth, as a page's CSS sets it for its links.
+const SCROLL_STYLESHEET: &[u8] = b"html, .pane-sidebar, .pane { scroll-behavior: smooth; }\n\
+.pane-sidebar { display: block; height: 8rem; overflow-y: auto; }\n\
+.pane-sidebar a { display: block; }\n\
+.pane { display: block; height: 12rem; overflow-y: auto; }\n";
+
 /// A whole page at `/plain` that is never a navigation render, whoever asks.
 const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title></head>\
 <body><h1>Plain</h1></body></html>";
@@ -36,7 +47,7 @@ const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title>
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
 /// route a page's island or form asks the server for, what a probe island reads, the stylesheets
-/// the described pages link, and the two answers a navigation ends in a full page load for,
+/// the described pages and the scrolling pages link, and the two answers a navigation ends in a full page load for,
 /// `/plain` and `/apart`.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
@@ -56,6 +67,10 @@ pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
         .static_asset(
             REDESCRIBED_STYLESHEET_PATH,
             StaticAsset::typed(REDESCRIBED_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
+        )
+        .static_asset(
+            SCROLL_STYLESHEET_PATH,
+            StaticAsset::typed(SCROLL_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
         );
     router = router
         .route(Route::html("/plain", |_: HttpContext<()>| async {

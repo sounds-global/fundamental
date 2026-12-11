@@ -14,6 +14,13 @@
 // page's script set to something other than a plain object keeps that value and goes without a
 // key, and the navigator says so in the console.
 //
+// It takes scroll restoration over from the browser. When an entry is left, the positions of
+// the window and of the elements around the slots that scroll on their own are remembered by
+// the entry's key, in the tab's memory: numbers, nothing else. A new page starts at the top of
+// each; Back and Forward put each where the person left the entry. The positions are written
+// at once, in the same task that puts the content in place, so the page is never seen at
+// another place first and no smooth scrolling a page's CSS asks for animates them.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -85,12 +92,31 @@
     return key;
   }
 
+  // The key the current entry holds, without giving it one; null when it holds none.
+  function entryKey() {
+    const state = history.state;
+    if (state === null || typeof state !== "object") return null;
+    return typeof state[ENTRY] === "string" ? state[ENTRY] : null;
+  }
+
   // The address the content on screen belongs to, without its fragment.
   const shown = () => location.origin + location.pathname + location.search;
   let onScreen = shown();
 
   // The navigation under way, so a newer one supersedes it.
   let current = null;
+
+  // The key of the entry whose content is on screen: the entry Back or Forward leaves, which is
+  // no longer the current one when `popstate` arrives.
+  let entryOnScreen = null;
+
+  // The scroll positions of each entry left, by its key: the window's `[left, top]`, and each
+  // scrolling element around the slots as `[steps, left, top]`, `steps` counted up from the
+  // innermost slot.
+  const positions = new Map();
+
+  // The `overflow` values that let an element's content scroll.
+  const SCROLLING = new Set(["auto", "scroll", "overlay"]);
 
   // The opening comments of `doc`'s slots, in document order: outermost first.
   function slots(doc) {
@@ -103,6 +129,57 @@
   }
 
   const keyOf = (opening) => opening.data.slice(OPEN.length);
+
+  // Whether `element` lets its content scroll.
+  function scrolls(element) {
+    const style = getComputedStyle(element);
+    return SCROLLING.has(style.overflowX) || SCROLLING.has(style.overflowY);
+  }
+
+  // The elements around the slots of the page on screen that scroll on their own, each with how
+  // many steps up from the innermost slot it is: every element that holds the innermost slot and
+  // lets its content scroll, but the root and the body, whose scroll is the window's. A content
+  // pane inside a fixed shell is one; a sidebar beside the content holds no slot and is none.
+  function scrollers() {
+    const all = slots(document);
+    const found = [];
+    if (all.length === 0) return found;
+    let steps = 0;
+    for (
+      let element = all[all.length - 1].parentElement;
+      element && element !== document.body && element !== root;
+      element = element.parentElement
+    ) {
+      if (scrolls(element)) found.push([steps, element]);
+      steps += 1;
+    }
+    return found;
+  }
+
+  // Remembers where the window and the scrolling elements around the slots are, for the entry
+  // `key` that is being left. An entry without a key is not remembered.
+  function remember(key) {
+    if (key === null) return;
+    positions.set(key, {
+      window: [window.scrollX, window.scrollY],
+      elements: scrollers().map(([steps, element]) => [steps, element.scrollLeft, element.scrollTop]),
+    });
+  }
+
+  // Puts the page just shown at its place, at once: Back and Forward put the window and each
+  // scrolling element around the slots where the person left the entry; a new page, and an
+  // entry with nothing remembered, starts at the top of each. `instant` overrides the smooth
+  // scrolling a page's CSS may ask for.
+  function place(cause) {
+    const left =
+      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    for (const [steps, element] of scrollers()) {
+      const at = left?.elements.find(([held]) => held === steps);
+      element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
+    }
+    const [x, y] = left ? left.window : [0, 0];
+    window.scrollTo({ left: x, top: y, behavior: "instant" });
+  }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
   function closingOf(opening) {
@@ -349,6 +426,9 @@
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
+    // The entry being left: the current one for a link, the one whose content is on screen for
+    // Back and Forward, which have already made another entry the current one.
+    remember(cause === CAUSE.LINK ? keyEntry() : entryOnScreen);
     const arrived = swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
@@ -359,6 +439,8 @@
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
     onScreen = shown();
+    entryOnScreen = entryKey();
+    place(cause);
     followHead(answer);
     await hydrate(arrived);
   }
@@ -377,11 +459,15 @@
     keyEntry();
     if (shown() !== onScreen) {
       navigate(new URL(location.href), CAUSE.HISTORY);
-    } else if (current) {
+      return;
+    }
+    entryOnScreen = entryKey();
+    if (current) {
       current.abort(RETURNED);
       current = null;
     }
   });
 
-  keyEntry();
+  history.scrollRestoration = "manual";
+  entryOnScreen = keyEntry();
 })();

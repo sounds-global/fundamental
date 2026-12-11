@@ -38,7 +38,14 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! island and the probe `after` outside it; `/long` and `/longer` (`pages/long.rs`,
+//! `pages/longer.rs`), each longer than the window with a link to the other at its end
+//! (`#onward`); and a nested layout, `pages/pane/layout.rs`, a fixed shell in which a sidebar of
+//! its own (`.pane-sidebar`) and the content pane (`.pane`) each scroll and the window does not,
+//! around `/pane/one` and `/pane/two`, each longer than the pane with a link to the other at its
+//! end (`#onward`). The long pages and the pane's pages link `/scroll.css`, which
+//! `src/routes.rs` serves and which sets smooth scrolling on the window, the sidebar and the
+//! pane. A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!
@@ -86,6 +93,7 @@ mod fixture;
 mod follow;
 mod in_the_browser;
 mod islands;
+mod lines;
 mod open;
 mod real_bundle;
 mod routes;
@@ -101,7 +109,9 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 };
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub(crate) use lines::lines;
 pub use open::open;
+pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.
