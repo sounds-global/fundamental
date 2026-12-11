@@ -1372,6 +1372,13 @@ The first public release.
   is told apart from a stylesheet `tailwindcss` refused without reading the text. `fun build`
   forwards it as `BUILD_042` with that cause.
 
+### Deprecated
+
+- `fundamental_web::prefetch_links` is deprecated and does nothing: it adds no listener and no
+  `<link rel=prefetch>`. The navigator fetches a link's page ahead by itself, so remove the call
+  from the app's start-up code. The function keeps its signature, so an app that still calls it
+  compiles and gets a deprecation warning.
+
 ### Changed
 
 - Three dependencies move off versions with open RustSec advisories, so a project on

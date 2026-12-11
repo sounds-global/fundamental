@@ -50,7 +50,8 @@ async fn yield_to_microtasks() {
 }
 
 #[wasm_bindgen_test]
-fn prefetch_links_injects_a_prefetch_link_on_hover() {
+#[allow(deprecated)]
+fn prefetch_links_does_nothing() {
     let document = web_sys::window().unwrap().document().unwrap();
     let anchor = document.create_element("a").unwrap();
     anchor.set_attribute("href", "/about").unwrap();
@@ -63,23 +64,11 @@ fn prefetch_links_injects_a_prefetch_link_on_hover() {
     let event = web_sys::Event::new_with_event_init_dict("pointerover", &init).unwrap();
     anchor.dispatch_event(&event).unwrap();
 
-    let link = document
-        .query_selector("link[rel=\"prefetch\"]")
-        .unwrap()
-        .expect("a prefetch link was injected");
-    assert!(
-        link.get_attribute("href")
-            .unwrap_or_default()
-            .contains("/about"),
-        "prefetch link points at the hovered target"
-    );
-
-    anchor.dispatch_event(&event).unwrap();
     let count = document
         .query_selector_all("link[rel=\"prefetch\"]")
         .unwrap()
         .length();
-    assert_eq!(count, 1, "prefetch is injected once per URL");
+    assert_eq!(count, 0, "the call adds no link element on hover");
 }
 
 #[wasm_bindgen_test]
