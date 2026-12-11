@@ -21,10 +21,11 @@ use tracing::field::Empty;
 use tracing::{Span, debug, info, instrument, warn};
 use uuid::Uuid;
 
+use crate::arm_repeating::arm_repeating;
 use crate::served_sets::ServedSets;
 use crate::{
-    FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
-    JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
+    FireOutcome, JobBucket, JobError, JobHandler, JobInterval, JobKind, JobMounts, JobRelay,
+    JobScope, JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
 };
 
 /// How many held rows one bucket's inventory reads before it reports a count as a floor.
@@ -36,6 +37,8 @@ pub struct JobsDrain<K, H> {
     pool: SqlPool,
     relay: JobRelay<K, H>,
     scope: JobScope,
+    /// Every repeating kind served, with its interval.
+    repeating: Vec<(&'static str, JobInterval)>,
     settings: JobsSettings,
     first_bucket: u8,
 }
@@ -94,6 +97,29 @@ where
         )
     }
 
+    /// Arms the repeating jobs this drain serves, by the database's clock.
+    ///
+    /// For each repeating kind served: no row creates one, due at the next occurrence; a pending
+    /// row due later than the next occurrence is pulled earlier to it; a pending row due at or
+    /// before it is left; a row carrying a fired mark, from when the kind was one-shot, has the
+    /// mark cleared and is armed. The row's subject is the kind's own stored name. Arming never
+    /// moves a job later, never cancels, and touches no row of a kind this drain does not serve.
+    /// Many processes may arm at once: they converge on one row, and arming twice in a row
+    /// changes nothing the second time.
+    ///
+    /// Each change is logged at info with the job's name, the interval and the due times; a row
+    /// left as it was is logged at debug.
+    ///
+    /// # Errors
+    ///
+    /// [`JobError::ClockUnavailable`] when the database's clock cannot be read;
+    /// [`JobError::DueOutOfRange`] when a next occurrence lies outside the years 2000 to 2200;
+    /// [`JobError::Contended`] when other writers keep changing a job; a store error otherwise.
+    #[instrument(name = "jobs.arm_repeating", skip(self), err(Debug))]
+    pub async fn arm_repeating(&self) -> Result<(), JobError> {
+        arm_repeating(&self.pool, &self.repeating).await
+    }
+
     /// This drain rebuilt to serve `sets`, keeping its confinement.
     fn with_sets(self, sets: ServedSets) -> Result<Self, JobError> {
         #[cfg(feature = "test-support")]
@@ -115,11 +141,13 @@ where
         settings: JobsSettings,
     ) -> Result<Self, JobError> {
         let settings = settings.checked()?;
+        let repeating = sets.repeating();
         let (scope, sets) = sets.into_scope_and_sets();
         Ok(Self {
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
             scope,
+            repeating,
             settings,
             first_bucket: Uuid::new_v4().as_bytes()[0],
         })

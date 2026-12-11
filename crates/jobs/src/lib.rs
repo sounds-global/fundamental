@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod arm_repeating;
 mod cancelled;
 mod fire;
 mod fire_outcome;

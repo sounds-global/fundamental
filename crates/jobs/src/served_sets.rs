@@ -7,7 +7,7 @@ use tracing::instrument;
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
 use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
+use crate::{JobError, JobHandler, JobInterval, JobKind, JobMounts, JobScope};
 
 /// The kind sets a surface or a drain serves, and the rules for growing the list: no kind may be
 /// served by two sets, whether the sets are enum-based or mounted `#[job]` functions.
@@ -119,15 +119,23 @@ impl ServedSets {
 
     /// The interval every kind served declares, in the order of [`Self::kinds`]: `None` for a
     /// kind that fires once per subject.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "arming and firing by hand read it in a later change"
-        )
-    )]
     pub(crate) fn intervals(&self) -> &[Option<Duration>] {
         &self.intervals
+    }
+
+    /// Every repeating kind served with its interval, in the order of [`Self::kinds`].
+    ///
+    /// An interval a kind declares outside the bounds is left out: construction refuses it before
+    /// any list is built.
+    pub(crate) fn repeating(&self) -> Vec<(&'static str, JobInterval)> {
+        self.kinds
+            .iter()
+            .zip(self.intervals())
+            .filter_map(|(kind, every)| {
+                let interval = JobInterval::declared((*every)?).ok()?;
+                Some((*kind, interval))
+            })
+            .collect()
     }
 
     /// The scope that claims the kinds served, and the finished list of sets that fire them.
@@ -365,6 +373,23 @@ mod tests {
             ]
         );
         assert_eq!(served.intervals(), [None, None, None, minute, quarter_hour]);
+    }
+
+    #[test]
+    fn only_the_repeating_kinds_served_are_armed_with_their_interval() {
+        let served = enum_sets()
+            .add_kinds::<Cadence, Handler>(Arc::new(Handler))
+            .expect("accepted")
+            .add_mounts(JobMounts::new(()).mount::<Sweep>())
+            .expect("accepted");
+
+        let repeating: Vec<_> = served
+            .repeating()
+            .into_iter()
+            .map(|(kind, interval)| (kind, interval.as_secs()))
+            .collect();
+
+        assert_eq!(repeating, [("cadence.tick", 60), ("sweep", 900)]);
     }
 
     #[test]
