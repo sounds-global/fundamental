@@ -17,6 +17,9 @@ pub fn page() -> impl IntoView {
             <li><a id="external" href="/second?left=external" rel="external">"An external link"</a></li>
             <li><a id="plain" href="/plain">"An answer that is no navigation render"</a></li>
             <li><a id="apart" href="/apart">"A page that shares no slot"</a></li>
+            <li><a id="dutch" href="/dutch">"A page in another language"</a></li>
+            <li><a id="redeployed" href="/redeployed">"A page of another build"</a></li>
+            <li><a id="styled" href="/styled">"A page with a stylesheet of its own"</a></li>
             <li><a id="inert" href="/inert">"A page with an inline script"</a></li>
             <li><a id="ready" href="/ready">"A page with a field that asks for focus"</a></li>
             <li><a id="untitled" href="/untitled">"A page without a heading"</a></li>

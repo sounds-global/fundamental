@@ -17,6 +17,14 @@
 // page on screen, says why in one warning in every build. A not-found page, and any other client
 // error that is a navigation render, is swapped in under the root layout, inside the shell.
 //
+// It never mixes two pages that do not belong together. A click while the islands are still
+// starting (`data-hydration` reads `pending`) or failed to start (`failed`) is the browser's own
+// page load. An answer that names another build of the app, is in another language or text
+// direction, or whose head differs from the page's in a stylesheet or a script that can run, is
+// a full page load of the address too, before anything of the page on screen is touched; in
+// development each says why in one console line. A stylesheet is known by its address without
+// its `v`, which the development live reload moves when it swaps a stylesheet in place.
+//
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
 // page's script set to something other than a plain object keeps that value and goes without a
@@ -502,6 +510,94 @@
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (type !== HTML) return ["the answer is not HTML", { contentType: type }];
     return null;
+  }
+
+  // The name of the build a document names in its head, or null when it names none.
+  function buildOf(doc) {
+    const meta = doc.head?.querySelector(`meta[name="${BUILD}"]`);
+    return meta ? meta.getAttribute("content") : null;
+  }
+
+  // A document's language or text direction, as its `<html>` writes it: trimmed, in lower case,
+  // and empty when it writes none.
+  const markOf = (doc, name) =>
+    (doc.documentElement.getAttribute(name) ?? "").trim().toLowerCase();
+
+  // Whether a script of this `type` can run, or shapes how others do: a classic or a module
+  // script, or an import map. A data block (structured data, any other type) never runs.
+  function runs(type) {
+    return (
+      type === "" ||
+      type === "module" ||
+      type === "importmap" ||
+      /^(application|text)\/(x-)?(java|ecma)script$/.test(type)
+    );
+  }
+
+  // What a head holds that decides how a page looks or behaves, one text each, sorted: every
+  // stylesheet by its address, without the `v` the development live reload moves when it swaps a
+  // stylesheet in place, and every script that can run by its address, or its text when it is
+  // inline. A page value (description, canonical link, ...) is no part of it: the head follows
+  // those. Two heads that hold the same list are one head to the person.
+  function behaviour(head) {
+    const found = [];
+    for (const element of head.children) {
+      if (element.localName === "link") {
+        const rel = (element.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
+        if (!rel.includes("stylesheet") || !element.hasAttribute("href")) continue;
+        const address = new URL(element.getAttribute("href"), document.baseURI);
+        address.searchParams.delete("v");
+        found.push(`stylesheet ${address.pathname}${address.search} ${element.getAttribute("media") ?? ""}`);
+      } else if (element.localName === "style") {
+        found.push(`style ${element.textContent}`);
+      } else if (element.localName === "script") {
+        const type = (element.getAttribute("type") ?? "").trim().toLowerCase();
+        if (!runs(type)) continue;
+        found.push(
+          element.hasAttribute("src")
+            ? `script ${new URL(element.getAttribute("src"), document.baseURI).href}`
+            : `inline ${type} ${element.textContent}`,
+        );
+      }
+    }
+    return found.sort();
+  }
+
+  // Why the page on screen and the answer `answer`, a document, are two pages not to mix, with
+  // what to log beside it; or null when they are not: the two name another build of the app, or
+  // another language, or another text direction, or heads that differ in a stylesheet or in a
+  // script that can run. Each is a page load, never a patch: nothing of the old page is kept
+  // beside the new one. A page that names no build (an app's own document) is not compared by
+  // build.
+  function mixes(answer) {
+    const onPage = buildOf(document);
+    const inAnswer = buildOf(answer);
+    if (onPage !== null && inAnswer !== null && onPage !== inAnswer) {
+      return ["the answer is from another build of the app", { onPage, inAnswer }];
+    }
+    for (const [name, what] of [
+      ["lang", "language"],
+      ["dir", "text direction"],
+    ]) {
+      const here = markOf(document, name);
+      const there = markOf(answer, name);
+      if (here !== there) {
+        return [`the answer is in another ${what}`, { onPage: here, inAnswer: there }];
+      }
+    }
+    if (!answer.head || !document.head) return null;
+    const kept = behaviour(document.head);
+    const wanted = behaviour(answer.head);
+    if (kept.length === wanted.length && kept.every((item, index) => item === wanted[index])) {
+      return null;
+    }
+    return [
+      "the answer's head differs in a stylesheet or a script",
+      {
+        onlyOnPage: kept.filter((item) => !wanted.includes(item)),
+        onlyInAnswer: wanted.filter((item) => !kept.includes(item)),
+      },
+    ];
   }
 
   // Whether `navigation` was dropped for a newer one or by Back and Forward, which is logged.
@@ -1025,6 +1121,11 @@
     if (current !== navigation) return;
     current = null;
     const answer = new DOMParser().parseFromString(text, "text/html");
+    const apart = mixes(answer);
+    if (apart) {
+      handOver(url, cause, ...apart);
+      return;
+    }
     const onPage = slots(document);
     const inAnswer = slots(answer);
     let shared = -1;
@@ -1079,6 +1180,18 @@
     if (!url) return;
     if (onThisPage(url)) {
       remember(entryOnScreen, CAUSE.LINK);
+      return;
+    }
+    // Until the islands are live the page is not one the navigator can keep: a click is the
+    // browser's own page load, as it is when the islands failed to start.
+    const hydration = root.getAttribute("data-hydration");
+    if (hydration === "pending" || hydration === "failed") {
+      if (DEVELOPMENT) {
+        console.warn(
+          `fundamental: hydration of the page is ${hydration}; the browser loads the link whole.`,
+          { url: url.href },
+        );
+      }
       return;
     }
     event.preventDefault();
