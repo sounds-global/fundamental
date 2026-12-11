@@ -70,9 +70,10 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/until_live.rs`, `src/follow.rs`,
 //! `src/literal.rs`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
-//! `src/assert_no_console_error.rs`,
+//! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
+//! `src/scroll_to_the_link.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -91,12 +92,16 @@
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
-//!   until its islands are live, follows a link with [`follow`](follow()), which waits until the
-//!   new page's heading shows, steps the history with [`step`], which waits until the entry's
-//!   page heading shows, marks a node with [`mark`](mark()) and checks with
-//!   [`marked`](marked()) that it is still the same node, reads what the stand-in recorded with
-//!   [`stand_in_record`](stand_in_record()), and checks a clean console with
-//!   [`assert_no_console_error`].
+//!   until its islands are live; after a full page load it causes itself (a reload, Back from
+//!   another site) it waits for the same with [`until_live`](until_live()). It follows a link
+//!   with [`follow`](follow()), which waits until the new page's heading shows, steps the
+//!   history with [`step`], which waits until the entry's page heading shows, marks a node with
+//!   [`mark`](mark()) and checks with [`marked`](marked()) that it is still the same node, reads
+//!   what the stand-in recorded with [`stand_in_record`](stand_in_record()), and checks a clean
+//!   console with [`assert_no_console_error`]. It reads and sets how far down the window
+//!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
+//!   [`offset`] and [`scroll`], and scrolls a long page's link into view, to click it, with
+//!   [`scroll_to_the_link`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -133,6 +138,7 @@ mod scroller;
 mod stand_in;
 mod stand_in_record;
 mod unbuilt;
+mod until_live;
 mod watch_frames;
 
 pub use assert_no_console_error::assert_no_console_error;
@@ -158,6 +164,7 @@ pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
 pub use stand_in_record::stand_in_record;
+pub use until_live::until_live;
 pub use watch_frames::watch_frames;
 
 /// What `/redescribed` writes in its description and its structured data: markup that would

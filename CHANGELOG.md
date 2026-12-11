@@ -32,8 +32,15 @@ The first public release.
   Back and Forward bring the window and those elements back to where the person left the entry.
   A sidebar beside the content keeps its own scroll offset. The positions are put in place in
   the same step as the content, so the page is never seen at the top first, and at once, even
-  where the page's CSS asks for smooth scrolling. They are kept in the tab's memory by the
-  entry's opaque key, as numbers only.
+  where the page's CSS asks for smooth scrolling. They are remembered by the entry's opaque
+  key, as numbers only.
+- A reload loses nothing. A page that is reloaded, or reached again with Back after a visit to
+  another site, opens where the person had scrolled to, in the window and in a content pane. The
+  navigator keeps the positions in the tab's `sessionStorage` when an entry is left and when the
+  page is hidden: the entries' opaque keys and numbers only, for the latest 50 entries. They
+  belong to the tab's history entries, so a second tab on the same address starts at the top.
+  Where the browser refuses the tab's storage, Back and Forward still restore within the page's
+  life, and the console says once that positions will not survive a reload.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
