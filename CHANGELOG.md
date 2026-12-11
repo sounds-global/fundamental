@@ -40,6 +40,15 @@ The first public release.
   the address already shown refreshes the page in place and replaces its entry instead of adding
   one. The navigation's end event names the outcome `patch`. The rule an app follows: another
   path is a new page, another query string is the same page.
+- An island can navigate from code: `fundamental_web::navigate(address, HistoryEntry::Push)`
+  adds a history entry and `HistoryEntry::Replace` replaces the current one, so an app never
+  needs `location.assign` (after a mutation, from a keyboard shortcut, from a list of commands).
+  The navigator shows an address of the app as it shows a link's, without a document request, and
+  its navigation events name the cause `code`. The address passes the checks of a link: only
+  `http` and `https` are followed, so a `javascript:` or any other scheme is refused and reported
+  in the browser console, and an address on another origin is handed to the browser as a normal
+  navigation and never fetched by the navigator. Where the navigator is not running the call ends
+  in a full page load of the address. On the server the function compiles and does nothing.
 - A page can tell that a navigation is under way and how it ended, as it can tell how its
   hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
   starts until its answer is applied or handed to a full page load, and `idle` otherwise. The

@@ -72,9 +72,9 @@
 // It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
 // the moment a navigation starts until its answer is applied or handed to a full page load, and
 // `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
-// and when it ends, carrying the destination address, the cause (`link`, `form` or `history`)
-// and, at its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on
-// screen, as a change of the query string alone gives; `load`; or `superseded` for one a newer
+// and when it ends, carrying the destination address, the cause (`link`, `form`, `history` or
+// `code`) and, at its end, the outcome (`swap`; `patch`, for a page with the same slots as the one
+// on screen, as a change of the query string alone gives; `load`; or `superseded` for one a newer
 // navigation or Back to the page on screen dropped). It shows nothing itself: the page on
 // screen stays in place and usable until the answer is applied.
 //
@@ -126,9 +126,15 @@
     script: ["type"],
   });
 
-  // What asks for a navigation: a click on a link or a `GET` form sent, which add an entry, or
-  // Back and Forward, whose entry is already the current one.
-  const CAUSE = Object.freeze({ LINK: "link", FORM: "form", HISTORY: "history" });
+  // What asks for a navigation: a click on a link or a `GET` form sent, which add an entry, Back
+  // and Forward, whose entry is already the current one, or an island's call (`CODE`), which
+  // adds an entry or replaces the current one as it asks.
+  const CAUSE = Object.freeze({ LINK: "link", FORM: "form", HISTORY: "history", CODE: "code" });
+
+  // The event an island's call sends the document, and the addresses it asked to replace the
+  // current entry with: the address is told apart by its object, so the cause stays one word.
+  const REQUEST = "fundamental:navigate";
+  const replacing = new WeakSet();
 
   // What leaves an entry without a navigation: the page being hidden, by a reload, another
   // site, another tab or the browser closing.
@@ -603,6 +609,7 @@
   // entry is added.
   function loadWhole(url, cause) {
     if (cause === CAUSE.HISTORY) location.reload();
+    else if (replacing.has(url)) location.replace(url);
     else location.assign(url);
   }
 
@@ -1178,9 +1185,13 @@
   // Brings the history in line with the page now shown, which answered from `arrivedAt`. A link
   // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
   // answered it from another address does the entry take that address.
-  function enter(arrivedAt, cause) {
+  function enter(arrivedAt, cause, replace) {
     if (cause === CAUSE.HISTORY) {
       if (arrivedAt.href !== location.href) history.replaceState(history.state, "", arrivedAt.href);
+      return;
+    }
+    if (replace) {
+      history.replaceState({ [ENTRY]: newKey() }, "", arrivedAt.href);
       return;
     }
     // A link to the address on screen is no new step: its entry stays, with its key.
@@ -1397,7 +1408,7 @@
       remember(entryOnScreen, cause);
       const patched = patchPage(answer);
       arrivedAt.hash = url.hash;
-      enter(arrivedAt, cause);
+      enter(arrivedAt, cause, replacing.has(url));
       onScreen = shown();
       entryOnScreen = entryKey();
       if (cause === CAUSE.HISTORY && positions.has(entryOnScreen)) put(positions.get(entryOnScreen));
@@ -1428,7 +1439,7 @@
       return OUTCOME.LOAD;
     }
     arrivedAt.hash = url.hash;
-    enter(arrivedAt, cause);
+    enter(arrivedAt, cause, replacing.has(url));
     onScreen = shown();
     entryOnScreen = entryKey();
     place(cause, url.hash);
@@ -1596,6 +1607,33 @@
     if (!url) return;
     event.preventDefault();
     navigate(url, CAUSE.FORM);
+  });
+
+  // An island's call to navigate: the same address checks as a link's (http or https, this
+  // origin), and the same navigation. The event is cancelled when it is taken, which tells the
+  // caller the navigator is running; an address it does not take is the caller's to load whole.
+  // A fragment of the page on screen is the browser's to scroll to.
+  document.addEventListener(REQUEST, (event) => {
+    const asked = event.detail;
+    if (!asked || typeof asked.href !== "string") return;
+    let url;
+    try {
+      url = new URL(asked.href, document.baseURI);
+    } catch (error) {
+      console.warn("fundamental: an address to navigate to could not be read.", { error });
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (url.origin !== location.origin) return;
+    event.preventDefault();
+    if (asked.replace === true) replacing.add(url);
+    if (onThisPage(url)) {
+      remember(entryOnScreen, CAUSE.CODE);
+      if (replacing.has(url)) location.replace(url);
+      else location.assign(url);
+      return;
+    }
+    navigate(url, CAUSE.CODE);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:
