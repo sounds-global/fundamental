@@ -9,6 +9,19 @@ The first public release.
 
 ### Added
 
+- A `POST` form goes through the navigator and shows its result without a page refresh. The form
+  is sent once, with the fields and the pressed button's name and value as the browser would send
+  them (a `formmethod` on the button is honoured). When the action redirects after saving, the
+  page it redirects to is shown at its address as a new history entry, so a reload loads that
+  page and sends no form again. When the action answers with the form and its errors, they are
+  shown in place of the entry, at the action's address, with the fields as the server rendered
+  them, whatever the status, as long as the answer is a navigation render. A `POST` is never sent
+  a second time: an answer that was redirected and cannot be applied is a full page load of the
+  address it ended on, and any other answer that cannot be applied reloads the page on screen and
+  names its status in one console warning, in every build. A multipart or plain-text form, a form
+  with a `target`, and a form sent before the islands are live stay the browser's. The navigator
+  does not log the fields and keeps no copy of them after the request. The navigation events name
+  the cause `form`, and with scripting off the same forms end in the same state.
 - The navigator fetches a link's page ahead. When the pointer rests on a link it would take for a
   moment, or the link is touched or focused, its navigation render is fetched and kept in the
   tab's memory for about ten seconds; the next click on that link shows it with no new request.
@@ -19,6 +32,17 @@ The first public release.
   nothing, and an answer the navigator could not trust is dropped without a trace, so the click
   asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
   navigation state, and writes nothing to any storage.
+- A `GET` form goes through the navigator as a link does. A search or filter form sends its
+  fields, as the browser encodes them, as the query string of its action (or of the pressed
+  button's `formaction`), and the page at that address is shown without a page refresh, adding
+  one history entry. The button the person pressed counts: its name and value are in the query
+  string, the other buttons' are not. The browser keeps a submit event a handler already
+  cancelled, a form with a `target` other than `_self`, an action on another origin or with a
+  scheme other than `http` or `https`, a form that is neither `GET` nor `POST` (`method="dialog"`,
+  which closes its dialog), a form with a field only the browser can send (an image button, a
+  `dirname`), and its own validation: a form with an invalid field sends nothing.
+  The navigation events name the cause `form`. With scripting off the same form ends on the same
+  page and the same address. Nothing has to be written for it.
 - A change of the query string alone (a filter, a sort) updates the page in place. When the two
   pages have the same slot keys, the navigator swaps nothing: the whole page, content and shell,
   is patched to the answer's, so the scroll offset, focus and the text being typed stay, and a
@@ -29,14 +53,23 @@ The first public release.
   the address already shown refreshes the page in place and replaces its entry instead of adding
   one. The navigation's end event names the outcome `patch`. The rule an app follows: another
   path is a new page, another query string is the same page.
+- An island can navigate from code: `fundamental_web::navigate(address, HistoryEntry::Push)`
+  adds a history entry and `HistoryEntry::Replace` replaces the current one, so an app never
+  needs `location.assign` (after a mutation, from a keyboard shortcut, from a list of commands).
+  The navigator shows an address of the app as it shows a link's, without a document request, and
+  its navigation events name the cause `code`. The address passes the checks of a link: only
+  `http` and `https` are followed, so a `javascript:` or any other scheme is refused and reported
+  in the browser console, and an address on another origin is handed to the browser as a normal
+  navigation and never fetched by the navigator. Where the navigator is not running the call ends
+  in a full page load of the address. On the server the function compiles and does nothing.
 - A page can tell that a navigation is under way and how it ended, as it can tell how its
   hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
   starts until its answer is applied or handed to a full page load, and `idle` otherwise. The
   document gets a bubbling `fundamental:navigation` event when a navigation starts and one when
   it ends. Its `detail` holds `state` (what the attribute reads once the event is sent),
-  `destination` (the address asked for, always on the app's own origin) and `cause` (`link` or
-  `history`), and, on the event that ends it, `outcome`: `swap` when its answer was applied,
-  `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
+  `destination` (the address asked for, always on the app's own origin) and `cause` (`link`,
+  `form` or `history`), and, on the event that ends it, `outcome`: `swap` when its answer was
+  applied, `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
   Back to the page on screen) dropped it. A superseded navigation ends with its own event and the
   state stays `pending` for the newer one. The event carries nothing from the answer. The
   navigator shows nothing itself: the page on screen stays in place and usable until the answer
@@ -264,6 +297,11 @@ The first public release.
   fraction of a second, with the existing `JobError::InvalidKinds` (`JOBS_002`): the problem
   names the kind and the bound and comes with the other problems of the kind set. Nothing
   fires differently yet.
+- `ScheduleJobs::schedule`, `reschedule` and `cancel` refuse a repeating kind, whether it is an
+  enum variant or a `#[job]` marker, with the new `JobError::RepeatingKind` (`JOBS_025`), before
+  any write: application code can neither move a repeating job off its grid nor stop it, and the
+  job table is left as it was. `hold` works on a repeating kind as on any job, and one-shot kinds
+  behave as before. `JobError` is non-exhaustive, so a match on it needs no new arm.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every

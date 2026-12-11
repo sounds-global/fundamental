@@ -1,5 +1,24 @@
 // The navigator: a click on a link to another page of this app changes only the content.
 //
+// A `GET` form goes the same way: its fields, the pressed button's name and value among them, are
+// the query string of its action (or of the pressed button's `formaction`), exactly as the
+// browser would send them, and the page at that address is shown as a link's is. A `POST` form
+// (urlencoded) is sent once with `fetch`, its fields encoded as the browser encodes them, to
+// its action: an answer that was redirected is shown at the address it ended on, as a new
+// history entry, which a reload loads with a `GET`; an answer that was not redirected and is a
+// navigation render is shown, whatever its status, at the action's address, in place of the
+// entry on screen. A `POST` is never sent a second time: an answer that was redirected and
+// cannot be applied is a full page load of the address it ended on, and any other answer that
+// cannot be applied reloads the page on screen, with one warning in every build that names the
+// status. A form the navigator leaves to the browser: one whose submit event a handler already
+// cancelled, one with a `target` (its own or its pressed button's) other than `_self`, one
+// whose action is on another origin or is no `http` or `https` address, one that is neither
+// `GET` nor `POST` (`method="dialog"` closes its dialog), a `POST` that is not urlencoded
+// (multipart, plain text), a `POST` sent before the islands are live, and one with a field the
+// browser alone can send (an image button, a `dirname`). The browser's own validation comes
+// first: a form with an invalid field fires no submit event, so nothing is sent. The fields
+// are never logged and kept nowhere after the request.
+//
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
 // shell, everything outside that slot, is patched in place: a node that is in both pages stays
@@ -62,9 +81,9 @@
 // It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
 // the moment a navigation starts until its answer is applied or handed to a full page load, and
 // `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
-// and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
-// its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on screen,
-// as a change of the query string alone gives; `load`; or `superseded` for one a newer
+// and when it ends, carrying the destination address, the cause (`link`, `form`, `history` or
+// `code`) and, at its end, the outcome (`swap`; `patch`, for a page with the same slots as the one
+// on screen, as a change of the query string alone gives; `load`; or `superseded` for one a newer
 // navigation or Back to the page on screen dropped). It shows nothing itself: the page on
 // screen stays in place and usable until the answer is applied.
 //
@@ -116,9 +135,18 @@
     script: ["type"],
   });
 
-  // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
-  // whose entry is already the current one.
-  const CAUSE = Object.freeze({ LINK: "link", HISTORY: "history" });
+  // What asks for a navigation: a click on a link or a `GET` form sent, which add an entry, Back
+  // and Forward, whose entry is already the current one, or an island's call (`CODE`), which
+  // adds an entry or replaces the current one as it asks.
+  const CAUSE = Object.freeze({ LINK: "link", FORM: "form", HISTORY: "history", CODE: "code" });
+
+  // The event an island's call sends the document, and the addresses it asked to replace the
+  // current entry with: the address is told apart by its object, so the cause stays one word.
+  const REQUEST = "fundamental:navigate";
+  const replacing = new WeakSet();
+
+  // How a page is loaded whole when it is no address's: the page on screen, reloaded.
+  const RELOAD = "reload";
 
   // What leaves an entry without a navigation: the page being hidden, by a reload, another
   // site, another tab or the browser closing.
@@ -544,12 +572,83 @@
     return url;
   }
 
+  // What the form `form` sends when `submitter` sends it (null when it is sent by Enter in a
+  // field and has no button), as `{ url, post }`, or null when the form is the browser's. For a
+  // `GET` form `url` is the action with the fields as its query string, as the browser encodes
+  // them, and `post` is null. For a `POST` form (urlencoded, never multipart or plain text)
+  // `url` is the action as written and `post` is `{ body }`, the fields as the browser encodes
+  // them. The fields are read here, sent once and kept nowhere.
+  function sendsTo(form, submitter) {
+    const attribute = (name) => (submitter && submitter.getAttribute(name)) ?? null;
+    const method = attribute("formmethod") !== null ? submitter.formMethod : form.method;
+    if (method !== "get" && method !== "post") return null;
+    if (method === "post") {
+      const type = attribute("formenctype") !== null ? submitter.formEnctype : form.enctype;
+      if (type !== "application/x-www-form-urlencoded") return null;
+    }
+    const target = attribute("formtarget") ?? form.getAttribute("target");
+    if (target && target.toLowerCase() !== "_self") return null;
+    if (submitter instanceof HTMLInputElement && submitter.type === "image") return null;
+    if (form.querySelector("[dirname]") !== null) return null;
+    let url;
+    try {
+      const action = attribute("formaction") !== null ? submitter.formAction : form.action;
+      url = new URL(action, document.baseURI);
+    } catch (error) {
+      console.warn("fundamental: a form's action could not be read; the browser sends it.", {
+        action: form.getAttribute("action"),
+        error,
+      });
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.origin !== location.origin) return null;
+    // The browser's own encoding of a form's entries: newlines as CRLF, a file as its name, and
+    // `application/x-www-form-urlencoded` for the rest, which `URLSearchParams` writes.
+    const newlines = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
+    const fields = new URLSearchParams();
+    for (const [name, value] of new FormData(form, submitter ?? undefined)) {
+      fields.append(newlines(name), newlines(typeof value === "string" ? value : value.name));
+    }
+    if (method === "post") return { url, post: { body: fields } };
+    url.search = fields.toString();
+    return { url, post: null };
+  }
+
+  // What a form sent takes the navigator to (`sendsTo` answers it), or null when it is the
+  // browser's: a submit event a handler already cancelled, and every form `sendsTo` leaves to
+  // the browser.
+  function sent(event) {
+    if (event.defaultPrevented) return null;
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return null;
+    return sendsTo(form, event.submitter);
+  }
+
   // The address loaded whole, as the browser would have loaded it. Back and Forward have made
   // their entry the current one already, so it is reloaded in place, with its state, and no
   // entry is added.
+  // The page on screen is reloaded, rather than an address loaded, when `cause` is `RELOAD`:
+  // a `POST` that was not redirected has no address to load, and is never sent again.
   function loadWhole(url, cause) {
-    if (cause === CAUSE.HISTORY) location.reload();
+    if (cause === CAUSE.HISTORY || cause === RELOAD) location.reload();
+    else if (replacing.has(url)) location.replace(url);
     else location.assign(url);
+  }
+
+  // Where a navigation that cannot be applied ends, as `[address, how]` for `fallBack` and
+  // `handOver`. A link, a `GET` form and a history entry load the address. A `POST` is never
+  // sent twice: when it was redirected the address it ended on is loaded (a `GET`), else the
+  // page on screen is reloaded. `reached` is what `requestRender` knows of an answer that came.
+  function landing(url, cause, post, reached) {
+    if (!post) return [url, cause];
+    if (reached && reached.redirected) return [reached.arrivedAt, cause];
+    return [new URL(location.href), RELOAD];
+  }
+
+  // The line a `POST`'s answer that cannot be applied says, with the status it had.
+  function withStatus(reason, status) {
+    return `${reason}; its status is ${status}`;
   }
 
   // Says in one console line why a navigation could not swap the content, then loads the
@@ -571,10 +670,14 @@
   // what to log beside it; or null when it is. Only the answer's status and headers are read,
   // never its body. A not-found page and any other client error that is a navigation render are
   // trusted: they are swapped in under the root layout, inside the shell.
-  function distrust(response) {
+  // The answer to a `POST` that was not redirected is the form's own: it is applied whatever its
+  // status, when it is a navigation render, since the form cannot be sent again to see another.
+  function distrust(response, post) {
     const status = response.status;
-    if (status === 401) return ["the answer is a 401: the page asks for a signed-in reader", { status }];
-    if (status >= 500) return ["the answer is a server error", { status }];
+    if (!post || response.redirected) {
+      if (status === 401) return ["the answer is a 401: the page asks for a signed-in reader", { status }];
+      if (status >= 500) return ["the answer is a server error", { status }];
+    }
     if (!response.headers.has(RENDER)) return [`the answer carries no ${RENDER} header`, { status }];
     const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (type !== HTML) return ["the answer is not HTML", { contentType: type }];
@@ -1124,13 +1227,18 @@
   // Brings the history in line with the page now shown, which answered from `arrivedAt`. A link
   // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
   // answered it from another address does the entry take that address.
-  function enter(arrivedAt, cause) {
+  function enter(arrivedAt, cause, replace, inPlace) {
     if (cause === CAUSE.HISTORY) {
       if (arrivedAt.href !== location.href) history.replaceState(history.state, "", arrivedAt.href);
       return;
     }
-    // A link to the address on screen is no new step: its entry stays, with its key.
-    if (arrivedAt.origin + arrivedAt.pathname + arrivedAt.search === onScreen) {
+    if (replace) {
+      history.replaceState({ [ENTRY]: newKey() }, "", arrivedAt.href);
+      return;
+    }
+    // A link to the address on screen is no new step: its entry stays, with its key. Nor is the
+    // answer of a `POST` that was not redirected, which a browser shows in place of the page.
+    if (inPlace || arrivedAt.origin + arrivedAt.pathname + arrivedAt.search === onScreen) {
       keyEntry();
       history.replaceState(history.state, "", arrivedAt.href);
       return;
@@ -1205,11 +1313,12 @@
   // Shows the page at `url` in place of the content on screen, and declares it. `cause` is the
   // `CAUSE` that asked for it. However `run` ends, the navigation ends with it: the state is
   // never left on `pending`.
-  async function navigate(url, cause) {
+  async function navigate(url, cause, post = null) {
     const older = current;
     const navigation = new AbortController();
     navigation.url = url.href;
     navigation.cause = cause;
+    navigation.post = post;
     navigation.ended = false;
     current = navigation;
     active = navigation;
@@ -1230,7 +1339,7 @@
           url: url.href,
           error,
         });
-        loadWhole(url, cause);
+        loadWhole(...landing(url, cause, post, null));
         outcome = OUTCOME.LOAD;
       }
     }
@@ -1247,29 +1356,44 @@
     if (!asked.answer) return asked.outcome;
     if (current !== navigation) return OUTCOME.SUPERSEDED;
     current = null;
-    return show(url, cause, asked.answer);
+    return show(url, cause, asked.answer, navigation.post);
   }
 
   // Asks the server for the page at `url`, as `navigation` and no other: answers `{ answer }`
   // (`{ text, arrivedAt }`) when it is one to swap in. Else `{ outcome }`: the navigation was
   // dropped (`superseded`), or the address is loaded whole (`load`), which is said.
   async function ask(url, cause, navigation) {
-    const result = await requestRender(url, navigation.signal);
+    const post = navigation.post;
+    const result = await requestRender(url, navigation.signal, post);
+    // A `POST` the browser would have shown as it answered says why in every build when it is
+    // not applied, with the status, as it is sent once and never again.
+    const own = post && !result.reached?.redirected;
+    const status = result.reached ? { status: result.reached.status } : {};
+    // The status is in the line's text too, which is all a reader of the console is sure to see.
+    const said = (reason) => (own && result.reached ? withStatus(reason, status.status) : reason);
     if (result.failure) {
       if (dropped(navigation, url)) return { outcome: OUTCOME.SUPERSEDED };
       if (current === navigation) current = null;
-      fallBack(url, cause, result.failure, { error: result.error });
+      fallBack(...landing(url, cause, post, result.reached), said(result.failure), {
+        ...status,
+        error: result.error,
+      });
       return { outcome: OUTCOME.LOAD };
     }
     if (current !== navigation) return { outcome: OUTCOME.SUPERSEDED };
     if (result.foreign) {
       current = null;
-      fallBack(url, cause, "the answer came from another origin", { answeredFrom: result.foreign });
+      fallBack(...landing(url, cause, post, result.reached), said("the answer came from another origin"), {
+        ...status,
+        answeredFrom: result.foreign,
+      });
       return { outcome: OUTCOME.LOAD };
     }
     if (result.distrusted) {
       current = null;
-      handOver(url, cause, ...result.distrusted);
+      const [reason, detail] = result.distrusted;
+      if (own) fallBack(...landing(url, cause, post, result.reached), said(reason), { ...status, ...detail });
+      else handOver(...landing(url, cause, post, result.reached), reason, detail);
       return { outcome: OUTCOME.LOAD };
     }
     return { answer: result.answer };
@@ -1280,12 +1404,16 @@
   // `{ failure, error }` (the request or the reading of the answer failed, `failure` saying
   // which), `{ foreign }` (the origin the answer came from, which is not this one),
   // `{ distrusted }` (what `distrust` says), or `{ answer }` (`{ text, arrivedAt }`).
-  async function requestRender(url, signal) {
+  //
+  // `post` is null for a `GET`, else `{ body }`, the fields of a form sent with `POST`. Whatever
+  // the answer, a `reached` says where and how it came: `{ arrivedAt, redirected, status }`.
+  async function requestRender(url, signal, post = null) {
     // Only this origin is asked: a redirect to another one fails the request rather than send it
     // there, and the address clicked is then loaded whole, where the browser follows it.
     let response;
     try {
       response = await fetch(url, {
+        ...(post ? { method: "POST", body: post.body } : {}),
         headers: { [NAVIGATE]: "1", Accept: HTML },
         credentials: "same-origin",
         mode: "same-origin",
@@ -1299,28 +1427,51 @@
       };
     }
     const arrivedAt = new URL(response.url || url);
+    const reached = { arrivedAt, redirected: response.redirected, status: response.status };
     // The request's same-origin mode already fails a redirect to another origin before any
     // answer exists. This check stays as a second guard, so no change to how the request is
     // made can ever let a foreign answer be read into the shell. It is checked before anything
     // of the answer is read, and it is no answer the server meant to send: it warns in every
     // build.
-    if (arrivedAt.origin !== location.origin) return { foreign: arrivedAt.origin };
-    const distrusted = distrust(response);
-    if (distrusted) return { distrusted };
+    if (arrivedAt.origin !== location.origin) return { foreign: arrivedAt.origin, reached };
+    const distrusted = distrust(response, post);
+    if (distrusted) return { distrusted, reached };
     try {
-      return { answer: { text: await response.text(), arrivedAt } };
+      return { answer: { text: await response.text(), ...reached }, reached };
     } catch (error) {
-      return { failure: "the navigation render could not be read", error };
+      return { failure: "the navigation render could not be read", error, reached };
     }
   }
 
   // Shows the answer `text`, which the server sent for `url` and ended at `arrivedAt`, in place
   // of the content on screen. `cause` is the `CAUSE` that asked for it. Answers its `OUTCOME`.
-  async function show(url, cause, { text, arrivedAt }) {
+  //
+  // `post` is what a form sent with `POST` is (`{ body }`), else null. Its answer is the one
+  // thing to show: what cannot be applied is never fetched again, so the address it ended on is
+  // loaded when it was redirected, else the page on screen is reloaded, which is said in every
+  // build with the status.
+  async function show(url, cause, answered, post) {
+    const { text, arrivedAt } = answered;
+    const own = post !== null && !answered.redirected;
+    const giveUp = (reason, detail) => {
+      const [address, how] = landing(url, cause, post, answered);
+      if (own) {
+        fallBack(address, how, withStatus(reason, answered.status), {
+          status: answered.status,
+          ...detail,
+        });
+      } else fallBack(address, how, reason, detail);
+    };
+    // Hands the address over without a warning, unless the answer is a `POST`'s, which is always said.
+    const giveUpQuietly = (reason, detail) => {
+      if (own) return giveUp(reason, detail);
+      const [address, how] = landing(url, cause, post, answered);
+      handOver(address, how, reason, detail);
+    };
     const answer = new DOMParser().parseFromString(text, "text/html");
     const apart = mixes(answer);
     if (apart) {
-      handOver(url, cause, ...apart);
+      giveUpQuietly(...apart);
       return OUTCOME.LOAD;
     }
     const onPage = slots(document);
@@ -1334,7 +1485,7 @@
       shared += 1;
     }
     if (shared < 0) {
-      fallBack(url, cause, "the new page shares no slot with the page on screen", {});
+      giveUp("the new page shares no slot with the page on screen", {});
       return OUTCOME.LOAD;
     }
     if (shared + 1 === onPage.length && shared + 1 === inAnswer.length) {
@@ -1343,7 +1494,7 @@
       remember(entryOnScreen, cause);
       const patched = patchPage(answer);
       arrivedAt.hash = url.hash;
-      enter(arrivedAt, cause);
+      enter(arrivedAt, cause, replacing.has(url), own);
       onScreen = shown();
       entryOnScreen = entryKey();
       if (cause === CAUSE.HISTORY && positions.has(entryOnScreen)) put(positions.get(entryOnScreen));
@@ -1353,7 +1504,7 @@
     }
     const incoming = inAnswer[shared];
     if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
-      fallBack(url, cause, "the deepest shared slot has no closing comment", {
+      giveUp("the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
       return OUTCOME.LOAD;
@@ -1370,11 +1521,11 @@
       : slots(document).find((node) => keyOf(node) === keyOf(incoming));
     const swapped = opening ? await swap(opening, incoming) : null;
     if (!swapped) {
-      fallBack(url, cause, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
+      giveUp("the patched shell lost the shared slot", { slot: keyOf(incoming) });
       return OUTCOME.LOAD;
     }
     arrivedAt.hash = url.hash;
-    enter(arrivedAt, cause);
+    enter(arrivedAt, cause, replacing.has(url), own);
     onScreen = shown();
     entryOnScreen = entryKey();
     place(cause, url.hash);
@@ -1533,6 +1684,54 @@
     }
     event.preventDefault();
     navigate(url, CAUSE.LINK);
+  });
+
+  // A form the navigator takes shows the page at its address, as a link does, or, for a `POST`,
+  // the page its action answers with. The form is never sent by the browser then, which is why
+  // it is cancelled. A `POST` is sent once, here or by the browser: until the islands are live,
+  // or when they failed to start, it is the browser's own.
+  document.addEventListener("submit", (event) => {
+    const sending = sent(event);
+    if (!sending) return;
+    // A `POST` is sent once: while one is on its way a second press sends nothing, so the
+    // server never sees the form twice.
+    if (sending.post && active?.post) {
+      event.preventDefault();
+      return;
+    }
+    if (sending.post) {
+      const hydration = root.getAttribute("data-hydration");
+      if (hydration === "pending" || hydration === "failed") return;
+    }
+    event.preventDefault();
+    navigate(sending.url, CAUSE.FORM, sending.post);
+  });
+
+  // An island's call to navigate: the same address checks as a link's (http or https, this
+  // origin), and the same navigation. The event is cancelled when it is taken, which tells the
+  // caller the navigator is running; an address it does not take is the caller's to load whole.
+  // A fragment of the page on screen is the browser's to scroll to.
+  document.addEventListener(REQUEST, (event) => {
+    const asked = event.detail;
+    if (!asked || typeof asked.href !== "string") return;
+    let url;
+    try {
+      url = new URL(asked.href, document.baseURI);
+    } catch (error) {
+      console.warn("fundamental: an address to navigate to could not be read.", { error });
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (url.origin !== location.origin) return;
+    event.preventDefault();
+    if (asked.replace === true) replacing.add(url);
+    if (onThisPage(url)) {
+      remember(entryOnScreen, CAUSE.CODE);
+      if (replacing.has(url)) location.replace(url);
+      else location.assign(url);
+      return;
+    }
+    navigate(url, CAUSE.CODE);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:

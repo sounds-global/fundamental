@@ -46,6 +46,15 @@
 //! its own, and, beside the list, the `PageCounter` island and a `ShellSection` island whose
 //! props name the filter; `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its
 //! query string in its `.query` paragraph, so a test reads which address its content belongs to;
+//! `/search` (`pages/search.rs`), titled "Search", a `GET` form for each case the navigator takes
+//! or leaves to the browser: a plain one, one with named submit buttons and a `formaction`, one
+//! with a required field, one with a `target`, one to another origin, a `POST` one, and a
+//! `<dialog>` holding a `GET` form and a `method="dialog"` one; they go to `/filtered`; `/post`
+//! (`pages/post.rs`), titled "Post", a `POST` form for each case the navigator takes or leaves to
+//! the browser, whose actions `src/routes.rs` serves: `/post/redirect` (a redirect to
+//! `/second?from=post`), `/post/errors` (a refusal, which the error page shows again with the
+//! form), `/post/fails` (a `500`), `/post/plain` (JSON, no navigation render) and
+//! `/post/to-plain` (a redirect to `/plain`);
 //! `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
 //! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
@@ -191,8 +200,8 @@ pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
 pub use frames_showing::{FRAMES, frames_showing};
 pub(crate) use fundamental_navigator_fixture_islands::{
-    Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
-    ShellSection, UnbundledRecordName,
+    Commands, Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName,
+    ShellCounter, ShellSection, UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_development, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
