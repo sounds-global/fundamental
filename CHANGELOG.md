@@ -9,6 +9,14 @@ The first public release.
 
 ### Added
 
+- Scroll follows the history as on a page load. The navigator takes scroll restoration over
+  from the browser: a page reached by a link starts at the top, of the window and of each
+  element around the slots that scrolls on its own (a content pane inside a fixed shell), and
+  Back and Forward bring the window and those elements back to where the person left the entry.
+  A sidebar beside the content keeps its own scroll offset. The positions are put in place in
+  the same step as the content, so the page is never seen at the top first, and at once, even
+  where the page's CSS asks for smooth scrolling. They are kept in the tab's memory by the
+  entry's opaque key, as numbers only.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,

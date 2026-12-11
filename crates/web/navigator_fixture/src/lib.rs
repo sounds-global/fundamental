@@ -38,9 +38,16 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
-//! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
-//! and the page's `Ticks`.
+//! island and the probe `after` outside it; `/long` and `/longer` (`pages/long.rs`,
+//! `pages/longer.rs`), each longer than the window with a link to the other at its end
+//! (`#onward`); and a nested layout, `pages/pane/layout.rs`, a fixed shell in which a sidebar of
+//! its own (`.pane-sidebar`) and the content pane (`.pane`) each scroll and the window does not,
+//! around `/pane/one` and `/pane/two`, each longer than the pane with a link to the other at its
+//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`,
+//! and link `/scroll.css`, which `src/routes.rs` serves and which sets smooth scrolling on the
+//! window, the sidebar and the pane. A probe says in the console what it runs and reads `/probe`
+//! with its query; the bundle's hydration set-up gives every island the async defaults and the
+//! page's `Ticks`.
 //!
 //! # Adding to it
 //!
@@ -66,7 +73,8 @@
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, follows a link with [`follow`], which waits until the new
-//!   page's heading shows, and checks a clean console with [`assert_no_console_error`].
+//!   page's heading shows, steps the history with [`step`], which waits until the entry's page
+//!   heading shows, and checks a clean console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -86,6 +94,7 @@ mod fixture;
 mod follow;
 mod in_the_browser;
 mod islands;
+mod long_page;
 mod open;
 mod real_bundle;
 mod routes;
@@ -94,14 +103,16 @@ mod unbuilt;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
-pub use follow::{UNTIL_SHOWN, follow, literal, shows};
+pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub(crate) use long_page::long_page;
 pub use open::open;
+pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.
