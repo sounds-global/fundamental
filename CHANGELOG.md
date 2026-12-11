@@ -71,6 +71,17 @@ The first public release.
   `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
   cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
   step that failed and keeping its cause as the error's source.
+- The navigator patches the shell in place. After a navigation the part of the page it keeps,
+  everything outside the deepest slot both pages share, is brought in line with the new page
+  node by node: what a layout renders from the page on the server (the active link, a
+  breadcrumb, a count, a sub-menu for one section) shows the new page's values, a node that is
+  in both pages stays the same node with its scroll offset and focus, items are added and
+  removed where the lists differ, and only what differs is written. The attributes of `<html>`
+  and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
+  the client's values. An island in the shell is left as it is. The patch writes only what the
+  app's navigation render holds and never adds a script.
+- `PageContext::route_template` names the template of the route that answered the page
+  (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation

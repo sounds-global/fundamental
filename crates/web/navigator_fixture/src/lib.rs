@@ -16,8 +16,10 @@
 //!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
-//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with a link to
-//! each section and the `ShellCounter` island, and its pages: `/` (`pages/index.rs`), titled
+//! The app today is a root layout (`pages/layout.rs`), whose shell is a top bar with a
+//! breadcrumb and a count, and a sidebar with a link to each section, the active one marked
+//! `aria-current`, the people's sub-menu while a person's page is open, an inbox link whose
+//! badge shows the count, and the `ShellCounter` island, all rendered from the request's address; and its pages: `/` (`pages/index.rs`), titled
 //! "Home", with the `PageCounter` island; `/second` (`pages/second.rs`), titled "Second", with
 //! none; a nested layout, `pages/people/layout.rs`, a list beside the detail of `/people/ada` or
 //! `/people/grace`; a layout under a captured segment, `pages/teams/[team]/layout.rs`, whose
