@@ -2,11 +2,6 @@
 //! per store: `guard_cases!(fresh)` expands to one `#[tokio::test]` per case, each over the empty
 //! store `fresh` returns. What only one store can do stays in that store's own binary.
 
-#![allow(
-    dead_code,
-    reason = "each binary uses the fixtures its own store-specific cases need"
-)]
-
 use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
