@@ -8,7 +8,9 @@
 // of the address.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
-// page's own script stored there, and nothing else of the navigator's.
+// page's own script stored there, and nothing else of the navigator's. An entry whose state a
+// page's script set to something other than a plain object keeps that value and goes without a
+// key, and the navigator says so in the console.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -29,6 +31,14 @@
   // The name of the entry's key in a history entry's state.
   const ENTRY = "fundamental:entry";
 
+  // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
+  // whose entry is already the current one.
+  const CAUSE = Object.freeze({ LINK: "link", HISTORY: "history" });
+
+  // Why a navigation under way is dropped, given to its `abort` and logged where it stops.
+  const SUPERSEDED = "a newer navigation superseded this one";
+  const RETURNED = "Back or Forward returned to the page on screen";
+
   // A fresh entry key: random hex, which names no address and holds no content.
   function newKey() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -37,7 +47,7 @@
 
   // The key of the entry on screen, which it is given now when it has none yet. What a page's
   // script stored is kept: a plain object gets the key beside its own values; a state of any
-  // other kind is left as it is, and that entry goes without a key.
+  // other kind is left as it is, and that entry goes without a key, which is logged.
   function keyEntry() {
     const state = history.state;
     if (state === null) {
@@ -46,6 +56,10 @@
       return key;
     }
     if (typeof state !== "object" || Object.getPrototypeOf(state) !== Object.prototype) {
+      console.warn(
+        "fundamental: the entry's state is not a plain object; it is kept, and the entry goes without a key.",
+        { url: location.href, state: Array.isArray(state) ? "array" : typeof state },
+      );
       return null;
     }
     if (typeof state[ENTRY] === "string") return state[ENTRY];
@@ -113,7 +127,7 @@
   // their entry the current one already, so it is reloaded in place, with its state, and no
   // entry is added.
   function loadWhole(url, cause) {
-    if (cause === "history") location.reload();
+    if (cause === CAUSE.HISTORY) location.reload();
     else location.assign(url);
   }
 
@@ -161,7 +175,7 @@
   // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
   // answered it from another address does the entry take that address.
   function enter(arrivedAt, cause) {
-    if (cause === "history") {
+    if (cause === CAUSE.HISTORY) {
       if (arrivedAt.href !== location.href) history.replaceState(history.state, "", arrivedAt.href);
       return;
     }
@@ -169,10 +183,10 @@
     history.pushState({ [ENTRY]: newKey() }, "", arrivedAt.href);
   }
 
-  // Shows the page at `url` in place of the content on screen. `cause` is what asked for it: a
-  // `link`, which adds an entry, or the `history`, whose entry is already the current one.
+  // Shows the page at `url` in place of the content on screen. `cause` is the `CAUSE` that
+  // asked for it.
   async function navigate(url, cause) {
-    if (current) current.abort();
+    if (current) current.abort(SUPERSEDED);
     const navigation = new AbortController();
     current = navigation;
     let response;
@@ -186,7 +200,9 @@
       text = await response.text();
     } catch (error) {
       if (navigation.signal.aborted) {
-        console.info("fundamental: a newer navigation superseded this one.", { url: url.href });
+        console.info(`fundamental: ${navigation.signal.reason}; this navigation is dropped.`, {
+          url: url.href,
+        });
         return;
       }
       fallBack(url, cause, "the navigation render could not be fetched", { error });
@@ -238,7 +254,7 @@
     const url = taken(event);
     if (!url) return;
     event.preventDefault();
-    navigate(url, "link");
+    navigate(url, CAUSE.LINK);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:
@@ -247,9 +263,9 @@
   window.addEventListener("popstate", () => {
     keyEntry();
     if (shown() !== onScreen) {
-      navigate(new URL(location.href), "history");
+      navigate(new URL(location.href), CAUSE.HISTORY);
     } else if (current) {
-      current.abort();
+      current.abort(RETURNED);
       current = null;
     }
   });

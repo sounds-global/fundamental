@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json, to_string};
 
 /// How long a navigation has to show its page.
 const UNTIL_SHOWN: Duration = Duration::from_secs(15);
@@ -17,7 +17,7 @@ const OPAQUE: &str = "/^[0-9a-f]{32}$/";
 
 /// `text` as a script's string literal.
 fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
+    to_string(text).expect("a string as JSON")
 }
 
 /// Waits until the page's heading reads `heading`.
@@ -83,7 +83,7 @@ async fn state(page: &Page) -> Value {
 
 /// How many values the entry's state holds, when it is an object.
 async fn held(page: &Page) -> Option<usize> {
-    state(page).await.as_object().map(serde_json::Map::len)
+    state(page).await.as_object().map(Map::len)
 }
 
 /// The opaque key in the entry's state: its one value that looks like one, when it has it.
@@ -205,6 +205,73 @@ async fn an_entry_a_page_pushed_is_shown_by_its_address_with_its_state_kept() {
             "the entry is given a key: {kept}"
         );
         assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_that_is_not_a_plain_object_is_kept_without_a_key() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/").await;
+        follow(page, "nav a[href='/second']", "Second").await;
+        let _: bool = page
+            .eval("(() => { history.replaceState('mine', ''); return true; })()")
+            .await
+            .expect("the page replaces the entry's state");
+        step(page, "back", "Home").await;
+        let before = page.requests().len();
+        step(page, "forward", "Second").await;
+        no_document(&since(page, before));
+        assert_eq!(state(page).await, json!("mine"));
+        assert_eq!(key_of(page).await, None);
+        let console = page.console();
+        assert!(
+            console
+                .iter()
+                .any(|line| line.level == "warning" && line.text.contains("not a plain object")),
+            "{console:?}"
+        );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_is_no_navigation_render_is_reloaded_in_place() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/links").await;
+        let _: bool = page
+            .eval(
+                "(() => { history.pushState({ mark: 'kept' }, '', '/plain'); \
+                 history.pushState(null, '', '/links'); window.__stayed = true; \
+                 return true; })()",
+            )
+            .await
+            .expect("the page pushes two entries of its own");
+        let entries: u32 = page.eval("history.length").await.expect("the history");
+        let before = page.requests().len();
+        step(page, "back", "Plain").await;
+        let stayed: bool = page
+            .eval("window.__stayed === true")
+            .await
+            .expect("the window is read");
+        assert!(!stayed, "the page was loaded whole");
+        let requests = since(page, before);
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.resource == ResourceType::Document),
+            "{requests:?}"
+        );
+        assert_eq!(path(page).await, "/plain");
+        let after: u32 = page.eval("history.length").await.expect("the history");
+        assert_eq!(after, entries, "the entry was reloaded, not added");
+        let kept = state(page).await;
+        assert_eq!(
+            kept["mark"],
+            json!("kept"),
+            "the entry keeps its state: {kept}"
+        );
     })
     .await;
 }
