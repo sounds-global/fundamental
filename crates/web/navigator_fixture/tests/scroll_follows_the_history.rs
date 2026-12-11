@@ -5,59 +5,10 @@
 //! smooth scrolling in its CSS, and every place is still reached at once.
 
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, open, step,
+    Fixture, PANE, SIDEBAR, Scroller, WINDOW, assert_no_console_error, every_frame_at, follow,
+    in_the_browser, offset, open, scroll, step, watch_frames,
 };
 use fundamental_test_browser::Page;
-
-/// Something on the page that scrolls, by the script that names it.
-struct Scroller {
-    target: &'static str,
-}
-
-impl Scroller {
-    /// The script that reads how far down it is scrolled, in whole pixels: the window's
-    /// `scrollY`, an element's `scrollTop`.
-    fn offset_script(&self) -> String {
-        let target = self.target;
-        format!("Math.round(({target}).scrollY ?? ({target}).scrollTop)")
-    }
-}
-
-/// The window, which scrolls on `/long` and `/longer`.
-const WINDOW: Scroller = Scroller { target: "window" };
-
-/// The content pane of the fixed shell, which scrolls on `/pane/one` and `/pane/two`.
-const PANE: Scroller = Scroller {
-    target: "document.querySelector('.pane')",
-};
-
-/// The sidebar of the fixed shell, which scrolls on its own.
-const SIDEBAR: Scroller = Scroller {
-    target: "document.querySelector('.pane-sidebar')",
-};
-
-/// How many frames showing a page are looked at once it is shown: more than a smooth scroll
-/// would take to start moving.
-const FRAMES: usize = 20;
-
-/// How far down `scroller` is scrolled.
-async fn offset(page: &Page, scroller: &Scroller) -> i64 {
-    page.eval(&scroller.offset_script())
-        .await
-        .expect("the scroll offset")
-}
-
-/// Scrolls `scroller` to the offset `to` at once, as a person's wheel does.
-async fn scroll(page: &Page, scroller: &Scroller, to: i64) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ {}.scrollTo({{ top: {to}, behavior: 'instant' }}); return true; }})()",
-            scroller.target
-        ))
-        .await
-        .expect("the page scrolls");
-    assert_eq!(offset(page, scroller).await, to, "scrolled to {to}");
-}
 
 /// Scrolls down to the link at the end of the page, at once, as a person does before following
 /// it, and answers how far down `scroller` is then.
@@ -82,47 +33,6 @@ async fn open_in_the_pane(page: &Page, fixture: &Fixture, path: &str) {
         .await
         .expect("the window's height");
     assert!(fixed, "the window of the fixed shell does not scroll");
-}
-
-/// Starts writing down, in every frame the page draws from now, its heading and how far down
-/// `scroller` is.
-async fn watch_frames(page: &Page, scroller: &Scroller) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ window.__frames = []; const draw = () => {{ \
-               window.__frames.push([document.querySelector('h1')?.textContent ?? '', {}]); \
-               requestAnimationFrame(draw); }}; \
-             requestAnimationFrame(draw); return true; }})()",
-            scroller.offset_script()
-        ))
-        .await
-        .expect("the frames are watched");
-}
-
-/// How far down the watched scroller was in each of the first [`FRAMES`] frames that showed
-/// the page headed `heading`.
-async fn frames_showing(page: &Page, heading: &str) -> Vec<i64> {
-    let showing = format!(
-        "window.__frames.filter(([heading]) => heading === {}).map(([, top]) => top)",
-        literal(heading)
-    );
-    page.wait_for(&format!("{showing}.length >= {FRAMES}"), UNTIL_SHOWN)
-        .await
-        .expect("the page is drawn");
-    let offsets: Vec<i64> = page
-        .eval(&format!("{showing}.slice(0, {FRAMES})"))
-        .await
-        .expect("the frames drawn");
-    offsets
-}
-
-/// Asserts that every frame that showed `heading` showed it at `offset`.
-async fn every_frame_at(page: &Page, heading: &str, offset: i64) {
-    let offsets = frames_showing(page, heading).await;
-    assert!(
-        offsets.iter().all(|top| *top == offset),
-        "{heading} is shown at {offset} from its first frame: {offsets:?}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

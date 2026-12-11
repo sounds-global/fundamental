@@ -43,9 +43,13 @@
 //! (`#onward`); and a nested layout, `pages/pane/layout.rs`, a fixed shell in which a sidebar of
 //! its own (`.pane-sidebar`) and the content pane (`.pane`) each scroll and the window does not,
 //! around `/pane/one` and `/pane/two`, each longer than the pane with a link to the other at its
-//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`,
-//! and link `/scroll.css`, which `src/routes.rs` serves and which sets smooth scrolling on the
-//! window, the sidebar and the pane. A probe says in the console what it runs and reads `/probe`
+//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`:
+//! their lines are in sections headed `#part-1` to `#part-4`, below links to a section of the
+//! same page and of the other one, and to fragments of the other one that name nothing, hold
+//! markup or hold a selector. They link `/scroll.css`, which `src/routes.rs` serves and which
+//! sets smooth scrolling on the window, the sidebar and the pane, unless the person asked for
+//! reduced motion, and a `scroll-padding-top` of 48 pixels on the window and the pane.
+//! `src/scroll.rs` reads where a page is scrolled and where it was in each frame it drew. A probe says in the console what it runs and reads `/probe`
 //! with its query; the bundle's hydration set-up gives every island the async defaults and the
 //! page's `Ticks`.
 //!
@@ -98,6 +102,7 @@ mod long_page;
 mod open;
 mod real_bundle;
 mod routes;
+mod scroll;
 mod stand_in;
 mod unbuilt;
 
@@ -113,6 +118,10 @@ pub use islands::Islands;
 pub(crate) use long_page::long_page;
 pub use open::open;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
+pub use scroll::{
+    FRAMES, PANE, SIDEBAR, Scroller, WINDOW, every_frame_at, frames_showing, offset, reduce_motion,
+    scroll, watch_frames,
+};
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.

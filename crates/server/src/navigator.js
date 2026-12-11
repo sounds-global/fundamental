@@ -21,6 +21,14 @@
 // at once, in the same task that puts the content in place, so the page is never seen at
 // another place first and no smooth scrolling a page's CSS asks for animates them.
 //
+// A new page whose address has a `#fragment` starts at the element that fragment names by its
+// id, by the browser's own scrolling, so the page's CSS (`scroll-padding`, `scroll-behavior`,
+// a reduced-motion rule) decides the offset and the motion; a fragment that names no element
+// leaves it at the top. A fragment is only looked up as an id, never read as a selector or
+// markup. Another fragment of the page on screen is the browser's to scroll to; the navigator
+// remembers where the entry left was, and Back and Forward between such entries put the page
+// back where the person left each, or, with nothing remembered, at the entry's fragment.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -173,26 +181,76 @@
     });
   }
 
-  // Puts the page just shown at its place, at once: Back and Forward put the window and each
-  // scrolling element around the slots where the person left the entry; a new page, and an
-  // entry with nothing remembered, starts at the top of each. Positions live only in the tab's
-  // memory, so after a reload Back and Forward find none; that is logged. `instant` overrides
-  // the smooth scrolling a page's CSS may ask for.
-  function place(cause) {
-    const left =
-      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
-    if (cause === CAUSE.HISTORY && left === undefined) {
-      console.info(
-        "fundamental: no scroll positions are remembered for this entry; its page starts at the top.",
-        { url: location.href, entry: entryOnScreen, cause },
-      );
-    }
+  // Puts the window and each scrolling element around the slots where `left` holds them, or at
+  // the top of each when it is undefined, at once: `instant` overrides the smooth scrolling a
+  // page's CSS may ask for.
+  function put(left) {
     for (const [steps, element] of scrollers()) {
       const at = left?.elements.find(([held]) => held === steps);
       element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
     }
     const [x, y] = left ? left.window : [0, 0];
     window.scrollTo({ left: x, top: y, behavior: "instant" });
+  }
+
+  // The element the fragment `hash` (`#…`, or empty) names, as the browser finds it: the
+  // element whose id is the fragment as written, else the one whose id is the fragment
+  // percent-decoded. Only ever an id: never a selector, never markup. Null when it names none.
+  function indicated(hash) {
+    const fragment = hash.slice(1);
+    if (fragment === "") return null;
+    const written = document.getElementById(fragment);
+    if (written) return written;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(fragment);
+    } catch {
+      return null;
+    }
+    return document.getElementById(decoded);
+  }
+
+  // Scrolls to the element the fragment `hash` names, by the browser's own scrolling, with no
+  // behaviour of the navigator's: the page's CSS decides the offset (`scroll-padding`) and the
+  // motion (`scroll-behavior`, a reduced-motion rule). A fragment that names nothing leaves the
+  // page where it is, which is logged.
+  function reach(hash) {
+    if (hash === "") return;
+    const target = indicated(hash);
+    if (target === null) {
+      console.info("fundamental: the address's fragment names no element; the page stays where it is.", {
+        url: location.href,
+      });
+      return;
+    }
+    target.scrollIntoView();
+  }
+
+  // Puts the page just shown, whose address has the fragment `hash`, at its place: Back and
+  // Forward put the window and each scrolling element around the slots where the person left
+  // the entry, at once; a new page, and an entry with nothing remembered, starts at the top of
+  // each, then at the element its fragment names. Positions live only in the tab's memory, so
+  // after a reload Back and Forward find none; that is logged.
+  function place(cause, hash) {
+    const left =
+      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (cause === CAUSE.HISTORY && left === undefined) {
+      console.info(
+        "fundamental: no scroll positions are remembered for this entry; its page starts at the top, or at its fragment.",
+        { url: location.href, entry: entryOnScreen, cause },
+      );
+    }
+    put(left);
+    if (left === undefined) reach(hash);
+  }
+
+  // Puts the page on screen back where the person left the entry Back or Forward made the
+  // current one, among entries of that same page: where it was remembered, else at the entry's
+  // fragment, else where it is.
+  function restore() {
+    const left = entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (left === undefined) reach(location.hash);
+    else put(left);
   }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
@@ -204,7 +262,11 @@
     return null;
   }
 
-  // The URL a click on this event's link goes to, when the navigator takes the click; else null.
+  // Whether `url` is another fragment of the page on screen, the browser's to scroll to.
+  const onThisPage = (url) => url.hash !== "" && url.origin + url.pathname + url.search === onScreen;
+
+  // The URL a click on this event's link goes to, when the navigator takes the click or the
+  // link goes to a fragment of the page on screen; else null.
   function taken(event) {
     if (event.defaultPrevented || event.button !== 0) return null;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
@@ -226,8 +288,6 @@
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (url.origin !== location.origin) return null;
-    // Another fragment of the page on screen is the browser's to scroll to.
-    if (url.hash && url.origin + url.pathname + url.search === onScreen) return null;
     return url;
   }
 
@@ -455,32 +515,49 @@
     enter(arrivedAt, cause);
     onScreen = shown();
     entryOnScreen = entryKey();
-    place(cause);
+    place(cause, url.hash);
     followHead(answer);
     await hydrate(arrived);
   }
 
+  // A click on a link the navigator takes shows its page. A link to another fragment of the
+  // page on screen is left to the browser, which scrolls and adds an entry; where the entry
+  // being left was is remembered first, before the browser moves the page.
   document.addEventListener("click", (event) => {
     const url = taken(event);
     if (!url) return;
+    if (onThisPage(url)) {
+      remember(entryOnScreen, CAUSE.LINK);
+      return;
+    }
     event.preventDefault();
     navigate(url, CAUSE.LINK);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:
   // an entry a page's script pushed is handled like any other. Back to the content on screen
-  // while another page is on its way cancels that one.
+  // while another page is on its way cancels that one. Between entries of the page on screen
+  // (another fragment), the page is put back where the person left the entry. An entry the
+  // browser has just added for a fragment of this page holds no state yet: it is given its key,
+  // and the browser's scrolling to the fragment stands.
   window.addEventListener("popstate", () => {
+    const added = history.state === null;
     keyEntry();
     if (shown() !== onScreen) {
       navigate(new URL(location.href), CAUSE.HISTORY);
       return;
     }
-    entryOnScreen = entryKey();
     if (current) {
       current.abort(RETURNED);
       current = null;
     }
+    if (added) {
+      entryOnScreen = entryKey();
+      return;
+    }
+    remember(entryOnScreen, CAUSE.HISTORY);
+    entryOnScreen = entryKey();
+    restore();
   });
 
   history.scrollRestoration = "manual";
