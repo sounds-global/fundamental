@@ -4,6 +4,7 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
+use crate::engine::Engine;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -176,7 +177,7 @@ pub(super) fn nextest_toml() -> String {
 
 /// Whether the plan pulls sqlx, and so needs the `sqlx-sqlite` patch; every server surface does.
 fn uses_sql(plan: &ProjectPlan) -> bool {
-    plan.databases.iter().any(|e| e.feature() != "cql")
+    plan.databases.iter().any(Engine::brings_sqlx)
         || plan.web
         || plan.worker
         || plan.socket
