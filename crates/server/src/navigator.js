@@ -188,10 +188,13 @@
     }
   }
 
-  // What kind of page value `element` of a head is, or null when it is none: a named meta tag
-  // (the description, Twitter's tags), a meta tag on `property` (Open Graph), the canonical
-  // link, an alternate link, or a structured data block. The character set, the viewport, the
-  // build's name, stylesheets and every script that can run are no page value.
+  // What kind of page value `element` of a head is, or null when it is none: a meta tag on
+  // `property` (Open Graph), a named meta tag, the canonical link, an alternate link, or a
+  // structured data block. Every named meta tag but the viewport and the build's name is a page
+  // value, not only the description and Twitter's tags: a page writes any of them
+  // (`PageContext::add_meta`), and one left from the page before (`robots`, `theme-color`) would
+  // describe a page no longer shown. The character set, the viewport, the build's name,
+  // stylesheets and every script that can run are no page value.
   function valueKind(element) {
     const attribute = (name) => (element.getAttribute(name) ?? "").trim().toLowerCase();
     switch (element.localName) {
