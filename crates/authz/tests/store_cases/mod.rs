@@ -14,6 +14,7 @@ use fundamental_authz::tuple::{
     TupleStore,
 };
 use fundamental_authz::zookie::Consistency;
+use fundamental_core::Error as _;
 use fundamental_db::DatabaseError;
 
 /// One `#[tokio::test]` per store case, each over the empty store `$fresh().await` returns.
@@ -34,7 +35,7 @@ macro_rules! store_cases {
             a_tuple_written_twice_is_one_tuple_as_given_last,
             a_deleted_tuple_is_gone_and_deleting_it_again_is_not_an_error,
             a_write_during_an_evaluation_is_not_seen_by_it,
-            a_storage_failure_in_an_evaluation_is_its_error_not_an_absence,
+            an_error_inside_an_evaluation_comes_back_as_it_was_raised,
         );
     };
     (@cases $fresh:path; $($case:ident),* $(,)?) => {
@@ -414,14 +415,17 @@ pub(crate) async fn a_write_during_an_evaluation_is_not_seen_by_it<S: TupleStore
     );
 }
 
-pub(crate) async fn a_storage_failure_in_an_evaluation_is_its_error_not_an_absence<
-    S: TupleStore,
->(
+/// The evaluation's body raises a storage error itself, after a read that succeeds; the store
+/// hands that error back as it was, never as an answer.
+///
+/// The store's own read failing is the SQL binary's case: a memory database's read cannot fail.
+pub(crate) async fn an_error_inside_an_evaluation_comes_back_as_it_was_raised<S: TupleStore>(
     store: S,
 ) {
     let granted = RelationTuple::new(object("document", "x"), rel("viewer"), user("bob"));
     write(&store, slice::from_ref(&granted)).await;
     let store = &store;
+    let raised = || AuthzError::Storage(DatabaseError::query("the body's own failure"));
 
     let outcome = {
         let granted = granted.clone();
@@ -432,19 +436,17 @@ pub(crate) async fn a_storage_failure_in_an_evaluation_is_its_error_not_an_absen
                     store
                         .read_edge(&scope, &granted.object, &granted.relation, &granted.subject)
                         .await?;
-                    Err::<Option<DirectEdge>, _>(AuthzError::Storage(DatabaseError::Query {
-                        message: "the read failed".to_owned(),
-                        query: None,
-                    }))
+                    Err::<Option<DirectEdge>, _>(raised())
                 })
             })
             .await
     };
 
-    assert!(
-        matches!(outcome, Err(AuthzError::Storage(_))),
-        "a failed read is the store's error, never an absence: {outcome:?}"
-    );
+    let Err(error @ AuthzError::Storage(_)) = outcome else {
+        panic!("the body's error is the outcome, never an answer: {outcome:?}");
+    };
+    assert_eq!(error.error_code(), raised().error_code());
+    assert_eq!(error.http_status_code(), raised().http_status_code());
     assert_eq!(
         edge(store, &granted).await,
         Some(DirectEdge::Unconditional),
