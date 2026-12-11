@@ -65,7 +65,7 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`, `src/drive.rs`,
 //! `src/assert_no_console_error.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
@@ -87,7 +87,8 @@
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, follows a link with [`follow`], which waits until the new
 //!   page's heading shows, steps the history with [`step`], which waits until the entry's page
-//!   heading shows, and checks a clean console with [`assert_no_console_error`].
+//!   heading shows, reads what the stand-in recorded with [`stand_in_record`], and checks a
+//!   clean console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -103,6 +104,7 @@
 mod assert_no_console_error;
 mod bundle;
 mod components;
+mod drive;
 mod every_frame_at;
 mod fixture;
 mod follow;
@@ -123,6 +125,7 @@ mod unbuilt;
 mod watch_frames;
 
 pub use assert_no_console_error::assert_no_console_error;
+pub use drive::stand_in_record;
 pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
 pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};

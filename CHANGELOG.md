@@ -86,7 +86,10 @@ The first public release.
   patched like any other server-rendered content. One the new page gives other props, or
   another component at its place, is disposed, its clean-up runs, and the new page's island is
   brought to life in its place with fresh state, loading its own data, so a shell island never
-  shows props from another page.
+  shows props from another page. A known limit: a kept island that hides or shows some of the
+  children passed into it itself, so that it holds another number of them than the new page
+  renders, keeps the children it holds, as no part can be told for which; the navigator says so
+  in the console at info level.
 - `PageContext::route_template` names the template of the route that answered the page
   (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
 - Every page response, a refusal included, names the navigation request header

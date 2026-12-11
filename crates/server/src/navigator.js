@@ -436,11 +436,22 @@
   // Patches the children the server rendered into the kept `island` to the answer's, like any
   // other content, and leaves the nodes the island renders itself, which hold its state, as they
   // are. An island that shows another number of children parts than the answer's has hidden or
-  // shown them itself: then none is written, as it is the island's to say where they go.
+  // shown them itself: then no part can be told for which, none is written, as it is the
+  // island's to say where they go, and the navigator says so in the console.
   function patchIslandChildren(island, source, held, arrived) {
     const onPage = childrenParts(island);
     const inAnswer = childrenParts(source);
-    if (onPage.length !== inAnswer.length) return;
+    if (onPage.length !== inAnswer.length) {
+      console.info(
+        "fundamental: a kept island shows another number of children parts than the new page's; its children are left as they are.",
+        {
+          component: island.getAttribute("data-component"),
+          onPage: onPage.length,
+          inAnswer: inAnswer.length,
+        },
+      );
+      return;
+    }
     onPage.forEach((part, index) => patchChildren(part, inAnswer[index], held, arrived));
   }
 

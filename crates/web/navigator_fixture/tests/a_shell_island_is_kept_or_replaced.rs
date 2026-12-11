@@ -10,35 +10,14 @@
 use std::time::Duration;
 
 use fundamental_navigator_fixture::{
-    Fixture, Islands, assert_no_console_error, in_the_browser, in_the_browser_with, open,
+    Fixture, Islands, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser,
+    in_the_browser_with, literal, open, stand_in_record,
 };
 use fundamental_test_browser::Page;
 use tokio::time::{Instant, sleep};
 
-/// How long a navigation has to show its page, and an island to show what it shows.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
-
 /// How long a disposed island has to say something it should not.
 const SETTLE: Duration = Duration::from_millis(750);
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// Waits until the first element `selector` matches reads `text`, failing with what it reads.
 async fn shows(page: &Page, selector: &str, text: &str) {
@@ -82,13 +61,6 @@ async fn marked(page: &Page, selector: &str) -> bool {
     ))
     .await
     .expect("the node is read")
-}
-
-/// The names the stand-in bundle brought to life and disposed, in order.
-async fn stand_in_record(page: &Page) -> (Vec<String>, Vec<String>) {
-    page.eval("[window.__standIn.hydrated, window.__standIn.disposed]")
-        .await
-        .expect("reads the stand-in's record")
 }
 
 /// How many of `names` are `name`.

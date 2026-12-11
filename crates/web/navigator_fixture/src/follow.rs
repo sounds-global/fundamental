@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fundamental_test_browser::Page;
 
-/// How long a navigation has to show its page.
+/// How long a navigation has to show its page, and an island to show what it shows.
 pub const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// `text` as a script's string literal.
