@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use super::{Authorizer, CheckResponse, ExpandResponse, ListObjectsResponse};
+use super::{
+    Authorizer, CheckManyResponse, CheckResponse, ExpandResponse, ListObjectsResponse, Questions,
+};
 use crate::engine::{Engine, EvalLimits, refuse_request_context};
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName, SchemaIr};
@@ -101,6 +103,32 @@ impl<S: TupleStore> Authorizer for NativeEngine<S> {
             .await?;
         Ok(CheckResponse {
             allowed,
+            evaluated_at: self.zookie(ts),
+        })
+    }
+
+    async fn check_many(
+        &self,
+        questions: Questions,
+        consistency: Consistency,
+    ) -> Result<CheckManyResponse, AuthzError> {
+        // Refused before a read scope opens.
+        questions.within_limit()?;
+        // Never the set index, which answers at its own watermark: every answer comes from
+        // this one read scope, and its read point stamps the zookie.
+        let (answers, ts) = self
+            .engine
+            .store()
+            .evaluate(consistency, |scope| {
+                let questions = &questions;
+                Box::pin(async move {
+                    let answers = self.engine.check_many_in(questions, &scope).await?;
+                    Ok((answers, scope.ts()))
+                })
+            })
+            .await?;
+        Ok(CheckManyResponse {
+            answers,
             evaluated_at: self.zookie(ts),
         })
     }

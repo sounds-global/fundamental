@@ -28,6 +28,21 @@ const REDESCRIBED_STYLESHEET_PATH: &str = "/redescribed.css";
 /// The stylesheet only `/redescribed` links, which a navigation to it never adds to the head.
 const REDESCRIBED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
 
+/// Where the stylesheet of the long pages and of the pane's pages is served, which they link.
+pub(crate) const SCROLL_STYLESHEET_PATH: &str = "/scroll.css";
+
+/// The stylesheet of the long pages and of the pane's pages: the pane's shell is fixed, its
+/// sidebar and its content pane each scroll and the window does not, every scroll the page
+/// asks for is smooth, as a page's CSS sets it for its links, unless the person asked for
+/// reduced motion, and the window and the pane keep 48 pixels (`3rem`) free at their top when
+/// they scroll to a section, as under a sticky header.
+const SCROLL_STYLESHEET: &[u8] = b"html, .pane-sidebar, .pane { scroll-behavior: smooth; }\n\
+@media (prefers-reduced-motion: reduce) { html, .pane-sidebar, .pane { scroll-behavior: auto; } }\n\
+html, .pane { scroll-padding-top: 3rem; }\n\
+.pane-sidebar { display: block; height: 8rem; overflow-y: auto; }\n\
+.pane-sidebar a { display: block; }\n\
+.pane { display: block; height: 12rem; overflow-y: auto; }\n";
+
 /// A whole page at `/plain` that is never a navigation render, whoever asks.
 const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title></head>\
 <body><h1>Plain</h1></body></html>";
@@ -48,10 +63,10 @@ const MOVED_TO: &str = "/second?from=moved";
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
 /// route a page's island or form asks the server for, what a probe island reads, the stylesheets
-/// the described pages link, the files of `served/`, and the answers a navigation is tested
-/// against: `/plain` (no navigation render), `/apart` (a slot of its own), `/not-html` (a
-/// navigation render that is not HTML), `/moved` (a redirect within the app) and `/away` (a
-/// redirect to another origin).
+/// the described pages and the scrolling pages link, the files of `served/`, and the answers a
+/// navigation is tested against: `/plain` (no navigation render), `/apart` (a slot of its own),
+/// `/not-html` (a navigation render that is not HTML), `/moved` (a redirect within the app) and
+/// `/away` (a redirect to another origin).
 ///
 /// Served in development ([`Served::InDevelopment`]), `served/` is read from disk and the
 /// development live reload is mounted, as an app in development serves its files: every page then
@@ -75,6 +90,10 @@ pub(crate) fn routes(router: Router<()>, served: Served) -> Result<Router<()>, A
         .static_asset(
             REDESCRIBED_STYLESHEET_PATH,
             StaticAsset::typed(REDESCRIBED_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
+        )
+        .static_asset(
+            SCROLL_STYLESHEET_PATH,
+            StaticAsset::typed(SCROLL_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
         )
         .static_dir_from(
             FILES_PATH,

@@ -9,6 +9,38 @@ The first public release.
 
 ### Added
 
+- Links to a section work after a navigation. A link to a `#fragment` of another page opens that
+  page with the element of that id at the top of its scroll container (the window, or a content
+  pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
+  keeps it clear of a sticky header and the page's `scroll-behavior` and the person's
+  reduced-motion setting decide the motion; the navigator sets none. A fragment that names no
+  element opens the page at the top. A fragment is only looked up as an id, never read as a
+  selector or put into the page as markup. A link to a section of the page on screen makes no
+  request: the browser scrolls and the address shows the fragment, and Back and Forward between
+  the two entries put the page back where the person left each. Back to a page opened at a
+  section returns to where the person had scrolled, not to the section.
+- Focus moves to the new page after a navigation swaps the content, by a link or by Back and
+  Forward, so a keyboard user's next Tab starts in the new content and not in the sidebar, and
+  a screen reader reads the new page's heading. Focus goes to the element of the new content
+  with `autofocus`; otherwise to its first `h1`, given `tabindex="-1"` so it takes focus
+  without becoming a Tab stop; otherwise to the element that holds the content. The page does
+  not scroll for it. The navigator adds no live region and no other element to announce the
+  page: give every page one `h1` at the start of its content.
+- Scroll follows the history as on a page load. The navigator takes scroll restoration over
+  from the browser: a page reached by a link starts at the top, of the window and of each
+  element around the slots that scrolls on its own (a content pane inside a fixed shell), and
+  Back and Forward bring the window and those elements back to where the person left the entry.
+  A sidebar beside the content keeps its own scroll offset. The positions are put in place in
+  the same step as the content, so the page is never seen at the top first, and at once, even
+  where the page's CSS asks for smooth scrolling. They are remembered by the entry's opaque
+  key, as numbers only.
+- A reload loses nothing. A page that is reloaded, or reached again with Back after a visit to
+  another site, opens where the person had scrolled to, in the window and in a content pane. The
+  navigator keeps the positions in the tab's `sessionStorage` when an entry is left and when the
+  page is hidden: the entries' opaque keys and numbers only, for the latest 50 entries. They
+  belong to the tab's history entries, so a second tab on the same address starts at the top.
+  Where the browser refuses the tab's storage, Back and Forward still restore within the page's
+  life, and the console says once that positions will not survive a reload.
 - The navigator hands every answer it cannot trust to a full page load of the address the
   person clicked, so nobody ever sees half an app. A request that fails (the browser is offline,
   the server is gone), a `401`, any server error, an answer without the navigation render's
@@ -46,11 +78,27 @@ The first public release.
   set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
   as it is. Values are written as attributes and text, never parsed as markup, and structured
   data arrives as a data block, which never runs.
+- **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
+  its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
+  return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie
+  they were all evaluated at. `NativeEngine` answers inside one `TupleStore::evaluate` call (on
+  the SQL store, one read-only transaction), at the consistency given, never from the set index;
+  a set over `Questions::LIMIT` is refused before a read scope opens, and any error fails the
+  whole call. One `authz.check_many` span records the number of questions, the number allowed
+  and the reads used. It is for drawing a page; every action keeps its `authorize(...)` guard.
+  A hand-written `Authorizer` or `DynAuthorizer` must add `check_many`: it is required, because
+  a default asking each question alone would break the one read point. Every `Authorizer`
+  gets `DynAuthorizer::check_many` through the blanket implementation.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
   the shell keeps its nodes, the address bar shows the new address as a new history entry, the
-  tab's title is the new page's, and the islands that arrive are brought to life. A click with
+  tab's title is the new page's. The islands that leave are disposed while their nodes are
+  still in the page: their `on_cleanup` runs, their effects stop and their queries make no
+  further request. The islands that arrive are brought to life once their nodes are in the
+  page, parents before their children, each loading its own data; one that throws is logged by
+  its component id and the others still start. The shell's islands are neither disposed nor
+  brought to life again. A click with
   a modifier key or another button, one a handler already cancelled, and a link to another
   origin, another scheme, another `target` than `_self`, with `download` or with
   `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
@@ -63,6 +111,35 @@ The first public release.
   navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
   beside what a page's script stored there; an entry whose state a script set to something other
   than a plain object keeps that value and goes without a key, with a console warning.
+- `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
+  in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
+  the navigation request header with the resource awaited and the document sent whole. It is
+  `navigation/navigate` in `benches/instructions.rs` (with its count in
+  `benches/baseline/aarch64.json`) and in `benches/wall.rs`. `NavigationRender::new` and
+  `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
+  cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
+  step that failed and keeping its cause as the error's source.
+- The navigator patches the shell in place. After a navigation the part of the page it keeps,
+  everything outside the deepest slot both pages share, is brought in line with the new page
+  node by node: what a layout renders from the page on the server (the active link, a
+  breadcrumb, a count, a sub-menu for one section) shows the new page's values, a node that is
+  in both pages stays the same node with its scroll offset and focus, items are added and
+  removed where the lists differ, and only what differs is written. The attributes of `<html>`
+  and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
+  the client's values. The patch writes only what the app's navigation render holds and never
+  adds a script.
+- The patch keeps or replaces a shell island by its component and its props. One with the same
+  component and props is the same live instance after a navigation, with its signals, wherever
+  the new page renders it among its siblings, and the children the layout passes into it are
+  patched like any other server-rendered content. One the new page gives other props, or
+  another component at its place, is disposed, its clean-up runs, and the new page's island is
+  brought to life in its place with fresh state, loading its own data, so a shell island never
+  shows props from another page. A known limit: a kept island that hides or shows some of the
+  children passed into it itself, so that it holds another number of them than the new page
+  renders, keeps the children it holds, as no part can be told for which; the navigator says so
+  in the console at info level.
+- `PageContext::route_template` names the template of the route that answered the page
+  (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation

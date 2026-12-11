@@ -2801,6 +2801,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "tracing-test",
  "uuid",
 ]
@@ -2825,6 +2826,7 @@ dependencies = [
  "fundamental_manifest",
  "fundamental_messages_fixture",
  "fundamental_nats",
+ "fundamental_observability",
  "fundamental_offline",
  "fundamental_runtime",
  "fundamental_server",
@@ -2837,6 +2839,7 @@ dependencies = [
  "fundamental_ws",
  "fundamental_ws_client",
  "fundamental_ws_wire",
+ "futures",
  "gungraun",
  "hdrhistogram",
  "jsonwebtoken",
