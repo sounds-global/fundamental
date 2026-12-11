@@ -76,7 +76,9 @@ pub trait AuthorizerExt {
     ///
     /// Returns a builder that awaits to the bare `bool`; `.response()` yields the full
     /// [`CheckResponse`](super::CheckResponse). Not named `check`, so it never collides with
-    /// [`Authorizer::check`](super::Authorizer::check). Errors surface when awaited.
+    /// [`Authorizer::check`](super::Authorizer::check). Errors surface when awaited: an
+    /// invalid subject or object, and [`AuthzError::InvalidName`] when a hand-written
+    /// [`Relation`] returns an invalid relation name.
     fn can<N>(
         &self,
         subject: impl IntoSubject,
@@ -130,7 +132,9 @@ pub trait AuthorizerExt {
     ///
     /// # Errors
     ///
-    /// Surfaces an [`AuthzError`] for an invalid reference or a write failure.
+    /// Surfaces an [`AuthzError`] for an invalid reference or a write failure. A hand-written
+    /// [`Relation`] that returns an invalid relation name is refused with
+    /// [`AuthzError::InvalidName`] before anything is written.
     fn grant<N>(
         &self,
         subject: impl IntoSubject,
@@ -144,7 +148,9 @@ pub trait AuthorizerExt {
     ///
     /// # Errors
     ///
-    /// Surfaces an [`AuthzError`] for an invalid reference or a delete failure.
+    /// Surfaces an [`AuthzError`] for an invalid reference or a delete failure. A hand-written
+    /// [`Relation`] that returns an invalid relation name is refused with
+    /// [`AuthzError::InvalidName`] before anything is deleted.
     fn revoke<N>(
         &self,
         subject: impl IntoSubject,
@@ -155,7 +161,9 @@ pub trait AuthorizerExt {
         N: Namespace + Relation;
 
     /// Lists the objects of `relation`'s namespace on which `subject` holds it,
-    /// returning a builder (default limit `1000`).
+    /// returning a builder (default limit `1000`). Errors surface when awaited, among them
+    /// [`AuthzError::InvalidName`] when a hand-written [`Relation`] returns an invalid relation
+    /// name.
     fn list<N>(&self, subject: impl IntoSubject, relation: N) -> ListBuilder<'_, Self>
     where
         N: Namespace + Relation;

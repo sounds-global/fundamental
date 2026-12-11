@@ -4,7 +4,7 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
 use fundamental_core::Error as _;
-use tracing::warn;
+use tracing::debug;
 
 use super::{CheckManyResponse, DynAuthorizer, Questions};
 use crate::error::AuthzError;
@@ -135,8 +135,9 @@ impl<'a, T: DynAuthorizer + ?Sized> CheckManyBuilder<'a, T> {
     /// Resolves to the full [`CheckManyResponse`], with the one [`Zookie`] every answer was
     /// evaluated at.
     ///
-    /// An argument that failed to validate is logged with its error code and returned before
-    /// any read; a call that reaches the authorizer is traced by its `authz.check_many` span.
+    /// An argument that failed to validate is returned before any read, and recorded as a
+    /// `debug` event with its error code; the caller who handles the error logs it. A call that
+    /// reaches the authorizer is traced by its `authz.check_many` span.
     #[must_use = "the returned future does nothing until awaited"]
     pub fn response(
         self,
@@ -148,10 +149,10 @@ impl<'a, T: DynAuthorizer + ?Sized> CheckManyBuilder<'a, T> {
     }
 }
 
-/// Logs a check of many questions refused before any read, because an argument failed to
-/// validate.
+/// Records a check of many questions refused before any read, because an argument failed to
+/// validate. A `debug` event only: the refusal is the caller's error, logged where it is handled.
 fn log_refusal(refused: &AuthzError) {
-    warn!(
+    debug!(
         code = refused.error_code(),
         error = %refused,
         "authz.check_many refused: an argument failed to validate"

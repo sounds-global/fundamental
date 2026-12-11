@@ -1326,6 +1326,11 @@ The first public release.
   still reaches curve25519-dalek 4 through async-nats, whose newest release (0.53) requires
   nkeys 0.4 on ed25519-dalek 2, so a project with the `nats` feature sees RUSTSEC-2026-0620
   until async-nats moves.
+- A hand-written `Relation` whose `relation_name()` is not a valid relation name is refused
+  with `AuthzError::InvalidName` (`AUTHZ_001`, 400) by `can`, `grant`, `revoke`, `list` and the
+  typed `Questions` and `LockedQuestions` forms, where it used to panic. A grant or revoke so
+  refused writes nothing. `#[derive(Namespace)]` only emits valid names, so derived relations
+  are unaffected.
 - `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
   `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
   `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
