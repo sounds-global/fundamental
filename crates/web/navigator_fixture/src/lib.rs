@@ -8,7 +8,10 @@
 //!
 //! - **The stand-in**, with [`in_the_browser`]: the shape the bootstrap expects of a bundle and
 //!   no wasm. It records on the page, in `window.__standIn.hydrated`, the name of each island it
-//!   was asked to bring to life, in order. Most tests use it.
+//!   was asked to bring to life, in order, and in `window.__standIn.steps` each island brought
+//!   to life or disposed, in order, saying whether it was nested in another island and whether
+//!   its element was in the page then. Its `FailingIsland` throws as it is brought to life. Most
+//!   tests use it.
 //! - **The real bundle**, with [`in_the_browser_with`] and [`Islands::Real`]: the islands crate
 //!   in `islands/` compiled to wasm and bound by the framework's build engine, as `fun build`
 //!   builds an app's, with the `wasm-bindgen` the workspace's lockfile names. It is for what
@@ -19,7 +22,8 @@
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a top bar with a
 //! breadcrumb and a count, and a sidebar with a link to each section, the active one marked
 //! `aria-current`, the people's sub-menu while a person's page is open, an inbox link whose
-//! badge shows the count, and the `ShellCounter` island, all rendered from the request's address.
+//! badge shows the count, links to `/records/ada` and `/disposal`, and the `ShellCounter`
+//! island, all rendered from the request's address.
 //! In the people's and the teams' sections the top bar also holds the `ShellSection` island,
 //! whose props name the section, and the probe `frame`, a `ProbeFrame` whose children name the
 //! section; in the links' section the probe `links` stands where `ShellSection` stands in those.
@@ -43,13 +47,15 @@
 //! that must stay text, beside the stylesheet both link, `/heads.css`, and one only
 //! `/redescribed` links, `/redescribed.css`, which `src/routes.rs` serves; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
-//! resource loads the record's name, which the server also answers at `/names/<record>`; and
+//! resource loads the record's name, which the server also answers at `/names/<record>`, Ada's
+//! with links to Grace's and to `/records/failing`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
 //! does not carry, so its first load leaves a serialised value unread; and `/records/failing`,
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it; `/slow` (`pages/slow/`), titled "Slow", linked
+//! island and the probe `after` outside it, and a link on to `/saving` (`pages/saving.rs`), the
+//! `Controls` island and the probe `arrived`; `/slow` (`pages/slow/`), titled "Slow", linked
 //! from the sidebar, whose loader holds its answer back until a test asks for [`LET_GO`]
 //! (`src/let_go.rs`), which lets the fixture's own hold (`src/hold.rs`, the state its pages are
 //! served over) go; `/long` and `/longer` (`pages/long.rs`,
@@ -74,7 +80,7 @@
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
 //! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/until_live.rs`,
-//! `src/reading/`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
+//! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
 //! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
 //! `src/scroll_to_the_link.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
@@ -104,7 +110,8 @@
 //!   script it runs. It takes the history Back or Forward with [`step`], which waits the same
 //!   way. It marks a node with [`mark`](mark()) and checks with [`marked`](marked()) that it is
 //!   still the same node, and reads what the stand-in recorded with
-//!   [`stand_in_record`](stand_in_record()). It reads and sets how far down the window
+//!   [`stand_in_record`](stand_in_record()). It watches the page with [`said`], [`reads`],
+//!   [`until_said`] and [`until_read`]. It reads and sets how far down the window
 //!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
 //!   [`offset`] and [`scroll`], and scrolls a long page's link into view, to click it, with
 //!   [`scroll_to_the_link`]. A helper only one test file needs stays in that file.
@@ -135,6 +142,7 @@ mod mark;
 mod marked;
 mod offset;
 mod open;
+mod probe;
 mod reading;
 mod real_bundle;
 mod reduce_motion;
@@ -164,6 +172,7 @@ pub use mark::mark;
 pub use marked::marked;
 pub use offset::offset;
 pub use open::open;
+pub use probe::{reads, said, until_read, until_said};
 pub use reading::{
     UNTIL_SHOWN, assert_no_document_since, follow, literal, path, requests_since, shows, step,
     title,

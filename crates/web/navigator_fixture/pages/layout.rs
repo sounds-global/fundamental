@@ -64,6 +64,8 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                 <a class="inbox" href="/inbox">"Inbox " <span class="badge">{depth}</span></a>
                 {link("Teams", "/teams/acme")}
                 {link("Links", "/links")}
+                <a href="/records/ada">"Records"</a>
+                <a href="/disposal">"Disposal"</a>
                 <a href="/slow">"Slow"</a>
                 <ShellCounter />
             </nav>
