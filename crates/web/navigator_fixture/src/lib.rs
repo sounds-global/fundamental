@@ -206,10 +206,6 @@ pub use watch_frames::watch_frames;
 /// one per served fixture.
 pub(crate) type PageState = hold::Hold;
 
-/// The state the fixture's pages are served over: none. The generated page tree names it, as it
-/// does in an app whose pages have a policy, a loader or a gate.
-pub(crate) type PageState = ();
-
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.
 pub const MARKUP: &str = "</title><script>window.__ran = true;</script>";

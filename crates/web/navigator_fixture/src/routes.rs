@@ -105,7 +105,36 @@ pub(crate) fn routes(
             StaticSource::for_development(development),
         )?
         .live_reload_when(development)?;
-    router = router
+    router = navigation_answers(router)?;
+    // What a test asks for to let the held answers of `/slow` go.
+    router = router.route(Route::get(
+        LET_GO,
+        |ctx: HttpContext<PageState>, (): ()| async move {
+            ctx.state().let_go();
+            Ok::<_, AnyError>("let go".to_owned())
+        },
+    ))?;
+    // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
+    for (record, name) in RECORDS {
+        router =
+            router.route(Route::get(
+                format!("/names/{record}"),
+                move |_: HttpContext<PageState>, (): ()| async move {
+                    Ok::<_, AnyError>(name.to_owned())
+                },
+            ))?;
+    }
+    Ok(router)
+}
+
+/// `router` with the answers a navigation is tested against: `/plain` (no navigation render),
+/// `/apart` (a slot of its own), `/not-html` (a navigation render that is not HTML), `/moved` (a
+/// redirect within the app) and `/away` (a redirect to another origin).
+///
+/// # Errors
+/// When one of them cannot be routed.
+fn navigation_answers(router: Router<PageState>) -> Result<Router<PageState>, AnyError> {
+    Ok(router
         .route(Route::html("/plain", |_: HttpContext<PageState>| async {
             Ok::<_, AnyError>(PLAIN.to_owned())
         }))?
@@ -136,26 +165,7 @@ pub(crate) fn routes(
                 ctx.redirect(Redirect::temporary(another_origin(&ctx)?)?);
                 Ok::<_, AnyError>(String::new())
             },
-        ))?;
-    // What a test asks for to let the held answers of `/slow` go.
-    router = router.route(Route::get(
-        LET_GO,
-        |ctx: HttpContext<PageState>, (): ()| async move {
-            ctx.state().let_go();
-            Ok::<_, AnyError>("let go".to_owned())
-        },
-    ))?;
-    // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
-    for (record, name) in RECORDS {
-        router =
-            router.route(Route::get(
-                format!("/names/{record}"),
-                move |_: HttpContext<PageState>, (): ()| async move {
-                    Ok::<_, AnyError>(name.to_owned())
-                },
-            ))?;
-    }
-    Ok(router)
+        ))?)
 }
 
 /// `/second` of this server on another origin: `localhost` at the port the request reached,
