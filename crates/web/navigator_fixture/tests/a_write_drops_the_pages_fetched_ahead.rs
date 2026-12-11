@@ -4,71 +4,15 @@
 //! page fetched while they were signed in: the attacker's order is tried here, the page fetched
 //! ahead first, the session ended, the link clicked after.
 
-use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, Islands, READER, SESSION_COOKIE, UNTIL_SHOWN, assert_no_console_error, in_the_browser,
-    in_the_browser_with, literal, open, path, shows,
+    Fixture, Islands, READER, SESSION_COOKIE, UNTIL_SHOWN, asked, assert_no_console_error,
+    in_the_browser, in_the_browser_with, literal, open, path, pause, point_at, quiet, run, shows,
+    until_asked,
 };
-use fundamental_test_browser::{Page, ResourceType, SeenRequest};
+use fundamental_test_browser::Page;
 
 /// The link to `/second`, in the sidebar of every page.
 const SECOND: &str = "nav a[href='/second']";
-
-/// Runs `script` in the page.
-async fn act(page: &Page, script: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ {script}; return true; }})()"))
-        .await
-        .expect("the page runs the script");
-}
-
-/// Lets `milliseconds` pass in the page.
-async fn pause(page: &Page, milliseconds: u32) {
-    let _: bool = page
-        .eval(&format!(
-            "new Promise((done) => setTimeout(() => done(true), {milliseconds}))"
-        ))
-        .await
-        .expect("the page waits");
-}
-
-/// The pointer rests on the link `selector`, and its page is fetched ahead.
-async fn point_at(page: &Page, selector: &str) {
-    act(
-        page,
-        &format!(
-            "document.querySelector({}).dispatchEvent(new PointerEvent('pointerover', \
-             {{ bubbles: true, pointerType: 'mouse' }}))",
-            literal(selector)
-        ),
-    )
-    .await;
-}
-
-/// The navigation requests made for an address that ends in `ending`, in the order sent.
-fn asked(page: &Page, ending: &str) -> Vec<SeenRequest> {
-    page.requests()
-        .into_iter()
-        .filter(|request| {
-            request.url.ends_with(ending)
-                && request.resource == ResourceType::Fetch
-                && request.header(NAVIGATE_HEADER).is_some()
-        })
-        .collect()
-}
-
-/// Waits until `count` navigation requests were made for an address that ends in `ending`, and
-/// the last one was answered.
-async fn until_asked(page: &Page, ending: &str, count: usize) {
-    for _ in 0..100 {
-        let asked = asked(page, ending);
-        if asked.len() >= count && asked.iter().all(|request| request.status.is_some()) {
-            return;
-        }
-        pause(page, 50).await;
-    }
-    panic!("{count} requests for {ending}: {:?}", asked(page, ending));
-}
 
 /// Waits until `condition` holds in the page.
 async fn until(page: &Page, condition: &str) {
@@ -93,11 +37,6 @@ async fn until_written(page: &Page) {
         pause(page, 50).await;
     }
     panic!("no write to /written: {:?}", page.requests());
-}
-
-/// Waits long enough for a request, were one to be made, to have been.
-async fn quiet(page: &Page) {
-    pause(page, 700).await;
 }
 
 /// Opens `/post`, rests the pointer on the link to `/second` and waits for its page.
@@ -156,15 +95,18 @@ async fn a_get_form_that_is_sent_drops_the_page_fetched_ahead() {
 async fn a_form_the_navigator_leaves_to_an_island_still_drops_the_page_fetched_ahead() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         fetch_second_from_post(page, fixture).await;
-        // An island's own handler takes the form over and cancels the event: no navigation.
-        act(
+        // An island's own handler takes the form over and cancels the event: no navigation. The
+        // event reaches the document in the same dispatch, so once the cancelled submit is
+        // recorded the navigator has seen it too.
+        run(
             page,
-            "document.querySelector('#plain').addEventListener('submit', \
-             (event) => event.preventDefault(), { capture: true })",
+            "window.__cancelled = 0; \
+             document.querySelector('#plain').addEventListener('submit', \
+             (event) => { event.preventDefault(); window.__cancelled += 1; }, { capture: true })",
         )
         .await;
         page.click("#plain-go").await.expect("the form is sent");
-        pause(page, 300).await;
+        until(page, "window.__cancelled === 1").await;
         click_second(page).await;
         assert_eq!(asked(page, "/second").len(), 2, "{:?}", page.requests());
     })
@@ -175,7 +117,7 @@ async fn a_form_the_navigator_leaves_to_an_island_still_drops_the_page_fetched_a
 async fn a_person_who_signs_out_never_sees_a_page_fetched_while_signed_in() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/post").await;
-        act(
+        run(
             page,
             &format!(
                 "document.cookie = {}",
@@ -226,11 +168,13 @@ async fn a_write_announced_with_nothing_fetched_does_nothing() {
         open(page, fixture, "/").await;
         let before = page.requests().len();
         let lines = page.console().len();
-        act(
+        run(
             page,
             "document.dispatchEvent(new CustomEvent('fundamental:write'))",
         )
         .await;
+        // Nothing is to happen, so there is no state to wait for: wait, bounded by time, for a
+        // request or a console line that would be.
         quiet(page).await;
         assert_eq!(page.requests().len(), before, "{:?}", page.requests());
         assert_eq!(page.console().len(), lines, "{:?}", page.console());
@@ -246,7 +190,7 @@ async fn a_write_that_is_announced_drops_the_page_fetched_ahead() {
         open(page, fixture, "/").await;
         point_at(page, SECOND).await;
         until_asked(page, "/second", 1).await;
-        act(
+        run(
             page,
             "document.dispatchEvent(new CustomEvent('fundamental:write'))",
         )
@@ -265,9 +209,17 @@ async fn an_islands_mutation_that_succeeds_drops_the_page_fetched_ahead() {
         point_at(page, "#written").await;
         until_asked(page, "/written", 1).await;
 
+        // The island announces the write once its mutation went through; the navigator, which
+        // listens first, has dropped the pages when the announcement is recorded here.
+        run(
+            page,
+            "window.__announced = 0; \
+             document.addEventListener('fundamental:write', () => { window.__announced += 1; })",
+        )
+        .await;
         page.click(".save").await.expect("the save is clicked");
         until_written(page).await;
-        pause(page, 300).await;
+        until(page, "window.__announced >= 1").await;
 
         page.click("#written").await.expect("the link is clicked");
         until(

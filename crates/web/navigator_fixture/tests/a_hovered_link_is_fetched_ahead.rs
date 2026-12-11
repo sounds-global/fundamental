@@ -7,48 +7,18 @@
 
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, LET_GO, assert_no_console_error, assert_no_document_since, follow, in_the_browser,
-    literal, mark_the_window, open, path, shows, the_window_stayed,
+    Fixture, LET_GO, asked, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, literal, mark_the_window, open, path, pause, point_at, quiet, run, shows,
+    the_window_stayed, until_asked,
 };
-use fundamental_test_browser::{Page, ResourceType, SeenRequest};
+use fundamental_test_browser::Page;
 
 /// The link to `/second`, in the sidebar of every page.
 const SECOND: &str = "nav a[href='/second']";
 
-/// Runs `script` in the page.
-async fn act(page: &Page, script: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ {script}; return true; }})()"))
-        .await
-        .expect("the page runs the script");
-}
-
-/// Lets `milliseconds` pass in the page.
-async fn pause(page: &Page, milliseconds: u32) {
-    let _: bool = page
-        .eval(&format!(
-            "new Promise((done) => setTimeout(() => done(true), {milliseconds}))"
-        ))
-        .await
-        .expect("the page waits");
-}
-
-/// The pointer comes onto the link `selector`, as a mouse does.
-async fn point_at(page: &Page, selector: &str) {
-    act(
-        page,
-        &format!(
-            "document.querySelector({}).dispatchEvent(new PointerEvent('pointerover', \
-             {{ bubbles: true, pointerType: 'mouse' }}))",
-            literal(selector)
-        ),
-    )
-    .await;
-}
-
 /// The pointer leaves the link `selector`.
 async fn point_away(page: &Page, selector: &str) {
-    act(
+    run(
         page,
         &format!(
             "document.querySelector({}).dispatchEvent(new PointerEvent('pointerout', \
@@ -61,7 +31,7 @@ async fn point_away(page: &Page, selector: &str) {
 
 /// The page's clock moves `milliseconds` ahead of the real one, from now on.
 async fn move_the_clock(page: &Page, milliseconds: u32) {
-    act(
+    run(
         page,
         &format!(
             "if (!window.__real) {{ window.__real = Date.now.bind(Date); window.__skew = 0; \
@@ -75,7 +45,7 @@ async fn move_the_clock(page: &Page, milliseconds: u32) {
 /// Adds a link to `href` to the page, with `attributes` (such as `target=\"_blank\"`), and
 /// answers its selector.
 async fn add_link(page: &Page, id: &str, href: &str, attributes: &str) -> String {
-    act(
+    run(
         page,
         &format!(
             "document.body.insertAdjacentHTML('beforeend', \
@@ -89,37 +59,9 @@ async fn add_link(page: &Page, id: &str, href: &str, attributes: &str) -> String
     format!("#{id}")
 }
 
-/// The navigation requests made for an address that ends in `ending`, in the order sent.
-fn asked(page: &Page, ending: &str) -> Vec<SeenRequest> {
-    page.requests()
-        .into_iter()
-        .filter(|request| {
-            request.url.ends_with(ending)
-                && request.resource == ResourceType::Fetch
-                && request.header(NAVIGATE_HEADER).is_some()
-        })
-        .collect()
-}
-
-/// Waits until `count` navigation requests were made for an address that ends in `ending`.
-async fn until_asked(page: &Page, ending: &str, count: usize) {
-    for _ in 0..100 {
-        if asked(page, ending).len() >= count {
-            return;
-        }
-        pause(page, 50).await;
-    }
-    panic!("{count} requests for {ending}: {:?}", asked(page, ending));
-}
-
-/// Waits long enough for a request ahead, were one to be made, to have been.
-async fn quiet(page: &Page) {
-    pause(page, 700).await;
-}
-
 /// Goes Back to the home page.
 async fn back_home(page: &Page) {
-    act(page, "history.back()").await;
+    run(page, "history.back()").await;
     shows(page, "Home").await;
 }
 
@@ -148,7 +90,7 @@ async fn a_rested_pointer_fetches_the_page_and_the_click_uses_it() {
 async fn a_touch_and_focus_fetch_the_page_the_same_way() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
-        act(
+        run(
             page,
             &format!(
                 "document.querySelector({}).dispatchEvent(new Event('touchstart', \
@@ -162,7 +104,7 @@ async fn a_touch_and_focus_fetch_the_page_the_same_way() {
         assert_eq!(asked(page, "/second").len(), 1, "the click after a touch");
 
         let slow = add_link(page, "focused", "/ready", "").await;
-        act(
+        run(
             page,
             &format!("document.querySelector({}).focus()", literal(&slow)),
         )
@@ -249,7 +191,7 @@ async fn one_request_is_made_for_an_address() {
 async fn only_a_few_requests_are_under_way_at_once() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
-        act(
+        run(
             page,
             "for (let n = 0; n < 100; n += 1) { \
                const link = document.createElement('a'); \
@@ -282,7 +224,7 @@ async fn only_a_few_requests_are_under_way_at_once() {
 async fn nothing_is_fetched_when_the_browser_asks_to_save_data() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
-        act(
+        run(
             page,
             "Object.defineProperty(navigator, 'connection', { value: { saveData: true } })",
         )
@@ -361,7 +303,7 @@ async fn fetching_ahead_changes_nothing_to_see() {
             .eval("document.documentElement.getAttribute('data-navigation')")
             .await
             .expect("the state");
-        act(
+        run(
             page,
             "window.__events = 0; \
              for (const name of ['fundamental:navigation', 'fundamental:navigate', 'popstate']) \

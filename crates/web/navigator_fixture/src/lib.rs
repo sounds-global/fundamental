@@ -138,8 +138,10 @@
 //!   console with [`assert_no_console_error`]. It reads what a navigation showed with the
 //!   helpers of `src/reading/`: [`follow`] a link and wait until the page [`shows`] its heading,
 //!   within [`UNTIL_SHOWN`]; the page's [`path`] and [`title`]; the [`requests_since`] a point
-//!   it took, and [`assert_no_document_since`] that point; and [`literal`] for a string in a
-//!   script it runs. It takes the history Back or Forward with [`step`], which waits the same
+//!   it took, and [`assert_no_document_since`] that point; the navigation requests it [`asked`]
+//!   for an address, and [`until_asked`] they were made and answered; [`point_at`] a link to
+//!   have its page fetched ahead; [`pause`] and, for what must not happen, [`quiet`]; and
+//!   [`literal`] for a string in a script it runs. It takes the history Back or Forward with [`step`], which waits the same
 //!   way. It marks a node with [`mark`](mark()) and checks with [`marked`](marked()) that it is
 //!   still the same node; it marks the window with [`mark_the_window`](mark_the_window()) and
 //!   checks with [`the_window_stayed`](the_window_stayed()) that a navigation swapped the
@@ -178,7 +180,10 @@ mod mark_the_window;
 mod marked;
 mod offset;
 mod open;
+mod pause;
+mod point_at;
 mod probe;
+mod quiet;
 mod reading;
 mod real_bundle;
 mod reduce_motion;
@@ -212,10 +217,13 @@ pub use mark_the_window::mark_the_window;
 pub use marked::marked;
 pub use offset::offset;
 pub use open::open;
+pub use pause::pause;
+pub use point_at::point_at;
 pub use probe::{reads, said, until_read, until_said};
+pub use quiet::quiet;
 pub use reading::{
-    UNTIL_SHOWN, assert_no_document_since, follow, literal, path, requests_since, shows, step,
-    title,
+    UNTIL_SHOWN, asked, assert_no_document_since, follow, literal, path, requests_since, shows,
+    step, title, until_asked,
 };
 pub use reduce_motion::reduce_motion;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
