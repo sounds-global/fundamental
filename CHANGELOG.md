@@ -19,6 +19,16 @@ The first public release.
   nothing, and an answer the navigator could not trust is dropped without a trace, so the click
   asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
   navigation state, and writes nothing to any storage.
+- A change of the query string alone (a filter, a sort) updates the page in place. When the two
+  pages have the same slot keys, the navigator swaps nothing: the whole page, content and shell,
+  is patched to the answer's, so the scroll offset, focus and the text being typed stay, and a
+  control the person typed in is never given the answer's value. An island with the same
+  component and props keeps its state; one with other props is replaced. When the element that
+  had focus is not in the new page, focus goes to what replaced it or to its nearest neighbour.
+  The navigation adds one history entry, and Back undoes it, also in place. A click on a link to
+  the address already shown refreshes the page in place and replaces its entry instead of adding
+  one. The navigation's end event names the outcome `patch`. The rule an app follows: another
+  path is a new page, another query string is the same page.
 - A page can tell that a navigation is under way and how it ended, as it can tell how its
   hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
   starts until its answer is applied or handed to a full page load, and `idle` otherwise. The

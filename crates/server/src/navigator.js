@@ -39,6 +39,15 @@
 // the same task that puts the content in place, so the page is never seen at another place
 // first and no smooth scrolling a page's CSS asks for animates them.
 //
+// A page with the same slot keys as the one on screen (a filter, a sort: the query string
+// alone changed, or the link goes to the address already shown) is patched whole, its content
+// as the shell is: nothing is swapped, the scroll offsets stay, focus stays where it is, and a
+// control the person typed in keeps its text and its selection, as the browser keeps what a
+// person changed against what a document says. When the focused element is not in the new
+// page, focus goes to what took its place, else to its nearest neighbour, else to the element
+// around it: never to nothing. A link to the address already shown replaces its entry; one to
+// another query string adds one.
+//
 // A new page whose address has a `#fragment` starts at the element that fragment names by its
 // id, by the browser's own scrolling, so the page's CSS (`scroll-padding`, `scroll-behavior`,
 // a reduced-motion rule) decides the offset and the motion; a fragment that names no element
@@ -54,9 +63,10 @@
 // the moment a navigation starts until its answer is applied or handed to a full page load, and
 // `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
 // and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
-// its end, the outcome (`swap`, `load`, or `superseded` for one a newer navigation or Back to
-// the page on screen dropped). It shows nothing itself: the page on screen stays in place and
-// usable until the answer is applied.
+// its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on screen,
+// as a change of the query string alone gives; `load`; or `superseded` for one a newer
+// navigation or Back to the page on screen dropped). It shows nothing itself: the page on
+// screen stays in place and usable until the answer is applied.
 //
 // It fetches a link's page ahead when the pointer rests on a link it would take, or the link is
 // touched or focused: the answer is kept in this tab's memory for about ten seconds and used by
@@ -178,7 +188,12 @@
 
   // How a navigation ends: its answer applied, handed to a full page load, or dropped for a
   // newer navigation (or Back to the page on screen).
-  const OUTCOME = Object.freeze({ SWAP: "swap", LOAD: "load", SUPERSEDED: "superseded" });
+  const OUTCOME = Object.freeze({
+    SWAP: "swap",
+    PATCH: "patch",
+    LOAD: "load",
+    SUPERSEDED: "superseded",
+  });
 
   // Publishes the navigation state on the element and as an event, as hydration does. The
   // attribute is the race-free half; the event carries the same state beside the destination,
@@ -1114,8 +1129,77 @@
       if (arrivedAt.href !== location.href) history.replaceState(history.state, "", arrivedAt.href);
       return;
     }
+    // A link to the address on screen is no new step: its entry stays, with its key.
+    if (arrivedAt.origin + arrivedAt.pathname + arrivedAt.search === onScreen) {
+      keyEntry();
+      history.replaceState(history.state, "", arrivedAt.href);
+      return;
+    }
     keyEntry();
     history.pushState({ [ENTRY]: newKey() }, "", arrivedAt.href);
+  }
+
+  // The focusable elements the patch looks for when the focused one is gone.
+  const FOCUSABLE =
+    "a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex], [contenteditable]";
+
+  // What a patch needs to know of the focused element to give focus back when it is gone: each
+  // ancestor up to the body with the elements beside it. Null when nothing inside the page has
+  // focus.
+  function focusTrail() {
+    const focused = document.activeElement;
+    if (!focused || focused === document.body || focused === root) return null;
+    const trail = [];
+    for (let node = focused; node && node !== root; node = node.parentElement) {
+      trail.push({
+        node,
+        before: node.previousElementSibling,
+        after: node.nextElementSibling,
+      });
+    }
+    return trail;
+  }
+
+  // The first element at or inside `candidate` that can take focus, else null.
+  function focusableIn(candidate) {
+    if (!candidate || !candidate.isConnected) return null;
+    if (candidate.matches(FOCUSABLE)) return candidate;
+    return candidate.querySelector(FOCUSABLE);
+  }
+
+  // After a patch, gives focus back when the element that had it is gone: to what took its
+  // place, else to the neighbour before it or after it, else to the nearest ancestor the page
+  // kept, made focusable like the holder of a swap. Focus never goes to nothing, and never moves
+  // the page.
+  function keepFocus(trail) {
+    if (trail === null || trail[0].node.isConnected) return;
+    const at = trail.findIndex((step) => step.node.isConnected);
+    if (at < 0) return;
+    const holder = trail[at].node;
+    const gone = at > 0 ? trail[at - 1] : null;
+    const beside = (element) => (element && element.parentElement === holder ? element : null);
+    const before = gone && beside(gone.before);
+    const placed = before ? before.nextElementSibling : holder.firstElementChild;
+    const candidates = [placed, before, gone && beside(gone.after)];
+    for (const candidate of candidates) {
+      const target = focusableIn(candidate);
+      if (target) {
+        target.focus({ preventScroll: true });
+        if (document.activeElement === target) return;
+      }
+    }
+    if (!holder.hasAttribute("tabindex")) holder.setAttribute("tabindex", "-1");
+    holder.focus({ preventScroll: true });
+  }
+
+  // Patches the page on screen to `answer`, a page with the same slots: the shell and the
+  // content alike, in place. Nothing is swapped, the scroll stays, and so does focus. Answers
+  // the elements copied in, for the caller to bring to life.
+  function patchPage(answer) {
+    const trail = focusTrail();
+    const arrived = patchShell(answer, { page: null, answer: null });
+    keepFocus(trail);
+    return arrived;
   }
 
   // Shows the page at `url` in place of the content on screen, and declares it. `cause` is the
@@ -1252,6 +1336,20 @@
     if (shared < 0) {
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return OUTCOME.LOAD;
+    }
+    if (shared + 1 === onPage.length && shared + 1 === inAnswer.length) {
+      // Every slot is the same: the same page, patched. Back and Forward put the scroll where
+      // the entry left it; a link keeps it.
+      remember(entryOnScreen, cause);
+      const patched = patchPage(answer);
+      arrivedAt.hash = url.hash;
+      enter(arrivedAt, cause);
+      onScreen = shown();
+      entryOnScreen = entryKey();
+      if (cause === CAUSE.HISTORY && positions.has(entryOnScreen)) put(positions.get(entryOnScreen));
+      followHead(answer);
+      await hydrate(patched.filter((element) => element.isConnected));
+      return OUTCOME.PATCH;
     }
     const incoming = inAnswer[shared];
     if (!closingOf(onPage[shared]) || !closingOf(incoming)) {

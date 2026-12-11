@@ -40,8 +40,13 @@
 //! field is disabled; `/lowered` (`pages/lowered.rs`), titled "Lowered", whose heading comes
 //! after lines enough to put it below the window; and `/untitled` (`pages/untitled.rs`),
 //! content without a heading, all linked from `/links`;
-//! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
-//! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
+//! `/list` (`pages/list.rs`), titled "List", a long list with a link that filters it to its first
+//! half (`#filter`, which becomes `#clear`), a link to the address shown (`#again`), a text field
+//! (`#search`) and a text area (`#notes`), which the filtered answer gives a value and a text of
+//! its own, and, beside the list, the `PageCounter` island and a `ShellSection` island whose
+//! props name the filter; `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its
+//! query string in its `.query` paragraph, so a test reads which address its content belongs to;
+//! `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
 //! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
 //! that must stay text, beside the stylesheet both link, `/heads.css`, which `src/routes.rs`
@@ -100,7 +105,7 @@
 //! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/mark_the_window.rs`,
 //! `src/the_window_stayed.rs`, `src/stand_in_record.rs`,
 //! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
-//! `src/scroll_to_the_link.rs`,
+//! `src/scroll_to_the_link.rs`, `src/run.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -130,7 +135,8 @@
 //!   still the same node; it marks the window with [`mark_the_window`](mark_the_window()) and
 //!   checks with [`the_window_stayed`](the_window_stayed()) that a navigation swapped the
 //!   content rather than loading the page whole. It reads what the stand-in recorded with
-//!   [`stand_in_record`](stand_in_record()). It watches the page with [`said`], [`reads`],
+//!   [`stand_in_record`](stand_in_record()). It runs a statement for its effect with [`run`]. It
+//!   watches the page with [`said`], [`reads`],
 //!   [`until_said`] and [`until_read`]. It reads and sets how far down the window
 //!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
 //!   [`offset`] and [`scroll`], and scrolls a long page's link into view, to click it, with
@@ -168,6 +174,7 @@ mod reading;
 mod real_bundle;
 mod reduce_motion;
 mod routes;
+mod run;
 mod scroll;
 mod scroll_to_the_link;
 mod scroller;
@@ -203,6 +210,7 @@ pub use reading::{
 };
 pub use reduce_motion::reduce_motion;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
+pub use run::run;
 pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
