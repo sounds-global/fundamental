@@ -18,7 +18,7 @@ use super::userset_tree::UsersetTree;
 use super::{Justification, Witness};
 use crate::authorizer::Questions;
 use crate::error::AuthzError;
-use crate::schema::{NamespaceName, RelationName, RewriteIr, SchemaIr};
+use crate::schema::{NamespaceName, RelationIr, RelationName, RewriteIr, SchemaIr};
 use crate::tuple::{
     Caveat, CaveatContext, DirectEdge, ObjectRef, ReadScope, RelationTuple, SubjectRef, TupleStore,
     WallTime,
@@ -197,7 +197,7 @@ impl<S: TupleStore> Engine<S> {
         scope: &S::Scope,
     ) -> Result<bool, AuthzError> {
         // An unknown object type or relation is an error, not a denial that would hide the typo.
-        self.declared(&object, &relation)?;
+        self.declared(&object.namespace, &relation)?;
 
         refuse_request_context(&context)?;
         let ctx = EvalContext::<_, ()>::new(self.limits, scope)?;
@@ -240,7 +240,7 @@ impl<S: TupleStore> Engine<S> {
         questions.within_limit()?;
         // An unknown object type or relation in any question fails the call before a read.
         for (object, relation, _) in questions.iter() {
-            self.declared(object, relation)?;
+            self.declared(&object.namespace, relation)?;
         }
         let mut ctx = EvalContext::<_, ()>::new(self.limits, scope)?;
         let mut answers = Vec::with_capacity(questions.len());
@@ -263,25 +263,32 @@ impl<S: TupleStore> Engine<S> {
         Ok(answers)
     }
 
-    /// The schema's declaration of `relation` on `object`'s namespace.
+    /// The schema's declaration of `relation` on `namespace`.
+    ///
+    /// Every entry point asks this first: an unknown object type or relation is an error, not
+    /// a denial that would hide the typo.
     ///
     /// # Errors
     ///
-    /// [`AuthzError::UndefinedNamespace`] / [`AuthzError::UndefinedRelation`] when the schema
-    /// does not declare it.
-    fn declared(&self, object: &ObjectRef, relation: &RelationName) -> Result<(), AuthzError> {
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object.namespace.to_string(),
+    /// [`AuthzError::UndefinedNamespace`] when the schema does not declare `namespace`, else
+    /// [`AuthzError::UndefinedRelation`] when it does not declare `relation` on it.
+    fn declared(
+        &self,
+        namespace: &NamespaceName,
+        relation: &RelationName,
+    ) -> Result<&RelationIr, AuthzError> {
+        let declaration =
+            self.schema
+                .namespace(namespace)
+                .ok_or_else(|| AuthzError::UndefinedNamespace {
+                    namespace: namespace.to_string(),
+                })?;
+        declaration
+            .relation(relation)
+            .ok_or_else(|| AuthzError::UndefinedRelation {
+                namespace: namespace.to_string(),
                 relation: relation.to_string(),
-            });
-        }
-        Ok(())
+            })
     }
 
     /// The tuples an allow of `subject` holding `relation` on `object` rests on, read
@@ -306,19 +313,7 @@ impl<S: TupleStore> Engine<S> {
         subject: &SubjectRef,
         scope: &S::Scope,
     ) -> Result<(Option<Witness>, usize), AuthzError> {
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        let declared =
-            namespace
-                .relation(relation)
-                .ok_or_else(|| AuthzError::UndefinedRelation {
-                    namespace: object.namespace.to_string(),
-                    relation: relation.to_string(),
-                })?;
-        if !declared.locked {
+        if !self.declared(&object.namespace, relation)?.locked {
             warn!(namespace = %object.namespace, relation = %relation, "locked check refused: the relation is not declared #[locked]");
             return Err(AuthzError::RelationNotLocked {
                 namespace: object.namespace.to_string(),
@@ -718,17 +713,7 @@ impl<S: TupleStore> Engine<S> {
         relation: RelationName,
         scope: &S::Scope,
     ) -> Result<UsersetTree, AuthzError> {
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(&relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object.namespace.to_string(),
-                relation: relation.to_string(),
-            });
-        }
+        self.declared(&object.namespace, &relation)?;
         let ctx = EvalContext::new(self.limits, scope)?;
         self.expand_relation(&object, &relation, 0, &ctx).await
     }
@@ -929,17 +914,7 @@ impl<S: TupleStore> Engine<S> {
         scope: &S::Scope,
         limit: usize,
     ) -> Result<Vec<ObjectRef>, AuthzError> {
-        let namespace = self.schema.namespace(&object_namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object_namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(&relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object_namespace.to_string(),
-                relation: relation.to_string(),
-            });
-        }
+        self.declared(&object_namespace, &relation)?;
 
         // One snapshot, budget and memo for the reverse walk and every forward re-check.
         refuse_request_context(&context)?;
