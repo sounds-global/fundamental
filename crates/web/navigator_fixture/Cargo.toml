@@ -21,12 +21,12 @@ fundamental_test_browser.workspace = true
 futures.workspace = true
 hydration_context.workspace = true
 leptos = { workspace = true, features = ["islands", "ssr"] }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 

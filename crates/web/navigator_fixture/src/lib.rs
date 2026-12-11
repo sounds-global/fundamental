@@ -26,7 +26,10 @@
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
-//! `.query` paragraph, so a test reads which address its content belongs to; two records,
+//! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
+//! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
+//! heads hold a value of every kind the head follows, each different, with markup that must stay
+//! text, beside the stylesheet both link, `/heads.css`, which `src/routes.rs` serves; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle

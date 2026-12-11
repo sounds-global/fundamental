@@ -9,6 +9,14 @@ The first public release.
 
 ### Added
 
+- The head follows the page after a navigation: the description, the canonical link, the
+  alternate links, the social tags (Open Graph on `property`, the other named `<meta>` tags) and
+  the structured data are the new page's, matched by key, so sharing, bookmarking and the tab
+  show the page the person sees. A value only the old page had is removed, one only the new page
+  has is added, and a value in both keeps its node. Every other node of the head (the character
+  set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
+  as it is. Values are written as attributes and text, never parsed as markup, and structured
+  data arrives as a data block, which never runs.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:

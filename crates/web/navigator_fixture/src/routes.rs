@@ -13,6 +13,12 @@ use crate::pages::register_pages;
 /// What a probe island's query reads; only the request matters.
 const PROBE_ANSWER: &[u8] = b"read";
 
+/// Where the stylesheet both described pages link is served.
+const HEADS_STYLESHEET_PATH: &str = "/heads.css";
+
+/// The stylesheet both described pages link, so their heads share one.
+const HEADS_STYLESHEET: &[u8] = b"main { display: block; }\n";
+
 /// A whole page at `/plain` that is never a navigation render, whoever asks.
 const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title></head>\
 <body><h1>Plain</h1></body></html>";
@@ -23,18 +29,24 @@ const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title>
 <body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
-/// route a page's island or form asks the server for, what a probe island reads, and the two
-/// answers a navigation ends in a full page load for, `/plain` and `/apart`.
+/// route a page's island or form asks the server for, what a probe island reads, the stylesheet
+/// the described pages link, and the two answers a navigation ends in a full page load for,
+/// `/plain` and `/apart`.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
 /// # Errors
 /// When a generated page cannot be registered.
 pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
-    let mut router = register_pages(router)?.static_asset(
-        PROBE_PATH,
-        StaticAsset::typed(PROBE_ANSWER.to_vec(), "text/plain; charset=utf-8"),
-    );
+    let mut router = register_pages(router)?
+        .static_asset(
+            PROBE_PATH,
+            StaticAsset::typed(PROBE_ANSWER.to_vec(), "text/plain; charset=utf-8"),
+        )
+        .static_asset(
+            HEADS_STYLESHEET_PATH,
+            StaticAsset::typed(HEADS_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
+        );
     router = router
         .route(Route::html("/plain", |_: HttpContext<()>| async {
             Ok::<_, AnyError>(PLAIN.to_owned())
