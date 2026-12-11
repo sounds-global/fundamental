@@ -1,7 +1,11 @@
 //! The SQL repositories held in memory: a model's rows written, read and queried as
 //! YugabyteDB does, for an app's tests in milliseconds.
 //!
-//! Not supported: `SqlModelQuery`, `update_where`, `Secret` columns and `read_by` row security.
+//! [`MemoryDatabase`] opens a [`MemoryTransaction`]: its writes stay its own until it commits, and
+//! are gone when it rolls back or is dropped.
+//!
+//! Not supported: `SqlModelQuery`, `update_where`, savepoints, `Secret` columns and `read_by` row
+//! security.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -12,8 +16,10 @@ mod kinds;
 mod matching;
 mod memory_database;
 mod memory_repository;
+mod memory_transaction;
 mod reading;
 mod unique;
 
 pub use memory_database::MemoryDatabase;
 pub use memory_repository::{Held, MemoryRepository};
+pub use memory_transaction::MemoryTransaction;
