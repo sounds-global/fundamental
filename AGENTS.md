@@ -178,7 +178,8 @@ in `docs/agents/afk-gate.md`, and never runs what that file forbids.
 
 ### Practice notes
 
-How this code base uses its stack is written down as practice notes: this project's in
-`practices/`, general ones in the shared practice notes repository. Read
+How this code base uses its stack is written down as practice notes: general ones, how to build
+with Fundamental included, in the shared practice notes repository; what holds in this
+repository alone in `practices/`. Read
 `practices/README.md` for the convention and `docs/agents/stack.md` for the stacks and where
 their notes, sources and documentation are; hold your work to the notes that fit what it touches.

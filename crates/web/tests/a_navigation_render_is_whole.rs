@@ -10,8 +10,8 @@ use fundamental_server::{
 };
 use fundamental_web::prelude::*;
 use fundamental_web::{
-    NAVIGATE_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, PageContext, PageRoute,
-    PolicyChain, Refused, Router, render_page,
+    BUILD_HEADER, BUILD_META, BuildName, NAVIGATE_HEADER, NAVIGATION_RENDER,
+    NAVIGATION_RENDER_HEADER, PageContext, PageRoute, PolicyChain, Refused, Router, render_page,
 };
 
 #[action(GET, "/api/project", reactive(query))]
@@ -160,14 +160,17 @@ fn header<'a>(response: &'a ServerResponse, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// The response headers, the navigation render's own left out and the nonce, drawn afresh for
-/// every response, blanked: the content security policy is built from it when the response
-/// leaves the server.
+/// The response headers, the navigation render's own (its name and the build's) left out and
+/// the nonce, drawn afresh for every response, blanked: the content security policy is built
+/// from it when the response leaves the server.
 fn headers_but_the_navigation_render(response: &ServerResponse) -> Vec<(String, String)> {
     let mut headers: Vec<_> = response
         .headers()
         .iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case(NAVIGATION_RENDER_HEADER))
+        .filter(|(name, _)| {
+            !name.eq_ignore_ascii_case(NAVIGATION_RENDER_HEADER)
+                && !name.eq_ignore_ascii_case(BUILD_HEADER)
+        })
         .map(|(name, value)| {
             let value = if name.eq_ignore_ascii_case(INTERNAL_CSP_NONCE_HEADER) {
                 String::new()
@@ -224,6 +227,26 @@ async fn a_navigation_render_names_itself_and_a_page_load_does_not() {
         Some(NAVIGATION_RENDER)
     );
     assert_eq!(header(&load, NAVIGATION_RENDER_HEADER), None);
+}
+
+#[tokio::test]
+async fn a_navigation_render_names_the_build_its_head_names() {
+    let name = BuildName::of(&router().asset_addresses());
+    assert_ne!(
+        name,
+        BuildName::UNVERSIONED,
+        "the router versions its assets"
+    );
+    let navigation = request("/project", Some("1")).await;
+    let load = request("/project", None).await;
+
+    assert_eq!(header(&navigation, BUILD_HEADER), Some(name.as_str()));
+    let meta = format!("<meta name=\"{BUILD_META}\" content=\"{name}\">");
+    for response in [&navigation, &load] {
+        let html = html(response);
+        assert_eq!(head(&html).matches(&meta).count(), 1, "{html}");
+        assert_eq!(html.matches(BUILD_META).count(), 1, "once: {html}");
+    }
 }
 
 #[tokio::test]

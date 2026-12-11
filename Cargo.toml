@@ -145,7 +145,6 @@ members = [
     "crates/messages/app_fixture",
     "crates/web/navigator_fixture",
     "crates/web/navigator_fixture/islands",
-    "vendor/sqlx-sqlite-stub",
 ]
 
 [workspace.package]
@@ -275,7 +274,7 @@ rusqlite = { version = "0.40.1", features = ["bundled"] }
 sqlite-wasm-rs = { version = "0.5", default-features = false }
 sqlite-wasm-vfs = "0.2"
 tempfile = "3.27"
-sqlx = "0.9"
+sqlx = "0.9.1"
 uuid = { version = "1.19", features = ["serde"] }
 # No default features: they pull protobuf 2.x (RUSTSEC-2024-0437).
 prometheus = { version = "0.13", default-features = false }
@@ -375,7 +374,3 @@ codegen-units = 16
 [profile.bench-live]
 inherits = "release"
 debug-assertions = true
-
-[patch.crates-io]
-# sqlx-sqlite would pull a libsqlite3-sys that conflicts with rusqlite; never enabled.
-sqlx-sqlite = { path = "vendor/sqlx-sqlite-stub" }

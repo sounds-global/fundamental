@@ -2,7 +2,7 @@
 
 use super::ProjectPlan;
 use super::templates::TRACING_INIT;
-use crate::helpers::DomainModule;
+use crate::helpers::{DomainModule, FUNDAMENTAL_GIT};
 
 /// The neutral starter icon set from `cargo tauri icon`, so `fun build --bundle` packages as is.
 pub(super) const ICON_FILES: &[(&str, &[u8])] = &[
@@ -13,9 +13,6 @@ pub(super) const ICON_FILES: &[(&str, &[u8])] = &[
     ("128x128.png", include_bytes!("icons/128x128.png")),
     ("128x128@2x.png", include_bytes!("icons/128x128@2x.png")),
 ];
-
-/// Matches `templates::FUNDAMENTAL_GIT`.
-const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
 
 /// The native crate's package name for `plan`.
 pub(super) fn native_crate_name(plan: &ProjectPlan) -> String {
