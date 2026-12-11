@@ -433,6 +433,8 @@ impl PageContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ssr")]
+    use fundamental_core::asset::AssetVersion;
     use fundamental_core::identity::UserId;
 
     fn context() -> PageContext {
@@ -563,10 +565,8 @@ mod tests {
         let mut assets = AssetAddresses::default();
         assets.insert(
             "/_f/app.css",
-            fundamental_core::asset::AssetVersion::parse(
-                "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA",
-            )
-            .expect("a valid version"),
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                .expect("a valid version"),
         );
         Arc::new(assets)
     }
@@ -586,6 +586,11 @@ mod tests {
     fn a_context_given_no_build_name_works_it_out_from_its_asset_addresses() {
         let ctx = context().with_asset_addresses(versioned_assets());
         assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_context_with_no_assets_has_the_unversioned_name() {
         assert_eq!(context().build_name(), BuildName::UNVERSIONED);
     }
 

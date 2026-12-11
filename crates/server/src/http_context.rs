@@ -557,6 +557,7 @@ impl<S> HttpContext<S> {
 mod tests {
     use super::*;
     use fundamental_auth::{AuthenticatedPrincipal, UserId};
+    use fundamental_core::asset::AssetVersion;
 
     #[derive(Clone)]
     struct State {
@@ -746,10 +747,8 @@ mod tests {
         let mut assets = AssetAddresses::default();
         assets.insert(
             "/_f/app.css",
-            fundamental_core::asset::AssetVersion::parse(
-                "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA",
-            )
-            .expect("a valid version"),
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                .expect("a valid version"),
         );
         Arc::new(assets)
     }
@@ -770,6 +769,10 @@ mod tests {
             HttpContext::new((), "req-1").with_asset_addresses(versioned_assets());
         assert_eq!(ctx.build_name(), BuildName::of(ctx.asset_addresses()));
         assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+    }
+
+    #[test]
+    fn a_context_with_no_assets_has_the_unversioned_name() {
         let bare: HttpContext<()> = HttpContext::new((), "req-1");
         assert_eq!(bare.build_name(), BuildName::UNVERSIONED);
     }
