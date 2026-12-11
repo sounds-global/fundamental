@@ -1,3 +1,8 @@
+//! How far down something on a fixture page is scrolled.
+
+
+use crate::Scroller;
+
 //! Reading how far down something on a fixture page is scrolled.
 
 use fundamental_test_browser::Page;

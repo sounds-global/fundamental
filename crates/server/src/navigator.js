@@ -23,6 +23,14 @@
 // the same task that puts the content in place, so the page is never seen at another place
 // first and no smooth scrolling a page's CSS asks for animates them.
 //
+// A new page whose address has a `#fragment` starts at the element that fragment names by its
+// id, by the browser's own scrolling, so the page's CSS (`scroll-padding`, `scroll-behavior`,
+// a reduced-motion rule) decides the offset and the motion; a fragment that names no element
+// leaves it at the top. A fragment is only looked up as an id, never read as a selector or
+// markup. Another fragment of the page on screen is the browser's to scroll to; the navigator
+// remembers where the entry left was, and Back and Forward between such entries put the page
+// back where the person left each, or, with nothing remembered, at the entry's fragment.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -279,21 +287,6 @@
     window.scrollTo({ left: x, top: y, behavior: "instant" });
   }
 
-  // Puts the page just shown at its place: Back and Forward where the person left the entry; a
-  // new page, and an entry with nothing remembered, at the top, which for Back and Forward is
-  // logged.
-  function place(cause) {
-    const left =
-      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
-    if (cause === CAUSE.HISTORY && left === undefined) {
-      console.info(
-        "fundamental: no scroll positions are remembered for this entry; its page starts at the top.",
-        { url: location.href, entry: entryOnScreen, cause },
-      );
-    }
-    put(left);
-  }
-
   // Puts a page loaded whole where the person left its entry: after a reload, or Back or
   // Forward from another site. A page whose entry has nothing remembered (a first visit, a new
   // tab) is left where the browser put it: at the top, or at its `#fragment`. When the document
@@ -334,6 +327,85 @@
     );
   }
 
+  // The element the fragment `hash` (`#…`, or empty) names, as the browser finds it: the
+  // element whose id is the fragment as written, else the one whose id is the fragment
+  // percent-decoded. Only ever an id: never a selector, never markup. Null when it names none.
+  // A fragment that cannot be percent-decoded is looked up only as written, which is logged.
+  function indicated(hash) {
+    const fragment = hash.slice(1);
+    if (fragment === "") return null;
+    const written = document.getElementById(fragment);
+    if (written) return written;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(fragment);
+    } catch (error) {
+      console.info(
+        "fundamental: the address's fragment cannot be percent-decoded; it is looked up only as written.",
+        { url: location.href, fragment, error },
+      );
+      return null;
+    }
+    return document.getElementById(decoded);
+  }
+
+  // Scrolls to the element the fragment `hash` names, by the browser's own scrolling, with no
+  // behaviour of the navigator's: the page's CSS decides the offset (`scroll-padding`) and the
+  // motion (`scroll-behavior`, a reduced-motion rule). A fragment that names nothing leaves the
+  // page where it is, which is logged.
+  function reach(hash) {
+    if (hash === "") return;
+    const target = indicated(hash);
+    if (target === null) {
+      console.info(`fundamental: the address's fragment ${hash} names no element; the page stays where it is.`, {
+        url: location.href,
+      });
+      return;
+    }
+    target.scrollIntoView();
+  }
+
+  // Puts the page just shown, whose address has the fragment `hash`, at its place: Back and
+  // Forward put the window and each scrolling element around the slots where the person left
+  // the entry, at once; a new page, and an entry with nothing remembered, starts at the top of
+  // each, then at the element its fragment names. Back and Forward to an entry with nothing
+  // remembered (it has no key, or its positions were dropped as the oldest) is logged.
+  function place(cause, hash) {
+    const left =
+      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (cause === CAUSE.HISTORY && left === undefined) {
+      console.info(
+        "fundamental: no scroll positions are remembered for this entry; its page starts at the top, or at its fragment.",
+        { url: location.href, entry: entryOnScreen, cause },
+      );
+    }
+    put(left);
+    if (left === undefined) reach(hash);
+  }
+
+  // Puts the page on screen back where the person left the entry Back or Forward made the
+  // current one, among entries of that same page: where it was remembered, else at the entry's
+  // fragment, else where it is. With nothing remembered, which is logged with why: the entry
+  // has no key, or the tab holds no positions for its key (they were dropped as the oldest, or
+  // the tab's storage was refused before a reload).
+  function restore() {
+    const left = entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (left !== undefined) {
+      put(left);
+      return;
+    }
+    console.info(
+      "fundamental: no scroll positions are remembered for this entry; the page goes to its fragment, or stays where it is.",
+      {
+        url: location.href,
+        entry: entryOnScreen,
+        why: entryOnScreen === null ? "the entry has no key" : "no positions are held for its key",
+        cause: CAUSE.HISTORY,
+      },
+    );
+    reach(location.hash);
+  }
+
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
   function closingOf(opening) {
     const closing = CLOSE + keyOf(opening);
@@ -343,7 +415,11 @@
     return null;
   }
 
-  // The URL a click on this event's link goes to, when the navigator takes the click; else null.
+  // Whether `url` is another fragment of the page on screen, the browser's to scroll to.
+  const onThisPage = (url) => url.hash !== "" && url.origin + url.pathname + url.search === onScreen;
+
+  // The URL a click on this event's link goes to, when the navigator takes the click or the
+  // link goes to a fragment of the page on screen; else null.
   function taken(event) {
     if (event.defaultPrevented || event.button !== 0) return null;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
@@ -365,8 +441,6 @@
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (url.origin !== location.origin) return null;
-    // Another fragment of the page on screen is the browser's to scroll to.
-    if (url.hash && url.origin + url.pathname + url.search === onScreen) return null;
     return url;
   }
 
@@ -594,32 +668,53 @@
     enter(arrivedAt, cause);
     onScreen = shown();
     entryOnScreen = entryKey();
-    place(cause);
+    place(cause, url.hash);
     followHead(answer);
     await hydrate(arrived);
   }
 
+  // A click on a link the navigator takes shows its page. A link to another fragment of the
+  // page on screen is left to the browser, which scrolls and adds an entry; where the entry
+  // being left was is remembered first, before the browser moves the page.
   document.addEventListener("click", (event) => {
     const url = taken(event);
     if (!url) return;
+    if (onThisPage(url)) {
+      remember(entryOnScreen, CAUSE.LINK);
+      return;
+    }
     event.preventDefault();
     navigate(url, CAUSE.LINK);
   });
 
   // Back and Forward to an entry whose content is not on screen show its page by its address:
   // an entry a page's script pushed is handled like any other. Back to the content on screen
-  // while another page is on its way cancels that one.
+  // while another page is on its way cancels that one. Between entries of the page on screen
+  // (another fragment), the page is put back where the person left the entry. An entry the
+  // browser has just added for a fragment of this page holds no state yet: it is given its key,
+  // and the browser's scrolling to the fragment stands.
   window.addEventListener("popstate", () => {
+    const added = history.state === null;
     keyEntry();
     if (shown() !== onScreen) {
       navigate(new URL(location.href), CAUSE.HISTORY);
       return;
     }
-    entryOnScreen = entryKey();
     if (current) {
       current.abort(RETURNED);
       current = null;
     }
+    if (added) {
+      entryOnScreen = entryKey();
+      console.debug(
+        "fundamental: the browser added this entry for a fragment of the page on screen; it is given a key, and the browser's scrolling stands.",
+        { url: location.href, entry: entryOnScreen, hash: location.hash },
+      );
+      return;
+    }
+    remember(entryOnScreen, CAUSE.HISTORY);
+    entryOnScreen = entryKey();
+    restore();
   });
 
   // The entry on screen is left without a navigation when the page is hidden; what is

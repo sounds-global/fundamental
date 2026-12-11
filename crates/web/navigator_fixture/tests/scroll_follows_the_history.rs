@@ -5,14 +5,10 @@
 //! smooth scrolling in its CSS, and every place is still reached at once.
 
 use fundamental_navigator_fixture::{
-    Fixture, PANE, SIDEBAR, Scroller, UNTIL_SHOWN, WINDOW, assert_no_console_error, follow,
-    in_the_browser, literal, offset, open, scroll, scroll_to_the_link, step,
+    Fixture, PANE, SIDEBAR, WINDOW, assert_no_console_error, every_frame_at, follow,
+    in_the_browser, offset, open, scroll, scroll_to_the_link, step, watch_frames,
 };
 use fundamental_test_browser::Page;
-
-/// How many frames showing a page are looked at once it is shown: more than a smooth scroll
-/// would take to start moving.
-const FRAMES: usize = 20;
 
 /// Opens the fixed shell's page at `path`, and checks that its window cannot scroll.
 async fn open_in_the_pane(page: &Page, fixture: &Fixture, path: &str) {
@@ -22,47 +18,6 @@ async fn open_in_the_pane(page: &Page, fixture: &Fixture, path: &str) {
         .await
         .expect("the window's height");
     assert!(fixed, "the window of the fixed shell does not scroll");
-}
-
-/// Starts writing down, in every frame the page draws from now, its heading and how far down
-/// `scroller` is.
-async fn watch_frames(page: &Page, scroller: &Scroller) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ window.__frames = []; const draw = () => {{ \
-               window.__frames.push([document.querySelector('h1')?.textContent ?? '', {}]); \
-               requestAnimationFrame(draw); }}; \
-             requestAnimationFrame(draw); return true; }})()",
-            scroller.offset_script()
-        ))
-        .await
-        .expect("the frames are watched");
-}
-
-/// How far down the watched scroller was in each of the first [`FRAMES`] frames that showed
-/// the page headed `heading`.
-async fn frames_showing(page: &Page, heading: &str) -> Vec<i64> {
-    let showing = format!(
-        "window.__frames.filter(([heading]) => heading === {}).map(([, top]) => top)",
-        literal(heading)
-    );
-    page.wait_for(&format!("{showing}.length >= {FRAMES}"), UNTIL_SHOWN)
-        .await
-        .expect("the page is drawn");
-    let offsets: Vec<i64> = page
-        .eval(&format!("{showing}.slice(0, {FRAMES})"))
-        .await
-        .expect("the frames drawn");
-    offsets
-}
-
-/// Asserts that every frame that showed `heading` showed it at `offset`.
-async fn every_frame_at(page: &Page, heading: &str, offset: i64) {
-    let offsets = frames_showing(page, heading).await;
-    assert!(
-        offsets.iter().all(|top| *top == offset),
-        "{heading} is shown at {offset} from its first frame: {offsets:?}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

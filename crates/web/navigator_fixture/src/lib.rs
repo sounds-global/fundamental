@@ -43,11 +43,18 @@
 //! (`#onward`); and a nested layout, `pages/pane/layout.rs`, a fixed shell in which a sidebar of
 //! its own (`.pane-sidebar`) and the content pane (`.pane`) each scroll and the window does not,
 //! around `/pane/one` and `/pane/two`, each longer than the pane with a link to the other at its
-//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`,
-//! and link `/scroll.css`, which `src/routes.rs` serves and which sets smooth scrolling on the
-//! window, the sidebar and the pane. A probe says in the console what it runs and reads `/probe`
-//! with its query; the bundle's hydration set-up gives every island the async defaults and the
-//! page's `Ticks`.
+//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`:
+//! their lines are in sections headed `#part-1` to `#part-4`, below links to a section of the
+//! same page and of the other one, and to fragments of the other one that name nothing, hold
+//! markup or hold a selector. They link `/scroll.css`, which `src/routes.rs` serves and which
+//! sets smooth scrolling on the window, the sidebar and the pane, unless the person asked for
+//! reduced motion, and a `scroll-padding-top` of 48 pixels on the window and the pane.
+//! `src/scroller.rs` names what scrolls on them ([`WINDOW`], [`PANE`], [`SIDEBAR`]); [`offset`]
+//! reads how far down one is, [`scroll`] scrolls it, [`scroll_to_the_link`] scrolls down to the
+//! page's `#onward`, [`reduce_motion`] asks for reduced motion, and [`watch_frames`],
+//! [`frames_showing`] and [`every_frame_at`] read where it was in each frame the page drew. A
+//! probe says in the console what it runs and reads `/probe` with its query; the bundle's
+//! hydration set-up gives every island the async defaults and the page's `Ticks`.
 //!
 //! # Adding to it
 //!
@@ -95,14 +102,17 @@
 mod assert_no_console_error;
 mod bundle;
 mod components;
+mod every_frame_at;
 mod fixture;
 mod follow;
+mod frames_showing;
 mod in_the_browser;
 mod islands;
 mod long_page;
 mod offset;
 mod open;
 mod real_bundle;
+mod reduce_motion;
 mod routes;
 mod scroll;
 mod scroll_to_the_link;
@@ -110,10 +120,13 @@ mod scroller;
 mod stand_in;
 mod unbuilt;
 mod until_live;
+mod watch_frames;
 
 pub use assert_no_console_error::assert_no_console_error;
+pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
 pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};
+pub use frames_showing::{FRAMES, frames_showing};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
@@ -123,11 +136,13 @@ pub use islands::Islands;
 pub(crate) use long_page::long_page;
 pub use offset::offset;
 pub use open::open;
+pub use reduce_motion::reduce_motion;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
 pub use until_live::until_live;
+pub use watch_frames::watch_frames;
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.

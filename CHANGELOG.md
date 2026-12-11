@@ -9,6 +9,16 @@ The first public release.
 
 ### Added
 
+- Links to a section work after a navigation. A link to a `#fragment` of another page opens that
+  page with the element of that id at the top of its scroll container (the window, or a content
+  pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
+  keeps it clear of a sticky header and the page's `scroll-behavior` and the person's
+  reduced-motion setting decide the motion; the navigator sets none. A fragment that names no
+  element opens the page at the top. A fragment is only looked up as an id, never read as a
+  selector or put into the page as markup. A link to a section of the page on screen makes no
+  request: the browser scrolls and the address shows the fragment, and Back and Forward between
+  the two entries put the page back where the person left each. Back to a page opened at a
+  section returns to where the person had scrolled, not to the section.
 - Scroll follows the history as on a page load. The navigator takes scroll restoration over
   from the browser: a page reached by a link starts at the top, of the window and of each
   element around the slots that scrolls on its own (a content pane inside a fixed shell), and
@@ -60,6 +70,14 @@ The first public release.
   navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
   beside what a page's script stored there; an entry whose state a script set to something other
   than a plain object keeps that value and goes without a key, with a console warning.
+- `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
+  in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
+  the navigation request header with the resource awaited and the document sent whole. It is
+  `navigation/navigate` in `benches/instructions.rs` (with its count in
+  `benches/baseline/aarch64.json`) and in `benches/wall.rs`. `NavigationRender::new` and
+  `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
+  cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
+  step that failed and keeping its cause as the error's source.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation

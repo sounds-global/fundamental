@@ -1,3 +1,15 @@
+//! Something on a fixture page that scrolls, and the ones its pages have.
+
+    /// The script that names it: `window`, or an element.
+
+
+    /// The script that reads where the top of what it shows is, in the viewport: `0` for the
+    /// window, an element's own top edge.
+    pub fn top_script(&self) -> String {
+        format!("(({target}).getBoundingClientRect?.().top ?? 0)")
+
+
+
 //! What scrolls on a fixture page, by the script that names it.
 
 /// Something on the page that scrolls, by the script that names it.

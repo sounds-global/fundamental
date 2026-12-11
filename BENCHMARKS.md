@@ -13,7 +13,9 @@ request.
 | Soak | `fun bench soak --duration 10m` | memory stays flat and nothing fails over time | by hand, `bench` workflow |
 | Fault | `fun bench fault` | no acknowledged write is lost or made twice through a database restart, a NATS outage and a partition | by hand, `bench` workflow |
 
-Every number below was measured once, with the command beside it, at commit `538f7d8`.
+Every number below was measured once, with the command beside it, at commit `538f7d8`, except
+`navigation/navigate`, added later and measured on the same machine at commit `17b01f4`. Its
+wall mean's 95% confidence interval is within ±4%, wider than the others'.
 
 ## The machine
 
@@ -39,6 +41,7 @@ and a call (what it does per request). `benches/instructions.rs` counts the call
 | Bench | The call |
 |---|---|
 | `render/page` | a page of plain Leptos parts (a header, a navigation, 50 rows with a link and a badge, a form) rendered to HTML under the islands' shared context a served page has |
+| `navigation/navigate` | a navigation render: a request carrying the navigation request header for a page in two nested layouts, each in its slot, whose list of 20 rows a non-blocking resource loads; the resource is awaited and the document collected whole, with no fallback and no swap script |
 | `action/dispatch` | an `#[action]` mounted by `mount_actions!`, dispatched through the router with a JSON body: the route matched, the body read, the handler run, the answer serialised |
 | `query/select_sql`, `update_sql`, `select_cql` | a YSQL `SELECT` with ten filters, a bulk `UPDATE` of ten columns, a YCQL `SELECT` on ten clustering columns |
 | `migration/diff`, `generate`, `differences` | a 50-table schema against a database one column and one index behind on every table: the differ, the next migration's statements, and the snapshot comparison |
@@ -83,6 +86,7 @@ valgrind and the runner installed: `cargo bench -p fundamental_bench --bench ins
 | Bench | Instructions |
 |---|---:|
 | `render/page` | 188,098 |
+| `navigation/navigate` | 187,953 |
 | `action/dispatch` | 16,087 |
 | `query/select_sql` | 28,145 |
 | `query/update_sql` | 24,691 |
@@ -114,6 +118,7 @@ there.
 | Bench | Mean |
 |---|---:|
 | `render/page` | 13.10 µs |
+| `navigation/navigate` | 17.77 µs |
 | `action/dispatch` | 1.49 µs |
 | `query/select_sql` | 2.29 µs |
 | `query/update_sql` | 1.75 µs |
