@@ -203,9 +203,15 @@ impl WorkspaceManifest {
         let added = workspace.ensure_sqlx_sqlite_patch()?;
         if added {
             workspace.save()?;
-            ui.status(format!("added the `{SQLX_SQLITE}` patch to {FILE}"));
+            Self::report_sqlx_sqlite_patch_added(ui);
         }
         Ok(added)
+    }
+
+    /// Tells the developer the `sqlx-sqlite` patch was added to the root manifest; called once
+    /// the manifest holding it is saved, by a command that made the edit within its own.
+    pub(crate) fn report_sqlx_sqlite_patch_added(ui: &Ui) {
+        ui.status(format!("added the `{SQLX_SQLITE}` patch to {FILE}"));
     }
 
     /// Adds `sqlx-sqlite = { git = "<the framework's repository>" }` to `[patch.crates-io]`,

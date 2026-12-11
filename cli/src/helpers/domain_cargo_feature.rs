@@ -63,6 +63,17 @@ impl DomainCargoFeature {
         }
     }
 
+    /// Whether a domain declaring it puts sqlx in the workspace's crate graph, and so needs the
+    /// `sqlx-sqlite` patch: `sync-server` and `events`, whose `fundamental/sync_server` and
+    /// `fundamental/nats` pull it. Cargo resolves every feature a member declares, whether an
+    /// app asks for it or not.
+    pub(crate) const fn brings_sqlx(self) -> bool {
+        match self {
+            Self::SyncServer | Self::Events => true,
+            Self::Server | Self::Sync | Self::Device | Self::Authz => false,
+        }
+    }
+
     /// The other features its entries name, which a domain must declare beside it.
     pub(crate) const fn implies(self) -> &'static [Self] {
         match self {
@@ -202,6 +213,18 @@ mod tests {
             .filter(|feature| feature.is_slice_sync())
             .collect();
         assert_eq!(sync, [Sync, Device, SyncServer]);
+    }
+
+    #[test]
+    fn only_the_sync_server_and_events_bring_sqlx() {
+        let bringing: Vec<_> = DomainCargoFeature::ALL
+            .into_iter()
+            .filter(|feature| feature.brings_sqlx())
+            .collect();
+        assert_eq!(
+            bringing,
+            [DomainCargoFeature::SyncServer, DomainCargoFeature::Events]
+        );
     }
 
     #[test]

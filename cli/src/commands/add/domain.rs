@@ -16,7 +16,9 @@ use crate::{CliError, CliResult, CommandContext};
 
 /// Scaffold `domain/<name>/` as `fun new` scaffolds its domain for the same `--with`, register it
 /// as a workspace member and a workspace dependency, make it depend on each `--on` domain, and
-/// add it to each `--app` app, asking it for the features the app asks of its first domain.
+/// add it to each `--app` app, asking it for the features the app asks of its first domain. A
+/// domain that declares a feature pulling sqlx (`events`, `sync-server`) adds the `sqlx-sqlite`
+/// patch to a workspace that lacks it, and reports it.
 ///
 /// Every refusal comes before anything is written.
 ///
@@ -86,7 +88,7 @@ pub(crate) fn run(args: AddDomainArgs, ctx: CommandContext) -> CliResult<()> {
     for base in &addition.plan.bases {
         info!(on = base.package(), "the domain now depends on another");
     }
-    register_in_workspace(&project, &domain)?;
+    register_in_workspace(&project, &domain, addition.brings_sqlx(), ui)?;
     for wiring in &wired {
         wiring.save(&domain)?;
     }
@@ -175,26 +177,41 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
     }
 }
 
-/// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
+/// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`,
+/// and, when it `brings_sqlx`, makes sure the workspace patches `sqlx-sqlite`, reporting on `ui`
+/// a patch it added.
 ///
-/// The root `Cargo.toml` is read once, takes both edits and is written once, so a failed edit
+/// The root `Cargo.toml` is read once, takes every edit and is written once, so a failed edit
 /// leaves it as it was.
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the root `Cargo.toml` cannot be read or written,
 /// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
 /// `workspace` or `dependencies` entry is not a table or its `members` not an array.
-#[instrument(skip_all, fields(package = domain.package()))]
+#[instrument(skip(project, domain, ui), fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
-fn register_in_workspace(project: &Project, domain: &DomainCrate) -> CliResult<()> {
+fn register_in_workspace(
+    project: &Project,
+    domain: &DomainCrate,
+    brings_sqlx: bool,
+    ui: &Ui,
+) -> CliResult<()> {
     let mut workspace = WorkspaceManifest::load(project.root())?;
     workspace.ensure_workspace_member(domain.dir())?;
     workspace.declare_workspace_path_dependency(domain.package(), domain.dir())?;
+    let patched = brings_sqlx && workspace.ensure_sqlx_sqlite_patch()?;
     workspace.save()?;
     info!(dir = domain.dir(), "registered the domain in the workspace");
+    if patched {
+        WorkspaceManifest::report_sqlx_sqlite_patch_added(ui);
+    } else if !brings_sqlx {
+        debug!(
+            "the domain declares no feature that brings sqlx; the sqlx-sqlite patch is not checked"
+        );
+    }
     Ok(())
 }
 
@@ -365,6 +382,17 @@ struct DomainAdditionPlan {
 }
 
 impl DomainAdditionPlan {
+    /// Whether the new domain declares a feature that [brings sqlx](DomainCargoFeature::brings_sqlx),
+    /// for its contents or for the apps it is added to.
+    fn brings_sqlx(&self) -> bool {
+        DomainContent::features_of(
+            self.plan.contents.as_slice(),
+            self.plan.asked_features.iter().copied(),
+        )
+        .into_iter()
+        .any(DomainCargoFeature::brings_sqlx)
+    }
+
     /// The review shown before anything is written.
     fn print_review(&self, ui: &Ui) {
         let domain = self.plan.scaffolded_domain();

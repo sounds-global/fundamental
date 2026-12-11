@@ -28,7 +28,9 @@ const TAILWIND_CSS_COMMAND: &str = "tailwindcss -i styles/input.css -o dist/app.
 /// replaced. A domain that lacks the feature (`sync-server` for the sync surface, `events` for a
 /// worker) has it added, and the output says so. A worker's sample message is written into the
 /// `events` module of the app's first domain, which is added when the domain lacks it. A
-/// `--domain` given to any other surface than web is ignored, and the output says so.
+/// `--domain` given to any other surface than web is ignored, and the output says so. A server
+/// surface, which pulls sqlx, adds the `sqlx-sqlite` patch to a workspace that lacks it, and
+/// reports it; the native surface never does.
 ///
 /// # Errors
 /// A [`CliError`] if the project or app cannot be found, the surface is already declared, a
@@ -78,7 +80,25 @@ pub(crate) fn run(args: AddSurfaceArgs, ctx: CommandContext) -> CliResult<()> {
         SurfaceRoute::Native(files) => add_native(&project, &args, &files, ui)?,
         SurfaceRoute::BuilderLine => add_builder_line(&project, &manifest, &args, ui)?,
     }
+    patch_sqlx_when_brought(project.root(), args.kind, ui)?;
     ui.blank();
+    Ok(())
+}
+
+/// Adds the `sqlx-sqlite` patch to the workspace rooted at `root` when the surface `kind`
+/// [brings sqlx](Surface::brings_sqlx), reporting it on `ui`; when it does not, that is logged.
+///
+/// # Errors
+/// What [`WorkspaceManifest::add_sqlx_sqlite_patch`] refuses.
+fn patch_sqlx_when_brought(root: &Path, kind: Surface, ui: &Ui) -> CliResult<()> {
+    if kind.brings_sqlx() {
+        WorkspaceManifest::add_sqlx_sqlite_patch(root, ui)?;
+    } else {
+        debug!(
+            kind = kind.as_str(),
+            "the surface brings no sqlx; the sqlx-sqlite patch is not checked"
+        );
+    }
     Ok(())
 }
 

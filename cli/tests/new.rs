@@ -1577,10 +1577,22 @@ fn adding_a_sql_database_to_a_workspace_with_the_patch_keeps_its_one_line_quietl
 }
 
 #[test]
-fn adding_a_cql_database_adds_no_patch() {
+fn adding_a_native_app_with_a_cql_database_adds_no_patch() {
     let (_tmp, root) = unpatched_worker_project();
 
-    let stdout = add_billing_app_with_db(&root, "cql");
+    let stdout = fun_stdout(
+        &root,
+        &[
+            "add",
+            "app",
+            "desk",
+            "--surfaces",
+            "native",
+            "--db",
+            "cql",
+            "--yes",
+        ],
+    );
 
     let manifest = read(&root.join("Cargo.toml"));
     assert!(!manifest.contains("[patch.crates-io]"), "{manifest}");
@@ -1605,6 +1617,190 @@ fn adding_a_sql_database_rebuilds_a_removed_patch_and_cargo_resolves_the_project
         1
     );
     assert_workspace_resolves(&root);
+}
+
+/// Runs `fun` with `args` in the project at `root`, which must succeed; its stdout.
+fn fun_stdout(root: &Path, args: &[&str]) -> String {
+    let out = fun_in(root, args);
+    assert!(out.status.success(), "fun {args:?} failed: {out:?}");
+    String::from_utf8(out.stdout).expect("stdout is utf-8")
+}
+
+/// The line `fun` prints when it adds the `sqlx-sqlite` patch.
+const PATCH_ADDED: &str = "added the `sqlx-sqlite` patch to Cargo.toml";
+
+/// Asserts the workspace at `root` patches `sqlx-sqlite` once and `stdout` says it was added.
+fn assert_patch_added(root: &Path, stdout: &str) {
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(
+        manifest.matches("[patch.crates-io]").count(),
+        1,
+        "{manifest}"
+    );
+    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
+    assert!(stdout.contains(PATCH_ADDED), "{stdout}");
+}
+
+/// Asserts the workspace at `root` has no `sqlx-sqlite` patch and `stdout` names none.
+fn assert_no_patch(root: &Path, stdout: &str) {
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(!manifest.contains("sqlx-sqlite"), "{manifest}");
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn adding_an_app_with_a_server_surface_and_no_database_adds_the_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+
+    let stdout = fun_stdout(
+        &root,
+        &["add", "app", "billing", "--surfaces", "api", "--yes"],
+    );
+
+    assert_patch_added(&root, &stdout);
+}
+
+#[test]
+fn adding_a_native_app_with_no_database_adds_no_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+
+    let stdout = fun_stdout(
+        &root,
+        &["add", "app", "desk", "--surfaces", "native", "--yes"],
+    );
+
+    assert_no_patch(&root, &stdout);
+}
+
+#[test]
+fn adding_a_server_surface_adds_the_patch_to_a_workspace_without_it() {
+    for kind in ["api", "socket", "sync", "web"] {
+        let (_tmp, root) = unpatched_worker_project();
+
+        let stdout = fun_stdout(&root, &["add", "surface", kind]);
+
+        assert_patch_added(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_worker_surface_adds_the_patch_to_a_workspace_without_it() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("app");
+    run_new("app", &root, &["--surfaces", "api", "--yes"]);
+    remove_the_sqlx_sqlite_patch(&root);
+
+    let stdout = fun_stdout(&root, &["add", "surface", "worker"]);
+
+    assert_patch_added(&root, &stdout);
+}
+
+#[test]
+fn adding_a_server_surface_to_a_workspace_with_the_patch_leaves_its_manifest_as_it_was() {
+    let (_tmp, root) = worker_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let stdout = fun_stdout(&root, &["add", "surface", "api"]);
+
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn adding_the_native_surface_adds_no_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+
+    let stdout = fun_stdout(&root, &["add", "surface", "native"]);
+
+    assert_no_patch(&root, &stdout);
+}
+
+#[test]
+fn a_refused_surface_writes_no_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(&root, &["add", "surface", "api", "--app", "nowhere"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+}
+
+#[test]
+fn a_refused_app_writes_no_patch() {
+    let (_tmp, root) = unpatched_worker_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(&root, &["add", "app", "main", "--surfaces", "api", "--yes"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
+}
+
+/// A library-only project, whose workspace has no app and so no `sqlx-sqlite` patch.
+fn library_project() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new("acme", &root, &["--yes"]);
+    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
+    (tmp, root)
+}
+
+#[test]
+fn adding_a_domain_with_events_or_slices_adds_the_patch_to_a_workspace_without_it() {
+    for with in ["events", "slices", "projections"] {
+        let (_tmp, root) = library_project();
+
+        let stdout = fun_stdout(
+            &root,
+            &["add", "domain", "billing", "--with", with, "--yes"],
+        );
+
+        assert_patch_added(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_domain_that_declares_nothing_bringing_sqlx_adds_no_patch() {
+    for with in ["none", "models,actions,authz,messages"] {
+        let (_tmp, root) = library_project();
+
+        let stdout = fun_stdout(
+            &root,
+            &["add", "domain", "billing", "--with", with, "--yes"],
+        );
+
+        assert_no_patch(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_domain_with_events_to_a_workspace_with_the_patch_keeps_its_one_line() {
+    let (_tmp, root) = worker_project();
+
+    let stdout = fun_stdout(
+        &root,
+        &["add", "domain", "billing", "--with", "events", "--yes"],
+    );
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
+    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
+    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+}
+
+#[test]
+fn a_refused_domain_writes_no_patch() {
+    let (_tmp, root) = library_project();
+    let before = read(&root.join("Cargo.toml"));
+
+    let out = fun_in(
+        &root,
+        &["add", "domain", "acme", "--with", "events", "--yes"],
+    );
+
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(read(&root.join("Cargo.toml")), before);
 }
 
 /// Adds the app `billing`, a worker with an API, to the project at `root`.
