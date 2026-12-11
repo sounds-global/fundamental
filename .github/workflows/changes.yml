@@ -1,7 +1,7 @@
 # Called by ci.yml and native.yml as their first job. It decides whether a change needs a build:
 # `code` is `false` only for a pull request that changes nothing but Markdown outside every build
 # input, and `true` otherwise. Every decision, and every fallback to a full build, is logged with
-# its reason. See practices/github-actions/required-checks.md.
+# its reason. See github-actions/required-checks in the shared practice notes.
 name: changes
 
 on:

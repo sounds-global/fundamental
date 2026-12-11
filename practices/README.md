@@ -6,21 +6,22 @@ holds it to them too.
 
 ## Two places
 
-- **Notes about this project** live in this folder: how this code base uses its stack, and its own
-  conventions. They travel with the code and are reviewed in the pull request of the ticket that
-  needed them.
-- **General notes about a technology** live once, in the shared practice notes repository named in
-  `docs/agents/stack.md`, and are reviewed in their own pull request there. A general note holds
-  nothing about a customer, a project or a person.
+- **General notes** live once, in the shared practice notes repository named in
+  `docs/agents/stack.md`, and are reviewed in their own pull request there: how to use a
+  technology, and how to build with Fundamental itself (its `fundamental` stack, written for a
+  project that uses it). A general note holds nothing about a customer, a project or a person.
+- **Notes about this project** live in this folder: only what holds in this repository alone,
+  such as its own CI lanes and internal conventions. They travel with the code and are reviewed
+  in the pull request of the ticket that needed them.
 
-When it is not clear which a finding is, it is a note about this project: that keeps it private.
+When it is not clear which a finding is, it is a general note.
 
 ## Structure
 
 One folder per stack, one note per feature:
 
 ```
-<stack>/<feature>.md          for example leptos/islands.md
+<stack>/<feature>.md          for example rust/nextest-profiles.md
 engineering/<principle>.md    principles that hold for every stack
 ```
 

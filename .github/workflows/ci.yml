@@ -20,7 +20,7 @@ env:
 # A pull request that changes only Markdown outside the build still gets every required check, by
 # the same name: each job below runs, skips its steps and succeeds. `BUILD` is true unless
 # `changes` (changes.yml) says so, so a failed `changes` runs everything. See
-# practices/github-actions/required-checks.md.
+# github-actions/required-checks in the shared practice notes.
 jobs:
   changes:
     uses: ./.github/workflows/changes.yml
