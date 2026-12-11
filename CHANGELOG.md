@@ -9,6 +9,13 @@ The first public release.
 
 ### Added
 
+- Focus moves to the new page after a navigation swaps the content, by a link or by Back and
+  Forward, so a keyboard user's next Tab starts in the new content and not in the sidebar, and
+  a screen reader reads the new page's heading. Focus goes to the element of the new content
+  with `autofocus`; otherwise to its first `h1`, given `tabindex="-1"` so it takes focus
+  without becoming a Tab stop; otherwise to the element that holds the content. The page does
+  not scroll for it. The navigator adds no live region and no other element to announce the
+  page: give every page one `h1` at the start of its content.
 - Scroll follows the history as on a page load. The navigator takes scroll restoration over
   from the browser: a page reached by a link starts at the top, of the window and of each
   element around the slots that scrolls on its own (a content pane inside a fixed shell), and

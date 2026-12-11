@@ -21,6 +21,10 @@
 // at once, in the same task that puts the content in place, so the page is never seen at
 // another place first and no smooth scrolling a page's CSS asks for animates them.
 //
+// It moves focus into the content it puts in, as a page load starts the keyboard at the top: to
+// the field that asks for it with `autofocus`, else to the new content's first heading, else to
+// the element that holds the content, without scrolling. It adds no element to announce a page.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -266,6 +270,35 @@
     return arrived;
   }
 
+  // Moves focus into the content just put in, as a page load starts the keyboard at the top of
+  // the document: to the element there that asks for it with `autofocus`; else to the content's
+  // first `h1`; else to `holder`, the element that holds the content. The heading and the
+  // holder are made focusable with `tabindex="-1"`, which keeps them out of the Tab order, so
+  // the next Tab reaches what follows in the content, not the shell. Focus moves without
+  // scrolling: the page stays where `place` put it. Focus on the new heading is what tells a
+  // screen reader the page changed; nothing is added to the page to announce it.
+  function focusArrived(holder, arrived) {
+    const first = (selector) => {
+      for (const element of arrived) {
+        const found = element.matches(selector) ? element : element.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    };
+    const asking = first("[autofocus]");
+    if (asking) {
+      asking.focus({ preventScroll: true });
+      if (document.activeElement === asking) return;
+      console.info(
+        "fundamental: the element with autofocus cannot take focus; focus goes to the heading.",
+        { url: location.href, element: asking.localName },
+      );
+    }
+    const target = first("h1") ?? holder;
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
+  }
+
   // Brings the islands in `arrived` to life, parents before their children, as the first load
   // does. A page without a bundle has none to bring to life.
   async function hydrate(arrived) {
@@ -457,6 +490,7 @@
     entryOnScreen = entryKey();
     place(cause);
     followHead(answer);
+    focusArrived(onPage[shared].parentElement ?? document.body, arrived);
     await hydrate(arrived);
   }
 

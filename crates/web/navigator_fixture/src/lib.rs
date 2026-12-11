@@ -25,6 +25,9 @@
 //! click the navigator leaves to the browser and to `/plain` and `/apart`, two answers
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
+//! `/ready` (`pages/ready.rs`), titled "Ready", whose heading is followed by a link and then a
+//! field with `autofocus`, and `/untitled` (`pages/untitled.rs`), content without a heading,
+//! both linked from `/links`;
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
 //! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
