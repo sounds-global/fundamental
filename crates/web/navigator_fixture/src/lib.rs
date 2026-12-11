@@ -87,8 +87,9 @@
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, follows a link with [`follow`], which waits until the new
 //!   page's heading shows, steps the history with [`step`], which waits until the entry's page
-//!   heading shows, reads what the stand-in recorded with [`stand_in_record`], and checks a
-//!   clean console with [`assert_no_console_error`].
+//!   heading shows, marks a node with [`mark`] and checks with [`marked`] that it is still the
+//!   same node, reads what the stand-in recorded with [`stand_in_record`], and checks a clean
+//!   console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -125,7 +126,7 @@ mod unbuilt;
 mod watch_frames;
 
 pub use assert_no_console_error::assert_no_console_error;
-pub use drive::stand_in_record;
+pub use drive::{mark, marked, stand_in_record};
 pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
 pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};

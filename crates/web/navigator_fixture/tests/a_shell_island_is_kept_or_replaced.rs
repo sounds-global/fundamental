@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use fundamental_navigator_fixture::{
     Fixture, Islands, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser,
-    in_the_browser_with, literal, open, stand_in_record,
+    in_the_browser_with, literal, mark, marked, open, stand_in_record,
 };
 use fundamental_test_browser::Page;
 use tokio::time::{Instant, sleep};
@@ -39,28 +39,6 @@ async fn click(page: &Page, selector: &str, times: usize) {
     for _ in 0..times {
         page.click(selector).await.expect("the element is clicked");
     }
-}
-
-/// Puts a mark on the first element `selector` matches: a property of the node itself, which
-/// no other node built from the same HTML carries.
-async fn mark(page: &Page, selector: &str) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ document.querySelector({}).__mark = 'kept'; return true; }})()",
-            literal(selector)
-        ))
-        .await
-        .expect("the node is marked");
-}
-
-/// Whether the first element `selector` matches is the node [`mark`] marked.
-async fn marked(page: &Page, selector: &str) -> bool {
-    page.eval(&format!(
-        "document.querySelector({})?.__mark === 'kept'",
-        literal(selector)
-    ))
-    .await
-    .expect("the node is read")
 }
 
 /// How many of `names` are `name`.

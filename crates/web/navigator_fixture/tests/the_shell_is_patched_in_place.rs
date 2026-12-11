@@ -3,8 +3,8 @@
 //! in both pages stays the same node.
 
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, open,
-    stand_in_record,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, mark, marked,
+    open, stand_in_record,
 };
 use fundamental_test_browser::Page;
 
@@ -18,29 +18,6 @@ async fn run(page: &Page, script: &str) {
         .eval(&format!("(() => {{ {script}; return true; }})()"))
         .await
         .expect("the script runs");
-}
-
-/// Puts a mark on the first element `selector` matches: a property of the node itself, which
-/// no other node built from the same HTML carries.
-async fn mark(page: &Page, selector: &str) {
-    run(
-        page,
-        &format!(
-            "document.querySelector({}).__mark = 'kept'",
-            literal(selector)
-        ),
-    )
-    .await;
-}
-
-/// Whether the first element `selector` matches is the node [`mark`] marked.
-async fn marked(page: &Page, selector: &str) -> bool {
-    page.eval(&format!(
-        "document.querySelector({})?.__mark === 'kept'",
-        literal(selector)
-    ))
-    .await
-    .expect("the node is read")
 }
 
 /// The text of the first element `selector` matches, or `null` when none does.
