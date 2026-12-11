@@ -24,7 +24,7 @@ use crate::{
     navigation_render::{BUILD_HEADER, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER},
     page::PageRefusal,
     render_options::RenderOptions,
-    render_page::{entity_address, name_the_address},
+    render_page::{answer_what_the_page_set, page_context},
 };
 
 const BODY_MARKER: &str = "<!--fundamental-async-body-->";
@@ -294,48 +294,6 @@ where
         .split_once(BODY_MARKER)
         .expect("the document shell preserves the body argument");
     (prefix.to_owned(), suffix.to_owned())
-}
-
-fn page_context<S>(ctx: &HttpContext<S>) -> PageContext
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let params = ctx
-        .params()
-        .iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    PageContext::new(params, ctx.request_id())
-        .with_query(ctx.query_raw())
-        .with_route_template(ctx.route_template().map(str::to_owned))
-        .with_principal(ctx.principal_opt().cloned())
-        .with_locale(ctx.locale().cloned())
-        .with_preferences(ctx.preferences().to_vec())
-        .with_address(entity_address(ctx))
-        .with_asset_addresses(Arc::clone(ctx.asset_addresses()))
-        .with_build_name(ctx.build_name())
-        .with_live_reload(ctx.serves_live_reload())
-        .with_document(ctx.extension::<Arc<crate::Document>>().cloned())
-        .with_shown_error(ctx.shown_error())
-}
-
-/// Puts the status and headers the page set on the response, naming its address on success.
-fn answer_what_the_page_set<S>(ctx: &HttpContext<S>, page: &PageContext)
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let status = page.take_response_status();
-    if let Some(status) = status {
-        ctx.set_response_status(status);
-    }
-    for (name, value) in page.take_response_headers() {
-        ctx.set_response_header(name, value);
-    }
-    let undisclosed =
-        ctx.segments().is_declared() && !ctx.segments().disclosable(ctx.authorized_objects());
-    if status.is_none_or(|status| (200..300).contains(&status)) && !undisclosed {
-        name_the_address(page);
-    }
 }
 
 /// Renders a page with Leptos's asynchronous SSR executor and streams the document.
