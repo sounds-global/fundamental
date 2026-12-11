@@ -28,5 +28,5 @@ module with `mod@`.
 
 rustdoc's "Linking to items by name" chapter, the section on namespaces and disambiguators
 (https://doc.rust-lang.org/rustdoc/write-documentation/linking-to-items-by-name.html), and the
-`broken_intra_doc_links` error it gives for an ambiguous link. Checked with stable rustdoc on
-2026-12-11.
+`broken_intra_doc_links` error it gives for an ambiguous link. Checked with rustdoc 1.96.0
+(ac68faa20 2026-05-25), the toolchain `rust-toolchain.toml` pins, on 2026-12-11.
