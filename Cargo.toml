@@ -20,6 +20,7 @@ fundamental_canonical_macros = { workspace = true, optional = true }
 fundamental_introspect = { workspace = true, optional = true }
 fundamental_db = { workspace = true, optional = true }
 fundamental_sql = { workspace = true, optional = true }
+fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
 fundamental_config = { workspace = true, optional = true }
@@ -73,6 +74,9 @@ secrets = ["dep:fundamental_secrets"]
 secrets-transit = ["secrets", "keys", "fundamental_secrets/transit-signer"]
 sql = ["dep:fundamental_sql", "db", "encryption", "fundamental_authz?/sql", "fundamental_db_migrator?/sql"]
 sql-test-support = ["sql", "fundamental_sql?/test-support", "fundamental_db_migrator?/test-support"]
+# The SQL repositories and the authz tuple store held in memory, for an app's tests: turn it on
+# under `[dev-dependencies]` only, since a memory database forgets everything when dropped.
+sql-memory = ["sql", "dep:fundamental_sql_memory", "fundamental_authz?/sql-memory"]
 cql = ["dep:fundamental_cql", "db", "encryption", "fundamental_app?/cql", "fundamental_authz?/cql", "fundamental_db_migrator?/cql"]
 cql-test-support = ["cql", "fundamental_cql?/test-support", "fundamental_db_migrator?/test-support"]
 offline = ["dep:fundamental_offline", "db", "fundamental_authz?/offline", "fundamental_db_migrator?/offline"]
@@ -188,6 +192,7 @@ fundamental_canonical_macros = { path = "crates/canonical_macros" }
 fundamental_introspect = { path = "crates/introspect", default-features = false }
 fundamental_cql = { path = "crates/cql" }
 fundamental_sql = { path = "crates/sql" }
+fundamental_sql_memory = { path = "crates/sql_memory" }
 fundamental_db = { path = "crates/database" }
 fundamental_db_migrator = { path = "crates/database_migrator" }
 fundamental_encryption = { path = "crates/encryption" }

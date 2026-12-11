@@ -56,6 +56,16 @@ The first public release.
   A next occurrence outside the years 2000 to 2200 the job table holds is refused with
   `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
   uses it yet; repeating jobs build on it.
+- `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
+  `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
+  schema) and get real decisions in milliseconds with no container. It implements every
+  `TupleStore` read, write and delete as the SQL store does, keeping its tuples as rows of the SQL
+  store's own tuple model; every read of one evaluation sees the tuples as they stood when it
+  began; its clock follows the wall clock until a test fixes it with `set_now`; its zookies carry
+  the new `BackendTag::Memory` (wire code `m`, name `memory`). It is behind the new `sql-memory`
+  feature of `fundamental_authz` and of `fundamental`, which also re-exports
+  `fundamental_sql_memory` as `fundamental::sql_memory`. Turn it on under `[dev-dependencies]`
+  only: the store forgets everything when its database is dropped.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.
