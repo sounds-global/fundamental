@@ -29,29 +29,9 @@ env:
 # skipped matrix job is named with `${{ matrix.os }}` unexpanded. See
 # practices/github-actions/required-checks.md.
 jobs:
+  # The decision is changes.yml's, shared with ci.yml.
   changes:
-    name: what the change touches
-    runs-on: ubuntu-latest
-    outputs:
-      code: ${{ steps.scope.outputs.code }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" = pull_request ] \
-            && git diff --name-only --no-renames "$BASE...$HEAD" | bash .github/scripts/docs-only.sh; then
-            echo "Only Markdown outside the build changed."
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
+    uses: ./.github/workflows/changes.yml
 
   native:
     name: native surfaces (${{ matrix.os }})

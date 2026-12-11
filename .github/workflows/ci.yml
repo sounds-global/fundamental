@@ -19,32 +19,11 @@ env:
 
 # A pull request that changes only Markdown outside the build still gets every required check, by
 # the same name: each job below runs, skips its steps and succeeds. `BUILD` is true unless
-# `changes` says so, so a failed `changes` runs everything. See
+# `changes` (changes.yml) says so, so a failed `changes` runs everything. See
 # practices/github-actions/required-checks.md.
 jobs:
   changes:
-    name: what the change touches
-    runs-on: ubuntu-latest
-    outputs:
-      code: ${{ steps.scope.outputs.code }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" = pull_request ] \
-            && git diff --name-only --no-renames "$BASE...$HEAD" | bash .github/scripts/docs-only.sh; then
-            echo "Only Markdown outside the build changed."
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
+    uses: ./.github/workflows/changes.yml
 
   lint:
     name: format and lints
