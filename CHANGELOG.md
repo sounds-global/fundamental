@@ -22,8 +22,9 @@ The first public release.
   address is the one clicked. In development each hand-over writes one console line naming its
   reason, with the address and the answer's status or type, never its content. Outside
   development an answer the server sent and the navigator does not trust (a `401`, a server
-  error, no navigation render, not HTML) writes none; a request or a read that fails, and an
-  answer that fits no slot of the page on screen, still writes its warning. A page knows it is
+  error, no navigation render, not HTML) writes none; a request or a read that fails, an answer
+  that ended on another origin, and an answer that fits no slot of the page on screen still
+  write their warning. A page knows it is
   in development when its router serves the development live reload (`Router::live_reload`):
   the navigator's script tag then carries `data-fundamental-development`.
 - The authorization engine answers many questions in one read scope. `Questions` (in

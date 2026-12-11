@@ -10,9 +10,10 @@
 // of the address: a request that fails, a 401, a server error, an answer that is no navigation
 // render or not HTML, and one that ended on another origin. An answer the server sent and the
 // navigator does not trust says why in one console line in development and in none outside it;
-// a request or a read that fails, and an answer that fits no slot of the page on screen, says
-// why in one warning in every build. A not-found page, and any other client error that is a
-// navigation render, is swapped in under the root layout, inside the shell.
+// a request or a read that fails, an answer that ended on another origin, and an answer that
+// fits no slot of the page on screen, says why in one warning in every build. A not-found page,
+// and any other client error that is a navigation render, is swapped in under the root layout,
+// inside the shell.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
@@ -176,18 +177,11 @@
     else loadWhole(url, cause);
   }
 
-  // Why the answer `response`, which ended at `arrivedAt`, is not one to swap in, with what to
-  // log beside it; or null when it is. Only the answer's address, status and headers are read,
-  // never its body: an answer from another origin is refused before anything of it is read. A
-  // not-found page and any other client error that is a navigation render are trusted: they
-  // are swapped in under the root layout, inside the shell.
-  function distrust(response, arrivedAt) {
-    // The request's same-origin mode already fails a redirect to another origin before any
-    // answer exists. This check stays as a second guard, so no change to how the request is
-    // made can ever let a foreign answer be read into the shell.
-    if (arrivedAt.origin !== location.origin) {
-      return ["the answer came from another origin", { answeredFrom: arrivedAt.origin }];
-    }
+  // Why the answer `response`, which the server of this origin sent, is not one to swap in, with
+  // what to log beside it; or null when it is. Only the answer's status and headers are read,
+  // never its body. A not-found page and any other client error that is a navigation render are
+  // trusted: they are swapped in under the root layout, inside the shell.
+  function distrust(response) {
     const status = response.status;
     if (status === 401) return ["the answer is a 401: the page asks for a signed-in reader", { status }];
     if (status >= 500) return ["the answer is a server error", { status }];
@@ -376,7 +370,17 @@
     }
     if (current !== navigation) return;
     const arrivedAt = new URL(response.url || url);
-    const distrusted = distrust(response, arrivedAt);
+    // The request's same-origin mode already fails a redirect to another origin before any
+    // answer exists. This check stays as a second guard, so no change to how the request is
+    // made can ever let a foreign answer be read into the shell. It is checked before anything
+    // of the answer is read, and it is no answer the server meant to send: it warns in every
+    // build.
+    if (arrivedAt.origin !== location.origin) {
+      current = null;
+      fallBack(url, cause, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
+      return;
+    }
+    const distrusted = distrust(response);
     if (distrusted) {
       current = null;
       handOver(url, cause, ...distrusted);

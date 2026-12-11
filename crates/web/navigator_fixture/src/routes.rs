@@ -53,8 +53,9 @@ const MOVED_TO: &str = "/second?from=moved";
 /// navigation render that is not HTML), `/moved` (a redirect within the app) and `/away` (a
 /// redirect to another origin).
 ///
-/// Served in development ([`Served::InDevelopment`]), `served/` is read from disk and the development live reload is mounted, as
-/// an app in development serves its files: every page then knows it is in development.
+/// Served in development ([`Served::InDevelopment`]), `served/` is read from disk and the
+/// development live reload is mounted, as an app in development serves its files: every page then
+/// knows it is in development.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
