@@ -1,6 +1,4 @@
-//! A page with nested layouts rendered as a navigation render, as a served page answers a
-//! request that carries the navigation request header.
-
+use std::fmt::{Debug, Display};
 use std::pin::pin;
 
 use fundamental_server::{HttpContext, RequestHeaders};
@@ -9,22 +7,17 @@ use fundamental_web::{
 };
 use futures::StreamExt;
 use leptos::prelude::*;
-use tokio::{runtime::Runtime, task::yield_now};
+use tokio::{
+    runtime::{Builder, Runtime},
+    task::yield_now,
+};
+use tracing::{error, instrument};
 
-/// How many rows the page's resource loads.
-pub const ROWS: usize = 20;
+use super::{Navigated, ROWS};
+use crate::BenchError;
 
 /// The fallback the resource's `<Suspense/>` shows while it is pending.
 const PENDING: &str = "Loading projects";
-
-/// A navigation render's answer: the document and whether it named itself one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Navigated {
-    /// The document, sent whole.
-    pub document: String,
-    /// Whether the answer carried the navigation render's response header.
-    pub named: bool,
-}
 
 /// The runtime a navigation render waits for its resources on.
 #[derive(Debug)]
@@ -35,54 +28,76 @@ pub struct NavigationRender {
 impl NavigationRender {
     /// The runtime, built once as a server builds it.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// When the operating system refuses a current-thread runtime: the bench cannot run.
-    #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "a bench fixture; a runtime that cannot start ends the run"
-    )]
-    pub fn new() -> Self {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+    /// [`BenchError::Workload`] when the operating system refuses a current-thread runtime.
+    #[instrument(name = "bench.navigation_render.new")]
+    pub fn new() -> Result<Self, BenchError> {
+        Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("a current-thread runtime");
-        Self { runtime }
+            .map(|runtime| Self { runtime })
+            .map_err(|cause| failed("start its runtime", &cause))
+            .inspect_err(log_failure)
     }
 
     /// Renders the page once as a navigation render: a request with the navigation request
-    /// header, its resource awaited and the document collected whole. None if the page refused
-    /// or its body was not UTF-8.
-    #[must_use]
-    pub fn render(&self) -> Option<Navigated> {
-        let ctx = navigation();
+    /// header, its resource awaited and the document collected whole.
+    ///
+    /// # Errors
+    ///
+    /// [`BenchError::Workload`] naming the step that failed: the page refused, a chunk of its
+    /// body failed, or the body was not UTF-8.
+    #[instrument(name = "bench.navigation_render.render", skip(self))]
+    pub fn render(&self) -> Result<Navigated, BenchError> {
+        self.render_page(page).inspect_err(log_failure)
+    }
+
+    /// Renders `view_fn` as a navigation render at the page's address.
+    fn render_page<F, V>(&self, view_fn: F) -> Result<Navigated, BenchError>
+    where
+        F: FnOnce() -> V,
+        V: IntoView + 'static,
+    {
+        let ctx = navigation_request();
         let document = self.runtime.block_on(async {
-            let response = render_page_stream(&ctx, page, document).await.ok()?;
+            let response = render_page_stream(&ctx, view_fn, shell_document)
+                .await
+                .map_err(|cause| failed("render the page", &cause))?;
             let mut stream = pin!(response.into_stream());
             let mut body = Vec::new();
             while let Some(chunk) = stream.next().await {
-                body.extend_from_slice(&chunk.ok()?);
+                body.extend_from_slice(&chunk.map_err(|cause| failed("read the body", &cause))?);
             }
-            String::from_utf8(body).ok()
+            String::from_utf8(body).map_err(|cause| failed("read the body as UTF-8", &cause))
         })?;
-        let named = ctx
+        let has_navigation_render_header = ctx
             .response_headers()
             .take()
             .iter()
             .any(|(name, _)| name == NAVIGATION_RENDER_HEADER);
-        Some(Navigated { document, named })
+        Ok(Navigated {
+            document,
+            has_navigation_render_header,
+        })
     }
 }
 
-impl Default for NavigationRender {
-    fn default() -> Self {
-        Self::new()
+/// The [`Workload`](BenchError::Workload) error for the navigation render's `step`.
+fn failed(step: &str, cause: &impl Display) -> BenchError {
+    BenchError::Workload {
+        workload: "navigation".to_owned(),
+        step: step.to_owned(),
+        cause: cause.to_string(),
     }
+}
+
+fn log_failure(failure: &impl Debug) {
+    error!(error = ?failure);
 }
 
 /// A request for `/teams/sounds/projects` that carries the navigation request header.
-fn navigation() -> HttpContext<()> {
+fn navigation_request() -> HttpContext<()> {
     let headers: RequestHeaders = [(NAVIGATE_HEADER.to_owned(), "1".to_owned())]
         .into_iter()
         .collect();
@@ -94,7 +109,8 @@ fn navigation() -> HttpContext<()> {
         .with_headers(headers)
 }
 
-fn document(_: &PageContext, body: &str) -> String {
+/// The shell the rendered body is placed in.
+fn shell_document(_: &PageContext, body: &str) -> String {
     format!("<!doctype html><html><head><title>Projects</title></head><body>{body}</body></html>")
 }
 
@@ -155,15 +171,38 @@ fn projects() -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
+    use fundamental_core::{AnyError, Error as _};
+    use fundamental_server::ServerError;
+    use fundamental_web::use_query_prefetch;
+
     use super::*;
 
     fn navigated() -> Navigated {
-        NavigationRender::new().render().expect("the page renders")
+        NavigationRender::new()
+            .and_then(|fixture| fixture.render())
+            .expect("the page renders")
+    }
+
+    /// A page whose blocking query fails, so the page refuses.
+    fn refusing_page() -> impl IntoView {
+        let names = use_query_prefetch!(@blocking || async {
+            Err::<Vec<String>, AnyError>(AnyError::new(ServerError::internal(
+                "the projects are unreachable",
+            )))
+        });
+        view! {
+            <Suspense fallback=|| ()>
+                {move || Suspend::new(async move {
+                    let resource = *names;
+                    let _ = resource.await;
+                })}
+            </Suspense>
+        }
     }
 
     #[test]
-    fn the_answer_names_itself_a_navigation_render() {
-        assert!(navigated().named);
+    fn the_answer_carries_the_navigation_render_header() {
+        assert!(navigated().has_navigation_render_header);
     }
 
     #[test]
@@ -186,9 +225,23 @@ mod tests {
 
     #[test]
     fn a_fixture_renders_again_and_again() {
-        let fixture = NavigationRender::new();
+        let fixture = NavigationRender::new().expect("a runtime");
         let first = fixture.render().expect("the first render");
         let second = fixture.render().expect("the second render");
         assert_eq!(first.document.len(), second.document.len());
+    }
+
+    #[test]
+    fn a_refused_page_names_the_step_that_failed() {
+        let fixture = NavigationRender::new().expect("a runtime");
+        let error = fixture
+            .render_page(refusing_page)
+            .expect_err("the page refuses");
+        assert_eq!(error.error_code(), "BENCH_015");
+        assert!(
+            matches!(&error, BenchError::Workload { workload, step, .. }
+                if workload == "navigation" && step == "render the page"),
+            "{error:?}"
+        );
     }
 }

@@ -13,6 +13,7 @@ use std::hint::black_box;
 
 use gungraun::prelude::*;
 
+use fundamental_bench::BenchError;
 use fundamental_bench::workloads as w;
 use fundamental_bench::workloads::action::ActionDispatch;
 use fundamental_bench::workloads::config::ConfigLoad;
@@ -36,15 +37,19 @@ fn page(_: ()) -> String {
 
 library_benchmark_group!(name = render, benchmarks = [page]);
 
+#[expect(
+    clippy::expect_used,
+    reason = "a bench fixture; a runtime that cannot start ends the run"
+)]
 fn navigated() -> NavigationRender {
-    let navigation = NavigationRender::new();
-    black_box(navigation.render());
+    let navigation = NavigationRender::new().expect("a current-thread runtime");
+    black_box(navigation.render()).expect("the page renders");
     navigation
 }
 
 #[library_benchmark]
 #[bench::nested_layouts(setup = navigated)]
-fn navigate(navigation: NavigationRender) -> (Option<Navigated>, NavigationRender) {
+fn navigate(navigation: NavigationRender) -> (Result<Navigated, BenchError>, NavigationRender) {
     (black_box(navigation.render()), navigation)
 }
 

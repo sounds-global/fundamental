@@ -15,8 +15,12 @@ fn bench_render(c: &mut Criterion) {
     c.bench_function("render/page", |b| b.iter(|| black_box(render::page())));
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a bench fixture; a runtime that cannot start ends the run"
+)]
 fn bench_navigation(c: &mut Criterion) {
-    let navigation = NavigationRender::new();
+    let navigation = NavigationRender::new().expect("a current-thread runtime");
     c.bench_function("navigation/navigate", |b| {
         b.iter(|| black_box(navigation.render()));
     });

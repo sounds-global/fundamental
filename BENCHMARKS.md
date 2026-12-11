@@ -14,8 +14,8 @@ request.
 | Fault | `fun bench fault` | no acknowledged write is lost or made twice through a database restart, a NATS outage and a partition | by hand, `bench` workflow |
 
 Every number below was measured once, with the command beside it, at commit `538f7d8`, except
-`navigation/navigate`, added later and measured on the same machine when it was added. Its wall
-mean's 95% confidence interval is within ±4%, wider than the others'.
+`navigation/navigate`, added later and measured on the same machine at commit `17b01f4`. Its
+wall mean's 95% confidence interval is within ±4%, wider than the others'.
 
 ## The machine
 

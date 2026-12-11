@@ -192,6 +192,21 @@ pub enum BenchError {
         /// Why it failed.
         cause: String,
     },
+
+    /// A workload's setup or its measured call failed, so it has nothing to measure.
+    #[error(
+        code = "BENCH_015",
+        message = "the {workload} workload could not {step}: {cause}",
+        status = 500
+    )]
+    Workload {
+        /// The workload (`navigation`).
+        workload: String,
+        /// What it was doing.
+        step: String,
+        /// Why it failed.
+        cause: String,
+    },
 }
 
 impl BenchError {
