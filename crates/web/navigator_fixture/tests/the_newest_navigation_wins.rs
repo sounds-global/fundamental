@@ -5,47 +5,18 @@
 //! `/slow` answers only once a test lets it go, so every test here clicks its link, acts while
 //! that answer is held, and then lets it go.
 
-use std::time::Duration;
-
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, LET_GO, assert_no_console_error, in_the_browser, open,
+    Fixture, LET_GO, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, literal, open, path, shows, title,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-use serde_json::to_string;
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// The link to the page whose answer is held back.
 const SLOW: &str = "nav a[href='/slow']";
 
 /// How the browser words a request the page itself cancelled.
 const ABORTED: &str = "net::ERR_ABORTED";
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    to_string(text).expect("a string as JSON")
-}
-
-/// Waits until the page's heading reads `heading`.
-async fn shows(page: &Page, heading: &str) {
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the page is shown");
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    shows(page, heading).await;
-}
 
 /// Clicks the link to `/slow`, whose answer stays on its way until [`let_go`].
 async fn click_slow(page: &Page) {
@@ -70,18 +41,6 @@ async fn let_go(page: &Page, fixture: &Fixture) {
     assert!(arrived, "the answer of /slow goes once it is let go");
 }
 
-/// The page's address, without its origin.
-async fn path(page: &Page) -> String {
-    page.eval("location.pathname + location.search")
-        .await
-        .expect("the address")
-}
-
-/// The browser tab's title.
-async fn title(page: &Page) -> String {
-    page.eval("document.title").await.expect("the title")
-}
-
 /// How many entries the tab's history holds.
 async fn entries(page: &Page) -> u32 {
     page.eval("history.length").await.expect("the history")
@@ -97,16 +56,6 @@ fn slow_navigations(page: &Page) -> Vec<SeenRequest> {
                 && request.header(NAVIGATE_HEADER).is_some()
         })
         .collect()
-}
-
-/// Asserts that no document was loaded after the page was opened.
-fn no_document_after_open(page: &Page) {
-    let documents = page
-        .requests()
-        .into_iter()
-        .filter(|request| request.resource == ResourceType::Document)
-        .count();
-    assert_eq!(documents, 1, "{:?}", page.requests());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -208,6 +157,7 @@ async fn the_same_slow_link_clicked_twice_is_applied_once() {
 async fn an_aborted_request_is_no_failure() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
+        let before = page.requests().len();
         let _: bool = page
             .eval("(() => { window.__stayed = true; return true; })()")
             .await
@@ -220,7 +170,7 @@ async fn an_aborted_request_is_no_failure() {
             .await
             .expect("the window is read");
         assert!(stayed, "the page was not loaded whole");
-        no_document_after_open(page);
+        assert_no_document_since(page, before);
         assert_no_console_error(page);
     })
     .await;

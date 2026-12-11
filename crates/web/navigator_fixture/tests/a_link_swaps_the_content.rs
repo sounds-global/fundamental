@@ -1,33 +1,12 @@
 //! A click on a link to another page of the app changes only the content: the navigator fetches
 //! the page's navigation render and swaps what lies below the deepest slot both pages share.
 
-use std::time::Duration;
-
 use fundamental::web::NAVIGATE_HEADER;
-use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
+use fundamental_navigator_fixture::{
+    Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, literal, open, requests_since,
+};
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// Puts a mark on the first element `selector` matches: a property of the node itself, which
 /// no other node built from the same HTML carries.
@@ -51,11 +30,6 @@ async fn marked(page: &Page, selector: &str) -> bool {
     .expect("the node is read")
 }
 
-/// The requests the page made after its first `before`.
-fn since(page: &Page, before: usize) -> Vec<SeenRequest> {
-    page.requests().into_iter().skip(before).collect()
-}
-
 /// Whether `request` asked for a navigation render.
 fn navigates(request: &SeenRequest) -> bool {
     request.header(NAVIGATE_HEADER).is_some()
@@ -67,17 +41,12 @@ async fn a_click_fetches_the_page_and_requests_no_document() {
         open(page, fixture, "/").await;
         let before = page.requests().len();
         follow(page, "nav a[href='/second']", "Second").await;
-        let requests = since(page, before);
+        let requests = requests_since(page, before);
         let fetched: Vec<&SeenRequest> = requests.iter().filter(|r| navigates(r)).collect();
         assert_eq!(fetched.len(), 1, "{requests:?}");
         assert_eq!(fetched[0].resource, ResourceType::Fetch, "{requests:?}");
         assert!(fetched[0].url.ends_with("/second"), "{requests:?}");
-        assert!(
-            !requests
-                .iter()
-                .any(|request| request.resource == ResourceType::Document),
-            "{requests:?}"
-        );
+        assert_no_document_since(page, before);
         assert_no_console_error(page);
     })
     .await;
@@ -211,7 +180,10 @@ async fn reaches_the_window_uncancelled(page: &Page, selector: &str, init: &str)
 /// requests answered include it, however slow the runner.
 async fn navigations_up_to_a_taken_click(page: &Page, before: usize) -> Vec<SeenRequest> {
     follow(page, "#same-app", "Second").await;
-    since(page, before).into_iter().filter(navigates).collect()
+    requests_since(page, before)
+        .into_iter()
+        .filter(navigates)
+        .collect()
 }
 
 /// Asserts that `navigations` holds only the request of the plain click on `#same-app`.
@@ -294,7 +266,7 @@ async fn a_full_load_after(page: &Page, fixture: &Fixture, selector: &str, headi
         .await
         .expect("the window is read");
     assert!(!stayed, "the page was loaded whole");
-    let requests = since(page, before);
+    let requests = requests_since(page, before);
     assert!(
         requests
             .iter()
