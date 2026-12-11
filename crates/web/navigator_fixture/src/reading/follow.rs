@@ -10,7 +10,7 @@ use crate::reading::shows;
 /// # Panics
 /// When the link cannot be clicked, and when the heading does not read `heading` within
 /// [`UNTIL_SHOWN`](crate::UNTIL_SHOWN).
-#[instrument(skip(page))]
+#[instrument(skip(page), fields(until_shown = ?crate::UNTIL_SHOWN))]
 pub async fn follow(page: &Page, selector: &str, heading: &str) {
     page.click(selector).await.expect("the link is clicked");
     shows(page, heading).await;
