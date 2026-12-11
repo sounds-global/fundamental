@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::mem;
 use std::sync::{Arc, Mutex};
 
 use fundamental_authz::AuthzError;
@@ -27,6 +28,7 @@ use fundamental_sql_memory::MemoryDatabase;
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::set_default;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::registry::{LookupSpan, Registry};
@@ -122,7 +124,7 @@ impl TupleStore for RecordingStore {
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
         self.record(format!("edge {object}#{relation}@{subject}"))?;
-        let meanwhile = std::mem::take(&mut *self.meanwhile.lock().expect("not poisoned"));
+        let meanwhile = mem::take(&mut *self.meanwhile.lock().expect("not poisoned"));
         if !meanwhile.is_empty() {
             self.inner.write(&meanwhile).await?;
         }
@@ -962,8 +964,13 @@ async fn the_authorizer_refuses_a_set_over_the_limit_before_a_read_scope_opens()
 
     assert!(matches!(
         refused,
-        AuthzError::TooManyQuestions { asked: 257, .. }
+        AuthzError::TooManyQuestions {
+            asked: 257,
+            limit: 256
+        }
     ));
+    assert_eq!(refused.error_code(), "AUTHZ_031");
+    assert_eq!(refused.http_status_code(), 500);
     assert!(store.scopes().is_empty(), "no read scope was opened");
     assert!(store.reads().is_empty(), "nothing was read");
 }
@@ -1076,7 +1083,7 @@ async fn one_span_per_call_carries_the_counts_and_no_question() {
     {
         // The default level: what an app logs unless it asks for more.
         let subscriber = Registry::default().with(spans.clone().with_filter(LevelFilter::INFO));
-        let _default = tracing::subscriber::set_default(subscriber);
+        let _default = set_default(subscriber);
         Authorizer::check_many(&authz, questions, Consistency::default())
             .await
             .expect("answered");
