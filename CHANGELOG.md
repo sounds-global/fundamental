@@ -9,18 +9,22 @@ The first public release.
 
 ### Added
 
-- Every `fun add` command that brings sqlx into a project makes sure the workspace has the
-  `sqlx-sqlite` patch: when the root `Cargo.toml` has none, it adds
+- Every `fun add` and `fun generate` command that brings sqlx into a project makes sure the
+  workspace has the `sqlx-sqlite` patch: when the root `Cargo.toml` has none, it adds
   `sqlx-sqlite = { git = "…fundamental" }` to `[patch.crates-io]`, creating the table or
   extending one that holds other patches, and says so. These are `fun add app` with a server
   surface (worker, socket, API, web or sync) or a SQL database (`--db sql`); `fun add surface`
-  with a server surface; and `fun add domain` when the new domain declares `events` or
-  `sync-server` (`--with events`, `slices` or `projections`, or asked for them by an `--app`).
-  A `sqlx-sqlite` line already there, by git or by path, is left as it is and nothing is
+  with a server surface; `fun add domain` when the new domain declares `events` or
+  `sync-server` (`--with events`, `slices` or `projections`, or asked for them by an `--app`);
+  and `fun generate event`, `projection`, `slice` and `model --db sql` when they add `events`,
+  `sync-server` or the `sql` feature to a domain that lacked it. Each command writes the root
+  `Cargo.toml` once, with the patch beside its other edits, so a refused edit leaves it as it
+  was. A `sqlx-sqlite` line already there, by git or by path, is left as it is and nothing is
   printed. A native app or surface, a CQL database, a domain declaring neither feature,
-  `fun add authz`, `fun add commands`, `fun add command`, `fun add migrations` and
-  `fun add seeds` add no patch, and a refused command still writes nothing. A project whose
-  patch was removed by hand still resolves after a SQL database is added.
+  `fun generate action`, `fun add authz`, `fun add commands`, `fun add command`,
+  `fun add migrations` and `fun add seeds` add no patch, and a refused command still writes
+  nothing. A project whose patch was removed by hand still resolves after a SQL database is
+  added.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation

@@ -170,6 +170,6 @@ pub(crate) use stored_name::StoredName;
 pub(crate) use target_directory::target_directory;
 pub(crate) use unknown_mount::UnknownMount;
 pub(crate) use worker_sample::WorkerSample;
-pub(crate) use workspace_manifest::WorkspaceManifest;
+pub(crate) use workspace_manifest::{SqlxSqlitePatch, WorkspaceManifest};
 pub(crate) use write_file::write_file;
 pub(crate) use write_new_file::write_new_file;

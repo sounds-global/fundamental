@@ -58,6 +58,7 @@ pub(crate) fn run(args: GenerateSliceArgs, ctx: CommandContext) -> CliResult<()>
     let mut provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Slices], &[])?;
     provision.plan_storage(engine.feature())?;
+    provision.plan_sqlx_sqlite_patch()?;
     let slices_declared = file.write(&slice_template(&name, &engine), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;

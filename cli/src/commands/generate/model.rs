@@ -165,6 +165,7 @@ fn models_provision(
             let mut provision =
                 DomainProvision::plan(project.root(), domain, &[DomainContent::Models], &[])?;
             provision.plan_storage(engine.feature())?;
+            provision.plan_sqlx_sqlite_patch()?;
             Ok(Some(provision))
         }
         ModelCrate::App { .. } => {
