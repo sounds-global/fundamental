@@ -60,6 +60,17 @@ The first public release.
   set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
   as it is. Values are written as attributes and text, never parsed as markup, and structured
   data arrives as a data block, which never runs.
+- **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
+  its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
+  return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie
+  they were all evaluated at. `NativeEngine` answers inside one `TupleStore::evaluate` call (on
+  the SQL store, one read-only transaction), at the consistency given, never from the set index;
+  a set over `Questions::LIMIT` is refused before a read scope opens, and any error fails the
+  whole call. One `authz.check_many` span records the number of questions, the number allowed
+  and the reads used. It is for drawing a page; every action keeps its `authorize(...)` guard.
+  A hand-written `Authorizer` or `DynAuthorizer` must add `check_many`: it is required, because
+  a default asking each question alone would break the one read point. Every `Authorizer`
+  gets `DynAuthorizer::check_many` through the blanket implementation.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:

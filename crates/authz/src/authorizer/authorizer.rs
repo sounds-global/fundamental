@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use super::{CheckResponse, ExpandResponse, ListObjectsResponse};
+use super::{CheckManyResponse, CheckResponse, ExpandResponse, ListObjectsResponse, Questions};
 use crate::error::AuthzError;
 use crate::schema::{Namespace, NamespaceName, Relation, RelationName};
 use crate::tuple::{CanonicalId, CaveatContext, ObjectRef, RelationTuple, SubjectRef};
@@ -25,6 +25,32 @@ pub trait Authorizer: Send + Sync {
         context: CaveatContext,
         consistency: Consistency,
     ) -> impl Future<Output = Result<CheckResponse, AuthzError>> + Send;
+
+    /// Answers every one of `questions` inside one read scope: one snapshot, one `now` and one
+    /// [`Zookie`], with one answer per question in the order asked.
+    ///
+    /// It draws, it never protects. A page asks it once to decide which of its buttons, menu
+    /// items and cards to show; every action stays its own endpoint and keeps its own
+    /// `authorize(...)` guard, which decides whether the request may pass.
+    ///
+    /// The questions carry no caveat context, so a caller cannot supply `now` or a stored
+    /// argument. The set index is never consulted: it answers at its own watermark, and every
+    /// answer here comes from the one read point.
+    ///
+    /// Required on purpose: a default that asked each question alone would open a read scope
+    /// per question and break the one read point.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthzError::TooManyQuestions`] for more than [`Questions::LIMIT`] questions, before
+    /// any read. Otherwise any error deciding any question (an unknown namespace or relation,
+    /// a bound, an implausible clock, a storage failure) fails the whole call: no answer is
+    /// ever `false` because it could not be decided.
+    fn check_many(
+        &self,
+        questions: Questions,
+        consistency: Consistency,
+    ) -> impl Future<Output = Result<CheckManyResponse, AuthzError>> + Send;
 
     /// Expands `object#relation` into the tree of who holds it.
     fn expand(
