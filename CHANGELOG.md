@@ -71,6 +71,18 @@ The first public release.
   A hand-written `Authorizer` or `DynAuthorizer` must add `check_many`: it is required, because
   a default asking each question alone would break the one read point. Every `Authorizer`
   gets `DynAuthorizer::check_many` through the blanket implementation.
+- Many permission questions are asked in the fluent form, next to `can`.
+  `authz.can_each(subject, [Document::Editor, Document::Owner], "readme")` asks several
+  relations of one namespace for one subject on one object, writing the subject and the object
+  once; `.and_can(..)` and `.and_can_each(..)` add questions about other subjects, objects and
+  namespaces to the same call. Awaiting the `CheckManyBuilder` yields one `bool` per question in
+  the order asked, all from one read scope; `.response()` yields the `CheckManyResponse` with its
+  one zookie. `consistency(..)` and `at_least_as_fresh(..)` tune it as they tune `can`, and its
+  default freshness is `can`'s. An argument that fails to validate is the call's error when it is
+  awaited. It takes no caveat context, a relation of another namespace than the object's does
+  not compile, and `Questions::can_each` / `and_can_each` give the same typed form for building
+  a set by hand. It works on every `Authorizer` and on `Arc<dyn DynAuthorizer>`. The answers draw
+  a page; every action keeps its `authorize(...)` guard.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
@@ -1314,6 +1326,11 @@ The first public release.
   still reaches curve25519-dalek 4 through async-nats, whose newest release (0.53) requires
   nkeys 0.4 on ed25519-dalek 2, so a project with the `nats` feature sees RUSTSEC-2026-0620
   until async-nats moves.
+- A hand-written `Relation` whose `relation_name()` is not a valid relation name is refused
+  with `AuthzError::InvalidName` (`AUTHZ_001`, 400) by `can`, `grant`, `revoke`, `list` and the
+  typed `Questions` and `LockedQuestions` forms, where it used to panic. A grant or revoke so
+  refused writes nothing. `#[derive(Namespace)]` only emits valid names, so derived relations
+  are unaffected.
 - `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
   `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
   `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
