@@ -191,8 +191,8 @@ pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
 pub use frames_showing::{FRAMES, frames_showing};
 pub(crate) use fundamental_navigator_fixture_islands::{
-    Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
-    ShellSection, UnbundledRecordName,
+    Commands, Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName,
+    ShellCounter, ShellSection, UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_development, in_the_browser, in_the_browser_with};
 pub use islands::Islands;

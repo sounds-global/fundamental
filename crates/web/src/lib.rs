@@ -53,6 +53,8 @@ mod hydrate_with;
 // Exported to the island bootstrap by `wasm-bindgen`, not to Rust.
 #[cfg(feature = "hydrate")]
 mod island_owner;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod navigate;
 #[cfg(feature = "hydrate")]
 mod prefetch;
 #[cfg(feature = "hydrate")]
@@ -63,6 +65,8 @@ pub use document_locale::document_locale;
 pub use hydrate::hydrate;
 #[cfg(feature = "hydrate")]
 pub use hydrate_with::hydrate_with;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use navigate::{HistoryEntry, navigate};
 #[cfg(feature = "hydrate")]
 pub use prefetch::prefetch_links;
 #[cfg(feature = "hydrate")]
