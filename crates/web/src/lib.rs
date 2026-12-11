@@ -42,6 +42,8 @@ pub use action_request::ActionRequest;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
 pub use web_client_error::{RemoteFault, WebClientError};
 
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod current_address;
 #[cfg(feature = "hydrate")]
 mod document_locale;
 #[cfg(feature = "hydrate")]
@@ -61,6 +63,8 @@ mod navigate;
 mod prefetch;
 #[cfg(feature = "hydrate")]
 mod scroll;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use current_address::current_address;
 #[cfg(feature = "hydrate")]
 pub use document_locale::document_locale;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]

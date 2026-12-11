@@ -10,7 +10,7 @@
 use fundamental::web::PageContext;
 use fundamental::web::prelude::*;
 
-use crate::{Probe, ProbeFrame, ShellCounter, ShellSection};
+use crate::{Probe, ProbeFrame, ShellAddress, ShellCounter, ShellSection};
 
 /// Every page's shell, with the page as `children`.
 pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
@@ -68,6 +68,7 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                 <a href="/disposal">"Disposal"</a>
                 <a href="/slow">"Slow"</a>
                 <ShellCounter />
+                <ShellAddress />
             </nav>
             <main>{children}</main>
         </div>
