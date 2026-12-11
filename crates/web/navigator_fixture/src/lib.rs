@@ -28,7 +28,11 @@
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
-//! `.query` paragraph, so a test reads which address its content belongs to; two records,
+//! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
+//! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
+//! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
+//! that must stay text, beside the stylesheet both link, `/heads.css`, and one only
+//! `/redescribed` links, `/redescribed.css`, which `src/routes.rs` serves; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
@@ -36,14 +40,22 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
-//! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
-//! and the page's `Ticks`.
+//! island and the probe `after` outside it; `/long` and `/longer` (`pages/long.rs`,
+//! `pages/longer.rs`), each longer than the window with a link to the other at its end
+//! (`#onward`); and a nested layout, `pages/pane/layout.rs`, a fixed shell in which a sidebar of
+//! its own (`.pane-sidebar`) and the content pane (`.pane`) each scroll and the window does not,
+//! around `/pane/one` and `/pane/two`, each longer than the pane with a link to the other at its
+//! end (`#onward`). The long pages and the pane's pages are each one call of `src/long_page.rs`,
+//! and link `/scroll.css`, which `src/routes.rs` serves and which sets smooth scrolling on the
+//! window, the sidebar and the pane. A probe says in the console what it runs and reads `/probe`
+//! with its query; the bundle's hydration set-up gives every island the async defaults and the
+//! page's `Ticks`.
 //!
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
+//! `src/assert_no_console_error.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -62,7 +74,9 @@
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
-//!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   until its islands are live, follows a link with [`follow`], which waits until the new
+//!   page's heading shows, steps the history with [`step`], which waits until the entry's page
+//!   heading shows, and checks a clean console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -79,8 +93,10 @@ mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
+mod follow;
 mod in_the_browser;
 mod islands;
+mod long_page;
 mod open;
 mod real_bundle;
 mod routes;
@@ -89,13 +105,20 @@ mod unbuilt;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
+pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub(crate) use long_page::long_page;
 pub use open::open;
+pub(crate) use routes::SCROLL_STYLESHEET_PATH;
+
+/// What `/redescribed` writes in its description and its structured data: markup that would
+/// run, were a head value ever read as HTML.
+pub const MARKUP: &str = "</title><script>window.__ran = true;</script>";
 
 /// The routes generated from `pages/`.
 mod pages {
