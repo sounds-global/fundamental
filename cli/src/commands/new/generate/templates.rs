@@ -676,6 +676,7 @@ mod tests {
     use crate::commands::new::islands_lib_rs;
     use crate::helpers::{AppDomains, CrateManifest, DomainCrate, DomainName};
     use std::path::{Path, PathBuf};
+    use syn::parse_file;
     use toml::Table;
 
     fn plan(surfaces: &[Surface]) -> ProjectPlan {
@@ -722,7 +723,7 @@ mod tests {
     }
 
     fn parses(name: &str, src: &str) {
-        if let Err(e) = syn::parse_file(src) {
+        if let Err(e) = parse_file(src) {
             panic!("generated {name} is invalid: {e}\n{src}");
         }
     }
@@ -986,7 +987,7 @@ mod tests {
             ("pages/index.rs", web_page_index_rs(true)),
             ("pages/index.rs", web_page_index_rs(false)),
         ] {
-            syn::parse_file(&src)
+            parse_file(&src)
                 .unwrap_or_else(|e| panic!("generated web {name} is invalid: {e}\n{src}"));
         }
     }
@@ -1077,7 +1078,7 @@ mod tests {
     #[test]
     fn the_comments_of_a_web_app_beside_two_domains_name_each() {
         let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
-        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
             lib.contains(
                 "//     use domain_shared::CreateSharedThing;\n\
@@ -1137,9 +1138,14 @@ mod tests {
     }
 
     #[test]
+    fn a_web_library_with_its_sample_mount_parses() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
+    }
+
+    #[test]
     fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
-        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
             lib.contains(
                 "// List each action this app serves by its bare name, with its marker imported by\n\
@@ -1150,6 +1156,11 @@ mod tests {
             ),
             "{lib}"
         );
+    }
+
+    #[test]
+    fn the_actions_comment_in_a_web_library_names_no_action_by_a_crate_path() {
+        let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
         assert!(!lib.contains("domain_demo::<Action>"), "{lib}");
     }
 
@@ -1194,13 +1205,13 @@ mod tests {
     fn live_boot_variants_parse_and_match_their_surfaces() {
         let native_sync = plan(&[Surface::Web, Surface::Native, Surface::Sync]);
         let src = web_live_boot_rs(&native_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(src.contains("provide_live_hosted();"), "{src}");
         assert!(src.contains("#[cfg(feature = \"tauri\")]"), "{src}");
 
         let web_sync = plan(&[Surface::Web, Surface::Sync]);
         let src = web_live_boot_rs(&web_sync);
-        syn::parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
+        parse_file(&src).unwrap_or_else(|e| panic!("{e}:\n{src}"));
         assert!(!src.contains("host_sync_config"), "{src}");
         assert!(src.contains("your session token"), "{src}");
         assert!(src.contains("ws://localhost:9100"), "{src}");

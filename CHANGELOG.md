@@ -1777,9 +1777,8 @@ The first public release.
   warning with the file's path and the error, instead of leaving the file there without a word.
   The fetch still fails with its own `BUILD_038` error.
 
-- `fun add surface web` prints a `mount_actions!` hint that resolves when copied as written:
-  one `domain_<name>::CreateThing` per domain, in the order the domains are given, the form
-  `fun generate action` writes into a mount list. It used to print
+- The `mount_actions!` hint `fun add surface web` prints names each domain's action by its
+  marker type, one per domain in the order the domains are given. It used to print
   `domain_<name>::actions::create_thing`, a path into a private module that names the action's
   function instead of its marker type.
 - Every failed `fun` command is now logged, once, as one error event under a `command` span

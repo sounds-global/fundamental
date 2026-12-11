@@ -1,5 +1,7 @@
 //! [`MountedItem`]: a generated item, as an app's mount lists name it.
 
+use std::slice::from_ref;
+
 use super::{MountKind, MountList, bare_name, pascalize};
 use crate::helpers::{AppDomains, DomainCrate, DomainModule};
 
@@ -75,19 +77,27 @@ impl MountedItem {
     /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
     /// its path. Printed beside a list `fun` could not edit, for an app that serves the item.
     pub(crate) fn paste(&self, list: MountList) -> impl Iterator<Item = String> {
-        Self::paste_all(std::slice::from_ref(self), list).into_iter()
+        Self::paste_all(from_ref(self), list)
     }
 
     /// The lines that serve every one of `items` from `list`, as a developer pastes them: the
     /// [`Self::import`] of each item, in order, then the one list naming each by its
     /// [`Self::entry`]. [`Self::paste`] is this for one item.
-    pub(crate) fn paste_all(items: &[Self], list: MountList) -> Vec<String> {
-        let entries: Vec<&str> = items.iter().map(Self::entry).collect();
+    pub(crate) fn paste_all(items: &[Self], list: MountList) -> impl Iterator<Item = String> {
+        let entries = items
+            .iter()
+            .map(Self::entry)
+            .fold(String::new(), |mut joined, entry| {
+                if !joined.is_empty() {
+                    joined.push_str(", ");
+                }
+                joined.push_str(entry);
+                joined
+            });
         items
             .iter()
             .filter_map(Self::import)
-            .chain([list.line(&entries.join(", "))])
-            .collect()
+            .chain([list.line(&entries)])
     }
 
     /// The lines a setup text shows to serve an action of each of `domains` from an app's
@@ -108,7 +118,7 @@ impl MountedItem {
                 Self::new(MountKind::Action, domain, &pascal)
             })
             .collect();
-        Self::paste_all(&samples, MountList::Actions)
+        Self::paste_all(&samples, MountList::Actions).collect()
     }
 
     /// The lines printed for the developer to paste when no app was chosen to serve the item,
