@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{
-    Authorizer, DynAuthorizer, HasAuthorizer, NativeEngine, Questions,
+    Authorizer, AuthorizerExt, DynAuthorizer, HasAuthorizer, NativeEngine, Questions,
 };
 use fundamental_authz::backend::MemoryTupleStore;
 use fundamental_authz::engine::{Engine, EvalLimits, TransitiveClosureIndex};
@@ -405,6 +405,22 @@ enum User {}
 #[derive(Namespace)]
 enum Folder {
     #[relation(direct(User))]
+    Viewer,
+}
+
+#[derive(Namespace)]
+enum Group {
+    #[relation(direct(User))]
+    Member,
+}
+
+#[derive(Namespace)]
+enum Document {
+    #[relation(direct(User))]
+    Owner,
+    #[relation(union(Owner, direct(User)))]
+    Editor,
+    #[relation(union(Editor, direct(User)))]
     Viewer,
 }
 
@@ -1008,6 +1024,183 @@ async fn many_questions_are_asked_through_the_object_safe_handle_in_app_state() 
 
     assert_eq!(response.answers, vec![true, false]);
     assert_eq!(response.evaluated_at.backend(), BackendTag::Memory);
+}
+
+// ── The fluent form ──────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_fluent_form_answers_many_relations_of_one_object_in_order_from_one_read_scope() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(
+        store.clone(),
+        &[tuple(obj("document", "readme"), "editor", user("alice"))],
+    )
+    .await;
+
+    let answers = authz
+        .can_each(
+            User::subject("alice"),
+            [Document::Owner, Document::Editor, Document::Viewer],
+            "readme",
+        )
+        .await
+        .expect("answered");
+
+    assert_eq!(answers, vec![false, true, true]);
+    assert_eq!(store.scopes().len(), 1, "one read scope");
+}
+
+#[tokio::test]
+async fn the_fluent_form_mixes_objects_namespaces_and_subjects_in_one_call() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(
+        store.clone(),
+        &[
+            tuple(obj("document", "readme"), "owner", user("bob")),
+            tuple(obj("group", "eng"), "member", user("alice")),
+            tuple(obj("folder", "shared"), "viewer", user("bob")),
+        ],
+    )
+    .await;
+
+    let answers = authz
+        .can_each(User::subject("alice"), [Document::Editor], "readme")
+        .and_can(User::subject("alice"), Group::Member, "eng")
+        .and_can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Viewer],
+            "readme",
+        )
+        .and_can(User::subject("bob"), Folder::Viewer, "shared")
+        .and_can(User::subject("bob"), Group::Member, "eng")
+        .await
+        .expect("answered");
+
+    assert_eq!(answers, vec![false, true, true, true, true, false]);
+    assert_eq!(store.scopes().len(), 1, "one read scope");
+}
+
+#[tokio::test]
+async fn the_fluent_response_carries_the_answers_and_the_one_zookie() {
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+
+    let response = authz
+        .can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Editor],
+            "readme",
+        )
+        .and_can(User::subject("alice"), Document::Viewer, "readme")
+        .response()
+        .await
+        .expect("answered");
+
+    assert_eq!(response.answers, vec![true, true, false]);
+    assert_eq!(response.evaluated_at.backend(), BackendTag::Memory);
+}
+
+#[tokio::test]
+async fn the_fluent_form_tunes_its_freshness_as_a_single_can_does() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    let written = authz
+        .grant(User::subject("bob"), Document::Owner, "readme")
+        .await
+        .expect("granted");
+
+    // The default freshness is the one a single `can` reads at.
+    authz
+        .can(User::subject("bob"), Document::Owner, "readme")
+        .await
+        .expect("a single check");
+    authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .await
+        .expect("answered");
+    let fresh = authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .at_least_as_fresh(written.clone())
+        .await
+        .expect("answered");
+    assert_eq!(fresh, vec![true]);
+    authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .consistency(Consistency::FullConsistency)
+        .await
+        .expect("answered");
+
+    let scopes = store.scopes();
+    assert_eq!(
+        scopes[1..],
+        [
+            scopes[0].clone(),
+            Consistency::AtLeastAsFresh(written),
+            Consistency::FullConsistency,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_argument_that_fails_to_validate_is_the_calls_error_when_awaited() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+
+    let bad_object = authz
+        .can_each(User::subject("alice"), [Document::Viewer], "not an id")
+        .and_can(User::subject("alice"), Group::Member, "eng")
+        .await
+        .expect_err("an invalid object id");
+    assert!(matches!(bad_object, AuthzError::InvalidCanonicalId { .. }));
+
+    let bad_subject = authz
+        .can_each(User::subject("alice"), [Document::Viewer], "readme")
+        .and_can(User::subject("not an id"), Group::Member, "eng")
+        .response()
+        .await
+        .expect_err("an invalid subject id");
+    assert!(matches!(bad_subject, AuthzError::InvalidCanonicalId { .. }));
+
+    assert!(store.scopes().is_empty(), "no read scope was opened");
+}
+
+#[tokio::test]
+async fn the_fluent_form_works_on_the_object_safe_handle_in_app_state() {
+    #[derive(Clone)]
+    struct AppState {
+        authz: Arc<dyn DynAuthorizer>,
+    }
+
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+    let state = AppState {
+        authz: Arc::new(authz),
+    };
+
+    let answers = state
+        .authz
+        .can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Editor, Document::Viewer],
+            "readme",
+        )
+        .and_can(User::subject("alice"), Document::Viewer, "readme")
+        .await
+        .expect("answered");
+    assert_eq!(answers, vec![true, true, true, false]);
+
+    let handle: &dyn DynAuthorizer = state.authz.as_ref();
+    let through_the_trait_object = handle
+        .can_each(User::subject("alice"), [Document::Owner], "readme")
+        .await
+        .expect("answered");
+    assert_eq!(through_the_trait_object, vec![false]);
 }
 
 // ── The call's span ──────────────────────────────────────────────────────────────────────

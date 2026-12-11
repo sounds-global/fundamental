@@ -2,7 +2,7 @@
 
 use super::authorizer_ext::build_refs;
 use crate::error::AuthzError;
-use crate::schema::{Namespace, Relation, RelationName};
+use crate::schema::{Namespace, NamespaceExt, Relation, RelationName};
 use crate::tuple::{IntoCanonicalId, IntoSubject, ObjectRef, SubjectRef};
 
 /// One or more `object#relation@subject` questions, answered together inside one read scope:
@@ -67,6 +67,51 @@ impl Questions {
         Ok(self.and(object, relation, subject))
     }
 
+    /// Whether `subject` holds each of the typed `relations` on `object`: one question per
+    /// relation, in the order given, all of one namespace, the subject and the object written
+    /// once.
+    ///
+    /// An empty array does not compile, so the set is never empty:
+    ///
+    /// ```compile_fail
+    /// # extern crate fundamental_authz;
+    /// # extern crate fundamental_macros;
+    /// # use fundamental_authz::authorizer::Questions;
+    /// # use fundamental_authz::schema::NamespaceExt;
+    /// # use fundamental_macros::Namespace;
+    /// # #[derive(Namespace)] enum User {}
+    /// # #[derive(Namespace)] enum Document { #[relation(direct(User))] Viewer }
+    /// let none: [Document; 0] = [];
+    /// let _ = Questions::can_each(User::subject("alice"), none, "readme");
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`can`](Self::can).
+    pub fn can_each<N: Namespace + Relation, const K: usize>(
+        subject: impl IntoSubject,
+        relations: [N; K],
+        object: impl IntoCanonicalId,
+    ) -> Result<Self, AuthzError> {
+        const { assert!(K > 0, "ask at least one relation") };
+        Ok(Self(each::<N, K>(subject, relations, object)?))
+    }
+
+    /// These questions and one more per typed relation, in the order given.
+    ///
+    /// # Errors
+    ///
+    /// As [`can`](Self::can).
+    pub fn and_can_each<N: Namespace + Relation, const K: usize>(
+        mut self,
+        subject: impl IntoSubject,
+        relations: [N; K],
+        object: impl IntoCanonicalId,
+    ) -> Result<Self, AuthzError> {
+        self.0.extend(each::<N, K>(subject, relations, object)?);
+        Ok(self)
+    }
+
     /// How many questions there are; never zero.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -95,6 +140,24 @@ impl Questions {
         }
         Ok(self)
     }
+}
+
+/// One `(object, relation, subject)` per relation, the object and the subject resolved once.
+fn each<N: Namespace + Relation, const K: usize>(
+    subject: impl IntoSubject,
+    relations: [N; K],
+    object: impl IntoCanonicalId,
+) -> Result<Vec<(ObjectRef, RelationName, SubjectRef)>, AuthzError> {
+    let object = N::object(object)?;
+    let subject = subject.into_subject()?;
+    Ok(relations
+        .into_iter()
+        .map(|relation| {
+            let relation = RelationName::new(relation.relation_name())
+                .expect("derive guarantees a valid relation identifier");
+            (object.clone(), relation, subject.clone())
+        })
+        .collect())
 }
 
 #[cfg(test)]

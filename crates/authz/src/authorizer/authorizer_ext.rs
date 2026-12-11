@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use super::{CheckBuilder, DynAuthorizer, ListBuilder};
+use super::{CheckBuilder, CheckManyBuilder, DynAuthorizer, ListBuilder, Questions};
 use crate::error::AuthzError;
 use crate::schema::{Namespace, NamespaceExt, NamespaceName, Relation, RelationName};
 use crate::tuple::{IntoCanonicalId, IntoSubject, ObjectRef, RelationTuple, SubjectRef};
@@ -34,6 +34,42 @@ use crate::zookie::Zookie;
 /// # }
 /// ```
 ///
+/// A page that draws several buttons asks once, with [`can_each`](Self::can_each), and maps
+/// the answers, which come in the order asked, onto its own booleans. The answers draw the
+/// page; each action the buttons lead to keeps its own `authorize(...)` guard.
+///
+/// ```no_run
+/// # extern crate fundamental_authz;
+/// # extern crate fundamental_macros;
+/// # use fundamental_authz::AuthzError;
+/// # use fundamental_authz::authorizer::{AuthorizerExt, DynAuthorizer};
+/// # use fundamental_authz::schema::NamespaceExt;
+/// # use fundamental_macros::Namespace;
+/// # #[derive(Namespace)] enum User {}
+/// # #[derive(Namespace)] enum Folder { #[relation(direct(User))] Viewer }
+/// # #[derive(Namespace)] enum Document {
+/// #     #[relation(direct(User))] Owner,
+/// #     #[relation(union(Owner, direct(User)))] Editor,
+/// #     #[relation(union(Editor, direct(User)))] Viewer,
+/// # }
+/// struct DocumentButtons {
+///     edit: bool,
+///     share: bool,
+///     open_folder: bool,
+/// }
+///
+/// # async fn demo(authz: &dyn DynAuthorizer) -> Result<DocumentButtons, AuthzError> {
+/// let answers = authz
+///     .can_each(User::subject("alice"), [Document::Editor, Document::Owner], "readme")
+///     .and_can(User::subject("alice"), Folder::Viewer, "shared")
+///     .await?;
+/// let [edit, share, open_folder] = answers[..] else {
+///     unreachable!("one answer per question");
+/// };
+/// Ok(DocumentButtons { edit, share, open_folder })
+/// # }
+/// ```
+///
 /// Implemented for every [`Authorizer`](super::Authorizer) and for `Arc<dyn DynAuthorizer>`.
 pub trait AuthorizerExt {
     /// Whether `subject` may perform `relation` on `object`.
@@ -47,6 +83,46 @@ pub trait AuthorizerExt {
         relation: N,
         object: impl IntoCanonicalId,
     ) -> CheckBuilder<'_, Self>
+    where
+        N: Namespace + Relation;
+
+    /// Whether `subject` may perform each of `relations` on `object`, answered with any further
+    /// questions in one call, from one read scope.
+    ///
+    /// Returns a builder: `.and_can(..)` and `.and_can_each(..)` ask about other subjects,
+    /// relations, objects and namespaces in the same call; awaiting it yields one `bool` per
+    /// question in the order asked; `.response()` yields the full
+    /// [`CheckManyResponse`](super::CheckManyResponse) with its one zookie. Its freshness is
+    /// tuned and defaults as [`can`](Self::can)'s. It takes no caveat context. Errors surface
+    /// when awaited, and any error fails the whole call.
+    ///
+    /// The answers draw a page: which buttons, menu items and cards to show. They never protect
+    /// an action, which keeps its own `authorize(...)` guard.
+    ///
+    /// The relations of one call to `can_each` are of one namespace, the object's, so a
+    /// relation another namespace declares does not compile:
+    ///
+    /// ```compile_fail
+    /// # extern crate fundamental_authz;
+    /// # extern crate fundamental_macros;
+    /// # use fundamental_authz::authorizer::{AuthorizerExt, DynAuthorizer};
+    /// # use fundamental_authz::schema::NamespaceExt;
+    /// # use fundamental_macros::Namespace;
+    /// # #[derive(Namespace)] enum User {}
+    /// # #[derive(Namespace)] enum Folder { #[relation(direct(User))] Viewer }
+    /// # #[derive(Namespace)] enum Document { #[relation(direct(User))] Viewer }
+    /// # async fn demo(authz: &dyn DynAuthorizer) {
+    /// let _ = authz
+    ///     .can_each(User::subject("alice"), [Document::Viewer, Folder::Viewer], "readme")
+    ///     .await;
+    /// # }
+    /// ```
+    fn can_each<N, const K: usize>(
+        &self,
+        subject: impl IntoSubject,
+        relations: [N; K],
+        object: impl IntoCanonicalId,
+    ) -> CheckManyBuilder<'_, Self>
     where
         N: Namespace + Relation;
 
@@ -96,6 +172,18 @@ impl<T: DynAuthorizer + ?Sized> AuthorizerExt for T {
         N: Namespace + Relation,
     {
         CheckBuilder::new(self, build_refs::<N>(subject, relation, object))
+    }
+
+    fn can_each<N, const K: usize>(
+        &self,
+        subject: impl IntoSubject,
+        relations: [N; K],
+        object: impl IntoCanonicalId,
+    ) -> CheckManyBuilder<'_, Self>
+    where
+        N: Namespace + Relation,
+    {
+        CheckManyBuilder::new(self, Questions::can_each(subject, relations, object))
     }
 
     fn grant<N>(
