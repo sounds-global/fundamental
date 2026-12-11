@@ -95,6 +95,11 @@ pub(crate) fn run(args: AddAppArgs, ctx: CommandContext) -> CliResult<()> {
 ///
 /// # Errors
 /// What [`WorkspaceManifest::add_sqlx_sqlite_patch`] refuses.
+#[instrument(skip_all, fields(root = %root.display(), engines = ?databases))]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the `tracing` span and event expand past the threshold whatever the body holds"
+)]
 fn patch_sqlx_when_brought(root: &Path, databases: &[Engine], ui: &Ui) -> CliResult<()> {
     if databases.iter().any(Engine::brings_sqlx) {
         WorkspaceManifest::add_sqlx_sqlite_patch(root, ui)?;
@@ -242,6 +247,7 @@ fn databases_label(plan: &ProjectPlan) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use tempfile::TempDir;
@@ -312,11 +318,11 @@ mod tests {
         for databases in [vec![Engine::CqlDb], vec![]] {
             let tmp = TempDir::new().unwrap();
             let manifest = tmp.path().join("Cargo.toml");
-            std::fs::write(&manifest, "[workspace]\n").unwrap();
+            fs::write(&manifest, "[workspace]\n").unwrap();
             let (patched, logs) =
                 logged(|| patch_sqlx_when_brought(tmp.path(), &databases, &Ui::new(true)));
             patched.unwrap();
-            assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "[workspace]\n");
+            assert_eq!(fs::read_to_string(&manifest).unwrap(), "[workspace]\n");
             assert!(
                 logs.contains("no database brings sqlx"),
                 "{databases:?}: {logs}"
@@ -332,10 +338,10 @@ mod tests {
     fn a_sql_database_patches_sqlx_sqlite_into_the_manifest() {
         let tmp = TempDir::new().unwrap();
         let manifest = tmp.path().join("Cargo.toml");
-        std::fs::write(&manifest, "[workspace]\n").unwrap();
+        fs::write(&manifest, "[workspace]\n").unwrap();
         patch_sqlx_when_brought(tmp.path(), &[Engine::SqlDb], &Ui::new(true)).unwrap();
         assert!(
-            std::fs::read_to_string(&manifest)
+            fs::read_to_string(&manifest)
                 .unwrap()
                 .contains("sqlx-sqlite")
         );
