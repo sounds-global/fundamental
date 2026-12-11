@@ -4,7 +4,8 @@
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
     Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
-    in_the_browser, literal, mark, marked, open, requests_since,
+    in_the_browser, literal, mark, mark_the_window, marked, open, requests_since,
+    the_window_stayed,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
 
@@ -233,17 +234,10 @@ async fn a_click_a_handler_already_cancelled_is_left_alone() {
 /// arrived by a full page load: a document request, and a new window.
 async fn a_full_load_after(page: &Page, fixture: &Fixture, selector: &str, heading: &str) {
     open(page, fixture, "/links").await;
-    let _: bool = page
-        .eval("(() => { window.__stayed = true; return true; })()")
-        .await
-        .expect("the window is marked");
+    mark_the_window(page).await;
     let before = page.requests().len();
     follow(page, selector, heading).await;
-    let stayed: bool = page
-        .eval("window.__stayed === true")
-        .await
-        .expect("the window is read");
-    assert!(!stayed, "the page was loaded whole");
+    assert!(!the_window_stayed(page).await, "the page was loaded whole");
     let requests = requests_since(page, before);
     assert!(
         requests

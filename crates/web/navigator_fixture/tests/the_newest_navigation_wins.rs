@@ -8,7 +8,7 @@
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
     Fixture, LET_GO, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
-    in_the_browser, literal, open, path, shows, title,
+    in_the_browser, literal, mark_the_window, open, path, shows, the_window_stayed, title,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
 
@@ -158,18 +158,14 @@ async fn an_aborted_request_is_no_failure() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
         let before = page.requests().len();
-        let _: bool = page
-            .eval("(() => { window.__stayed = true; return true; })()")
-            .await
-            .expect("the window is marked");
+        mark_the_window(page).await;
         click_slow(page).await;
         follow(page, "nav a[href='/second']", "Second").await;
         let_go(page, fixture).await;
-        let stayed: bool = page
-            .eval("window.__stayed === true")
-            .await
-            .expect("the window is read");
-        assert!(stayed, "the page was not loaded whole");
+        assert!(
+            the_window_stayed(page).await,
+            "the page was not loaded whole"
+        );
         assert_no_document_since(page, before);
         assert_no_console_error(page);
     })

@@ -76,11 +76,26 @@
 //! probe says in the console what it runs and reads `/probe` with its query; the bundle's
 //! hydration set-up gives every island the async defaults and the page's `Ticks`.
 //!
+//! Beside them, for the answers a navigation must not trust: `/guarded` and `/guarded/more`
+//! (`pages/guarded/`), which a policy keeps to a signed-in reader, the one whose
+//! [`SESSION_COOKIE`] holds [`READER`]; the gate (`pages/gate.rs`), headed "Sign in first", which
+//! anyone else gets with a `401`; `/failing` (`pages/failing/`), whose loader always fails, so it
+//! is answered with the error page (`pages/error.rs`), headed "Something went wrong"; the
+//! not-found page (`pages/not_found.rs`), headed "Not found", for an address such as `/nowhere`;
+//! and, in `src/routes.rs`, `/files/notes.txt`, a file of `served/` that is no page,
+//! `/not-html`, a navigation render that is not HTML, `/moved`, a redirect to
+//! `/second?from=moved`, and `/away`, a redirect to `/second` on another origin (`localhost`
+//! instead of `127.0.0.1`). `/links` links to each.
+//!
+//! A test runs the fixture as an app outside development, or, with [`in_development`], as an app
+//! in development is served: its files read from disk and the development live reload mounted.
+//!
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
 //! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/until_live.rs`,
-//! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
+//! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/mark_the_window.rs`,
+//! `src/the_window_stayed.rs`, `src/stand_in_record.rs`,
 //! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
 //! `src/scroll_to_the_link.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
@@ -109,7 +124,9 @@
 //!   it took, and [`assert_no_document_since`] that point; and [`literal`] for a string in a
 //!   script it runs. It takes the history Back or Forward with [`step`], which waits the same
 //!   way. It marks a node with [`mark`](mark()) and checks with [`marked`](marked()) that it is
-//!   still the same node, and reads what the stand-in recorded with
+//!   still the same node; it marks the window with [`mark_the_window`](mark_the_window()) and
+//!   checks with [`the_window_stayed`](the_window_stayed()) that a navigation swapped the
+//!   content rather than loading the page whole. It reads what the stand-in recorded with
 //!   [`stand_in_record`](stand_in_record()). It watches the page with [`said`], [`reads`],
 //!   [`until_said`] and [`until_read`]. It reads and sets how far down the window
 //!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
@@ -139,6 +156,7 @@ mod islands;
 mod let_go;
 mod long_page;
 mod mark;
+mod mark_the_window;
 mod marked;
 mod offset;
 mod open;
@@ -150,8 +168,10 @@ mod routes;
 mod scroll;
 mod scroll_to_the_link;
 mod scroller;
+mod sessions;
 mod stand_in;
 mod stand_in_record;
+mod the_window_stayed;
 mod unbuilt;
 mod until_live;
 mod watch_frames;
@@ -164,11 +184,12 @@ pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     ShellSection, UnbundledRecordName,
 };
-pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
+pub use in_the_browser::{BUDGET, in_development, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use let_go::LET_GO;
 pub(crate) use long_page::long_page;
 pub use mark::mark;
+pub use mark_the_window::mark_the_window;
 pub use marked::marked;
 pub use offset::offset;
 pub use open::open;
@@ -182,7 +203,9 @@ pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
+pub use sessions::{READER, SESSION_COOKIE};
 pub use stand_in_record::stand_in_record;
+pub use the_window_stayed::the_window_stayed;
 pub use until_live::until_live;
 pub use watch_frames::watch_frames;
 
