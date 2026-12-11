@@ -50,6 +50,12 @@
 // the field that asks for it with `autofocus`, else to the new content's first heading, else to
 // the element that holds the content, without scrolling. It adds no element to announce a page.
 //
+// It fetches a link's page ahead when the pointer rests on a link it would take, or the link is
+// touched or focused: the answer is kept in this tab's memory for about ten seconds and used by
+// the next click on that link, once. Fetching ahead is bounded (one request per address, a few
+// at once, none when the browser asks to save data), is no navigation (nothing on screen, in the
+// history or in the state changes), and drops without a trace an answer it would not trust.
+//
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
 (() => {
@@ -454,9 +460,21 @@
   function taken(event) {
     if (event.defaultPrevented || event.button !== 0) return null;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
-    const origin = event.target instanceof Element ? event.target : null;
+    const link = linkAt(event.target);
+    return link ? addressOf(link, true) : null;
+  }
+
+  // The link `node` is, or lies in, when it is a link at all; else null.
+  function linkAt(node) {
+    const origin = node instanceof Element ? node : null;
     const link = origin && origin.closest("a[href]");
-    if (!(link instanceof HTMLAnchorElement)) return null;
+    return link instanceof HTMLAnchorElement ? link : null;
+  }
+
+  // The URL of `link` when the navigator takes it, whoever asks: not one the browser keeps (a
+  // new tab, a download, an external link, another origin or scheme). `warn` says an address
+  // that cannot be read: a click says so once, hovering a link does not.
+  function addressOf(link, warn) {
     const target = link.getAttribute("target");
     if (target && target.toLowerCase() !== "_self") return null;
     if (link.hasAttribute("download") || link.relList.contains("external")) return null;
@@ -464,10 +482,12 @@
     try {
       url = new URL(link.href, document.baseURI);
     } catch (error) {
-      console.warn("fundamental: a link's address could not be read; the browser follows it.", {
-        href: link.getAttribute("href"),
-        error,
-      });
+      if (warn) {
+        console.warn("fundamental: a link's address could not be read; the browser follows it.", {
+          href: link.getAttribute("href"),
+          error,
+        });
+      }
       return null;
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -1070,6 +1090,48 @@
     if (current) current.abort(SUPERSEDED);
     const navigation = new AbortController();
     current = navigation;
+    // The page fetched ahead for this address, when a link's click finds one: it stands in for
+    // the request, and an answer fetched ahead that could not be trusted is no answer here.
+    const early = cause === CAUSE.LINK ? await heldAhead(url) : null;
+    if (current !== navigation) return;
+    const asked = early ?? (await ask(url, cause, navigation));
+    if (!asked) return;
+    if (current !== navigation) return;
+    current = null;
+    await show(url, cause, asked);
+  }
+
+  // Asks the server for the page at `url`, as `navigation` and no other: what it answers
+  // (`{ text, arrivedAt }`) when it is one to swap in. Else null: the navigation was dropped, or
+  // the address is loaded whole, which is said.
+  async function ask(url, cause, navigation) {
+    const result = await requestRender(url, navigation.signal);
+    if (result.failure) {
+      if (dropped(navigation, url)) return;
+      if (current === navigation) current = null;
+      fallBack(url, cause, result.failure, { error: result.error });
+      return;
+    }
+    if (current !== navigation) return;
+    if (result.foreign) {
+      current = null;
+      fallBack(url, cause, "the answer came from another origin", { answeredFrom: result.foreign });
+      return;
+    }
+    if (result.distrusted) {
+      current = null;
+      handOver(url, cause, ...result.distrusted);
+      return;
+    }
+    return result.answer;
+  }
+
+  // Makes the request for the navigation render of `url`, which `ask` and `fetchAhead` share so
+  // that what is asked, and what is trusted, is decided in one place. It answers one of:
+  // `{ failure, error }` (the request or the reading of the answer failed, `failure` saying
+  // which), `{ foreign }` (the origin the answer came from, which is not this one),
+  // `{ distrusted }` (what `distrust` says), or `{ answer }` (`{ text, arrivedAt }`).
+  async function requestRender(url, signal) {
     // Only this origin is asked: a redirect to another one fails the request rather than send it
     // there, and the address clicked is then loaded whole, where the browser follows it.
     let response;
@@ -1078,48 +1140,34 @@
         headers: { [NAVIGATE]: "1", Accept: HTML },
         credentials: "same-origin",
         mode: "same-origin",
-        signal: navigation.signal,
+        signal,
       });
     } catch (error) {
-      if (dropped(navigation, url)) return;
-      if (current === navigation) current = null;
-      fallBack(
-        url,
-        cause,
-        "the navigation render could not be fetched: the request failed, or was redirected to another origin",
-        { error },
-      );
-      return;
+      return {
+        failure:
+          "the navigation render could not be fetched: the request failed, or was redirected to another origin",
+        error,
+      };
     }
-    if (current !== navigation) return;
     const arrivedAt = new URL(response.url || url);
     // The request's same-origin mode already fails a redirect to another origin before any
     // answer exists. This check stays as a second guard, so no change to how the request is
     // made can ever let a foreign answer be read into the shell. It is checked before anything
     // of the answer is read, and it is no answer the server meant to send: it warns in every
     // build.
-    if (arrivedAt.origin !== location.origin) {
-      current = null;
-      fallBack(url, cause, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
-      return;
-    }
+    if (arrivedAt.origin !== location.origin) return { foreign: arrivedAt.origin };
     const distrusted = distrust(response);
-    if (distrusted) {
-      current = null;
-      handOver(url, cause, ...distrusted);
-      return;
-    }
-    let text;
+    if (distrusted) return { distrusted };
     try {
-      text = await response.text();
+      return { answer: { text: await response.text(), arrivedAt } };
     } catch (error) {
-      if (dropped(navigation, url)) return;
-      if (current === navigation) current = null;
-      fallBack(url, cause, "the navigation render could not be read", { error });
-      return;
+      return { failure: "the navigation render could not be read", error };
     }
-    if (current !== navigation) return;
-    current = null;
+  }
+
+  // Shows the answer `text`, which the server sent for `url` and ended at `arrivedAt`, in place
+  // of the content on screen. `cause` is the `CAUSE` that asked for it.
+  async function show(url, cause, { text, arrivedAt }) {
     const answer = new DOMParser().parseFromString(text, "text/html");
     const apart = mixes(answer);
     if (apart) {
@@ -1171,6 +1219,131 @@
     focusArrived(opening.parentElement ?? document.body, swapped);
     await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
   }
+
+  // How long the pointer rests on a link before its page is fetched ahead, in milliseconds: a
+  // pointer that only passes over it asks for nothing.
+  const REST = 80;
+
+  // How long a page fetched ahead is kept, in milliseconds, from the moment its answer was in;
+  // and how many requests ahead are under way at once.
+  const AHEAD_KEPT = 10000;
+  const AHEAD_AT_ONCE = 3;
+
+  // The pages fetched ahead, by the address without its fragment, oldest first: each is
+  // `{ at, answer }`, `answer` a promise of what `ask` answers (`{ text, arrivedAt }`), or of
+  // null when the answer was one to distrust. `at` is null while the request is under way, and
+  // the moment its answer was in after. They live in this tab's memory only: nothing is
+  // written to any storage, and nothing is shared with another tab.
+  const ahead = new Map();
+
+  // How many requests ahead are under way now.
+  let aheadUnderWay = 0;
+
+  // The address a page fetched ahead is kept under: the one the request is made for.
+  const aheadKey = (url) => url.origin + url.pathname + url.search;
+
+  // Whether the browser asks to save data, in which case nothing is fetched ahead.
+  const savingData = () => navigator.connection?.saveData === true;
+
+  // Drops the pages fetched ahead whose time is up. A request still under way is not dropped:
+  // its address is not fetched again until its answer is in.
+  function expireAhead() {
+    const now = Date.now();
+    for (const [key, held] of ahead) {
+      if (held.at !== null && now - held.at >= AHEAD_KEPT) ahead.delete(key);
+    }
+  }
+
+  // The page fetched ahead for `url`, taken out of those kept so it is used once: a promise of
+  // what `ask` answers, or null when none is kept or its time is up.
+  function heldAhead(url) {
+    expireAhead();
+    const key = aheadKey(url);
+    const held = ahead.get(key);
+    if (!held) return null;
+    ahead.delete(key);
+    return held.answer;
+  }
+
+  // Fetches the navigation render of `url` ahead and keeps it, when a navigation would take
+  // it: not when one is kept or under way for its address, when the requests ahead under way
+  // are all in use, or when the browser asks to save data. The answer is kept only when it is
+  // one the navigator trusts; anything else (a failed request, an answer from another origin,
+  // a 401, a server error, no navigation render, not HTML) is dropped, so a click on the link
+  // asks as if nothing had been fetched. It leaves no trace on the page, in the state or in the
+  // history, and is logged at debug level only, as a drop that is routine and not a fault. The
+  // request is no navigation: a navigation under way is not touched.
+  function fetchAhead(url) {
+    if (savingData()) return;
+    expireAhead();
+    const key = aheadKey(url);
+    if (ahead.has(key) || aheadUnderWay >= AHEAD_AT_ONCE) return;
+    aheadUnderWay += 1;
+    const held = { at: null, answer: null };
+    held.answer = requestRender(url)
+      .then((result) => {
+        if (result.answer) return result.answer;
+        const reason =
+          result.failure ??
+          (result.foreign ? "the answer came from another origin" : result.distrusted[0]);
+        console.debug(`fundamental: a page fetched ahead is dropped: ${reason}.`, {
+          url: url.href,
+          ...(result.error ? { error: result.error } : {}),
+        });
+        return null;
+      })
+      .finally(() => {
+        aheadUnderWay -= 1;
+        held.at = Date.now();
+      })
+      .then((answer) => {
+        if (answer === null && ahead.get(key) === held) ahead.delete(key);
+        return answer;
+      });
+    ahead.set(key, held);
+  }
+
+  // Fetches ahead the page the link at `node` goes to, when the navigator would take a click on
+  // it and it is no other fragment of the page on screen.
+  function fetchAheadFrom(node) {
+    const link = linkAt(node);
+    const url = link && addressOf(link, false);
+    if (url && !onThisPage(url)) fetchAhead(url);
+  }
+
+  // The link the pointer rests on, and the timer that fetches its page once it has rested.
+  let resting = null;
+  let restTimer = 0;
+
+  // Forgets the link the pointer rested on, so a pointer that moves on asks for nothing.
+  function leave() {
+    clearTimeout(restTimer);
+    resting = null;
+  }
+
+  // A pointer (a mouse or a pen) that comes onto a link and rests there for `REST` fetches the
+  // page ahead; one that only passes over it, or leaves before, does not.
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") return;
+    const link = linkAt(event.target);
+    if (link === resting) return;
+    leave();
+    if (!link) return;
+    resting = link;
+    restTimer = setTimeout(() => {
+      resting = null;
+      fetchAheadFrom(link);
+    }, REST);
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (resting && !resting.contains(event.relatedTarget)) leave();
+  });
+
+  // A touch on a link and keyboard focus on it fetch ahead at once: neither rests.
+  document.addEventListener("touchstart", (event) => fetchAheadFrom(event.target), {
+    passive: true,
+  });
+  document.addEventListener("focusin", (event) => fetchAheadFrom(event.target));
 
   // A click on a link the navigator takes shows its page. A link to another fragment of the
   // page on screen is left to the browser, which scrolls and adds an entry; where the entry
