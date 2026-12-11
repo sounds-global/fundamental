@@ -19,6 +19,12 @@ const HEADS_STYLESHEET_PATH: &str = "/heads.css";
 /// The stylesheet both described pages link, so their heads share one.
 const HEADS_STYLESHEET: &[u8] = b"main { display: block; }\n";
 
+/// Where the stylesheet only `/redescribed` links is served.
+const REDESCRIBED_STYLESHEET_PATH: &str = "/redescribed.css";
+
+/// The stylesheet only `/redescribed` links, which a navigation to it never adds to the head.
+const REDESCRIBED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
+
 /// A whole page at `/plain` that is never a navigation render, whoever asks.
 const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title></head>\
 <body><h1>Plain</h1></body></html>";
@@ -29,7 +35,7 @@ const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title>
 <body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
-/// route a page's island or form asks the server for, what a probe island reads, the stylesheet
+/// route a page's island or form asks the server for, what a probe island reads, the stylesheets
 /// the described pages link, and the two answers a navigation ends in a full page load for,
 /// `/plain` and `/apart`.
 ///
@@ -46,6 +52,10 @@ pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
         .static_asset(
             HEADS_STYLESHEET_PATH,
             StaticAsset::typed(HEADS_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
+        )
+        .static_asset(
+            REDESCRIBED_STYLESHEET_PATH,
+            StaticAsset::typed(REDESCRIBED_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
         );
     router = router
         .route(Route::html("/plain", |_: HttpContext<()>| async {

@@ -28,8 +28,9 @@
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
 //! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
-//! heads hold a value of every kind the head follows, each different, with markup that must stay
-//! text, beside the stylesheet both link, `/heads.css`, which `src/routes.rs` serves; two records,
+//! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
+//! that must stay text, beside the stylesheet both link, `/heads.css`, and one only
+//! `/redescribed` links, `/redescribed.css`, which `src/routes.rs` serves; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
@@ -44,7 +45,8 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
+//! `src/assert_no_console_error.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -63,7 +65,8 @@
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
-//!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   until its islands are live, follows a link with [`follow`], which waits until the new
+//!   page's heading shows, and checks a clean console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -80,6 +83,7 @@ mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
+mod follow;
 mod in_the_browser;
 mod islands;
 mod open;
@@ -90,6 +94,7 @@ mod unbuilt;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
+pub use follow::{UNTIL_SHOWN, follow, literal, shows};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
@@ -97,6 +102,10 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use open::open;
+
+/// What `/redescribed` writes in its description and its structured data: markup that would
+/// run, were a head value ever read as HTML.
+pub const MARKUP: &str = "</title><script>window.__ran = true;</script>";
 
 /// The routes generated from `pages/`.
 mod pages {

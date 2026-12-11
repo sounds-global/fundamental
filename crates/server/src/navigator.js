@@ -257,7 +257,13 @@
   function followHead(answer) {
     document.title = answer.title;
     const head = document.head;
-    if (!head || !answer.head) return;
+    if (!head || !answer.head) {
+      console.warn(
+        "fundamental: a head to compare is missing; the head keeps the previous page's values.",
+        { url: location.href, onPage: Boolean(head), inAnswer: Boolean(answer.head) },
+      );
+      return;
+    }
     const onPage = new Map(headValues(head));
     let previous = head.querySelector("title");
     for (const [key, incoming] of headValues(answer.head)) {

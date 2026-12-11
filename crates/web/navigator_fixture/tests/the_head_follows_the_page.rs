@@ -2,42 +2,16 @@
 //! alternate links, the social tags and the structured data are the new page's, and every other
 //! node of the head is the one it was.
 
-use std::time::Duration;
-
-use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
+use fundamental_navigator_fixture::{
+    Fixture, MARKUP, assert_no_console_error, follow, in_the_browser, literal, open,
+};
 use fundamental_test_browser::Page;
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
-
-/// What `/redescribed` writes in its description and its structured data: markup that would
-/// run, were a head value ever read as HTML.
-const MARKUP: &str = "</title><script>window.__ran = true;</script>";
 
 /// The head's page values, as a selector: the description, the canonical link, the alternate
 /// links, the social tags (Open Graph on `property`, Twitter on `name`) and the structured data.
 const VALUES: &str = "meta[name='description'], link[rel='canonical'], link[rel='alternate'], \
                       meta[property], meta[name^='twitter:'], \
                       script[type='application/ld+json']";
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// The page values in the head, each as its tag, its attributes and its text, sorted: two heads
 /// hold the same values, each as often, when these are equal.
@@ -160,6 +134,11 @@ async fn everything_else_in_the_head_keeps_its_nodes() {
             .expect("the head's other nodes are read");
         assert_eq!(count, marked, "no node was added or removed");
         assert!(kept, "every other node is the node it was");
+        assert_eq!(
+            head_attribute(page, "link[href='/redescribed.css']", "rel").await,
+            None,
+            "a stylesheet only the new page links is never added"
+        );
         assert_no_console_error(page);
     })
     .await;
