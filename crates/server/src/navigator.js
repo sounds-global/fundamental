@@ -65,8 +65,8 @@
 // and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
 // its end, the outcome (`swap`; `patch`, for a page with the same slots as the one on screen,
 // as a change of the query string alone gives; `load`; or `superseded` for one a newer
-// navigation or Back to the page on screen dropped). It shows nothing itself: the page on screen stays in place and
-// usable until the answer is applied.
+// navigation or Back to the page on screen dropped). It shows nothing itself: the page on
+// screen stays in place and usable until the answer is applied.
 //
 // It fetches a link's page ahead when the pointer rests on a link it would take, or the link is
 // touched or focused: the answer is kept in this tab's memory for about ten seconds and used by

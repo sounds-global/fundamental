@@ -4,21 +4,13 @@
 
 use fundamental_navigator_fixture::{
     Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, mark, marked,
-    open, stand_in_record,
+    open, run, stand_in_record,
 };
 use fundamental_test_browser::Page;
 
 /// The shell's own markup, its content left out: the top bar and the sidebar.
 const SHELL_HTML: &str = "document.querySelector('.shell > header').outerHTML \
      + document.querySelector('.shell > nav').outerHTML";
-
-/// Runs `script`, a statement, for its effect on the page.
-async fn run(page: &Page, script: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ {script}; return true; }})()"))
-        .await
-        .expect("the script runs");
-}
 
 /// The text of the first element `selector` matches, or `null` when none does.
 async fn text(page: &Page, selector: &str) -> Option<String> {
