@@ -15,17 +15,15 @@ for each touched crate and each direct dependent.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy <crates> --all-targets -- -D warnings
 cargo nextest run <crates>
-cargo test --doc <crates>
 ```
 
-When the ticket changed no crate (documentation only), the two test commands are skipped.
+When the ticket changed no crate (documentation only), the clippy and nextest commands are
+skipped.
 
-`cargo test --doc` takes only the crates of `<crates>` that have a library target. A crate with
-none (a binary-only crate such as `fundamental_cli`) has no doctests, and cargo exits 101 with
-`no library targets found` when asked for them, so it is left out of that command. When no crate
-of `<crates>` has a library target, the command is skipped, and that is a pass.
+The workspace-wide clippy and the doctests are left to the parent-completion gate and to CI,
+which runs both on every pull request.
 
 ## Parent-completion gate
 
@@ -61,11 +59,17 @@ worktree and run of the repository keeps the dependencies built: only the crates
 build again. A run that starts while it holds more than `AFK_CACHE_CAP_GB` wipes it first, and
 the next build starts cold.
 
+`AFK_CI_COVERS` names the gate sections CI already runs in full. For such a section afk takes
+CI's verdict on the commit (every check run on it passed) instead of running the section
+locally, and runs it locally when CI has no verdict on the commit or a check run failed. CI's
+`lint`, `test` and `docs` jobs run every command of the parent-completion gate.
+
 ```bash
 CARGO_BUILD_JOBS=4
 AFK_CACHE_DIR=$AFK_REPO_HOME/target
 AFK_CACHE_CAP_GB=150
 CARGO_TARGET_DIR=$AFK_CACHE_DIR
+AFK_CI_COVERS="Parent-completion gate"
 ```
 
 ## Inner loop

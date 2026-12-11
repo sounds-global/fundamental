@@ -97,6 +97,10 @@ jobs:
       - run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
+      # Run at the root, the command above documents only the umbrella crate, not the CLI.
+      - run: cargo doc --no-deps -p fundamental_cli
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   browser:
     name: every browser build compiles
