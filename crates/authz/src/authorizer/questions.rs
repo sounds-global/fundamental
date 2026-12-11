@@ -1,6 +1,6 @@
 //! [`Questions`]: the questions one check of many answers together, in one read scope.
 
-use super::authorizer_ext::{build_refs, relation_name};
+use super::authorizer_ext::relation_name;
 use crate::error::AuthzError;
 use crate::schema::{Namespace, NamespaceExt, Relation, RelationName};
 use crate::tuple::{IntoCanonicalId, IntoSubject, ObjectRef, SubjectRef};
@@ -41,8 +41,7 @@ impl Questions {
         relation: N,
         object: impl IntoCanonicalId,
     ) -> Result<Self, AuthzError> {
-        let (object, relation, subject) = build_refs::<N>(subject, relation, object)?;
-        Ok(Self::new(object, relation, subject))
+        Self::can_each(subject, [relation], object)
     }
 
     /// These questions and one more.
@@ -63,8 +62,7 @@ impl Questions {
         relation: N,
         object: impl IntoCanonicalId,
     ) -> Result<Self, AuthzError> {
-        let (object, relation, subject) = build_refs::<N>(subject, relation, object)?;
-        Ok(self.and(object, relation, subject))
+        self.and_can_each(subject, [relation], object)
     }
 
     /// Whether `subject` holds each of the typed `relations` on `object`: one question per
@@ -302,6 +300,25 @@ mod tests {
             .and_can_each(User::subject("not an id"), [Document::Editor], "readme")
             .expect_err("an invalid subject id");
         assert_invalid_id(&bad_subject);
+    }
+
+    #[test]
+    fn can_and_and_can_ask_what_one_relation_of_can_each_asks() {
+        let single = Questions::can(User::subject("alice"), Document::Owner, "readme")
+            .and_then(|asked| asked.and_can(User::subject("bob"), Document::Editor, "plan"))
+            .expect("valid questions");
+        let each = Questions::can_each(User::subject("alice"), [Document::Owner], "readme")
+            .and_then(|asked| asked.and_can_each(User::subject("bob"), [Document::Editor], "plan"))
+            .expect("valid questions");
+        assert_eq!(single, each);
+
+        let bad_subject = Questions::can(User::subject("not an id"), Document::Owner, "readme")
+            .expect_err("an invalid subject id");
+        assert_invalid_id(&bad_subject);
+        let bad_object = Questions::can(User::subject("alice"), Document::Owner, "readme")
+            .and_then(|asked| asked.and_can(User::subject("alice"), Document::Owner, "not an id"))
+            .expect_err("an invalid object id");
+        assert_invalid_id(&bad_object);
     }
 
     #[test]
