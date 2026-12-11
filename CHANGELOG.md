@@ -32,6 +32,13 @@ The first public release.
   nothing, and an answer the navigator could not trust is dropped without a trace, so the click
   asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
   navigation state, and writes nothing to any storage.
+- A write drops every page fetched ahead, so a page fetched before a save is never shown after
+  it. Sending any form drops them, and so does an island's `<Mutation>` whose answer came back
+  `Ok`, which announces the write to the navigator with the `fundamental:write` event on the
+  document. The next click on a link asks the server again and shows what was saved, and a
+  person who signed out with a form never sees a page fetched while signed in. With nothing
+  fetched ahead a write does nothing and says nothing. Nothing is needed in an app: a
+  `<Mutation>` announces its writes by itself.
 - A `GET` form goes through the navigator as a link does. A search or filter form sends its
   fields, as the browser encodes them, as the query string of its action (or of the pressed
   button's `formaction`), and the page at that address is shown without a page refresh, adding

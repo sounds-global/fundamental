@@ -18,6 +18,8 @@ use fundamental::web::prelude::*;
 ///   render.
 /// - `#uploading`: a multipart form with a file field, which only the browser sends.
 /// - `#targeted`: a form with `target="_blank"`.
+/// - `#signing-out`: sent to `/sign-out`, which ends the session and redirects back here; beside
+///   it a link (`#to-guarded`) to `/guarded`, which only a signed-in reader sees.
 pub fn page() -> impl IntoView {
     expect_context::<PageContext>().set_title("Post");
     view! {
@@ -71,5 +73,9 @@ pub fn page() -> impl IntoView {
             <input id="targeted-text" type="text" name="text" value="mine" />
             <button id="targeted-go" type="submit">"Save"</button>
         </form>
+        <form id="signing-out" method="post" action="/sign-out">
+            <button id="signing-out-go" type="submit">"Sign out"</button>
+        </form>
+        <a id="to-guarded" href="/guarded">"Guarded"</a>
     }
 }

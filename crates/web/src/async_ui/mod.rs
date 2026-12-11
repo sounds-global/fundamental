@@ -1,6 +1,7 @@
 mod action_at;
 mod action_hook;
 mod action_query_source;
+mod announce_write;
 mod async_defaults_config;
 mod async_error_view;
 mod async_success_view;

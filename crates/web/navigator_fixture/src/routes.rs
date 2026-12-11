@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::fixture::Served;
 use crate::pages::register_pages;
-use crate::{LET_GO, PROBE_PATH, PageState};
+use crate::{LET_GO, PROBE_PATH, PageState, SESSION_COOKIE};
 
 /// What a probe island's query reads; only the request matters.
 const PROBE_ANSWER: &[u8] = b"read";
@@ -95,6 +95,9 @@ const NEXT_BUILD: &str = "the-next-release";
 /// Where `/moved` sends a reader: a page of the app.
 const MOVED_TO: &str = "/second?from=moved";
 
+/// Where the controls' "Save" writes; `/written` shows what was written.
+const WRITTEN_PATH: &str = "/written";
+
 /// Where `/post/redirect` sends a reader once the form is saved: a page of the app.
 const POSTED_TO: &str = "/second?from=post";
 
@@ -150,6 +153,14 @@ pub(crate) fn routes(
         |ctx: HttpContext<PageState>, (): ()| async move {
             ctx.state().let_go();
             Ok::<_, AnyError>("let go".to_owned())
+        },
+    ))?;
+    // What the controls' "Save" writes: one more write, which `/written` shows.
+    router = router.route(Route::post(
+        WRITTEN_PATH,
+        |ctx: HttpContext<PageState>, (): ()| async move {
+            ctx.state().write();
+            Ok::<_, AnyError>("written".to_owned())
         },
     ))?;
     // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
@@ -234,7 +245,8 @@ fn navigation_answers(router: Router<PageState>) -> Result<Router<PageState>, An
 /// `/post/redirect` saves and sends the reader on to `/second?from=post`; `/post/errors` refuses
 /// the form, which the error page shows again with its error; `/post/fails` fails (a `500`, the
 /// error page); `/post/plain` answers with JSON, which is no navigation render; and
-/// `/post/to-plain` redirects to `/plain`, a page that is none either.
+/// `/post/to-plain` redirects to `/plain`, a page that is none either; and `/sign-out` ends the
+/// session (its cookie is removed) and sends the reader back to `/post`.
 ///
 /// # Errors
 /// When one of them cannot be routed.
@@ -263,6 +275,18 @@ fn form_actions(router: Router<PageState>) -> Result<Router<PageState>, AnyError
                 "/post/fails",
                 |_: HttpContext<PageState>, _: Value| async move {
                     Err::<String, _>(AnyError::new(ServerError::internal("the action failed")))
+                },
+            ))?
+            .route(Route::action_form(
+                Method::Post,
+                "/sign-out",
+                |ctx: HttpContext<PageState>, _: Value| async move {
+                    ctx.set_response_header(
+                        "Set-Cookie",
+                        format!("{SESSION_COOKIE}=; Path=/; Max-Age=0"),
+                    );
+                    ctx.redirect(Redirect::see_other("/post")?);
+                    Ok::<_, AnyError>(String::new())
                 },
             ))?
             .route(Route::action_form(

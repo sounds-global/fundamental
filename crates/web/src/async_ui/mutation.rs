@@ -1,3 +1,4 @@
+use super::announce_write::announce_write;
 use super::defaults::current_defaults;
 use super::mutation_scope::MutationScope;
 use super::mutation_source::MutationSource;
@@ -27,15 +28,22 @@ where
             Signal::derive(move || value.get())
         },
     };
-    // Bumping the page's write count makes every query read again; effects run only in the browser.
-    if let Some(writes) = Writes::current() {
-        let version = mutation.version();
-        let answer = mutation.value();
-        Effect::new(move |_| {
-            version.track();
-            answer.with_untracked(|answer| writes.record_if_written(answer.as_ref()));
+    // Bumping the page's write count makes every query read again, and announcing the write to
+    // the navigator drops the pages it fetched ahead; effects run only in the browser.
+    let writes = Writes::current();
+    let version = mutation.version();
+    let answer = mutation.value();
+    Effect::new(move |_| {
+        version.track();
+        answer.with_untracked(|answer| {
+            if let Some(writes) = writes {
+                writes.record_if_written(answer.as_ref());
+            }
+            if matches!(answer, Some(Ok(_))) {
+                announce_write();
+            }
         });
-    }
+    });
     let defaults = current_defaults();
     let content = children(scope.clone());
     let pending = scope.pending_signal;

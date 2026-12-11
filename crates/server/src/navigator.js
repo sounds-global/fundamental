@@ -92,6 +92,9 @@
 // the next click on that link, once. Fetching ahead is bounded (one request per address, a few
 // at once, none when the browser asks to save data), is no navigation (nothing on screen, in the
 // history or in the state changes), and drops without a trace an answer it would not trust.
+// Every page fetched ahead is dropped when any form is sent and when an island's mutation
+// announces a write (the `fundamental:write` event on the document), so a page fetched before a
+// write, or while signed in before signing out, is never shown after it.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -143,6 +146,10 @@
   // The event an island's call sends the document, and the addresses it asked to replace the
   // current entry with: the address is told apart by its object, so the cause stays one word.
   const REQUEST = "fundamental:navigate";
+
+  // The event an island's mutation sends on `document` once a write went through: every page
+  // fetched ahead is dropped, as when a form is sent.
+  const WRITE = "fundamental:write";
   const replacing = new WeakSet();
 
   // How a page is loaded whole when it is no address's: the page on screen, reloaded.
@@ -1654,6 +1661,17 @@
     if (resting && !resting.contains(event.relatedTarget)) leave();
   });
 
+  // Drops every page fetched ahead, those still on their way too: an answer asked for before a
+  // write is never shown after it, so a page opened next shows what was saved, and a person
+  // who signed out never sees a page fetched while signed in. With nothing fetched it does
+  // nothing and says nothing.
+  function dropAhead() {
+    ahead.clear();
+  }
+
+  // A mutation that went through drops the pages fetched ahead.
+  document.addEventListener(WRITE, dropAhead);
+
   // A touch on a link and keyboard focus on it fetch ahead at once: neither rests.
   document.addEventListener("touchstart", (event) => fetchAheadFrom(event.target), {
     passive: true,
@@ -1691,6 +1709,9 @@
   // it is cancelled. A `POST` is sent once, here or by the browser: until the islands are live,
   // or when they failed to start, it is the browser's own.
   document.addEventListener("submit", (event) => {
+    // Any form sent may write, whoever sends it (the navigator, an island's handler or the
+    // browser): what was fetched ahead before it is not shown after it.
+    dropAhead();
     const sending = sent(event);
     if (!sending) return;
     // A `POST` is sent once: while one is on its way a second press sends nothing, so the

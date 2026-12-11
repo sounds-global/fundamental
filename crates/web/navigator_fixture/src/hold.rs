@@ -9,6 +9,7 @@
 //! the route at `LET_GO` lets it go through its `HttpContext`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::sync::watch;
 use tracing::{error, info, instrument};
@@ -17,6 +18,8 @@ use tracing::{error, info, instrument};
 #[derive(Clone, Debug)]
 pub(crate) struct Hold {
     gone: Arc<watch::Sender<bool>>,
+    /// How many writes `/written` took: the value its page shows.
+    written: Arc<AtomicU32>,
 }
 
 impl Default for Hold {
@@ -24,11 +27,22 @@ impl Default for Hold {
     fn default() -> Self {
         Self {
             gone: Arc::new(watch::Sender::new(false)),
+            written: Arc::new(AtomicU32::new(0)),
         }
     }
 }
 
 impl Hold {
+    /// Takes one write, which the page at `/written` shows from then on.
+    pub(crate) fn write(&self) {
+        self.written.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many writes were taken.
+    pub(crate) fn written(&self) -> u32 {
+        self.written.load(Ordering::SeqCst)
+    }
+
     /// Waits until a test has let the answers of `/slow` go.
     #[instrument(skip(self))]
     pub(crate) async fn until_let_go(&self) {
