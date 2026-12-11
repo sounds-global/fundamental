@@ -55,7 +55,7 @@ so each one decides early and reports success without building.
 ## Where it comes from
 
 `.github/workflows/changes.yml`, `.github/workflows/ci.yml`, `.github/workflows/native.yml` and
-`.github/scripts/docs-only.sh`, as of commit `6faf981`, with `actions/checkout@v4` on
+`.github/scripts/docs-only.sh`, as of commit `7860007`, with `actions/checkout@v4` on
 GitHub-hosted `ubuntu-latest` (Ubuntu 24.04) runners. GitHub Actions documentation (GitHub.com,
 not Enterprise Server), "Using conditions to control job execution",
 <https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/using-conditions-to-control-job-execution>:
