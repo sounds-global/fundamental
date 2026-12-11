@@ -598,6 +598,27 @@ mod tests {
     }
 
     #[test]
+    fn the_path_is_empty_until_one_is_attached() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1");
+        assert_eq!(ctx.path(), "");
+    }
+
+    #[test]
+    fn the_attached_path_is_read_back_as_given() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_path("/people/ada");
+        assert_eq!(ctx.path(), "/people/ada");
+        let replaced = ctx.with_path(String::from("/teams"));
+        assert_eq!(replaced.path(), "/teams");
+    }
+
+    #[test]
+    fn the_path_survives_projecting_the_state() {
+        let ctx = HttpContext::new(State { name: "db" }, "req-1").with_path("/people/ada");
+        let projected: HttpContext<State> = ctx.project();
+        assert_eq!(projected.path(), "/people/ada");
+    }
+
+    #[test]
     fn param_reads_from_attached_path_params() {
         let params = [("id".to_owned(), "7".to_owned())].into_iter().collect();
         let ctx = HttpContext::new(State { name: "db" }, "req-1").with_params(params);

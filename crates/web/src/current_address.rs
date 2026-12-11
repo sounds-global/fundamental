@@ -52,22 +52,31 @@ fn first_address() -> String {
     }
     #[cfg(feature = "ssr")]
     if let Some(page) = use_context::<PageContext>() {
-        return match page.query_raw() {
-            "" => page.path().to_owned(),
-            query => format!("{}?{query}", page.path()),
-        };
+        return address_of(page.path(), page.query_raw());
     }
     String::new()
+}
+
+/// The path, then `?` and the query when there is one: how both the server and the browser spell
+/// the address.
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+fn address_of(path: &str, query: &str) -> String {
+    if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{query}")
+    }
 }
 
 /// The path and query of the browser's location, or `None` outside a browser.
 #[cfg(feature = "hydrate")]
 fn shown() -> Option<String> {
     let location = web_sys::window()?.location();
-    Some(format!(
-        "{}{}",
-        location.pathname().ok()?,
-        location.search().ok()?
+    let path = location.pathname().ok()?;
+    let search = location.search().ok()?;
+    Some(address_of(
+        &path,
+        search.strip_prefix('?').unwrap_or(&search),
     ))
 }
 
@@ -77,15 +86,27 @@ fn shown() -> Option<String> {
 #[cfg(feature = "hydrate")]
 fn follow(address: RwSignal<String>) {
     use send_wrapper::SendWrapper;
+    use tracing::{debug, warn};
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
 
     const EVENT: &str = "fundamental:navigation";
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        warn!(
+            event = EVENT,
+            "no document to follow the address on; the island keeps its first address"
+        );
         return;
     };
     let listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-        let detail = js_sys::Reflect::get(&event, &"detail".into()).unwrap_or_default();
+        let detail = js_sys::Reflect::get(&event, &"detail".into()).unwrap_or_else(|error| {
+            debug!(
+                event = EVENT,
+                ?error,
+                "the navigation event carries no readable detail"
+            );
+            wasm_bindgen::JsValue::UNDEFINED
+        });
         let outcome = js_sys::Reflect::get(&detail, &"outcome".into())
             .ok()
             .and_then(|outcome| outcome.as_string());
@@ -95,17 +116,28 @@ fn follow(address: RwSignal<String>) {
             address.set(now);
         }
     });
-    if document
-        .add_event_listener_with_callback(EVENT, listener.as_ref().unchecked_ref())
-        .is_err()
+    if let Err(error) =
+        document.add_event_listener_with_callback(EVENT, listener.as_ref().unchecked_ref())
     {
+        warn!(
+            event = EVENT,
+            ?error,
+            "the address listener could not be added; the island keeps its first address"
+        );
         return;
     }
     let held = SendWrapper::new((document, listener));
     on_cleanup(move || {
         let (document, listener) = held.take();
-        let _ =
-            document.remove_event_listener_with_callback(EVENT, listener.as_ref().unchecked_ref());
+        if let Err(error) =
+            document.remove_event_listener_with_callback(EVENT, listener.as_ref().unchecked_ref())
+        {
+            debug!(
+                event = EVENT,
+                ?error,
+                "the address listener could not be removed"
+            );
+        }
     });
 }
 

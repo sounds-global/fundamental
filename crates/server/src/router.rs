@@ -4461,6 +4461,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_handler_reads_the_path_the_request_was_made_at() {
+        let response = Router::<State>::new()
+            .route(Route::html(
+                "/where",
+                |ctx: HttpContext<State>| async move { Ok(format!("path={}", ctx.path())) },
+            ))
+            .expect("unique route")
+            .dispatch(request(Method::Get, "/where"))
+            .await;
+        assert_eq!(String::from_utf8_lossy(response.body()), "path=/where");
+    }
+
+    #[tokio::test]
     async fn a_handler_error_renders_the_page_for_a_navigation() {
         let response = router_with_an_error_page(seen())
             .dispatch(fetch_metadata("/busy", "navigate").with_query("secret=1"))
