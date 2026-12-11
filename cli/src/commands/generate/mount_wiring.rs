@@ -5,7 +5,7 @@ use std::path::Path;
 use syn::Error;
 use tracing::{debug, info, instrument, warn};
 
-use super::{MountInsert, MountList, MountedItem, added_import, bare_name, imported_as};
+use super::{MountInsert, MountKind, MountList, MountedItem, added_import, bare_name, imported_as};
 use crate::CliResult;
 use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
@@ -98,32 +98,31 @@ impl MountWiring {
     }
 
     /// When no app was chosen, prints `note` and the lines that list the item in a server's
-    /// mount list, for the developer to paste: such as `mount_slices! { domain_shop::slices::Mine }`,
-    /// or for an action its import, `use domain_shop::Mine;`, then `mount_actions! { Mine }`;
-    /// otherwise prints nothing.
+    /// mount list, for the developer to paste; otherwise prints nothing.
+    ///
+    /// For an action they are [`MountedItem::paste`]'s, `use domain_shop::Mine;` then
+    /// `fundamental::mount_actions! { Mine }`, which compile pasted into a web app as into an API
+    /// app. Any other item is named by its path in the bare macro, as before:
+    /// `mount_slices! { domain_shop::slices::Mine }`.
     pub(crate) fn print_unwired(&self, ui: &Ui, note: &str) {
-        if self.wires_nothing() {
-            ui.note(note);
-            self.print_import(ui);
-            ui.code(format!(
-                "{}! {{ {} }}",
-                self.item.kind().server_list().macro_name(),
-                self.item.entry()
-            ));
+        if !self.wires_nothing() {
+            return;
+        }
+        ui.note(note);
+        let list = self.item.kind().server_list();
+        match self.item.kind() {
+            MountKind::Action => self.print_paste(ui, list),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
+                ui.code(format!("{}! {{ {} }}", list.macro_name(), self.item.path()));
+            }
         }
     }
 
-    /// Prints the lines that list the item in `list`, for the developer to paste: its import,
-    /// for an item listed by its bare name, then the list naming it.
+    /// Prints the lines that list the item in `list`, for the developer to paste:
+    /// [`MountedItem::paste`]'s, one code line each.
     fn print_paste(&self, ui: &Ui, list: MountList) {
-        self.print_import(ui);
-        ui.code(list.line(self.item.entry()));
-    }
-
-    /// Prints the item's import, for an item its list names by its bare name; nothing otherwise.
-    fn print_import(&self, ui: &Ui) {
-        if let Some(import) = self.item.import() {
-            ui.code(import);
+        for line in self.item.paste(list) {
+            ui.code(line);
         }
     }
 

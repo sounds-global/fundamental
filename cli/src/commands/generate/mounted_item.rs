@@ -1,6 +1,6 @@
 //! [`MountedItem`]: a generated item, as an app's mount lists name it.
 
-use super::{MountKind, bare_name};
+use super::{MountKind, MountList, bare_name};
 use crate::helpers::{DomainCrate, DomainModule};
 
 /// What a generator made, and the path a mount list names it by.
@@ -68,6 +68,18 @@ impl MountedItem {
     pub(crate) fn name(&self) -> &str {
         bare_name(&self.path)
     }
+
+    /// The lines that serve the item from `list`, as a developer pastes them into the file that
+    /// holds it, in the form the generator writes: for an action its [`Self::import`] then the
+    /// list naming it bare, `use domain_acme::CreateInvoice;` and
+    /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
+    /// its path. Every line `fun` prints for the developer to add the item by hand comes from here.
+    pub(crate) fn paste(&self, list: MountList) -> Vec<String> {
+        self.import()
+            .into_iter()
+            .chain([list.line(self.entry())])
+            .collect()
+    }
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.
@@ -129,5 +141,45 @@ mod tests {
         );
         assert_eq!(item.import(), None);
         assert_eq!(item.entry(), "domain_shop::slices::Mine");
+    }
+
+    #[test]
+    fn an_action_is_pasted_as_its_import_then_the_list_naming_it_bare() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.paste(MountList::Actions),
+            [
+                "use domain_shop::Mine;",
+                "fundamental::mount_actions! { Mine }"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slice_is_pasted_as_the_list_naming_it_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(
+            item.paste(MountList::Slices),
+            ["fundamental::mount_slices! { domain_shop::slices::Mine }"]
+        );
+    }
+
+    #[test]
+    fn the_lines_pasted_for_an_action_parse_as_rust() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        let source = item.paste(MountList::Actions).join("\n");
+        syn::parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
     }
 }

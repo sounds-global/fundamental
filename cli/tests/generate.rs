@@ -1856,9 +1856,21 @@ fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() 
     assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
     assert!(
         stdout.contains("use domain_acme::CreateInvoice;")
-            && stdout.contains("mount_actions! { CreateInvoice }"),
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
+}
+
+/// Asserts that no `mount_actions!` line in `stdout` lists an entry by a path: in a web app the
+/// list reaches each marker from its generated `actions` module, where a crate name is not found.
+fn assert_no_crate_qualified_action_entry(stdout: &str) {
+    for line in stdout.lines() {
+        if let Some((_, rest)) = line.split_once("mount_actions! {") {
+            let entries = rest.split('}').next().unwrap_or_default();
+            assert!(!entries.contains("::"), "{line}\n{stdout}");
+        }
+    }
 }
 
 #[test]
@@ -2028,6 +2040,7 @@ fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warni
             && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
@@ -2043,6 +2056,7 @@ fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
             && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
@@ -2098,6 +2112,7 @@ fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line
             && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
+    assert_no_crate_qualified_action_entry(&stdout);
 }
 
 #[test]
