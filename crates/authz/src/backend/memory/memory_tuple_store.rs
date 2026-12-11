@@ -32,6 +32,11 @@ use crate::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 /// Every read of one evaluation sees the tuples as they stood when the evaluation began. Its
 /// clock follows the wall clock until [`set_now`](Self::set_now) fixes it.
 ///
+/// Where it differs from the SQL store: its reads never fail in storage. The rows are held in
+/// the process, so there is no server to lose and no table to go missing, and nothing makes the
+/// read fail. The SQL store returns such a failure as [`AuthzError::Storage`], never as an
+/// absence; test how an app handles that failure over the SQL store.
+///
 /// ```rust
 /// use fundamental_authz::backend::MemoryTupleStore;
 /// use fundamental_authz::tuple::WallTime;

@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use tracing::{error, instrument, warn};
+use tracing::{Span, error, field, instrument, warn};
 
 use super::caveat_eval;
 use super::check_path::CheckPath;
@@ -16,8 +16,9 @@ use super::refuse_request_context;
 use super::set_index::SetIndex;
 use super::userset_tree::UsersetTree;
 use super::{Justification, Witness};
+use crate::authorizer::Questions;
 use crate::error::AuthzError;
-use crate::schema::{NamespaceName, RelationName, RewriteIr, SchemaIr};
+use crate::schema::{NamespaceName, RelationIr, RelationName, RewriteIr, SchemaIr};
 use crate::tuple::{
     Caveat, CaveatContext, DirectEdge, ObjectRef, ReadScope, RelationTuple, SubjectRef, TupleStore,
     WallTime,
@@ -196,17 +197,7 @@ impl<S: TupleStore> Engine<S> {
         scope: &S::Scope,
     ) -> Result<bool, AuthzError> {
         // An unknown object type or relation is an error, not a denial that would hide the typo.
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(&relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object.namespace.to_string(),
-                relation: relation.to_string(),
-            });
-        }
+        self.declared(&object.namespace, &relation)?;
 
         refuse_request_context(&context)?;
         let ctx = EvalContext::<_, ()>::new(self.limits, scope)?;
@@ -218,6 +209,86 @@ impl<S: TupleStore> Engine<S> {
             .check_inner(&object, &relation, 0, CheckPath::root(), walk)
             .await?
             .is_some())
+    }
+
+    /// Answers every question of `questions` inside one already-open read scope: one answer
+    /// per question, in the order asked, all judged at the scope's one `now`.
+    ///
+    /// A sub-question that several questions share is decided once per call, keyed by its
+    /// subject too, so a decision for one subject is never reused for another. Each question
+    /// is held to the [`EvalLimits`] as if it were asked alone; a shared sub-answer costs no
+    /// read the second time. The [`SetIndex`] is never consulted: it answers at its own
+    /// watermark, and every answer here comes from the one scope.
+    ///
+    /// For drawing a page, never for protecting an action: an action keeps its own guard.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthzError::TooManyQuestions`] for more than [`Questions::LIMIT`] questions, before
+    /// any read; otherwise any error of [`check_in`](Engine::check_in) for any one question.
+    /// An error fails the whole call: no answers are returned.
+    #[instrument(
+        name = "authz.check_many",
+        skip_all,
+        fields(questions = questions.len(), allowed = field::Empty, reads = field::Empty)
+    )]
+    pub async fn check_many_in(
+        &self,
+        questions: &Questions,
+        scope: &S::Scope,
+    ) -> Result<Vec<bool>, AuthzError> {
+        questions.within_limit()?;
+        // An unknown object type or relation in any question fails the call before a read.
+        for (object, relation, _) in questions.iter() {
+            self.declared(&object.namespace, relation)?;
+        }
+        let mut ctx = EvalContext::<_, ()>::new(self.limits, scope)?;
+        let mut answers = Vec::with_capacity(questions.len());
+        let mut reads = 0;
+        for (object, relation, subject) in questions.iter() {
+            let walk = CheckWalk { subject, ctx: &ctx };
+            let allowed = self
+                .check_inner(object, relation, 0, CheckPath::root(), walk)
+                .await?
+                .is_some();
+            answers.push(allowed);
+            reads += ctx.next_question();
+        }
+        let span = Span::current();
+        span.record(
+            "allowed",
+            answers.iter().filter(|allowed| **allowed).count(),
+        );
+        span.record("reads", reads);
+        Ok(answers)
+    }
+
+    /// The schema's declaration of `relation` on `namespace`.
+    ///
+    /// Every entry point asks this first: an unknown object type or relation is an error, not
+    /// a denial that would hide the typo.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthzError::UndefinedNamespace`] when the schema does not declare `namespace`, else
+    /// [`AuthzError::UndefinedRelation`] when it does not declare `relation` on it.
+    fn declared(
+        &self,
+        namespace: &NamespaceName,
+        relation: &RelationName,
+    ) -> Result<&RelationIr, AuthzError> {
+        let declaration =
+            self.schema
+                .namespace(namespace)
+                .ok_or_else(|| AuthzError::UndefinedNamespace {
+                    namespace: namespace.to_string(),
+                })?;
+        declaration
+            .relation(relation)
+            .ok_or_else(|| AuthzError::UndefinedRelation {
+                namespace: namespace.to_string(),
+                relation: relation.to_string(),
+            })
     }
 
     /// The tuples an allow of `subject` holding `relation` on `object` rests on, read
@@ -242,19 +313,7 @@ impl<S: TupleStore> Engine<S> {
         subject: &SubjectRef,
         scope: &S::Scope,
     ) -> Result<(Option<Witness>, usize), AuthzError> {
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        let declared =
-            namespace
-                .relation(relation)
-                .ok_or_else(|| AuthzError::UndefinedRelation {
-                    namespace: object.namespace.to_string(),
-                    relation: relation.to_string(),
-                })?;
-        if !declared.locked {
+        if !self.declared(&object.namespace, relation)?.locked {
             warn!(namespace = %object.namespace, relation = %relation, "locked check refused: the relation is not declared #[locked]");
             return Err(AuthzError::RelationNotLocked {
                 namespace: object.namespace.to_string(),
@@ -295,6 +354,7 @@ impl<S: TupleStore> Engine<S> {
             // A relation already on this branch's path is a cycle: deny this branch, and do not memoize,
             // since the answer belongs to the path, not the key.
             if path.contains(&key) {
+                walk.ctx.mark_cycle_cut();
                 return Ok(None);
             }
             let child_path = path.push(key.clone());
@@ -653,17 +713,7 @@ impl<S: TupleStore> Engine<S> {
         relation: RelationName,
         scope: &S::Scope,
     ) -> Result<UsersetTree, AuthzError> {
-        let namespace = self.schema.namespace(&object.namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object.namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(&relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object.namespace.to_string(),
-                relation: relation.to_string(),
-            });
-        }
+        self.declared(&object.namespace, &relation)?;
         let ctx = EvalContext::new(self.limits, scope)?;
         self.expand_relation(&object, &relation, 0, &ctx).await
     }
@@ -864,17 +914,7 @@ impl<S: TupleStore> Engine<S> {
         scope: &S::Scope,
         limit: usize,
     ) -> Result<Vec<ObjectRef>, AuthzError> {
-        let namespace = self.schema.namespace(&object_namespace).ok_or_else(|| {
-            AuthzError::UndefinedNamespace {
-                namespace: object_namespace.to_string(),
-            }
-        })?;
-        if namespace.relation(&relation).is_none() {
-            return Err(AuthzError::UndefinedRelation {
-                namespace: object_namespace.to_string(),
-                relation: relation.to_string(),
-            });
-        }
+        self.declared(&object_namespace, &relation)?;
 
         // One snapshot, budget and memo for the reverse walk and every forward re-check.
         refuse_request_context(&context)?;

@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- The authorization engine answers many questions in one read scope. `Questions` (in
+  `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
+  order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
+  and carries no caveat context. `Engine::check_many_in` answers them inside an open read scope:
+  one answer per question in the order asked, a duplicate answered each time, all judged at the
+  scope's one `now`, never from the set index. A sub-question several questions share is decided
+  once, keyed by its subject, so a decision for one subject is never reused for another. Each
+  question is held to the `EvalLimits` as if asked alone, so a set never fails on a bound where
+  each question alone passes. Any error fails the whole call with no answers. A set of more than
+  `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
+  (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
 - The head follows the page after a navigation: the description, the canonical link, the
   alternate links, the social tags (Open Graph on `property`, the other named `<meta>` tags) and
   the structured data are the new page's, matched by key, so sharing, bookmarking and the tab
@@ -73,7 +84,8 @@ The first public release.
   the new `BackendTag::Memory` (wire code `m`, name `memory`). It is behind the new `sql-memory`
   feature of `fundamental_authz` and of `fundamental`, which also re-exports
   `fundamental_sql_memory` as `fundamental::sql_memory`. Turn it on under `[dev-dependencies]`
-  only: the store forgets everything when its database is dropped.
+  only: the store forgets everything when its database is dropped. It reads, writes and deletes
+  tuples as `SqlTupleStore` does on YugabyteDB.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.
