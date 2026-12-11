@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
-use fundamental_test_browser::{Page, SeenRequest};
+use fundamental_test_browser::{Page, ResourceType, SeenRequest};
 
 /// How long a navigation has to show its page.
 const UNTIL_SHOWN: Duration = Duration::from_secs(15);
@@ -70,12 +70,12 @@ async fn a_click_fetches_the_page_and_requests_no_document() {
         let requests = since(page, before);
         let fetched: Vec<&SeenRequest> = requests.iter().filter(|r| navigates(r)).collect();
         assert_eq!(fetched.len(), 1, "{requests:?}");
-        assert_eq!(fetched[0].resource, "Fetch", "{requests:?}");
+        assert_eq!(fetched[0].resource, ResourceType::Fetch, "{requests:?}");
         assert!(fetched[0].url.ends_with("/second"), "{requests:?}");
         assert!(
             !requests
                 .iter()
-                .any(|request| request.resource == "Document"),
+                .any(|request| request.resource == ResourceType::Document),
             "{requests:?}"
         );
         assert_no_console_error(page);
@@ -95,15 +95,33 @@ async fn the_shell_keeps_its_nodes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_address_history_and_title_follow_the_new_page() {
+async fn the_address_follows_the_new_page() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/").await;
+        follow(page, "nav a[href='/second']", "Second").await;
+        let path: String = page.eval("location.pathname").await.expect("the address");
+        assert_eq!(path, "/second");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_navigation_adds_one_history_entry() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
         let entries: u32 = page.eval("history.length").await.expect("the history");
         follow(page, "nav a[href='/second']", "Second").await;
-        let path: String = page.eval("location.pathname").await.expect("the address");
-        assert_eq!(path, "/second");
         let after: u32 = page.eval("history.length").await.expect("the history");
         assert_eq!(after, entries + 1);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_title_follows_the_new_page() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/").await;
+        follow(page, "nav a[href='/second']", "Second").await;
         let title: String = page.eval("document.title").await.expect("the title");
         assert_eq!(title, "Second");
     })
@@ -185,19 +203,31 @@ async fn reaches_the_window_uncancelled(page: &Page, selector: &str, init: &str)
     .expect("the click is dispatched")
 }
 
-/// Waits a moment, so a navigation a click would have started has sent its request.
-async fn settle(page: &Page) {
-    let _: bool = page
-        .eval("new Promise((done) => setTimeout(() => done(true), 300))")
-        .await
-        .expect("the page waits");
+/// Takes a plain click on `#same-app` through to its page, and answers the navigation
+/// requests made since the first `before`.
+///
+/// The navigator sends a navigation's request from inside the click's handler, so a click
+/// earlier in the page's life that it wrongly took has sent its request before this one: the
+/// requests answered include it, however slow the runner.
+async fn navigations_up_to_a_taken_click(page: &Page, before: usize) -> Vec<SeenRequest> {
+    follow(page, "#same-app", "Second").await;
+    since(page, before).into_iter().filter(navigates).collect()
+}
+
+/// Asserts that `navigations` holds only the request of the plain click on `#same-app`.
+fn only_the_taken_click(navigations: &[SeenRequest]) {
+    assert_eq!(navigations.len(), 1, "{navigations:?}");
+    assert!(
+        navigations[0].url.ends_with("/second?from=links"),
+        "{navigations:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plain_click_is_taken_over() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/links").await;
-        assert!(!reaches_the_window_uncancelled(page, "#modified", "{}").await);
+        assert!(!reaches_the_window_uncancelled(page, "#same-app", "{}").await);
     })
     .await;
 }
@@ -208,11 +238,11 @@ async fn clicks_the_navigator_does_not_take_are_left_to_the_browser() {
         open(page, fixture, "/links").await;
         let before = page.requests().len();
         for (selector, init) in [
-            ("#modified", "{ ctrlKey: true }"),
-            ("#modified", "{ metaKey: true }"),
-            ("#modified", "{ shiftKey: true }"),
-            ("#modified", "{ altKey: true }"),
-            ("#modified", "{ button: 1 }"),
+            ("#same-app", "{ ctrlKey: true }"),
+            ("#same-app", "{ metaKey: true }"),
+            ("#same-app", "{ shiftKey: true }"),
+            ("#same-app", "{ altKey: true }"),
+            ("#same-app", "{ button: 1 }"),
             ("#foreign", "{}"),
             ("#mail", "{}"),
             ("#blank", "{}"),
@@ -224,9 +254,7 @@ async fn clicks_the_navigator_does_not_take_are_left_to_the_browser() {
                 "{selector} with {init}"
             );
         }
-        settle(page).await;
-        let requests = since(page, before);
-        assert!(!requests.iter().any(navigates), "{requests:?}");
+        only_the_taken_click(&navigations_up_to_a_taken_click(page, before).await);
     })
     .await;
 }
@@ -237,18 +265,16 @@ async fn a_click_a_handler_already_cancelled_is_left_alone() {
         open(page, fixture, "/links").await;
         let _: bool = page
             .eval(
-                "(() => { document.querySelector('#modified').addEventListener('click', \
-                 (event) => event.preventDefault()); return true; })()",
+                "(() => { document.querySelector('#same-app').addEventListener('click', \
+                 (event) => event.preventDefault(), { once: true }); return true; })()",
             )
             .await
             .expect("the link's own handler is added");
         let before = page.requests().len();
-        page.click("#modified").await.expect("the link is clicked");
-        settle(page).await;
-        let requests = since(page, before);
-        assert!(!requests.iter().any(navigates), "{requests:?}");
+        page.click("#same-app").await.expect("the link is clicked");
         let path: String = page.eval("location.pathname").await.expect("the address");
         assert_eq!(path, "/links");
+        only_the_taken_click(&navigations_up_to_a_taken_click(page, before).await);
     })
     .await;
 }
@@ -272,7 +298,7 @@ async fn a_full_load_after(page: &Page, fixture: &Fixture, selector: &str, headi
     assert!(
         requests
             .iter()
-            .any(|request| request.resource == "Document"),
+            .any(|request| request.resource == ResourceType::Document),
         "{requests:?}"
     );
 }

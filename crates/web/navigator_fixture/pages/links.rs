@@ -8,7 +8,7 @@ pub fn page() -> impl IntoView {
     view! {
         <h1>"Links"</h1>
         <ul>
-            <li><a id="modified" href="/second?left=modified">"A plain link"</a></li>
+            <li><a id="same-app" href="/second?from=links">"A plain link"</a></li>
             <li><a id="foreign" href="http://foreign.invalid/">"Another origin"</a></li>
             <li><a id="mail" href="mailto:someone@example.com">"Another scheme"</a></li>
             <li><a id="blank" href="/second?left=blank" target="_blank">"Another target"</a></li>

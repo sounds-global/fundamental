@@ -1,3 +1,48 @@
+/// What the browser sent a request for, as DevTools names the resource type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResourceType {
+    /// A page load: the document of a frame.
+    Document,
+    /// A stylesheet.
+    Stylesheet,
+    /// An image.
+    Image,
+    /// Audio or video.
+    Media,
+    /// A font.
+    Font,
+    /// A script, a module or a worker's.
+    Script,
+    /// A script's `XMLHttpRequest`.
+    Xhr,
+    /// A script's `fetch`.
+    Fetch,
+    /// A WebSocket handshake.
+    WebSocket,
+    /// Any other type, by the name DevTools gives it (`Other` included).
+    Other(String),
+}
+
+impl ResourceType {
+    /// The resource type DevTools names `name` (`Network.ResourceType`).
+    #[must_use]
+    pub fn from_devtools(name: &str) -> Self {
+        match name {
+            "Document" => Self::Document,
+            "Stylesheet" => Self::Stylesheet,
+            "Image" => Self::Image,
+            "Media" => Self::Media,
+            "Font" => Self::Font,
+            "Script" => Self::Script,
+            "XHR" => Self::Xhr,
+            "Fetch" => Self::Fetch,
+            "WebSocket" => Self::WebSocket,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
 /// A request the page made, as the browser saw it leave, and how it was answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -6,9 +51,9 @@ pub struct SeenRequest {
     pub method: String,
     /// The whole URL, query included — a fragment never leaves a browser.
     pub url: String,
-    /// What the browser sent it for, as DevTools names the resource type: `Document` for a page
-    /// load, `Fetch` for a script's `fetch`, `Script`, `Stylesheet`, and so on.
-    pub resource: String,
+    /// What the browser sent it for: [`ResourceType::Document`] for a page load,
+    /// [`ResourceType::Fetch`] for a script's `fetch`, and so on.
+    pub resource: ResourceType,
     /// The headers the request left with, by name as sent.
     pub headers: Vec<(String, String)>,
     /// The body, when it had one the browser would show.
@@ -40,13 +85,13 @@ impl SeenRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::SeenRequest;
+    use super::{ResourceType, SeenRequest};
 
     fn answered(status: Option<u16>, failure: Option<&str>) -> SeenRequest {
         SeenRequest {
             method: "GET".to_owned(),
             url: "http://127.0.0.1/".to_owned(),
-            resource: "Document".to_owned(),
+            resource: ResourceType::Document,
             headers: vec![("Fundamental-Navigate".to_owned(), "1".to_owned())],
             body: None,
             status,
@@ -60,6 +105,20 @@ mod tests {
         assert_eq!(request.header("fundamental-navigate"), Some("1"));
         assert_eq!(request.header("Fundamental-Navigate"), Some("1"));
         assert_eq!(request.header("Accept"), None);
+    }
+
+    #[test]
+    fn a_devtools_type_is_named_and_an_unlisted_one_kept_as_given() {
+        assert_eq!(
+            ResourceType::from_devtools("Document"),
+            ResourceType::Document
+        );
+        assert_eq!(ResourceType::from_devtools("Fetch"), ResourceType::Fetch);
+        assert_eq!(ResourceType::from_devtools("XHR"), ResourceType::Xhr);
+        assert_eq!(
+            ResourceType::from_devtools("Ping"),
+            ResourceType::Other("Ping".to_owned())
+        );
     }
 
     #[test]

@@ -19,5 +19,5 @@ pub use cdp_event::CdpEvent;
 pub use console_line::ConsoleLine;
 pub use image_format::ImageFormat;
 pub use page::Page;
-pub use seen_request::SeenRequest;
+pub use seen_request::{ResourceType, SeenRequest};
 pub use test_browser_error::TestBrowserError;

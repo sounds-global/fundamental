@@ -62,7 +62,11 @@
     let url;
     try {
       url = new URL(link.href, document.baseURI);
-    } catch {
+    } catch (error) {
+      console.warn("fundamental: a link's address could not be read; the browser follows it.", {
+        href: link.getAttribute("href"),
+        error,
+      });
       return null;
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -75,6 +79,13 @@
   // The address loaded whole, as the browser would have loaded it.
   function loadWhole(url) {
     location.assign(url);
+  }
+
+  // Logs why a navigation could not swap the content, then loads the address whole. A warning,
+  // not an error: the person still gets the page.
+  function fallBack(url, reason, detail) {
+    console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
+    loadWhole(url);
   }
 
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
@@ -124,15 +135,22 @@
       });
       text = await response.text();
     } catch (error) {
-      if (navigation.signal.aborted) return;
-      loadWhole(url);
+      if (navigation.signal.aborted) {
+        console.info("fundamental: a newer navigation superseded this one.", { url: url.href });
+        return;
+      }
+      fallBack(url, "the navigation render could not be fetched", { error });
       return;
     }
     if (current !== navigation) return;
     current = null;
     const arrivedAt = new URL(response.url || url);
-    if (arrivedAt.origin !== location.origin || !response.headers.has(RENDER)) {
-      loadWhole(url);
+    if (arrivedAt.origin !== location.origin) {
+      fallBack(url, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
+      return;
+    }
+    if (!response.headers.has(RENDER)) {
+      fallBack(url, `the answer carries no ${RENDER} header`, { status: response.status });
       return;
     }
     const answer = new DOMParser().parseFromString(text, "text/html");
@@ -147,16 +165,18 @@
       shared += 1;
     }
     if (shared < 0) {
-      loadWhole(url);
+      fallBack(url, "the new page shares no slot with the page on screen", {});
       return;
     }
     const arrived = swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
-      loadWhole(url);
+      fallBack(url, "the deepest shared slot has no closing comment", {
+        slot: keyOf(onPage[shared]),
+      });
       return;
     }
     arrivedAt.hash = url.hash;
-    history.pushState(history.state, "", arrivedAt.href);
+    history.pushState(null, "", arrivedAt.href);
     onScreen = shown();
     document.title = answer.title;
     await hydrate(arrived);
