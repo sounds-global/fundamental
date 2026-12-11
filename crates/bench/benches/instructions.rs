@@ -39,7 +39,7 @@ library_benchmark_group!(name = render, benchmarks = [page]);
 
 #[expect(
     clippy::expect_used,
-    reason = "a bench fixture; a runtime that cannot start ends the run"
+    reason = "gungraun's `setup` must return the fixture and has no way to return an error, so a runtime that cannot start or a page that refuses ends the run; the panic message carries the error and its source chain"
 )]
 fn navigated() -> NavigationRender {
     let navigation = NavigationRender::new().expect("a current-thread runtime");

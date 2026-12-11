@@ -17,7 +17,7 @@ fn bench_render(c: &mut Criterion) {
 
 #[expect(
     clippy::expect_used,
-    reason = "a bench fixture; a runtime that cannot start ends the run"
+    reason = "criterion's bench functions return nothing, so a runtime that cannot start ends the run; the panic message carries the error and its source chain"
 )]
 fn bench_navigation(c: &mut Criterion) {
     let navigation = NavigationRender::new().expect("a current-thread runtime");

@@ -95,6 +95,7 @@ chrono = { workspace = true, optional = true }
 
 [dev-dependencies]
 fundamental_bench = { path = ".", features = ["workloads"] }
+fundamental_observability = { workspace = true, features = ["testing"] }
 criterion.workspace = true
 gungraun.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }

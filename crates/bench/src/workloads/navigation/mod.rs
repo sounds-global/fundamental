@@ -5,7 +5,4 @@ mod navigated;
 mod navigation_render;
 
 pub use navigated::Navigated;
-pub use navigation_render::NavigationRender;
-
-/// How many rows the page's resource loads.
-pub const ROWS: usize = 20;
+pub use navigation_render::{NavigationRender, ROWS};

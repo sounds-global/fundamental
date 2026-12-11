@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
@@ -194,9 +196,11 @@ pub enum BenchError {
     },
 
     /// A workload's setup or its measured call failed, so it has nothing to measure.
+    ///
+    /// The cause keeps its own chain, so the log names every reason down to the root.
     #[error(
         code = "BENCH_015",
-        message = "the {workload} workload could not {step}: {cause}",
+        message = "the {workload} workload could not {step}",
         status = 500
     )]
     Workload {
@@ -204,8 +208,9 @@ pub enum BenchError {
         workload: String,
         /// What it was doing.
         step: String,
-        /// Why it failed.
-        cause: String,
+        /// Why it failed: the runtime's, the renderer's, the body's or the decoder's error.
+        #[source]
+        source: Arc<dyn std::error::Error + Send + Sync>,
     },
 }
 

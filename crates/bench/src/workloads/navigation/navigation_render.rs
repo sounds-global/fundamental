@@ -1,5 +1,7 @@
-use std::fmt::{Debug, Display};
+use std::error::Error;
+use std::fmt::Debug;
 use std::pin::pin;
+use std::sync::Arc;
 
 use fundamental_server::{HttpContext, RequestHeaders};
 use fundamental_web::{
@@ -13,8 +15,11 @@ use tokio::{
 };
 use tracing::{error, instrument};
 
-use super::{Navigated, ROWS};
+use super::Navigated;
 use crate::BenchError;
+
+/// How many rows the page's resource loads.
+pub const ROWS: usize = 20;
 
 /// The fallback the resource's `<Suspense/>` shows while it is pending.
 const PENDING: &str = "Loading projects";
@@ -37,7 +42,7 @@ impl NavigationRender {
             .enable_all()
             .build()
             .map(|runtime| Self { runtime })
-            .map_err(|cause| failed("start its runtime", &cause))
+            .map_err(|cause| failed("start its runtime", cause))
             .inspect_err(log_failure)
     }
 
@@ -48,13 +53,23 @@ impl NavigationRender {
     ///
     /// [`BenchError::Workload`] naming the step that failed: the page refused, a chunk of its
     /// body failed, or the body was not UTF-8.
-    #[instrument(name = "bench.navigation_render.render", skip(self))]
     pub fn render(&self) -> Result<Navigated, BenchError> {
-        self.render_page(page).inspect_err(log_failure)
+        self.render_page(page)
     }
 
-    /// Renders `view_fn` as a navigation render at the page's address.
+    /// Renders `view_fn` as a navigation render at the page's address, in the render's span,
+    /// and logs a failure there.
+    #[instrument(name = "bench.navigation_render.render", skip_all)]
     fn render_page<F, V>(&self, view_fn: F) -> Result<Navigated, BenchError>
+    where
+        F: FnOnce() -> V,
+        V: IntoView + 'static,
+    {
+        self.render_view(view_fn).inspect_err(log_failure)
+    }
+
+    /// Renders `view_fn` and collects the document and the answer's headers.
+    fn render_view<F, V>(&self, view_fn: F) -> Result<Navigated, BenchError>
     where
         F: FnOnce() -> V,
         V: IntoView + 'static,
@@ -63,13 +78,13 @@ impl NavigationRender {
         let document = self.runtime.block_on(async {
             let response = render_page_stream(&ctx, view_fn, shell_document)
                 .await
-                .map_err(|cause| failed("render the page", &cause))?;
+                .map_err(|cause| failed("render the page", cause))?;
             let mut stream = pin!(response.into_stream());
             let mut body = Vec::new();
             while let Some(chunk) = stream.next().await {
-                body.extend_from_slice(&chunk.map_err(|cause| failed("read the body", &cause))?);
+                body.extend_from_slice(&chunk.map_err(|cause| failed("read the body", cause))?);
             }
-            String::from_utf8(body).map_err(|cause| failed("read the body as UTF-8", &cause))
+            String::from_utf8(body).map_err(|cause| failed("read the body as UTF-8", cause))
         })?;
         let has_navigation_render_header = ctx
             .response_headers()
@@ -83,12 +98,13 @@ impl NavigationRender {
     }
 }
 
-/// The [`Workload`](BenchError::Workload) error for the navigation render's `step`.
-fn failed(step: &str, cause: &impl Display) -> BenchError {
+/// The [`Workload`](BenchError::Workload) error for the navigation render's `step`, with
+/// `cause` kept as its source.
+fn failed(step: &str, cause: impl Error + Send + Sync + 'static) -> BenchError {
     BenchError::Workload {
         workload: "navigation".to_owned(),
         step: step.to_owned(),
-        cause: cause.to_string(),
+        source: Arc::new(cause),
     }
 }
 
@@ -172,10 +188,21 @@ fn projects() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use fundamental_core::{AnyError, Error as _};
+    use fundamental_observability::testing::CapturedLogs;
     use fundamental_server::ServerError;
     use fundamental_web::use_query_prefetch;
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::registry;
 
     use super::*;
+
+    /// What `run` answers, and the text it logged, each new span included.
+    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+        let captured = CapturedLogs::default();
+        let answer = with_default(registry().with(captured.layer()), run);
+        (answer, captured.text())
+    }
 
     fn navigated() -> Navigated {
         NavigationRender::new()
@@ -194,6 +221,8 @@ mod tests {
             <Suspense fallback=|| ()>
                 {move || Suspend::new(async move {
                     let resource = *names;
+                    // The blocking query's refusal is what refuses the page, so its value is
+                    // never shown.
                     let _ = resource.await;
                 })}
             </Suspense>
@@ -238,10 +267,69 @@ mod tests {
             .render_page(refusing_page)
             .expect_err("the page refuses");
         assert_eq!(error.error_code(), "BENCH_015");
+        assert_eq!(error.http_status_code(), 500);
         assert!(
             matches!(&error, BenchError::Workload { workload, step, .. }
                 if workload == "navigation" && step == "render the page"),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_refused_page_keeps_the_renderer_error_as_its_source() {
+        let fixture = NavigationRender::new().expect("a runtime");
+        let error = fixture
+            .render_page(refusing_page)
+            .expect_err("the page refuses");
+        let source = Error::source(&error).expect("the renderer's error");
+        assert_ne!(source.to_string(), error.to_string(), "{error:?}");
+    }
+
+    #[test]
+    fn a_step_keeps_its_cause_as_the_source() {
+        let invalid = String::from_utf8(vec![0xff]).expect_err("not UTF-8");
+        let error = failed("read the body as UTF-8", invalid.clone());
+        assert_eq!(error.error_code(), "BENCH_015");
+        assert_eq!(error.http_status_code(), 500);
+        assert_eq!(
+            error.to_string(),
+            "the navigation workload could not read the body as UTF-8"
+        );
+        let source = Error::source(&error).expect("the decoder's error");
+        assert_eq!(source.to_string(), invalid.to_string());
+    }
+
+    #[test]
+    fn a_render_opens_its_span() {
+        let fixture = NavigationRender::new().expect("a runtime");
+        let (rendered, logs) = logged(|| fixture.render());
+        rendered.expect("the page renders");
+        assert!(logs.contains("bench.navigation_render.render"), "{logs}");
+        assert!(!logs.contains("ERROR"), "{logs}");
+    }
+
+    #[test]
+    fn a_refused_render_logs_the_error_in_its_span() {
+        let fixture = NavigationRender::new().expect("a runtime");
+        let (refused, logs) = logged(|| fixture.render_page(refusing_page));
+        refused.expect_err("the page refuses");
+        let events: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("ERROR") && line.contains("navigation_render:"))
+            .collect();
+        assert_eq!(events.len(), 1, "{logs}");
+        assert!(
+            events[0].contains("ERROR bench.navigation_render.render:"),
+            "{logs}"
+        );
+        assert!(events[0].contains("render the page"), "{logs}");
+        assert!(events[0].contains("the projects are unreachable"), "{logs}");
+    }
+
+    #[test]
+    fn a_runtime_start_opens_its_span() {
+        let (fixture, logs) = logged(NavigationRender::new);
+        fixture.expect("a runtime");
+        assert!(logs.contains("bench.navigation_render.new"), "{logs}");
     }
 }

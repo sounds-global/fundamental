@@ -2823,6 +2823,7 @@ dependencies = [
  "fundamental_manifest",
  "fundamental_messages_fixture",
  "fundamental_nats",
+ "fundamental_observability",
  "fundamental_offline",
  "fundamental_runtime",
  "fundamental_server",
