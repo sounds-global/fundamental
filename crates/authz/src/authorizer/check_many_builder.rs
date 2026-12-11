@@ -3,6 +3,9 @@
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
+use fundamental_core::Error as _;
+use tracing::warn;
+
 use super::{CheckManyResponse, DynAuthorizer, Questions};
 use crate::error::AuthzError;
 use crate::schema::{Namespace, Relation};
@@ -16,13 +19,36 @@ use crate::zookie::{Consistency, Zookie};
 /// [`response`](CheckManyBuilder::response) yields the full [`CheckManyResponse`], with the
 /// one [`Zookie`]:
 ///
-/// ```text
-/// authz.can_each(alice, [Document::Editor, Document::Owner], "readme").await?;  // -> Vec<bool>
-/// authz.can_each(alice, [Document::Editor], "readme")
-///     .and_can(alice, Folder::Viewer, "shared")
-///     .at_least_as_fresh(z)
-///     .await?;                                                                    // -> Vec<bool>
-/// authz.can_each(alice, [Document::Editor], "readme").response().await?;        // -> CheckManyResponse
+/// ```rust
+/// # extern crate fundamental_authz;
+/// # extern crate fundamental_macros;
+/// # use fundamental_authz::AuthzError;
+/// # use fundamental_authz::authorizer::{AuthorizerExt, CheckManyResponse, DynAuthorizer};
+/// # use fundamental_authz::schema::NamespaceExt;
+/// # use fundamental_authz::zookie::Zookie;
+/// # use fundamental_macros::Namespace;
+/// # #[derive(Namespace)] enum User {}
+/// # #[derive(Namespace)] enum Folder { #[relation(direct(User))] Viewer }
+/// # #[derive(Namespace)] enum Document {
+/// #     #[relation(direct(User))] Owner,
+/// #     #[relation(union(Owner, direct(User)))] Editor,
+/// # }
+/// # async fn demo(authz: &dyn DynAuthorizer, zookie: Zookie) -> Result<(), AuthzError> {
+/// let alice = || User::subject("alice");
+/// let answers: Vec<bool> = authz
+///     .can_each(alice(), [Document::Editor, Document::Owner], "readme")
+///     .await?;
+/// let answers: Vec<bool> = authz
+///     .can_each(alice(), [Document::Editor], "readme")
+///     .and_can(alice(), Folder::Viewer, "shared")
+///     .at_least_as_fresh(zookie)
+///     .await?;
+/// let response: CheckManyResponse = authz
+///     .can_each(alice(), [Document::Editor], "readme")
+///     .response()
+///     .await?;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// The answers draw a page; they never protect an action, which keeps its own guard. It takes
@@ -59,6 +85,25 @@ impl<'a, T: DynAuthorizer + ?Sized> CheckManyBuilder<'a, T> {
 
     /// Asks one more question per relation: whether `subject` may perform each of
     /// `relations` on `object`, in the order given.
+    ///
+    /// An empty array does not compile, as for [`can_each`](super::AuthorizerExt::can_each):
+    ///
+    /// ```compile_fail,E0080
+    /// # extern crate fundamental_authz;
+    /// # extern crate fundamental_macros;
+    /// # use fundamental_authz::authorizer::{AuthorizerExt, DynAuthorizer};
+    /// # use fundamental_authz::schema::NamespaceExt;
+    /// # use fundamental_macros::Namespace;
+    /// # #[derive(Namespace)] enum User {}
+    /// # #[derive(Namespace)] enum Document { #[relation(direct(User))] Viewer }
+    /// fn ask(authz: &dyn DynAuthorizer) {
+    ///     let none: [Document; 0] = [];
+    ///     let _ = authz
+    ///         .can_each(User::subject("alice"), [Document::Viewer], "readme")
+    ///         .and_can_each(User::subject("alice"), none, "readme");
+    /// }
+    /// # let _: fn(&dyn DynAuthorizer) = ask;
+    /// ```
     pub fn and_can_each<N, const K: usize>(
         mut self,
         subject: impl IntoSubject,
@@ -68,6 +113,7 @@ impl<'a, T: DynAuthorizer + ?Sized> CheckManyBuilder<'a, T> {
     where
         N: Namespace + Relation,
     {
+        const { assert!(K > 0, "ask at least one relation") };
         self.prepared = self
             .prepared
             .and_then(|questions| questions.and_can_each(subject, relations, object));
@@ -88,15 +134,28 @@ impl<'a, T: DynAuthorizer + ?Sized> CheckManyBuilder<'a, T> {
 
     /// Resolves to the full [`CheckManyResponse`], with the one [`Zookie`] every answer was
     /// evaluated at.
+    ///
+    /// An argument that failed to validate is logged with its error code and returned before
+    /// any read; a call that reaches the authorizer is traced by its `authz.check_many` span.
     #[must_use = "the returned future does nothing until awaited"]
     pub fn response(
         self,
     ) -> Pin<Box<dyn Future<Output = Result<CheckManyResponse, AuthzError>> + Send + 'a>> {
         Box::pin(async move {
-            let questions = self.prepared?;
+            let questions = self.prepared.inspect_err(log_refusal)?;
             self.authz.check_many(questions, self.consistency).await
         })
     }
+}
+
+/// Logs a check of many questions refused before any read, because an argument failed to
+/// validate.
+fn log_refusal(refused: &AuthzError) {
+    warn!(
+        code = refused.error_code(),
+        error = %refused,
+        "authz.check_many refused: an argument failed to validate"
+    );
 }
 
 impl<'a, T: DynAuthorizer + ?Sized> IntoFuture for CheckManyBuilder<'a, T> {

@@ -1155,6 +1155,8 @@ async fn an_argument_that_fails_to_validate_is_the_calls_error_when_awaited() {
         .await
         .expect_err("an invalid object id");
     assert!(matches!(bad_object, AuthzError::InvalidCanonicalId { .. }));
+    assert_eq!(bad_object.error_code(), "AUTHZ_006");
+    assert_eq!(bad_object.http_status_code(), 400);
 
     let bad_subject = authz
         .can_each(User::subject("alice"), [Document::Viewer], "readme")
@@ -1163,6 +1165,8 @@ async fn an_argument_that_fails_to_validate_is_the_calls_error_when_awaited() {
         .await
         .expect_err("an invalid subject id");
     assert!(matches!(bad_subject, AuthzError::InvalidCanonicalId { .. }));
+    assert_eq!(bad_subject.error_code(), "AUTHZ_006");
+    assert_eq!(bad_subject.http_status_code(), 400);
 
     assert!(store.scopes().is_empty(), "no read scope was opened");
 }

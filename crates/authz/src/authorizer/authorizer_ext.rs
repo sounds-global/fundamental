@@ -38,7 +38,7 @@ use crate::zookie::Zookie;
 /// the answers, which come in the order asked, onto its own booleans. The answers draw the
 /// page; each action the buttons lead to keeps its own `authorize(...)` guard.
 ///
-/// ```no_run
+/// ```rust
 /// # extern crate fundamental_authz;
 /// # extern crate fundamental_macros;
 /// # use fundamental_authz::AuthzError;
@@ -235,10 +235,17 @@ pub(super) fn build_refs<N: Namespace + Relation>(
     object: impl IntoCanonicalId,
 ) -> Result<(ObjectRef, RelationName, SubjectRef), AuthzError> {
     let object = N::object(object)?;
-    let relation = RelationName::new(relation.relation_name())
-        .expect("derive guarantees a valid relation identifier");
+    let relation = relation_name(&relation)?;
     let subject = subject.into_subject()?;
     Ok((object, relation, subject))
+}
+
+/// The [`RelationName`] a typed relation stands for.
+///
+/// `#[derive(Namespace)]` only emits valid names; a hand-written [`Relation`] that returns an
+/// invalid one is refused with [`AuthzError::InvalidName`] rather than trusted.
+pub(super) fn relation_name<N: Relation>(relation: &N) -> Result<RelationName, AuthzError> {
+    RelationName::new(relation.relation_name())
 }
 
 fn build_list_refs<N: Namespace + Relation>(
@@ -247,7 +254,6 @@ fn build_list_refs<N: Namespace + Relation>(
 ) -> Result<(SubjectRef, NamespaceName, RelationName), AuthzError> {
     let subject = subject.into_subject()?;
     let namespace = N::name();
-    let relation = RelationName::new(relation.relation_name())
-        .expect("derive guarantees a valid relation identifier");
+    let relation = relation_name(&relation)?;
     Ok((subject, namespace, relation))
 }
