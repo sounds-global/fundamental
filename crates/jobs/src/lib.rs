@@ -55,6 +55,8 @@ mod scheduled_job;
 mod served_sets;
 mod supported_years;
 #[cfg(test)]
+mod test_kinds;
+#[cfg(test)]
 mod test_log;
 
 pub use cancelled::Cancelled;
