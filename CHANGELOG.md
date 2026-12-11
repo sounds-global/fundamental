@@ -64,6 +64,19 @@ The first public release.
   belong to the tab's history entries, so a second tab on the same address starts at the top.
   Where the browser refuses the tab's storage, Back and Forward still restore within the page's
   life, and the console says once that positions will not survive a reload.
+- The navigator never mixes two pages that do not belong together. An answer that names another
+  build of the app than the page on screen (the `fundamental-build` meta every document
+  carries), that is in another language or text direction (`lang`, `dir` of `<html>`), or whose
+  head differs from the page's in a stylesheet or in a script that can run (an inline `<style>`
+  or script counts by its text), ends in a full page
+  load of the address, before anything of the page on screen is changed. A page or an answer
+  that names no build is not compared by build. A stylesheet is known
+  by its address without its `v` query value, so a page whose stylesheets the development live
+  reload swapped in place is still swapped to a page served with the same ones; structured data
+  and the other page values of the head are no script and no stylesheet. A click while
+  `data-hydration` on `<html>` reads `pending` or `failed` is the browser's own page load: the
+  navigator does not take it. In development each of these writes one console line that names
+  its reason.
 - The navigator hands every answer it cannot trust to a full page load of the address the
   person clicked, so nobody ever sees half an app. A request that fails (the browser is offline,
   the server is gone), a `401`, any server error, an answer without the navigation render's
@@ -217,6 +230,13 @@ The first public release.
   A next occurrence outside the years 2000 to 2200 the job table holds is refused with
   `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
   uses it yet; repeating jobs build on it.
+- `fundamental_jobs::JobKind::every`, which says whether a job kind repeats and at what
+  interval. Its default answer is `None`, so every existing kind and `#[job]` function stays
+  one-shot, and one enum can mix one-shot and repeating variants. A drain, a surface and the
+  by-hand firer now refuse a declared interval outside one second to 366 days, or with a
+  fraction of a second, with the existing `JobError::InvalidKinds` (`JOBS_002`): the problem
+  names the kind and the bound and comes with the other problems of the kind set. Nothing
+  fires differently yet.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every
