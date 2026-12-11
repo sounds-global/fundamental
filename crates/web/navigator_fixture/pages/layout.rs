@@ -45,6 +45,8 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                             <a class="sub-menu" href="/people/grace">"Grace"</a>
                         }
                     })}
+                // A link whose text depends on the page: its badge shows the count.
+                <a class="inbox" href="/inbox">"Inbox " <span class="badge">{depth}</span></a>
                 {link("Teams", "/teams/acme")}
                 {link("Links", "/links")}
                 <ShellCounter />

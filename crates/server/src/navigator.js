@@ -227,31 +227,46 @@
   // out, as they say how the node shows (the active link's `aria-current`, a class) and the
   // patch writes them: a link stays the same link when it stops being the active one.
   function alike(a, b) {
-    if (identity(a) !== identity(b)) return false;
+    if (!sameKey(a, b)) return false;
     if (a.nodeType !== Node.ELEMENT_NODE) return a.isEqualNode(b);
-    if (a.getAttribute("href") !== b.getAttribute("href")) return false;
     const inA = childrenOf(a, null);
     const inB = childrenOf(b, null);
     return inA.length === inB.length && inA.every((child, index) => alike(child, inB[index]));
   }
 
-  // Whether a node in `nodes` from `from` on holds the same content as `node`.
-  function twinAfter(node, nodes, from) {
-    for (let index = from; index < nodes.length; index += 1) {
-      if (alike(node, nodes[index])) return true;
+  // Whether `a` and `b` are the same item of the shell whatever text the patch rewrites in them:
+  // the same identity and, for an element, the same link target. A link whose count changes is
+  // still the same link.
+  const sameKey = (a, b) =>
+    identity(a) === identity(b) &&
+    (a.nodeType !== Node.ELEMENT_NODE || a.getAttribute("href") === b.getAttribute("href"));
+
+  // How closely `a` matches `b`: 2 when they hold the same content, 1 when they are the same
+  // item with other content, 0 otherwise. The content only breaks a tie between items with the
+  // same key, such as two links to one address.
+  function rank(a, b) {
+    if (!sameKey(a, b)) return 0;
+    return alike(a, b) ? 2 : 1;
+  }
+
+  // The closest a node in `nodes` from `from` on matches `node`.
+  function bestAfter(node, nodes, from) {
+    let best = 0;
+    for (let index = from; index < nodes.length && best < 2; index += 1) {
+      best = Math.max(best, rank(node, nodes[index]));
     }
-    return false;
+    return best;
   }
 
   // Brings the children of the page's `parent` in line with those of the answer's `source`, in
   // order. A child of the page is kept for the next child of the answer with its identity, unless
-  // their content tells them apart: a page child whose content a later child of the answer holds
-  // is kept for that one, and one that differs from this child while a later page child holds
-  // this child's content makes way for it. So among siblings of one tag the ones that hold the
-  // same content in both pages stay the same nodes, even where an attribute such as
-  // `aria-current` changes. A child of the page that no later child of the answer has is
-  // removed; a child of the answer the page has no node for is copied in at its place, and its
-  // elements are added to `arrived`.
+  // a closer match tells them apart (see `rank`): a page child a later child of the answer
+  // matches more closely is kept for that one, and one that matches this child less closely
+  // than a later page child does makes way for it. So among siblings of one tag the same item
+  // in both pages (the same link target) stays the same node, even where its text, a count, or
+  // an attribute such as `aria-current` changes. A child of the page that no later child of the
+  // answer has is removed; a child of the answer the page has no node for is copied in at its
+  // place, and its elements are added to `arrived`.
   function patchChildren(parent, source, held, arrived) {
     const kept = childrenOf(parent, held.page);
     const wanted = childrenOf(source, held.answer);
@@ -264,10 +279,16 @@
     let last = null;
     // Whether the page's `candidate`, of `node`'s identity, is removed to keep a later page
     // child for `node`, the answer's child at `index`.
-    const makesWay = (candidate, node, index) =>
-      !alike(candidate, node) &&
-      !twinAfter(candidate, wanted, index + 1) &&
-      twinAfter(node, kept, at + 1);
+    const makesWay = (candidate, node, index) => {
+      const here = rank(candidate, node);
+      return (
+        bestAfter(candidate, wanted, index + 1) <= here && here < bestAfter(node, kept, at + 1)
+      );
+    };
+    // Whether the page's `candidate`, of `node`'s identity, is kept for `node`, the answer's
+    // child at `index`: no later child of the answer matches it more closely.
+    const keptFor = (candidate, node, index) =>
+      rank(candidate, node) >= bestAfter(candidate, wanted, index + 1);
     for (const [index, node] of wanted.entries()) {
       const key = identity(node);
       while (
@@ -283,7 +304,7 @@
       if (
         at < kept.length &&
         identity(kept[at]) === key &&
-        (alike(kept[at], node) || !twinAfter(kept[at], wanted, index + 1))
+        keptFor(kept[at], node, index)
       ) {
         patchNode(kept[at], node, held, arrived);
         last = kept[at];

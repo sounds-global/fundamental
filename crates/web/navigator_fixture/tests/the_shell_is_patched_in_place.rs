@@ -259,6 +259,45 @@ async fn leaving_the_section_for_the_link_after_its_sub_menu_keeps_that_link() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn entering_the_section_keeps_the_link_after_its_sub_menu_when_its_text_changes() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/").await;
+        mark(page, "nav a.inbox").await;
+        mark(page, "nav a[href='/teams/acme']").await;
+        follow(page, "nav a[href='/people/ada']", "Ada Lovelace").await;
+        assert_eq!(sub_menu(page).await, ["Ada", "Grace"]);
+        assert_eq!(text(page, "nav a.inbox .badge").await.as_deref(), Some("2"));
+        assert!(
+            marked(page, "nav a.inbox").await,
+            "the link after the sub-menu is the same node"
+        );
+        assert!(
+            marked(page, "nav a[href='/teams/acme']").await,
+            "the link after it is the same node"
+        );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_the_section_keeps_the_link_after_its_sub_menu_when_its_text_changes() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/people/ada").await;
+        mark(page, "nav a.inbox").await;
+        follow(page, "nav a[href='/second']", "Second").await;
+        assert_eq!(sub_menu(page).await, Vec::<String>::new());
+        assert_eq!(text(page, "nav a.inbox .badge").await.as_deref(), Some("1"));
+        assert!(
+            marked(page, "nav a.inbox").await,
+            "the link after the sub-menu is the same node"
+        );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_documents_attributes_follow_the_new_page_except_the_clients() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
