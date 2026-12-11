@@ -1678,7 +1678,10 @@ The first public release.
   the same name from another domain, it is left as it is: a warning says the name is taken and
   prints the import and the list entry to add by hand. No alias is written, and the action file
   is still generated in its domain. A `src/lib.rs` that does not parse as Rust is left with a
-  warning too.
+  warning too. Whether the file imports the action is read from its top-level `use` items alone:
+  a file whose only `use domain_acme::CreateInvoice;` sits indented inside a `mod` gets a
+  top-level import with the bare entry, where it was given the bare entry with no import and no
+  longer built.
 - Every action mount line `fun generate action` prints to paste compiles when pasted into the app
   it is printed for, a web app included: `use domain_acme::CreateInvoice;`, then
   `fundamental::mount_actions! { CreateInvoice }`, the form `--app` writes. That covers the lines

@@ -373,12 +373,9 @@ fn insert_item(path: &Path, list: MountList, source: &str, item: &MountedItem) -
             log_import_present(path, &import);
             MountInsert::Added(listed)
         }
-        MountInsert::Added(listed) => match added_import(&listed, &import) {
-            Some(source) => MountInsert::Imported { source, import },
-            None => {
-                log_import_present(path, &import);
-                MountInsert::Added(listed)
-            }
+        MountInsert::Added(listed) => MountInsert::Imported {
+            source: added_import(&listed, &import),
+            import,
         },
         settled => settled,
     }
@@ -545,6 +542,26 @@ mod tests {
             !logs.contains("added the item's import to the file")
                 && logs.contains("the file already imports the item; its import is left as it is")
                 && logs.contains("import=\"use domain_shop::Mine;\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_imported_only_inside_a_module_gains_a_top_level_import() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "mod inner {\n    use domain_shop::Mine;\n}\n\nfundamental::mount_actions! {}\n",
+        );
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "use domain_shop::Mine;\n\nmod inner {\n    use domain_shop::Mine;\n}\n\nfundamental::mount_actions! { Mine }\n"
+        );
+        assert!(
+            logs.contains("added the item's import to the file")
+                && !logs.contains("the file already imports the item"),
             "{logs}"
         );
     }
