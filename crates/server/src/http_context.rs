@@ -557,6 +557,7 @@ impl<S> HttpContext<S> {
 mod tests {
     use super::*;
     use fundamental_auth::{AuthenticatedPrincipal, UserId};
+    use fundamental_core::asset::AssetVersion;
 
     #[derive(Clone)]
     struct State {
@@ -740,6 +741,40 @@ mod tests {
         let address = RequestAddress::new(space, "nl-NL".parse().expect("tag"), "/nl", "/");
         let dutch: HttpContext<()> = HttpContext::new((), "req-1").with_address(Some(address));
         assert_eq!(dutch.href_to(&page), "/nl/waarom?refused=ACCT_004");
+    }
+
+    fn versioned_assets() -> Arc<AssetAddresses> {
+        let mut assets = AssetAddresses::default();
+        assets.insert(
+            "/_f/app.css",
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                .expect("a valid version"),
+        );
+        Arc::new(assets)
+    }
+
+    #[test]
+    fn a_request_reads_the_name_its_router_worked_out() {
+        let named = Arc::new(NamedAssets::new(versioned_assets()));
+        let routers = named.build_name();
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_named_assets(Arc::clone(&named));
+        assert_ne!(routers, BuildName::UNVERSIONED);
+        assert_eq!(ctx.build_name(), routers);
+    }
+
+    #[test]
+    fn a_context_works_the_build_name_out_from_its_asset_addresses() {
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_asset_addresses(versioned_assets());
+        assert_eq!(ctx.build_name(), BuildName::of(ctx.asset_addresses()));
+        assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+    }
+
+    #[test]
+    fn a_context_with_no_assets_has_the_unversioned_name() {
+        let bare: HttpContext<()> = HttpContext::new((), "req-1");
+        assert_eq!(bare.build_name(), BuildName::UNVERSIONED);
     }
 
     #[test]

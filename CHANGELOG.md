@@ -128,9 +128,8 @@ The first public release.
   with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
   The name is worked out once per router, when a page first asks for it, and kept until the
   router's assets change (`Router::build_name`); a request that renders no page never works it
-  out. Every request (`HttpContext::build_name`) and page (`PageContext::with_build_name`,
-  `PageContext::build_name`) reads that one name. A context given no name works it out from its
-  asset addresses.
+  out. Every request (`HttpContext::build_name`) and page (`PageContext::build_name`) reads
+  that one name. A page context built without one works it out from its asset addresses.
   `AssetAddresses::iter` lists a router's versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no
