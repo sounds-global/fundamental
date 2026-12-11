@@ -14,15 +14,9 @@ const LIVE_RELOAD_CLIENT: &str = "<script type=\"module\" src=\"/_fundamental/li
 /// `data-hydration` on `<html>` reads `pending`, `complete` or `failed`, and the document gets a
 /// `fundamental:hydration` event, with the same word as `detail.state`, each time it changes.
 ///
-/// The navigator declares its own state the same way. `data-navigation` on `<html>` reads
-/// `pending` from the moment a navigation starts until its answer is applied or handed to a full
-/// page load, and `idle` otherwise. The document gets a `fundamental:navigation` event when a
-/// navigation starts and when it ends. Its `detail` holds `state` (what the attribute reads once
-/// the event is sent), `destination` (the address asked for, on the app's own origin) and `cause`
-/// (`link` or `history`), and, on the event that ends the navigation, `outcome`: `swap`, `load`
-/// (handed to a full page load) or `superseded` (dropped for a newer navigation, which keeps the
-/// state `pending`). Nothing from the answer is carried. The page on screen stays in place and
-/// usable while the state is `pending`.
+/// The navigator declares its own state the same way, in `data-navigation` and the
+/// `fundamental:navigation` event; the header of its script, `navigator.js` in
+/// `fundamental_server`, describes both.
 ///
 /// ```
 /// # extern crate fundamental_web;

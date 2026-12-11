@@ -7,8 +7,8 @@
 //! held, and then lets it go.
 
 use fundamental_navigator_fixture::{
-    Fixture, Islands, LET_GO, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser,
-    in_the_browser_with, open, path, shows,
+    Fixture, Islands, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser,
+    in_the_browser_with, let_go, open, path, shows,
 };
 use fundamental_test_browser::Page;
 
@@ -56,14 +56,6 @@ async fn until_state(page: &Page, wanted: &str) {
     )
     .await
     .unwrap_or_else(|error| panic!("the state never read {wanted}: {error}"));
-}
-
-/// Lets the held answers of `/slow` go.
-async fn let_go(fixture: &Fixture) {
-    reqwest::get(fixture.url(LET_GO))
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .expect("the held answers are let go");
 }
 
 #[tokio::test(flavor = "multi_thread")]

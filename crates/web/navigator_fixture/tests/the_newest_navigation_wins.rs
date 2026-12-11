@@ -7,8 +7,8 @@
 
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, LET_GO, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
-    in_the_browser, literal, mark_the_window, open, path, shows, the_window_stayed, title,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, let_go, literal, mark_the_window, open, path, shows, the_window_stayed, title,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
 
@@ -25,11 +25,8 @@ async fn click_slow(page: &Page) {
 
 /// Lets the held answers of `/slow` go, then waits until the page itself has been answered for
 /// `/slow`: by then an answer held for the page earlier would have arrived too.
-async fn let_go(page: &Page, fixture: &Fixture) {
-    reqwest::get(fixture.url(LET_GO))
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .expect("the held answers are let go");
+async fn let_go_and_arrive(page: &Page, fixture: &Fixture) {
+    let_go(fixture).await;
     let arrived: bool = page
         .eval(&format!(
             "fetch('/slow', {{ headers: {{ {}: '1' }} }}).then((answer) => answer.text()) \
@@ -64,7 +61,7 @@ async fn a_later_click_wins_over_a_slow_one() {
         open(page, fixture, "/").await;
         click_slow(page).await;
         follow(page, "nav a[href='/second']", "Second").await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         shows(page, "Second").await;
         assert_eq!(path(page).await, "/second");
         assert_eq!(title(page).await, "Second");
@@ -83,7 +80,7 @@ async fn the_older_request_is_aborted() {
         open(page, fixture, "/").await;
         click_slow(page).await;
         follow(page, "nav a[href='/second']", "Second").await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         let slow = slow_navigations(page);
         let first = slow.first().expect("the slow page was asked for");
         assert_eq!(first.failure.as_deref(), Some(ABORTED), "{slow:?}");
@@ -98,7 +95,7 @@ async fn only_the_later_page_adds_a_history_entry() {
         let before = entries(page).await;
         click_slow(page).await;
         follow(page, "nav a[href='/second']", "Second").await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         assert_eq!(entries(page).await, before + 1);
         let _: bool = page
             .eval("(() => { history.back(); return true; })()")
@@ -122,7 +119,7 @@ async fn back_while_a_page_loads_ends_on_the_page_before() {
             .await
             .expect("the history steps back");
         shows(page, "Home").await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         shows(page, "Home").await;
         assert_eq!(path(page).await, "/");
         assert_eq!(title(page).await, "Home");
@@ -138,7 +135,7 @@ async fn the_same_slow_link_clicked_twice_is_applied_once() {
         let before = entries(page).await;
         click_slow(page).await;
         click_slow(page).await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         shows(page, "Slow").await;
         page.wait_for("document.querySelector('.arrival') !== null", UNTIL_SHOWN)
             .await
@@ -161,7 +158,7 @@ async fn an_aborted_request_is_no_failure() {
         mark_the_window(page).await;
         click_slow(page).await;
         follow(page, "nav a[href='/second']", "Second").await;
-        let_go(page, fixture).await;
+        let_go_and_arrive(page, fixture).await;
         assert!(
             the_window_stayed(page).await,
             "the page was not loaded whole"

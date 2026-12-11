@@ -21,7 +21,8 @@ The first public release.
   state stays `pending` for the newer one. The event carries nothing from the answer. The
   navigator shows nothing itself: the page on screen stays in place and usable until the answer
   is applied, and an app builds its own loading state, skeletons and page-view counting on the
-  attribute and the event.
+  attribute and the event. A navigation that fails in a way the navigator did not foresee is
+  logged with `console.error` and loaded whole, so the state never stays `pending`.
 - The `fundamental_authz` crate documentation shows how to draw a page from a
   many-question check. An example that compiles and runs declares a few relations and guards a
   page and an action, each with its own `authorize(...)`. The page's handler asks every question
