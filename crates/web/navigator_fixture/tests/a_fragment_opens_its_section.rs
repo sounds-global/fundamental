@@ -8,7 +8,8 @@
 
 use fundamental_navigator_fixture::{
     Fixture, PANE, Scroller, UNTIL_SHOWN, WINDOW, assert_no_console_error, every_frame_at, follow,
-    frames_showing, in_the_browser, offset, open, reduce_motion, scroll, step, watch_frames,
+    frames_showing, in_the_browser, offset, open, reduce_motion, scroll, scroll_to_the_link, step,
+    watch_frames,
 };
 use fundamental_test_browser::Page;
 
@@ -52,19 +53,6 @@ async fn activate(page: &Page, selector: &str) {
         ))
         .await
         .expect("the link is activated");
-}
-
-/// Scrolls the window down to the link at the end of the page, at once, and answers how far
-/// down it is then.
-async fn scroll_to_the_end(page: &Page) -> i64 {
-    let _: bool = page
-        .eval(
-            "(() => { document.querySelector('#onward')\
-             .scrollIntoView({ block: 'center', behavior: 'instant' }); return true; })()",
-        )
-        .await
-        .expect("the page scrolls to its link");
-    offset(page, &WINDOW).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -238,7 +226,7 @@ async fn back_to_a_page_opened_at_a_section_returns_to_the_place_left() {
         follow(page, "#to-there", "Long").await;
         at_part_three(page, &WINDOW).await;
         let section = offset(page, &WINDOW).await;
-        let left = scroll_to_the_end(page).await;
+        let left = scroll_to_the_link(page, &WINDOW).await;
         assert_ne!(left, section, "the page is scrolled away from the section");
         follow(page, "#onward", "Longer").await;
         watch_frames(page, &WINDOW).await;

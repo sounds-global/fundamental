@@ -5,25 +5,10 @@
 //! smooth scrolling in its CSS, and every place is still reached at once.
 
 use fundamental_navigator_fixture::{
-    Fixture, PANE, SIDEBAR, Scroller, WINDOW, assert_no_console_error, every_frame_at, follow,
-    in_the_browser, offset, open, scroll, step, watch_frames,
+    Fixture, PANE, SIDEBAR, WINDOW, assert_no_console_error, every_frame_at, follow,
+    in_the_browser, offset, open, scroll, scroll_to_the_link, step, watch_frames,
 };
 use fundamental_test_browser::Page;
-
-/// Scrolls down to the link at the end of the page, at once, as a person does before following
-/// it, and answers how far down `scroller` is then.
-async fn scroll_to_the_link(page: &Page, scroller: &Scroller) -> i64 {
-    let _: bool = page
-        .eval(
-            "(() => { document.querySelector('#onward')\
-             .scrollIntoView({ block: 'center', behavior: 'instant' }); return true; })()",
-        )
-        .await
-        .expect("the page scrolls to its link");
-    let down = offset(page, scroller).await;
-    assert!(down > 0, "the page is scrolled down to its link");
-    down
-}
 
 /// Opens the fixed shell's page at `path`, and checks that its window cannot scroll.
 async fn open_in_the_pane(page: &Page, fixture: &Fixture, path: &str) {

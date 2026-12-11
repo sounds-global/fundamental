@@ -50,9 +50,9 @@
 //! sets smooth scrolling on the window, the sidebar and the pane, unless the person asked for
 //! reduced motion, and a `scroll-padding-top` of 48 pixels on the window and the pane.
 //! `src/scroller.rs` names what scrolls on them ([`WINDOW`], [`PANE`], [`SIDEBAR`]); [`offset`]
-//! reads how far down one is, [`scroll`] scrolls it, [`reduce_motion`] asks for reduced motion,
-//! and [`watch_frames`], [`frames_showing`] and [`every_frame_at`] read where it was in each
-//! frame the page drew. A probe says in the console what it runs and reads `/probe` with its
+//! reads how far down one is, [`scroll`] scrolls it, [`scroll_to_the_link`] scrolls down to the
+//! page's `#onward`, [`reduce_motion`] asks for reduced motion, and [`watch_frames`],
+//! [`frames_showing`] and [`every_frame_at`] read where it was in each frame the page drew. A probe says in the console what it runs and reads `/probe` with its
 //! query; the bundle's hydration set-up gives every island the async defaults and the page's
 //! `Ticks`.
 //!
@@ -110,6 +110,7 @@ mod real_bundle;
 mod reduce_motion;
 mod routes;
 mod scroll;
+mod scroll_to_the_link;
 mod scroller;
 mod stand_in;
 mod unbuilt;
@@ -132,6 +133,7 @@ pub use open::open;
 pub use reduce_motion::reduce_motion;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 pub use scroll::scroll;
+pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
 pub use watch_frames::watch_frames;
 
