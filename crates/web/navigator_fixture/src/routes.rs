@@ -29,9 +29,13 @@ const REDESCRIBED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
 pub(crate) const SCROLL_STYLESHEET_PATH: &str = "/scroll.css";
 
 /// The stylesheet of the long pages and of the pane's pages: the pane's shell is fixed, its
-/// sidebar and its content pane each scroll and the window does not, and every scroll the page
-/// asks for is smooth, as a page's CSS sets it for its links.
+/// sidebar and its content pane each scroll and the window does not, every scroll the page
+/// asks for is smooth, as a page's CSS sets it for its links, unless the person asked for
+/// reduced motion, and the window and the pane keep 48 pixels (`3rem`) free at their top when
+/// they scroll to a section, as under a sticky header.
 const SCROLL_STYLESHEET: &[u8] = b"html, .pane-sidebar, .pane { scroll-behavior: smooth; }\n\
+@media (prefers-reduced-motion: reduce) { html, .pane-sidebar, .pane { scroll-behavior: auto; } }\n\
+html, .pane { scroll-padding-top: 3rem; }\n\
 .pane-sidebar { display: block; height: 8rem; overflow-y: auto; }\n\
 .pane-sidebar a { display: block; }\n\
 .pane { display: block; height: 12rem; overflow-y: auto; }\n";
