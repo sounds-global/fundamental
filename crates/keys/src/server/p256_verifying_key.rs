@@ -2,7 +2,7 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use p256::EncodedPoint;
+use p256::Sec1Point;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature as EcdsaSignature, VerifyingKey as EcdsaVerifyingKey};
 use tracing::warn;
@@ -41,14 +41,14 @@ impl P256VerifyingKey {
     /// # Errors
     /// Returns [`KeyError::Malformed`] if the coordinates are not a point on the curve.
     pub fn from_coordinates(x: &[u8; 32], y: &[u8; 32]) -> Result<Self, KeyError> {
-        let point = EncodedPoint::from_affine_coordinates(x.into(), y.into(), false);
+        let point = Sec1Point::from_affine_coordinates(x.into(), y.into(), false);
         Self::from_sec1(point.as_bytes())
     }
 
     /// The 65-byte uncompressed SEC1 encoding (`0x04 ‖ x ‖ y`).
     #[must_use]
     pub fn to_sec1_uncompressed(&self) -> [u8; 65] {
-        let point = self.0.to_encoded_point(false);
+        let point = self.0.to_sec1_point(false);
         let mut out = [0u8; 65];
         out.copy_from_slice(point.as_bytes());
         out

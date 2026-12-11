@@ -32,7 +32,8 @@ impl LockedQuestions {
     /// # Errors
     ///
     /// [`AuthzError::InvalidName`] / [`AuthzError::InvalidCanonicalId`] if the subject or
-    /// object does not name a valid reference.
+    /// object does not name a valid reference, and [`AuthzError::InvalidName`] if a hand-written
+    /// [`Relation`] returns an invalid relation name.
     pub fn can<N: Namespace + Relation>(
         subject: impl IntoSubject,
         relation: N,

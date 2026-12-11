@@ -5,6 +5,7 @@ use fundamental::web::{Document, Router, ServerConfig, ServerListener, WebListen
 use tracing::field::Empty;
 use tracing::{Span, info, instrument};
 
+use crate::PageState;
 use crate::bundle::{BUNDLE, Bundle};
 use crate::routes::routes;
 use crate::stand_in::stand_in;
@@ -36,12 +37,14 @@ impl Fixture {
     /// When a route cannot be registered or the server cannot listen.
     #[instrument(skip(bundle), fields(origin = Empty), err)]
     pub(crate) async fn serve(bundle: Bundle) -> Result<Self, AnyError> {
-        let router = routes(Router::<()>::new())?;
+        let router = routes(Router::<PageState>::new())?;
         let router = Document::new()
             .bundle(BUNDLE)
             .install(bundle.serve(router))?;
         let config = ServerConfig::new(([127, 0, 0, 1], 0).into());
-        let listener = WebServer::new(config, (), router).serve().await?;
+        let listener = WebServer::new(config, PageState::default(), router)
+            .serve()
+            .await?;
         let origin = format!("http://{}", listener.local_addr());
         Span::current().record("origin", origin.as_str());
         info!("the fixture app is served");

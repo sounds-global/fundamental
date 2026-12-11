@@ -17,19 +17,26 @@ use fundamental_native::{
 };
 use fundamental_server::Method;
 use p256::ecdsa::{DerSignature, SigningKey};
+use p256::elliptic_curve::Generate as _;
 use p256::pkcs8::EncodePrivateKey as _;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
-use spki::SubjectPublicKeyInfoOwned;
+use spki::{SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 use x509_cert::Certificate;
-use x509_cert::builder::{Builder as _, CertificateBuilder, Profile};
-use x509_cert::ext::pkix::SubjectAltName;
+use x509_cert::builder::profile::BuilderProfile;
+use x509_cert::builder::{Builder as _, CertificateBuilder};
+use x509_cert::certificate::TbsCertificate;
 use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::ext::pkix::{
+    AuthorityKeyIdentifier, BasicConstraints, KeyUsage, KeyUsages, SubjectAltName,
+    SubjectKeyIdentifier,
+};
+use x509_cert::ext::{Extension, ToExtension as _};
 use x509_cert::name::Name;
 use x509_cert::request::CertReq;
 use x509_cert::serial_number::SerialNumber;
@@ -50,6 +57,64 @@ enum Seen {
     },
 }
 
+/// The test CA's profile: a self-signed root, or a leaf it issues for TLS.
+enum TestProfile {
+    Root { subject: Name },
+    Leaf { issuer: Name, subject: Name },
+}
+
+impl BuilderProfile for TestProfile {
+    fn get_issuer(&self, subject: &Name) -> Name {
+        match self {
+            Self::Root { .. } => subject.clone(),
+            Self::Leaf { issuer, .. } => issuer.clone(),
+        }
+    }
+
+    fn get_subject(&self) -> Name {
+        match self {
+            Self::Root { subject } | Self::Leaf { subject, .. } => subject.clone(),
+        }
+    }
+
+    fn build_extensions(
+        &self,
+        spk: SubjectPublicKeyInfoRef<'_>,
+        issuer_spk: SubjectPublicKeyInfoRef<'_>,
+        tbs: &TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<Extension>> {
+        let mut extensions = Vec::new();
+        extensions
+            .push(SubjectKeyIdentifier::try_from(spk)?.to_extension(tbs.subject(), &extensions)?);
+        let (ca, usages) = match self {
+            Self::Root { .. } => (true, KeyUsages::KeyCertSign | KeyUsages::CRLSign),
+            Self::Leaf { .. } => {
+                let issuer_key = SubjectKeyIdentifier::try_from(issuer_spk)?;
+                extensions.push(
+                    AuthorityKeyIdentifier {
+                        key_identifier: Some(issuer_key.0),
+                        ..Default::default()
+                    }
+                    .to_extension(tbs.subject(), &extensions)?,
+                );
+                (
+                    false,
+                    KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+                )
+            }
+        };
+        extensions.push(
+            BasicConstraints {
+                ca,
+                path_len_constraint: None,
+            }
+            .to_extension(tbs.subject(), &extensions)?,
+        );
+        extensions.push(KeyUsage(usages).to_extension(tbs.subject(), &extensions)?);
+        Ok(extensions)
+    }
+}
+
 struct TestCa {
     key: SigningKey,
     name: Name,
@@ -58,18 +123,18 @@ struct TestCa {
 
 impl TestCa {
     fn new() -> Self {
-        let key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let key = SigningKey::generate();
         let name = Name::from_str("CN=Test operations CA").expect("name");
         let certificate = CertificateBuilder::new(
-            Profile::Root,
+            TestProfile::Root {
+                subject: name.clone(),
+            },
             SerialNumber::from(1_u32),
             Validity::from_now(Duration::from_secs(3600)).expect("validity"),
-            name.clone(),
             spki_of(&key),
-            &key,
         )
         .expect("builder")
-        .build::<DerSignature>()
+        .build::<_, DerSignature>(&key)
         .expect("root");
         let pem = certificate.to_pem(der::pem::LineEnding::LF).expect("pem");
         Self { key, name, pem }
@@ -83,16 +148,13 @@ impl TestCa {
         address: Option<[u8; 4]>,
     ) -> Certificate {
         let mut builder = CertificateBuilder::new(
-            Profile::Leaf {
+            TestProfile::Leaf {
                 issuer: self.name.clone(),
-                enable_key_agreement: false,
-                enable_key_encipherment: false,
+                subject,
             },
             SerialNumber::from(serial),
             Validity::from_now(Duration::from_secs(3600)).expect("validity"),
-            subject,
             spki,
-            &self.key,
         )
         .expect("builder");
         if let Some(address) = address {
@@ -102,7 +164,7 @@ impl TestCa {
                 )]))
                 .expect("SAN");
         }
-        builder.build::<DerSignature>().expect("leaf")
+        builder.build::<_, DerSignature>(&self.key).expect("leaf")
     }
 
     /// The chain a device installs, issued from the request its key signed.
@@ -114,7 +176,7 @@ impl TestCa {
 }
 
 fn spki_of(key: &SigningKey) -> SubjectPublicKeyInfoOwned {
-    SubjectPublicKeyInfoOwned::from_key(*key.verifying_key()).expect("SPKI")
+    SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).expect("SPKI")
 }
 
 fn der_of(pem: &str) -> Vec<CertificateDer<'static>> {
@@ -128,7 +190,7 @@ fn der_of(pem: &str) -> Vec<CertificateDer<'static>> {
 #[expect(clippy::too_many_lines, reason = "readability baseline")]
 async fn mtls_server(ca: &TestCa) -> (String, mpsc::UnboundedReceiver<Seen>) {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let server_key = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+    let server_key = SigningKey::generate();
     let server_cert = ca.issue(
         2,
         Name::from_str("CN=127.0.0.1").expect("name"),
@@ -193,11 +255,11 @@ async fn mtls_server(ca: &TestCa) -> (String, mpsc::UnboundedReceiver<Seen>) {
             };
             let _ = seen.send(Seen::Served {
                 client_key: leaf
-                    .tbs_certificate
-                    .subject_public_key_info
+                    .tbs_certificate()
+                    .subject_public_key_info()
                     .to_der()
                     .expect("SPKI"),
-                serial: leaf.tbs_certificate.serial_number.as_bytes().to_vec(),
+                serial: leaf.tbs_certificate().serial_number().as_bytes().to_vec(),
                 cookie,
             });
             let _ = stream
