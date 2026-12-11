@@ -40,7 +40,10 @@
 //! field is disabled; `/lowered` (`pages/lowered.rs`), titled "Lowered", whose heading comes
 //! after lines enough to put it below the window; and `/untitled` (`pages/untitled.rs`),
 //! content without a heading, all linked from `/links`;
-//! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
+//! `/list` (`pages/list.rs`), titled "List", a long list with a link that filters it to its first
+//! half (`#filter`, which becomes `#clear`), a link to the address shown (`#again`), a text field
+//! (`#search`) and, beside the list, the `PageCounter` island and a `ShellSection` island whose
+//! props name the filter; `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
 //! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
 //! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
