@@ -1,4 +1,5 @@
-//! The root layout: the shell, a sidebar with the app's links and an island, beside the content.
+//! The root layout: the shell, a sidebar with the app's sections and an island, beside the
+//! content.
 
 use fundamental::web::prelude::*;
 
@@ -11,6 +12,9 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
             <nav aria-label="Sections">
                 <a href="/">"Home"</a>
                 <a href="/second">"Second"</a>
+                <a href="/people/ada">"People"</a>
+                <a href="/teams/acme">"Teams"</a>
+                <a href="/links">"Links"</a>
                 <ShellCounter />
             </nav>
             <main>{children}</main>

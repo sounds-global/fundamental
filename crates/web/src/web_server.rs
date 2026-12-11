@@ -249,6 +249,24 @@ mod tests {
         listener.stop().await.expect("stops cleanly");
     }
 
+    #[tokio::test]
+    async fn the_served_navigator_reads_the_headers_and_slot_comments_the_server_writes() {
+        let (_, script, listener) = page_and_script(document_router(Document::new())).await;
+        let script = script.text().await.expect("the script's text");
+        for literal in [
+            fundamental_server::NAVIGATE_HEADER,
+            crate::NAVIGATION_RENDER_HEADER,
+            crate::slot::SLOT_OPENING,
+            crate::slot::SLOT_CLOSING,
+        ] {
+            assert!(
+                script.contains(&format!("\"{literal}\"")),
+                "the navigator has no string literal {literal:?}"
+            );
+        }
+        listener.stop().await.expect("stops cleanly");
+    }
+
     const SESSION: &str = "__Host-session";
 
     struct StubVerifier;

@@ -9,7 +9,9 @@ use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, instrument, warn};
 
 use crate::connection::Connection;
-use crate::{AxNode, CdpEvent, ConsoleLine, ImageFormat, SeenRequest, TestBrowserError};
+use crate::{
+    AxNode, CdpEvent, ConsoleLine, ImageFormat, ResourceType, SeenRequest, TestBrowserError,
+};
 
 /// How long a page may take to load.
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
@@ -520,6 +522,10 @@ fn listen(connection: &Connection, session: String, record: Arc<Mutex<Record>>) 
                         SeenRequest {
                             method: request["method"].as_str().unwrap_or_default().to_owned(),
                             url: request["url"].as_str().unwrap_or_default().to_owned(),
+                            resource: ResourceType::from_devtools(
+                                event.params["type"].as_str().unwrap_or_default(),
+                            ),
+                            headers: sent_headers(&request["headers"]),
                             body: request["postData"].as_str().map(str::to_owned),
                             status: None,
                             failure: None,
@@ -665,6 +671,19 @@ impl Record {
     }
 }
 
+/// The headers of a DevTools `Request`, an object of names to values, as pairs.
+fn sent_headers(headers: &Value) -> Vec<(String, String)> {
+    headers
+        .as_object()
+        .map(|headers| {
+            headers
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The status of a DevTools `Response`, when it has one an HTTP status fits in.
 fn status(response: &Value) -> Option<u16> {
     response["status"]
@@ -702,12 +721,14 @@ fn loading_failure(params: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::Record;
-    use crate::SeenRequest;
+    use crate::{ResourceType, SeenRequest};
 
     fn get(url: &str) -> SeenRequest {
         SeenRequest {
             method: "GET".to_owned(),
             url: url.to_owned(),
+            resource: ResourceType::Document,
+            headers: Vec::new(),
             body: None,
             status: None,
             failure: None,

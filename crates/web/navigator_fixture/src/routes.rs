@@ -2,7 +2,9 @@
 //! forms ask the server for.
 
 use fundamental::AnyError;
-use fundamental::web::{HttpContext, Route, Router, StaticAsset};
+use fundamental::web::{
+    HttpContext, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, Route, Router, StaticAsset,
+};
 use fundamental_navigator_fixture_islands::RECORDS;
 
 use crate::PROBE_PATH;
@@ -11,8 +13,18 @@ use crate::pages::register_pages;
 /// What a probe island's query reads; only the request matters.
 const PROBE_ANSWER: &[u8] = b"read";
 
+/// A whole page at `/plain` that is never a navigation render, whoever asks.
+const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title></head>\
+<body><h1>Plain</h1></body></html>";
+
+/// A page at `/apart` that names itself a navigation render but sits in a slot of its own, as a
+/// page under another root layout does: it shares no slot with the fixture's pages.
+const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title></head>\
+<body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
+
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
-/// route a page's island or form asks the server for, and what a probe island reads.
+/// route a page's island or form asks the server for, what a probe island reads, and the two
+/// answers a navigation ends in a full page load for, `/plain` and `/apart`.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///
@@ -23,6 +35,14 @@ pub(crate) fn routes(router: Router<()>) -> Result<Router<()>, AnyError> {
         PROBE_PATH,
         StaticAsset::typed(PROBE_ANSWER.to_vec(), "text/plain; charset=utf-8"),
     );
+    router = router
+        .route(Route::html("/plain", |_: HttpContext<()>| async {
+            Ok::<_, AnyError>(PLAIN.to_owned())
+        }))?
+        .route(Route::html("/apart", |ctx: HttpContext<()>| async move {
+            ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
+            Ok::<_, AnyError>(APART.to_owned())
+        }))?;
     // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
     for (record, name) in RECORDS {
         router = router.route(Route::get(

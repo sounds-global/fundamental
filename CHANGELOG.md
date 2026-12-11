@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- The navigator changes only the content when a person clicks a link to another page of the
+  app. It fetches the page's navigation render, compares the slot keys of the page on screen
+  and of the answer, outermost first, and replaces what lies below the deepest slot both share:
+  the shell keeps its nodes, the address bar shows the new address as a new history entry, the
+  tab's title is the new page's, and the islands that arrive are brought to life. A click with
+  a modifier key or another button, one a handler already cancelled, and a link to another
+  origin, another scheme, another `target` than `_self`, with `download` or with
+  `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
+  on another origin, and a page that shares no slot with the one on screen end in a full page
+  load of the address. The navigator fetches only from the app's origin, puts the answer in as
+  parsed nodes and never runs a script in it. Back and Forward load their entry whole for now.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
