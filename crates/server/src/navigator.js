@@ -3,10 +3,12 @@
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
 // shell, everything outside that slot, is patched in place: a node that is in both pages stays
-// the same node, and only what differs is written. The head follows the new page: its title,
-// and its page values (description, canonical, alternates, social tags, structured data) by
-// key; every other node of the head stays. Back and Forward to an entry whose content is not on
-// screen show its page the same way, without adding an entry. Every click it does not take is
+// the same node, and only what differs is written. An island in the shell is one unit, known by
+// its component and its props: with both the same it stays the same live instance; else it is
+// disposed and the answer's is brought to life in its place. The head follows the new page: its
+// title, and its page values (description, canonical, alternates, social tags, structured data)
+// by key; every other node of the head stays. Back and Forward to an entry whose content is not
+// on screen show its page the same way, without adding an entry. Every click it does not take is
 // the browser's, and every answer it does not expect ends in a full page load of the address.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
@@ -332,13 +334,18 @@
     node.nodeType === Node.ELEMENT_NODE && node.localName === name;
 
   // What a node of the page must share with a node of the answer to be kept for it: its kind;
-  // for an element its tag, its id and, for an island, its component; for a slot's comment its
-  // text. An island with the same component is one unit: it is kept and never written.
+  // for an element its tag, its id and, for an island, its component and its props; for a
+  // slot's comment its text. An island with the same component and props is one unit: it is
+  // kept, and only the children the server rendered into it are patched (see `patchNode`). One
+  // the answer gives other props, or another component, is another node: the page's is
+  // disposed, and the answer's is copied in and brought to life, so it never shows stale props.
   function identity(node) {
     switch (node.nodeType) {
       case Node.ELEMENT_NODE: {
-        const component = isElement(node, "leptos-island") ? node.getAttribute("data-component") : "";
-        return `<${node.localName}#${node.id}@${component}`;
+        const island = isElement(node, "leptos-island")
+          ? `${node.getAttribute("data-component")}(${node.getAttribute("data-props") ?? ""})`
+          : "";
+        return `<${node.localName}#${node.id}@${island}`;
       }
       case Node.COMMENT_NODE:
         return node.data.startsWith(OPEN) || node.data.startsWith(CLOSE) ? `#${node.data}` : "#comment";
@@ -396,15 +403,45 @@
 
   // Brings the page's `node` in line with the answer's `source`, which has the same identity:
   // a text or a comment gets the answer's text when it differs; an element its attributes and
-  // its children. An island is left as it is.
+  // its children. An island keeps its own nodes, and only the children the server rendered
+  // into it are patched.
   function patchNode(node, source, held, arrived) {
     if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
       if (node.data !== source.data) node.data = source.data;
       return;
     }
-    if (node.nodeType !== Node.ELEMENT_NODE || isElement(node, "leptos-island")) return;
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (isElement(node, "leptos-island")) {
+      patchIslandChildren(node, source, held, arrived);
+      return;
+    }
     patchAttributes(node, source, NONE_OWNED);
     patchChildren(node, source, held, arrived);
+  }
+
+  // The `<leptos-children>` elements of `island`, in order: where Leptos puts the children the
+  // server rendered into an island. An island inside it has its own, which are left out.
+  function childrenParts(island) {
+    const parts = [];
+    const walk = (parent) => {
+      for (const child of parent.children) {
+        if (isElement(child, "leptos-children")) parts.push(child);
+        else if (!isElement(child, "leptos-island")) walk(child);
+      }
+    };
+    walk(island);
+    return parts;
+  }
+
+  // Patches the children the server rendered into the kept `island` to the answer's, like any
+  // other content, and leaves the nodes the island renders itself, which hold its state, as they
+  // are. An island that shows another number of children parts than the answer's has hidden or
+  // shown them itself: then none is written, as it is the island's to say where they go.
+  function patchIslandChildren(island, source, held, arrived) {
+    const onPage = childrenParts(island);
+    const inAnswer = childrenParts(source);
+    if (onPage.length !== inAnswer.length) return;
+    onPage.forEach((part, index) => patchChildren(part, inAnswer[index], held, arrived));
   }
 
   // Whether `a` and `b` hold the same content: the same identity and, for an element, the same

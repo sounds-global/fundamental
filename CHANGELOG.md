@@ -78,8 +78,15 @@ The first public release.
   in both pages stays the same node with its scroll offset and focus, items are added and
   removed where the lists differ, and only what differs is written. The attributes of `<html>`
   and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
-  the client's values. An island in the shell is left as it is. The patch writes only what the
-  app's navigation render holds and never adds a script.
+  the client's values. The patch writes only what the app's navigation render holds and never
+  adds a script.
+- The patch keeps or replaces a shell island by its component and its props. One with the same
+  component and props is the same live instance after a navigation, with its signals, wherever
+  the new page renders it among its siblings, and the children the layout passes into it are
+  patched like any other server-rendered content. One the new page gives other props, or
+  another component at its place, is disposed, its clean-up runs, and the new page's island is
+  brought to life in its place with fresh state, loading its own data, so a shell island never
+  shows props from another page.
 - `PageContext::route_template` names the template of the route that answered the page
   (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
 - Every page response, a refusal included, names the navigation request header
