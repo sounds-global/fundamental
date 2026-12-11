@@ -204,6 +204,60 @@ async fn leaving_the_section_removes_its_sub_menu_and_the_siblings_after_it_stay
     .await;
 }
 
+/// The text of every active link in the sidebar.
+async fn active_links(page: &Page) -> Vec<String> {
+    page.eval("[...document.querySelectorAll('nav [aria-current]')].map((a) => a.textContent)")
+        .await
+        .expect("the active links are read")
+}
+
+/// The text of every item of the sidebar's sub-menu.
+async fn sub_menu(page: &Page) -> Vec<String> {
+    page.eval("[...document.querySelectorAll('nav a.sub-menu')].map((a) => a.textContent)")
+        .await
+        .expect("the sub-menu is read")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entering_the_section_from_the_link_after_its_sub_menu_keeps_that_link() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        // The link after the sub-menu is the active one here, so its markup changes.
+        open(page, fixture, "/teams/acme").await;
+        mark(page, "nav a[href='/teams/acme']").await;
+        follow(page, "nav a[href='/people/ada']", "Ada Lovelace").await;
+        assert_eq!(sub_menu(page).await, ["Ada", "Grace"]);
+        assert!(
+            marked(page, "nav a[href='/teams/acme']").await,
+            "the link after the sub-menu is the same node"
+        );
+        assert_eq!(active_links(page).await, ["People"]);
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_the_section_for_the_link_after_its_sub_menu_keeps_that_link() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/people/ada").await;
+        mark(page, "nav a[href='/teams/acme']").await;
+        mark(page, "nav a[href='/links']").await;
+        follow(page, "nav a[href='/teams/acme']", "The work of acme").await;
+        assert_eq!(sub_menu(page).await, Vec::<String>::new());
+        assert!(
+            marked(page, "nav a[href='/teams/acme']").await,
+            "the link after the sub-menu is the same node"
+        );
+        assert!(
+            marked(page, "nav a[href='/links']").await,
+            "the link after it is the same node"
+        );
+        assert_eq!(active_links(page).await, ["Teams"]);
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_documents_attributes_follow_the_new_page_except_the_clients() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {

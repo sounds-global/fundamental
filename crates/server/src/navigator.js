@@ -222,21 +222,34 @@
     patchChildren(node, source, held, arrived);
   }
 
-  // Whether a node in `nodes` from `from` on has `node`'s identity and the same markup.
+  // Whether `a` and `b` hold the same content: the same identity and, for an element, the same
+  // link target and children that hold the same content in turn. Its other attributes are left
+  // out, as they say how the node shows (the active link's `aria-current`, a class) and the
+  // patch writes them: a link stays the same link when it stops being the active one.
+  function alike(a, b) {
+    if (identity(a) !== identity(b)) return false;
+    if (a.nodeType !== Node.ELEMENT_NODE) return a.isEqualNode(b);
+    if (a.getAttribute("href") !== b.getAttribute("href")) return false;
+    const inA = childrenOf(a, null);
+    const inB = childrenOf(b, null);
+    return inA.length === inB.length && inA.every((child, index) => alike(child, inB[index]));
+  }
+
+  // Whether a node in `nodes` from `from` on holds the same content as `node`.
   function twinAfter(node, nodes, from) {
-    const key = identity(node);
     for (let index = from; index < nodes.length; index += 1) {
-      if (identity(nodes[index]) === key && node.isEqualNode(nodes[index])) return true;
+      if (alike(node, nodes[index])) return true;
     }
     return false;
   }
 
   // Brings the children of the page's `parent` in line with those of the answer's `source`, in
   // order. A child of the page is kept for the next child of the answer with its identity, unless
-  // the markup tells them apart: a page child whose markup a later child of the answer has is
-  // kept for that one, and one that differs from this child while a later page child has this
-  // child's markup makes way for it. So among siblings of one tag the ones that are the same in
-  // both pages stay the same nodes. A child of the page that no later child of the answer has is
+  // their content tells them apart: a page child whose content a later child of the answer holds
+  // is kept for that one, and one that differs from this child while a later page child holds
+  // this child's content makes way for it. So among siblings of one tag the ones that hold the
+  // same content in both pages stay the same nodes, even where an attribute such as
+  // `aria-current` changes. A child of the page that no later child of the answer has is
   // removed; a child of the answer the page has no node for is copied in at its place, and its
   // elements are added to `arrived`.
   function patchChildren(parent, source, held, arrived) {
@@ -252,7 +265,7 @@
     // Whether the page's `candidate`, of `node`'s identity, is removed to keep a later page
     // child for `node`, the answer's child at `index`.
     const makesWay = (candidate, node, index) =>
-      !candidate.isEqualNode(node) &&
+      !alike(candidate, node) &&
       !twinAfter(candidate, wanted, index + 1) &&
       twinAfter(node, kept, at + 1);
     for (const [index, node] of wanted.entries()) {
@@ -270,7 +283,7 @@
       if (
         at < kept.length &&
         identity(kept[at]) === key &&
-        (kept[at].isEqualNode(node) || !twinAfter(kept[at], wanted, index + 1))
+        (alike(kept[at], node) || !twinAfter(kept[at], wanted, index + 1))
       ) {
         patchNode(kept[at], node, held, arrived);
         last = kept[at];
