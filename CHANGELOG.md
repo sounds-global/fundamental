@@ -1700,6 +1700,18 @@ The first public release.
   app with no surface that serves actions. No line it prints lists an action by its crate path,
   and the island call it prints, `actions::create_invoice(req).await`, is the stub those lines
   produce. The lines printed for slices, projections, events and namespaces are unchanged.
+- The `mount_actions!` example `fun add surface web` prints, and the comment above the empty
+  `mount_actions!` list in the `src/lib.rs` `fun new` writes for a web app, compile when copied
+  into that app: the marker imported by name, then listed bare, the form `fun generate action`
+  writes and prints, from the same function. For one domain, `use domain_acme::CreateThing;`
+  and `fundamental::mount_actions! { CreateThing }`; for several, one import per domain in the
+  order the domains are given, each sample marker named after its domain so the imports do not
+  clash: `use domain_shared::CreateSharedThing;`, `use domain_billing::CreateBillingThing;` and
+  `fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }`. This replaces the
+  earlier statement that the `fun add surface web` hint resolves when copied as written: it
+  listed `domain_<name>::CreateThing` by its crate path, which does not build in a web app,
+  and so did the library comment's `domain_<name>::<Action>`. The setup text of the other
+  surfaces is unchanged.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong

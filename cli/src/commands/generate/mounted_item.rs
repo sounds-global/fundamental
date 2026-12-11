@@ -1,7 +1,10 @@
 //! [`MountedItem`]: a generated item, as an app's mount lists name it.
 
-use super::{MountKind, MountList, bare_name};
-use crate::helpers::{DomainCrate, DomainModule};
+use super::{MountKind, MountList, bare_name, pascalize};
+use crate::helpers::{AppDomains, DomainCrate, DomainModule};
+
+/// What the package name of a scaffolded domain crate puts before the domain's own name.
+const DOMAIN_PREFIX: &str = "domain_";
 
 /// What a generator made, and the path a mount list names it by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +78,40 @@ impl MountedItem {
     /// `fundamental::mount_actions! { CreateInvoice }`; for any other item the list naming it by
     /// its path. Printed beside a list `fun` could not edit, for an app that serves the item.
     pub(crate) fn paste(&self, list: MountList) -> impl Iterator<Item = String> {
-        self.import().into_iter().chain([list.line(self.entry())])
+        Self::paste_all(std::slice::from_ref(self), list).into_iter()
+    }
+
+    /// The lines that serve every one of `items` from `list`, as a developer pastes them: the
+    /// [`Self::import`] of each item, in order, then the one list naming each by its
+    /// [`Self::entry`]. [`Self::paste`] is this for one item.
+    pub(crate) fn paste_all(items: &[Self], list: MountList) -> Vec<String> {
+        let entries: Vec<&str> = items.iter().map(Self::entry).collect();
+        items
+            .iter()
+            .filter_map(Self::import)
+            .chain([list.line(&entries.join(", "))])
+            .collect()
+    }
+
+    /// The lines a setup text shows to serve an action of each of `domains` from an app's
+    /// `mount_actions!`, in the form `fun generate action` writes: for one domain
+    /// `use domain_acme::CreateThing;` and `fundamental::mount_actions! { CreateThing }`; for
+    /// several, one sample action per domain in their order, each named after its domain so the
+    /// imports do not clash (`CreateSharedThing`, `CreateBillingThing`).
+    pub(crate) fn sample_mount(domains: &AppDomains) -> Vec<String> {
+        let several = domains.iter().nth(1).is_some();
+        let samples: Vec<Self> = domains
+            .iter()
+            .map(|domain| {
+                let pascal = if several {
+                    format!("Create{}Thing", domain_pascal(domain))
+                } else {
+                    "CreateThing".to_owned()
+                };
+                Self::new(MountKind::Action, domain, &pascal)
+            })
+            .collect();
+        Self::paste_all(&samples, MountList::Actions)
     }
 
     /// The lines printed for the developer to paste when no app was chosen to serve the item,
@@ -94,6 +130,13 @@ impl MountedItem {
         };
         pasted.into_iter().flatten().chain(bare)
     }
+}
+
+/// The domain's own name in Pascal case, as an item named after it takes it: `Shared` for
+/// `domain_shared`, `Domain` for the single crate `domain`.
+fn domain_pascal(domain: &DomainCrate) -> String {
+    let name = domain.crate_name();
+    pascalize(name.strip_prefix(DOMAIN_PREFIX).unwrap_or(&name))
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.
@@ -229,6 +272,47 @@ mod tests {
             item.unwired().collect::<Vec<_>>(),
             ["mount_slices! { domain_shop::slices::Mine }"]
         );
+    }
+
+    #[test]
+    fn the_sample_mount_of_one_domain_imports_its_action_and_lists_it_bare() {
+        assert_eq!(
+            MountedItem::sample_mount(&AppDomains::scaffolded_as(&["acme"])),
+            [
+                "use domain_acme::CreateThing;",
+                "fundamental::mount_actions! { CreateThing }"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sample_mount_of_the_single_domain_imports_from_domain() {
+        assert_eq!(
+            MountedItem::sample_mount(&AppDomains::single()),
+            [
+                "use domain::CreateThing;",
+                "fundamental::mount_actions! { CreateThing }"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sample_mount_of_several_domains_names_each_action_after_its_domain_in_order() {
+        assert_eq!(
+            MountedItem::sample_mount(&AppDomains::scaffolded_as(&["shared", "billing"])),
+            [
+                "use domain_shared::CreateSharedThing;",
+                "use domain_billing::CreateBillingThing;",
+                "fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_sample_mount_of_several_domains_parses_as_rust() {
+        let source = MountedItem::sample_mount(&AppDomains::scaffolded_as(&["shared", "billing"]))
+            .join("\n");
+        parse_file(&source).unwrap_or_else(|error| panic!("{error}: {source}"));
     }
 
     #[test]

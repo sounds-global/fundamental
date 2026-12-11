@@ -4,6 +4,7 @@ use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
 use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
+use crate::commands::generate::MountedItem;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -503,14 +504,20 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
     } else {
         ""
     };
+    // The sample is the lines `fun generate action` prints, so it compiles when uncommented.
+    let sample: String = MountedItem::sample_mount(&plan.domains)
+        .iter()
+        .map(|line| format!("//     {line}\n"))
+        .collect();
     format!(
         "//! `{app}` app: browser (wasm) entry, built with `--features hydrate`.\n\n\
          #[cfg(feature = \"hydrate\")]\n\
          include!(concat!(env!(\"OUT_DIR\"), \"/hydrate.rs\"));\n\n\
-         // List each {actions} this app serves; an unlisted one has no stub to call.\n\
+         // List each action this app serves by its bare name, with its marker imported by\n\
+         // name; an unlisted one has no stub to call:\n\
+         {sample}\
          fundamental::mount_actions! {{}}\n\
          {slices}{server}",
-        actions = plan.domains.paths("<Action>"),
     )
 }
 
@@ -871,8 +878,11 @@ mod tests {
             lib.contains("#[cfg(feature = \"ssr\")]\nfundamental::mount_workers! { on_hello }"),
             "{lib}"
         );
+        // Declared once; the commented sample above it declares nothing.
         assert_eq!(
-            lib.matches("fundamental::mount_actions!").count(),
+            lib.lines()
+                .filter(|line| line.starts_with("fundamental::mount_actions!"))
+                .count(),
             1,
             "{lib}"
         );
@@ -1069,7 +1079,12 @@ mod tests {
         let lib = web_lib_rs(&beside_two_domains(&[Surface::Web, Surface::Sync]));
         syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
-            lib.contains("// List each `domain_shared::<Action>` or `domain_billing::<Action>` this app serves;"),
+            lib.contains(
+                "//     use domain_shared::CreateSharedThing;\n\
+                 //     use domain_billing::CreateBillingThing;\n\
+                 //     fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
         assert!(
@@ -1105,7 +1120,14 @@ mod tests {
     #[test]
     fn the_actions_comment_beside_the_single_domain_crate_names_it_domain() {
         let lib = web_lib_rs(&beside_the_single_domain());
-        assert!(lib.contains("// List each `domain::<Action>`"), "{lib}");
+        assert!(
+            lib.contains(
+                "//     use domain::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
+            "{lib}"
+        );
     }
 
     #[test]
@@ -1117,10 +1139,18 @@ mod tests {
     #[test]
     fn the_actions_comment_in_a_web_library_names_the_domain_by_its_package() {
         let lib = web_lib_rs(&plan(&[Surface::Web, Surface::Sync]));
+        syn::parse_file(&lib).unwrap_or_else(|e| panic!("invalid lib.rs: {e}\n{lib}"));
         assert!(
-            lib.contains("// List each `domain_demo::<Action>`"),
+            lib.contains(
+                "// List each action this app serves by its bare name, with its marker imported by\n\
+                 // name; an unlisted one has no stub to call:\n\
+                 //     use domain_demo::CreateThing;\n\
+                 //     fundamental::mount_actions! { CreateThing }\n\
+                 fundamental::mount_actions! {}\n"
+            ),
             "{lib}"
         );
+        assert!(!lib.contains("domain_demo::<Action>"), "{lib}");
     }
 
     #[test]

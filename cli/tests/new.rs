@@ -640,7 +640,10 @@ fn generated_comments_name_the_domain_by_its_package() {
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("// List each `domain_shop::<Action>` this app serves"),
+        lib.contains(
+            "//     use domain_shop::CreateThing;\n\
+             //     fundamental::mount_actions! { CreateThing }\n"
+        ),
         "{lib}"
     );
 }
@@ -2022,7 +2025,9 @@ fn the_mount_hint_for_a_web_surface_added_to_a_new_project_names_the_domain_by_i
 
     let stdout = add_web_surface(&root);
     assert!(
-        stdout.contains("mount_actions! { domain_app::CreateThing }"),
+        stdout.contains("use domain_app::CreateThing;")
+            && stdout.contains("fundamental::mount_actions! { CreateThing }")
+            && !stdout.contains("domain_app::CreateThing }"),
         "{stdout}"
     );
 }
@@ -2500,9 +2505,12 @@ fn the_mount_example_for_a_web_surface_added_with_two_domains_names_each() {
     assert!(out.status.success(), "add surface failed: {out:?}");
 
     let stdout = String::from_utf8_lossy(&out.stdout);
+    let shared = stdout.find("use domain_shared::CreateSharedThing;");
+    let billing = stdout.find("use domain_billing::CreateBillingThing;");
     assert!(
-        stdout
-            .contains("mount_actions! { domain_shared::CreateThing, domain_billing::CreateThing }"),
+        matches!((shared, billing), (Some(shared), Some(billing)) if shared < billing)
+            && stdout
+                .contains("fundamental::mount_actions! { CreateSharedThing, CreateBillingThing }"),
         "{stdout}"
     );
 }
