@@ -55,7 +55,8 @@ where
                 row.note_failure(&format!("[{code}] {error}"));
                 // Read after recording the failure, so the first failure waits one base delay.
                 let msg_id = row.msg_id().into_owned();
-                let retry_at = policy.retry_at(row.attempts(), &msg_id, now);
+                let retry_at =
+                    policy.retry_at_within(row.attempts(), &msg_id, now, relay.retry_cap(&row));
                 row.defer_until(retry_at);
                 warn!(
                     msg_id = %msg_id,

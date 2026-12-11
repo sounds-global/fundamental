@@ -61,6 +61,15 @@ where
         self.sets.to_vec()
     }
 
+    /// The longest a failed `job` waits before it is tried again: one interval of its kind when
+    /// it repeats, so a long backoff cannot silence it; `None` for any other job.
+    pub(crate) fn cap_for(&self, job: &ScheduledJob) -> Option<Duration> {
+        self.sets.iter().find_map(|set| {
+            let at = set.kinds().iter().position(|kind| *kind == job.kind)?;
+            set.intervals().get(at).copied().flatten()
+        })
+    }
+
     /// Fires `job`, answering what the attempt found.
     ///
     /// A failure is not logged here: the drain that handed `job` over logs it once, as it records
@@ -93,6 +102,11 @@ where
 {
     async fn relay(&self, row: &ScheduledJob) -> Result<(), AnyError> {
         self.fire(row).await.map(|_| ()).map_err(AnyError::new)
+    }
+
+    /// One interval for a repeating job, so a long backoff cannot silence it.
+    fn retry_cap(&self, row: &ScheduledJob) -> Option<Duration> {
+        self.cap_for(row)
     }
 
     /// The defer cadence, folded into the policy the drain claims and inventories under.
