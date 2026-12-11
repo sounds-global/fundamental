@@ -41,9 +41,13 @@ impl JobInterval {
     /// fraction of a second, and [`JobIntervalError::AboveMaximum`] for one longer than 366 days.
     #[instrument(name = "jobs.interval", skip_all, fields(?interval))]
     pub fn new(interval: Duration) -> Result<Self, JobIntervalError> {
-        whole_secs_in_bounds(interval)
-            .map(|secs| Self { secs })
-            .inspect_err(log_refusal)
+        Self::declared(interval).inspect_err(log_refusal)
+    }
+
+    /// The interval a job kind declares, refused as [`Self::new`] refuses it but not logged: the
+    /// refusal is one problem of the kind set, reported with the others.
+    pub(crate) fn declared(interval: Duration) -> Result<Self, JobIntervalError> {
+        whole_secs_in_bounds(interval).map(|secs| Self { secs })
     }
 
     /// The interval in seconds.

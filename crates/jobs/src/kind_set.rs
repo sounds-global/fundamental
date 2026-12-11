@@ -19,6 +19,10 @@ pub(crate) trait KindSet: Send + Sync {
     /// The stored values of every kind this set declares.
     fn kinds(&self) -> &[&'static str];
 
+    /// The interval each kind in [`Self::kinds`] declares, in the same order: `None` for a kind
+    /// that fires once per subject.
+    fn intervals(&self) -> &[Option<Duration>];
+
     /// Fires `job`, whose kind this set declares, in a transaction at the handler's isolation;
     /// a deferral is due again `defer` later.
     fn fire<'a>(
@@ -33,6 +37,7 @@ pub(crate) trait KindSet: Send + Sync {
 pub(crate) struct HandlerSet<K, H> {
     handler: Arc<H>,
     kinds: Arc<[&'static str]>,
+    intervals: Arc<[Option<Duration>]>,
     _kind: PhantomData<fn() -> K>,
 }
 
@@ -46,6 +51,9 @@ where
         Self {
             handler,
             kinds: K::OPTIONS.iter().map(|kind| kind.value()).collect(),
+            // Exactly what each kind declares: whether it is within bounds is `validate_kinds`'
+            // to refuse before a set is served, so nothing is dropped or clamped here.
+            intervals: K::OPTIONS.iter().map(|kind| kind.every()).collect(),
             _kind: PhantomData,
         }
     }
@@ -58,6 +66,10 @@ where
 {
     fn kinds(&self) -> &[&'static str] {
         &self.kinds
+    }
+
+    fn intervals(&self) -> &[Option<Duration>] {
+        &self.intervals
     }
 
     fn fire<'a>(
