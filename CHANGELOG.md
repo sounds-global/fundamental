@@ -185,6 +185,13 @@ The first public release.
   A next occurrence outside the years 2000 to 2200 the job table holds is refused with
   `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
   uses it yet; repeating jobs build on it.
+- `fundamental_jobs::JobKind::every`, which says whether a job kind repeats and at what
+  interval. Its default answer is `None`, so every existing kind and `#[job]` function stays
+  one-shot, and one enum can mix one-shot and repeating variants. A drain, a surface and the
+  by-hand firer now refuse a declared interval outside one second to 366 days, or with a
+  fraction of a second, with the existing `JobError::InvalidKinds` (`JOBS_002`): the problem
+  names the kind and the bound and comes with the other problems of the kind set. Nothing
+  fires differently yet.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every

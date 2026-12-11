@@ -6,7 +6,7 @@ use tracing::instrument;
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
 use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
+use crate::{JobError, JobHandler, JobInterval, JobKind, JobMounts, JobScope};
 
 /// The kind sets a surface or a drain serves, and the rules for growing the list: no kind may be
 /// served by two sets, whether the sets are enum-based or mounted `#[job]` functions.
@@ -14,6 +14,7 @@ use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
 pub(crate) struct ServedSets {
     sets: Vec<Arc<dyn KindSet>>,
     kinds: Vec<&'static str>,
+    intervals: Vec<Option<JobInterval>>,
 }
 
 impl ServedSets {
@@ -52,7 +53,15 @@ impl ServedSets {
             .iter()
             .flat_map(|set| set.kinds().iter().copied())
             .collect();
-        Self { sets, kinds }
+        let intervals = sets
+            .iter()
+            .flat_map(|set| set.intervals().iter().copied())
+            .collect();
+        Self {
+            sets,
+            kinds,
+            intervals,
+        }
     }
 
     /// These sets also serving `K`'s kinds through `handler`.
@@ -97,6 +106,7 @@ impl ServedSets {
     fn add_set(mut self, set: Arc<dyn KindSet>) -> Result<Self, JobError> {
         validate_unserved(set.kinds(), &self.kinds)?;
         self.kinds.extend_from_slice(set.kinds());
+        self.intervals.extend_from_slice(set.intervals());
         self.sets.push(set);
         Ok(self)
     }
@@ -104,6 +114,19 @@ impl ServedSets {
     /// The stored value of every kind served, set by set in the order the sets were added.
     pub(crate) fn kinds(&self) -> &[&'static str] {
         &self.kinds
+    }
+
+    /// The interval of every kind served, in the order of [`Self::kinds`]: `None` for a kind
+    /// that fires once per subject.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "arming and firing by hand read it in a later change"
+        )
+    )]
+    pub(crate) fn intervals(&self) -> &[Option<JobInterval>] {
+        &self.intervals
     }
 
     /// The scope that claims the kinds served, and the finished list of sets that fire them.
@@ -138,12 +161,15 @@ mod tests {
     use fundamental_core::AnyError;
     use fundamental_core::Error as _;
     use fundamental_macros::Variant;
-    use fundamental_sql::{SqlPool, SqlTransaction};
+    use fundamental_sql::{SqlConfig, SqlPool, SqlTransaction};
 
     use super::*;
     use crate::kind_set::FireFuture;
     use crate::test_log::logged;
-    use crate::{Fire, FireOutcome, FiringJob, ScheduledJob};
+    use crate::{
+        Fire, FireOutcome, FiringJob, JobContext, JobFunction, JobsDrain, JobsSettings,
+        JobsSurface, ManualJobs, ScheduledJob,
+    };
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
     enum Deadline {
@@ -183,12 +209,30 @@ mod tests {
         }
     }
 
-    /// A set that declares `kinds`; no test here fires it.
-    struct Declared(&'static [&'static str]);
+    /// A set that declares `kinds`, each with its interval; no test here fires it.
+    struct Declared(&'static [&'static str], Vec<Option<JobInterval>>);
+
+    impl Declared {
+        /// `kinds`, every one of them one-shot.
+        fn of(kinds: &'static [&'static str]) -> Self {
+            Self(kinds, vec![None; kinds.len()])
+        }
+
+        /// `kinds`, repeating every `secs` seconds where one is given.
+        fn repeating(kinds: &'static [&'static str], secs: &[Option<u64>]) -> Self {
+            let interval = |secs| JobInterval::new(Duration::from_secs(secs)).expect("valid");
+            let intervals = secs.iter().map(|secs| secs.map(interval)).collect();
+            Self(kinds, intervals)
+        }
+    }
 
     impl KindSet for Declared {
         fn kinds(&self) -> &[&'static str] {
             self.0
+        }
+
+        fn intervals(&self) -> &[Option<JobInterval>] {
+            &self.1
         }
 
         fn fire<'a>(
@@ -228,7 +272,7 @@ mod tests {
     fn mounted_job(name: &'static str, kinds: &'static [&'static str]) -> Mounted {
         Mounted {
             name,
-            set: Arc::new(Declared(kinds)),
+            set: Arc::new(Declared::of(kinds)),
             check: || Ok(()),
         }
     }
@@ -252,7 +296,7 @@ mod tests {
     #[test]
     fn an_enum_set_beside_mounted_jobs_serves_every_kind_in_the_order_added() {
         let served = enum_sets()
-            .add_set(Arc::new(Declared(&["library.expire"])))
+            .add_set(Arc::new(Declared::of(&["library.expire"])))
             .expect("accepted")
             .add_mounted(vec![mounted_job("lapse_hold", &["lapse_hold"])])
             .expect("accepted");
@@ -268,6 +312,121 @@ mod tests {
         );
         let (_scope, sets) = served.into_scope_and_sets();
         assert_eq!(sets.len(), 3);
+    }
+
+    #[test]
+    fn every_kind_served_answers_whether_it_repeats_in_the_order_added() {
+        let every = |secs| Some(JobInterval::new(Duration::from_secs(secs)).expect("valid"));
+        let served = enum_sets()
+            .add_set(Arc::new(Declared::repeating(
+                &["library.expire", "library.tick"],
+                &[None, Some(60)],
+            )))
+            .expect("accepted")
+            .add_mounted(vec![Mounted {
+                name: "lapse_hold",
+                set: Arc::new(Declared::repeating(&["lapse_hold"], &[Some(900)])),
+                check: || Ok(()),
+            }])
+            .expect("accepted");
+
+        assert_eq!(
+            served.intervals(),
+            [None, None, None, every(60), every(900)]
+        );
+        assert_eq!(served.intervals().len(), served.kinds().len());
+    }
+
+    #[test]
+    fn a_set_the_list_starts_from_keeps_its_intervals() {
+        let served = ServedSets::from_served(vec![
+            Arc::new(Declared::repeating(&["tick"], &[Some(1)])),
+            Arc::new(Declared::of(&["lapse_hold"])),
+        ]);
+
+        let one_second = JobInterval::new(Duration::from_secs(1)).expect("valid");
+        assert_eq!(served.intervals(), [Some(one_second), None]);
+    }
+
+    /// A kind that repeats faster than once a second, which nothing may serve.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+    enum Blink {
+        #[variant(value = "blink")]
+        Blink,
+    }
+
+    impl JobKind for Blink {
+        fn every(&self) -> Option<Duration> {
+            Some(Duration::from_millis(500))
+        }
+    }
+
+    impl JobFunction for Blink {
+        type State = ();
+
+        const NAME: &'static str = "blink";
+
+        async fn fire(_ctx: JobContext<'_, ()>, _job: &FiringJob<Self>) -> Result<Fire, AnyError> {
+            Ok(Fire::Done)
+        }
+    }
+
+    /// Asserts that `error` refuses the interval of `blink` as a problem of the kinds.
+    fn assert_blink_refused(error: JobError) {
+        assert_eq!(error.error_code(), "JOBS_002");
+        let JobError::InvalidKinds { problems } = error else {
+            panic!("not an InvalidKinds: {error:?}");
+        };
+        let problems = problems.errors_for_field("kinds");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].code, "interval");
+        assert!(problems[0].message.contains("`blink`"), "{problems:?}");
+        assert!(
+            problems[0].message.contains("at least one second"),
+            "{problems:?}"
+        );
+    }
+
+    fn lazy_pool() -> SqlPool {
+        SqlPool::connect_lazy(&SqlConfig::development(
+            "postgresql://jobs@127.0.0.1:1/jobs",
+        ))
+        .expect("a lazy pool")
+    }
+
+    #[tokio::test]
+    async fn an_interval_below_one_second_is_refused_by_the_drain_the_surface_and_the_by_hand_firer()
+     {
+        let drain = JobsDrain::<Blink, Handler>::new(
+            lazy_pool(),
+            Arc::new(Handler),
+            JobsSettings::default(),
+        );
+        assert_blink_refused(drain.err().expect("the drain refuses"));
+
+        let surface = JobsSurface::<Blink, Handler>::new(
+            "jobs",
+            lazy_pool(),
+            Arc::new(Handler),
+            JobsSettings::default(),
+        );
+        assert_blink_refused(surface.err().expect("the surface refuses"));
+
+        let mounts = JobMounts::new(()).mount::<Blink>();
+        let by_hand = ManualJobs::mounting(lazy_pool(), mounts, JobsSettings::default());
+        assert_blink_refused(by_hand.expect_err("the by-hand firer refuses"));
+    }
+
+    #[test]
+    fn the_interval_a_kind_is_served_at_is_the_one_it_declares() {
+        let served = enum_sets()
+            .add_set(Arc::new(Declared::repeating(&["tick"], &[Some(60)])))
+            .expect("accepted");
+
+        // No settings, environment or stored row takes part: a kind set is built from the
+        // declarations of its kinds alone.
+        let sixty = JobInterval::new(Duration::from_secs(60)).expect("valid");
+        assert_eq!(served.intervals(), [None, None, Some(sixty)]);
     }
 
     #[test]
@@ -331,7 +490,7 @@ mod tests {
     fn a_mounted_job_whose_declaration_fails_its_check_is_refused() {
         let broken = Mounted {
             name: "Lapse Hold",
-            set: Arc::new(Declared(&["Lapse Hold"])),
+            set: Arc::new(Declared::of(&["Lapse Hold"])),
             check: validate_kinds::<Empty>,
         };
         let error = ServedSets::default()
@@ -360,8 +519,8 @@ mod tests {
     #[test]
     fn a_set_the_list_starts_from_keeps_its_kinds_in_order() {
         let served = ServedSets::from_served(vec![
-            Arc::new(Declared(&["hold.lapse", "invoice.reminder"])),
-            Arc::new(Declared(&["lapse_hold"])),
+            Arc::new(Declared::of(&["hold.lapse", "invoice.reminder"])),
+            Arc::new(Declared::of(&["lapse_hold"])),
         ]);
 
         assert_eq!(
