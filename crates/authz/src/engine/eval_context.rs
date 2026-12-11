@@ -1,6 +1,7 @@
 //! [`EvalContext`]: the state shared across one check evaluation.
 
 use std::collections::HashMap;
+use std::mem::take;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -57,11 +58,11 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
     /// question decided only when that walk met no cycle; otherwise those decisions are
     /// dropped, and the next question decides them again for itself.
     pub(super) fn next_question(&mut self) -> usize {
-        let decided = std::mem::take(self.memo.get_mut().expect("eval memo mutex poisoned"));
-        if !std::mem::take(self.cycle_cut.get_mut()) {
+        let decided = take(self.memo.get_mut().expect("eval memo mutex poisoned"));
+        if !take(self.cycle_cut.get_mut()) {
             self.settled.extend(decided);
         }
-        std::mem::take(self.reads_used.get_mut())
+        take(self.reads_used.get_mut())
     }
 
     /// Records that the walk denied a branch because it closed a cycle.

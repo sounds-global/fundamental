@@ -804,5 +804,6 @@ async fn a_set_over_the_limit_is_refused_before_any_read() {
         }
     ));
     assert_eq!(refused.error_code(), "AUTHZ_031");
+    assert_eq!(refused.http_status_code(), 500);
     assert!(e.store().reads().is_empty(), "{:?}", e.store().reads());
 }

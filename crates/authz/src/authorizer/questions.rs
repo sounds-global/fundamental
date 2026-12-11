@@ -126,22 +126,4 @@ mod tests {
             vec![b.clone(), a, b]
         );
     }
-
-    #[test]
-    fn a_set_over_the_limit_is_refused() {
-        let (object, relation, subject) = question("a");
-        let at_limit = (1..Questions::LIMIT).fold(
-            Questions::new(object.clone(), relation.clone(), subject.clone()),
-            |questions, _| questions.and(object.clone(), relation.clone(), subject.clone()),
-        );
-        assert!(at_limit.within_limit().is_ok());
-        let over = at_limit.and(object, relation, subject);
-        assert!(matches!(
-            over.within_limit(),
-            Err(AuthzError::TooManyQuestions {
-                asked: 257,
-                limit: 256
-            })
-        ));
-    }
 }
