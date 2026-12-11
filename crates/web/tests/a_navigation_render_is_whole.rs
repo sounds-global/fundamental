@@ -2,11 +2,13 @@
 //! the same document, fully resolved, with nothing that must run in the browser to assemble it.
 #![cfg(all(feature = "ssr", not(target_arch = "wasm32")))]
 
+use std::path::Path;
+
 use fundamental_core::AnyError;
 use fundamental_macros::{Error, action, mount_actions};
 use fundamental_server::{
     HttpContext, INTERNAL_CSP_NONCE_HEADER, Method, Route, ServerError, ServerRequest,
-    ServerResponse,
+    ServerResponse, StaticAsset,
 };
 use fundamental_web::prelude::*;
 use fundamental_web::{
@@ -105,7 +107,9 @@ fn document(page: &PageContext, body: &str) -> String {
 
 fn router() -> Router<()> {
     let page = |path: &str| PageRoute::new(path, PolicyChain::root()).expect("page policy");
-    register_actions(Router::new())
+    // A versioned asset, so the router's build has a name of its own.
+    let stylesheet = StaticAsset::new(Path::new("app.css"), b"main{}".to_vec());
+    register_actions(Router::new().static_asset("/_f/app.css", stylesheet))
         .expect("actions register")
         .route(page("/project").view(ProjectPage, document))
         .expect("page route registers")
@@ -189,8 +193,7 @@ fn head(html: &str) -> &str {
     html.split_once("<body>").map_or(html, |(head, _)| head)
 }
 
-/// The document's body: what the page render put together. The head is a page load's, the
-/// navigator's module script included.
+/// The document's body: what the page render put together. The head is a page load's.
 fn body(html: &str) -> &str {
     html.split_once("<body>").map_or(html, |(_, body)| body)
 }
