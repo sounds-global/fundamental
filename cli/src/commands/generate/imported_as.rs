@@ -1,28 +1,28 @@
 //! [`imported_as`]: the paths a source file's top-level `use` items import under one name.
 
-use syn::{Item, UseTree};
+use syn::{Ident, Item, UseTree, parse_file};
 
 /// The paths the top-level `use` items of `source` import under `name`, such as
 /// `["domain_acme::CreateInvoice"]` for `CreateInvoice` in a file that has
-/// `use domain_acme::{CreateInvoice, SendInvoice};`, or `None` when `source` does not parse as
-/// Rust.
+/// `use domain_acme::{CreateInvoice, SendInvoice};`.
 ///
 /// A renamed import counts under the name after `as`; a glob imports nothing by name.
-pub(crate) fn imported_as(source: &str, name: &str) -> Option<Vec<String>> {
-    let file = syn::parse_file(source).ok()?;
+///
+/// # Errors
+/// The [`syn::Error`] that says where and why `source` does not parse as Rust.
+pub(crate) fn imported_as(source: &str, name: &str) -> Result<Vec<String>, syn::Error> {
+    let file = parse_file(source)?;
     let mut bound = Vec::new();
     for item in &file.items {
         if let Item::Use(used) = item {
             bind(&used.tree, &mut Vec::new(), &mut bound);
         }
     }
-    Some(
-        bound
-            .into_iter()
-            .filter(|(bare, _)| bare == name)
-            .map(|(_, path)| path)
-            .collect(),
-    )
+    Ok(bound
+        .into_iter()
+        .filter(|(bare, _)| bare == name)
+        .map(|(_, path)| path)
+        .collect())
 }
 
 /// Pushes onto `out` each name `tree` binds, under the path segments `prefix`, with the path it
@@ -53,7 +53,7 @@ fn bind(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<(String, String)
 }
 
 /// `prefix` followed by `last`, joined by `::`.
-fn joined(prefix: &[String], last: &syn::Ident) -> String {
+fn joined(prefix: &[String], last: &Ident) -> String {
     prefix
         .iter()
         .map(String::as_str)
@@ -103,8 +103,13 @@ mod tests {
     }
 
     #[test]
-    fn a_glob_and_an_import_inside_a_module_bind_nothing() {
-        let source = "use domain_acme::*;\nmod tests {\n    use domain_acme::CreateInvoice;\n}\n";
+    fn a_glob_binds_nothing() {
+        assert!(paths("use domain_acme::*;\n", "CreateInvoice").is_empty());
+    }
+
+    #[test]
+    fn an_import_inside_a_module_binds_nothing() {
+        let source = "mod tests {\n    use domain_acme::CreateInvoice;\n}\n";
         assert!(paths(source, "CreateInvoice").is_empty());
     }
 
@@ -115,7 +120,9 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_is_not_rust_is_none() {
-        assert_eq!(imported_as("use a::{;\n", "a"), None);
+    fn a_source_that_is_not_rust_is_the_error_saying_where() {
+        let error = imported_as("use a::b;\nuse c::;\n", "a").unwrap_err();
+        let at = error.span().start();
+        assert_eq!((at.line, at.column), (2, 7), "{error}");
     }
 }

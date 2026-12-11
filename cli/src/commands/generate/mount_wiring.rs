@@ -4,7 +4,7 @@ use std::path::Path;
 
 use tracing::{debug, info, instrument, warn};
 
-use super::{MountInsert, MountList, MountedItem, added_import, imported_as};
+use super::{MountInsert, MountList, MountedItem, added_import, bare_name, imported_as};
 use crate::CliResult;
 use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
@@ -18,9 +18,6 @@ const NATIVE_DEPTH: usize = 3;
 
 /// Why a file that declares no such mount list, or does not exist, is left as it is.
 const NO_SUCH_LIST: &str = "it declares no such list";
-
-/// Why a file that does not parse as Rust is left as it is.
-const UNPARSED: &str = "it does not parse as Rust, so what it imports is unknown";
 
 /// The apps chosen to serve a generated item, each with the mount lists it names it in, and the
 /// edit of each manifest that asks the domain for the feature the item is built under.
@@ -212,7 +209,7 @@ impl MountWiring {
                 );
                 self.warn_unedited(ui, list, &shown, &why);
             }
-            MountInsert::Unparsed => self.warn_unedited(ui, list, &shown, UNPARSED),
+            MountInsert::Unparsed { why } => self.warn_unedited(ui, list, &shown, &why),
         }
         Ok(())
     }
@@ -370,17 +367,16 @@ fn insert_item(path: &Path, list: MountList, source: &str, item: &MountedItem) -
         }
         settled => return settled,
     }
-    let Some(bound) = imported_as(source, item.name()) else {
-        log_unparsed(path);
-        return MountInsert::Unparsed;
+    let bound = match imported_as(source, item.name()) {
+        Ok(bound) => bound,
+        Err(error) => return unparsed(&error),
     };
-    let imported = bound.iter().any(|bound| bound == item.path());
-    if let Some(taken) = other_named(list, source, item, &bound, imported) {
+    if let Some(taken) = other_named(list, source, item, &bound) {
         log_name_taken(path, item.name(), taken);
         return MountInsert::NameTaken;
     }
     match list.insert(source, item.name()) {
-        MountInsert::Added(listed) if imported => {
+        MountInsert::Added(listed) if imports(&bound, item) => {
             log_import_present(path, &import);
             MountInsert::Added(listed)
         }
@@ -395,18 +391,35 @@ fn insert_item(path: &Path, list: MountList, source: &str, item: &MountedItem) -
     }
 }
 
+/// What the file a parse of it failed with, `error`, comes to: left as it is, with a reason that
+/// says where the parse failed and why.
+fn unparsed(error: &syn::Error) -> MountInsert {
+    let at = error.span().start();
+    MountInsert::Unparsed {
+        why: format!(
+            "it does not parse as Rust (line {}, column {}: {error}), so what it imports is unknown",
+            at.line,
+            at.column + 1
+        ),
+    }
+}
+
+/// Whether `bound`, the paths a file imports under `item`'s bare name, holds `item` itself.
+fn imports(bound: &[String], item: &MountedItem) -> bool {
+    bound.iter().any(|path| path == item.path())
+}
+
 /// A different item that `source` imports under `item`'s bare name, one of `bound`, or that
 /// `list` names by it: an entry of another path ending in the name, or the bare name itself
-/// when `source` does not import `item` (`imported`). `None` when the name is free or is
-/// `item`'s.
+/// when `source` does not import `item`. `None` when the name is free or is `item`'s.
 fn other_named<'a>(
     list: MountList,
     source: &'a str,
     item: &MountedItem,
     bound: &'a [String],
-    imported: bool,
 ) -> Option<&'a str> {
     let name = item.name();
+    let imported = imports(bound, item);
     let listed = list
         .entries(source)
         .into_iter()
@@ -418,11 +431,6 @@ fn other_named<'a>(
         .find(|taken| *taken != item.path())
 }
 
-/// The last segment of the path `entry`: `CreateInvoice` for `domain_acme::CreateInvoice`.
-fn bare_name(entry: &str) -> &str {
-    entry.rsplit("::").next().unwrap_or(entry)
-}
-
 /// Logs that the file at `path` already imports or lists `taken` under the bare name `name`.
 fn log_name_taken(path: &Path, name: &str, taken: &str) {
     debug!(
@@ -430,14 +438,6 @@ fn log_name_taken(path: &Path, name: &str, taken: &str) {
         name,
         taken,
         "the file imports or lists another item under the name; left as it is"
-    );
-}
-
-/// Logs that the file at `path` does not parse as Rust.
-fn log_unparsed(path: &Path) {
-    debug!(
-        path = %path.display(),
-        "the file does not parse as Rust; left as it is"
     );
 }
 
@@ -638,7 +638,7 @@ mod tests {
         result.unwrap();
         assert_eq!(project.read("apps/www/src/lib.rs"), broken);
         assert!(
-            logs.contains("WARN") && logs.contains("does not parse as Rust"),
+            logs.contains("WARN") && logs.contains("does not parse as Rust (line 1, column "),
             "{logs}"
         );
     }

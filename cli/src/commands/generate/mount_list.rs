@@ -298,8 +298,12 @@ mod tests {
     }
 
     #[test]
-    fn a_list_that_is_absent_or_not_plain_has_no_entries() {
+    fn an_absent_list_has_no_entries() {
         assert!(MountList::Actions.entries("fn x() {}\n").is_empty());
+    }
+
+    #[test]
+    fn a_list_that_is_not_plain_has_no_entries() {
         assert!(
             MountList::Actions
                 .entries("fundamental::mount_actions! {\n    a::B,\n}\n")

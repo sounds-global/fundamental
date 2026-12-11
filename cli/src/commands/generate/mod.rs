@@ -67,7 +67,7 @@ pub(super) use mount_insert::MountInsert;
 pub(super) use mount_kind::MountKind;
 pub(super) use mount_list::MountList;
 pub(super) use mount_wiring::MountWiring;
-pub(super) use mounted_item::MountedItem;
+pub(super) use mounted_item::{MountedItem, bare_name};
 pub(super) use pascalize::pascalize;
 pub(super) use projection_source::ProjectionSource;
 pub(super) use source_language::SourceLanguage;

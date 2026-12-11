@@ -66,8 +66,13 @@ impl MountedItem {
 
     /// The item's bare name, the last segment of its path: `CreateInvoice`.
     pub(crate) fn name(&self) -> &str {
-        self.path.rsplit("::").next().unwrap_or(&self.path)
+        bare_name(&self.path)
     }
+}
+
+/// The last segment of the path `path`: `CreateInvoice` for `domain_acme::CreateInvoice`.
+pub(crate) fn bare_name(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// `pascal` by its path in `module` of `domain`: `domain_acme::slices::Mine`.

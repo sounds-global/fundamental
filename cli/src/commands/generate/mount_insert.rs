@@ -23,7 +23,10 @@ pub(crate) enum MountInsert {
     NameTaken,
     /// The file does not parse as Rust, so what it imports is unknown; the source is left as it
     /// is.
-    Unparsed,
+    Unparsed {
+        /// Why the list is not edited, as the warning says it: where the parse failed, and why.
+        why: String,
+    },
     /// The source declares no such list.
     Absent,
     /// The list is no longer a plain braced list, for the reason given.

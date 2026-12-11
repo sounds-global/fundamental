@@ -2908,6 +2908,7 @@ dependencies = [
  "fundamental_package",
  "fundamental_stored_names",
  "fundamental_test_containers",
+ "proc-macro2",
  "roxmltree",
  "serde_json",
  "syn 2.0.117",
