@@ -18,10 +18,17 @@ pub(crate) const UNTIL_HYDRATED: Duration = Duration::from_secs(15);
 /// [`open`]: crate::open
 ///
 /// # Panics
-/// When its islands are not live within 15 seconds.
+/// When its islands are not live within 15 seconds, with the hydration state the page declared
+/// and what its console holds.
 #[instrument(skip(page), fields(until_hydrated = ?UNTIL_HYDRATED))]
 pub async fn until_live(page: &Page) {
-    page.wait_for(HYDRATED, UNTIL_HYDRATED)
-        .await
-        .expect("hydration completes");
+    if let Err(error) = page.wait_for(HYDRATED, UNTIL_HYDRATED).await {
+        let declared: Result<Option<String>, _> = page
+            .eval("document.documentElement.dataset.hydration")
+            .await;
+        panic!(
+            "hydration did not complete, it is {declared:?}: {error:?}; console: {:?}",
+            page.console()
+        );
+    }
 }
