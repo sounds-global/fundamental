@@ -1,4 +1,6 @@
-//! Integration tests for the SQL-wire relation-tuple store; they need Docker.
+//! What only the SQL-wire relation-tuple store does: its snapshot, writes and deletes inside a
+//! caller's transaction, the cluster's clock, and a read that fails in storage. The store cases it
+//! shares with the memory store run in `sql_tuple_store_cases`. They need Docker.
 #![cfg(feature = "sql")]
 #![allow(missing_docs)]
 #![expect(
@@ -23,6 +25,7 @@ use fundamental_authz::tuple::{
     TupleStore,
 };
 use fundamental_authz::zookie::Consistency;
+use fundamental_core::Error as _;
 use fundamental_db::IsolationLevel;
 use fundamental_sql::{ClusterTime, SqlPool};
 use fundamental_test_containers::sql::SqlSchema;
@@ -89,218 +92,55 @@ async fn strong_snapshot_reads_in_one_snapshot() {
         .expect("evaluate");
 }
 
+/// The store's own read failing is a storage error, never an absence that reads as a denial.
+///
+/// The tuple table is dropped under a granted tuple, so the read itself fails on the server.
 #[tokio::test]
-async fn write_then_point_lookup_finds_exact_edge() {
-    let (store, _database) = fresh_store().await;
-    store
-        .evaluate(Consistency::default(), |snap| {
-            let store = &store;
-            Box::pin(async move {
-                let tuple = RelationTuple::new(
-                    object("document", "readme"),
-                    rel("viewer"),
-                    SubjectRef::leaf(ns("user"), id("alice")),
-                );
-                store
-                    .write(std::slice::from_ref(&tuple))
-                    .await
-                    .expect("write");
-
-                let found = store
-                    .read_edge(&snap, &tuple.object, &tuple.relation, &tuple.subject)
-                    .await
-                    .expect("read_edge");
-                assert_eq!(found, Some(DirectEdge::Unconditional));
-
-                let absent = store
-                    .read_edge(
-                        &snap,
-                        &tuple.object,
-                        &tuple.relation,
-                        &SubjectRef::leaf(ns("user"), id("bob")),
-                    )
-                    .await
-                    .expect("read_edge");
-                assert_eq!(absent, None);
-                Ok(())
-            })
-        })
-        .await
-        .expect("evaluate");
-}
-
-#[tokio::test]
-async fn caveated_edge_round_trips_its_caveat() {
-    let (store, _database) = fresh_store().await;
-    store
-        .evaluate(Consistency::default(), |snap| {
-            let store = &store;
-            Box::pin(async move {
-                let caveat = Caveat::new(
-                    CaveatName::new("not_expired").expect("valid"),
-                    CaveatContext::new().with("valid_until", CaveatValue::Timestamp(2000)),
-                );
-                let tuple = RelationTuple::new(
-                    object("document", "budget"),
-                    rel("editor"),
-                    SubjectRef::leaf(ns("user"), id("carol")),
-                )
-                .with_caveat(caveat.clone());
-                store
-                    .write(std::slice::from_ref(&tuple))
-                    .await
-                    .expect("write");
-
-                let found = store
-                    .read_edge(&snap, &tuple.object, &tuple.relation, &tuple.subject)
-                    .await
-                    .expect("read_edge");
-                assert_eq!(found, Some(DirectEdge::Conditional(caveat)));
-                Ok(())
-            })
-        })
-        .await
-        .expect("evaluate");
-}
-
-#[tokio::test]
-async fn read_usersets_returns_only_userset_edges() {
-    let (store, _database) = fresh_store().await;
-    store
-        .evaluate(Consistency::default(), |snap| {
-            let store = &store;
-            Box::pin(async move {
-                let obj = object("document", "spec");
-                let direct = RelationTuple::new(
-                    obj.clone(),
-                    rel("viewer"),
-                    SubjectRef::leaf(ns("user"), id("dave")),
-                );
-                let wildcard = RelationTuple::new(
-                    obj.clone(),
-                    rel("viewer"),
-                    SubjectRef::wildcard(ns("user")),
-                );
-                let userset = RelationTuple::new(
-                    obj.clone(),
-                    rel("viewer"),
-                    SubjectRef::userset(ns("group"), id("eng"), rel("member")),
-                );
-                store
-                    .write(&[direct, wildcard, userset.clone()])
-                    .await
-                    .expect("write");
-
-                let usersets = store
-                    .read_usersets(&snap, &obj, &rel("viewer"), 100)
-                    .await
-                    .expect("read_usersets");
-                assert_eq!(usersets, vec![userset], "only the userset edge is returned");
-                Ok(())
-            })
-        })
-        .await
-        .expect("evaluate");
-}
-
-#[tokio::test]
-async fn read_by_subject_reverse_lookup_with_filters() {
-    let (store, _database) = fresh_store().await;
-    store
-        .evaluate(Consistency::default(), |snap| {
-            let store = &store;
-            Box::pin(async move {
-                let alice = SubjectRef::leaf(ns("user"), id("alice"));
-                let t1 = RelationTuple::new(object("document", "a"), rel("viewer"), alice.clone());
-                let t2 = RelationTuple::new(object("document", "b"), rel("owner"), alice.clone());
-                let t3 = RelationTuple::new(object("folder", "f"), rel("viewer"), alice.clone());
-                store
-                    .write(&[t1.clone(), t2.clone(), t3.clone()])
-                    .await
-                    .expect("write");
-
-                let mut all = store
-                    .read_by_subject(&snap, &alice, None, None, 100)
-                    .await
-                    .expect("reverse");
-                all.sort_by_key(|t| t.to_string());
-                assert_eq!(all.len(), 3);
-
-                let docs = store
-                    .read_by_subject(
-                        &snap,
-                        &alice,
-                        Some(&ns("document")),
-                        Some(&rel("viewer")),
-                        100,
-                    )
-                    .await
-                    .expect("reverse filtered");
-                assert_eq!(docs, vec![t1]);
-                Ok(())
-            })
-        })
-        .await
-        .expect("evaluate");
-}
-
-#[tokio::test]
-async fn write_is_an_upsert_and_delete_removes() {
-    let (store, _database) = fresh_store().await;
-    let base = RelationTuple::new(
+async fn a_read_that_fails_in_storage_is_an_error_not_an_absence() {
+    let (store, pool, _database) = fresh_store_and_pool().await;
+    let granted = RelationTuple::new(
         object("document", "x"),
-        rel("editor"),
-        SubjectRef::leaf(ns("user"), id("erin")),
+        rel("viewer"),
+        SubjectRef::leaf(ns("user"), id("bob")),
     );
-    let caveated = base.clone().with_caveat(Caveat::new(
-        CaveatName::new("business_hours").expect("valid"),
-        CaveatContext::new(),
-    ));
-
     store
-        .write(std::slice::from_ref(&base))
+        .write(std::slice::from_ref(&granted))
         .await
-        .expect("write 1");
-    store
-        .write(std::slice::from_ref(&caveated))
+        .expect("granted");
+    pool.execute_ddl("DROP TABLE authz_relation_tuple")
         .await
-        .expect("write 2");
+        .expect("the tuple table drops");
 
-    // Each observation gets its own scope: a scope is a snapshot, blind to later writes.
-    let found = read_edge_in_a_fresh_scope(&store, &base).await;
-    assert_eq!(
-        found,
-        Some(DirectEdge::Conditional(
-            caveated.caveat.clone().expect("caveated")
-        )),
-        "re-writing the same identity replaces the caveat (upsert, not duplicate)"
-    );
-
-    store
-        .delete(std::slice::from_ref(&base))
-        .await
-        .expect("delete");
-
-    let gone = read_edge_in_a_fresh_scope(&store, &base).await;
-    assert_eq!(gone, None, "the deleted edge is gone from a later snapshot");
-}
-
-/// Reads one edge inside its own evaluation scope, as a real check does.
-async fn read_edge_in_a_fresh_scope(
-    store: &SqlTupleStore,
-    tuple: &RelationTuple,
-) -> Option<DirectEdge> {
-    store
+    let outcome = store
         .evaluate(Consistency::default(), |snap| {
             let store = &store;
+            let granted = &granted;
             Box::pin(async move {
                 store
-                    .read_edge(&snap, &tuple.object, &tuple.relation, &tuple.subject)
+                    .read_edge(&snap, &granted.object, &granted.relation, &granted.subject)
                     .await
             })
         })
-        .await
-        .expect("evaluate")
+        .await;
+
+    let Err(AuthzError::Storage(cause)) = &outcome else {
+        panic!("a failed read is the store's error, never an absence: {outcome:?}");
+    };
+    let error = outcome.as_ref().expect_err("failed");
+    assert_eq!(
+        error.error_code(),
+        cause.error_code(),
+        "forwarded with its own code"
+    );
+    assert_eq!(
+        error.http_status_code(),
+        cause.http_status_code(),
+        "forwarded with its own status"
+    );
+    assert!(
+        error.http_status_code() >= 500,
+        "a storage failure is the server's: {error:?}"
+    );
 }
 
 // ── Transactional writes: a resource and its authorization are one commit ───────
@@ -415,62 +255,6 @@ async fn a_transactional_write_is_idempotent_on_the_tuple_identity() {
         })
         .await
         .expect("evaluate");
-}
-
-/// Two reads in one evaluation cannot disagree across a write that lands between them.
-///
-/// The write is awaited between the two reads, so the test is deterministic.
-#[tokio::test]
-async fn two_reads_in_one_evaluation_cannot_straddle_a_write() {
-    let (store, _database) = fresh_store().await;
-    let tuple = RelationTuple::new(
-        object("document", "straddle"),
-        rel("editor"),
-        SubjectRef::leaf(ns("user"), id("frank")),
-    );
-    store
-        .write(std::slice::from_ref(&tuple))
-        .await
-        .expect("the edge exists before the evaluation opens");
-
-    store
-        .evaluate(Consistency::FullConsistency, |snap| {
-            let store = &store;
-            let tuple = &tuple;
-            Box::pin(async move {
-                let before = store
-                    .read_edge(&snap, &tuple.object, &tuple.relation, &tuple.subject)
-                    .await
-                    .expect("read one");
-                assert!(before.is_some(), "the edge is there to begin with");
-
-                store
-                    .delete(std::slice::from_ref(tuple))
-                    .await
-                    .expect("the revoke commits");
-
-                let after = store
-                    .read_edge(&snap, &tuple.object, &tuple.relation, &tuple.subject)
-                    .await
-                    .expect("read two");
-
-                assert_eq!(
-                    before, after,
-                    "one evaluation, one state: a revoke committed mid-check must not be \
-                     visible to half of it"
-                );
-                Ok(())
-            })
-        })
-        .await
-        .expect("evaluate");
-
-    // The revoke is real: a later evaluation sees it gone.
-    let after_the_fact = read_edge_in_a_fresh_scope(&store, &tuple).await;
-    assert_eq!(
-        after_the_fact, None,
-        "the revoke did land; a later evaluation observes it"
-    );
 }
 
 // ── Transactional deletes: a resource and its authorization end together ────────

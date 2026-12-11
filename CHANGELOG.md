@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- The authorization engine answers many questions in one read scope. `Questions` (in
+  `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
+  order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
+  and carries no caveat context. `Engine::check_many_in` answers them inside an open read scope:
+  one answer per question in the order asked, a duplicate answered each time, all judged at the
+  scope's one `now`, never from the set index. A sub-question several questions share is decided
+  once, keyed by its subject, so a decision for one subject is never reused for another. Each
+  question is held to the `EvalLimits` as if asked alone, so a set never fails on a bound where
+  each question alone passes. Any error fails the whole call with no answers. A set of more than
+  `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
+  (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
@@ -24,7 +35,13 @@ The first public release.
   `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
   on another origin, and a page that shares no slot with the one on screen end in a full page
   load of the address. The navigator fetches only from the app's origin, puts the answer in as
-  parsed nodes and never runs a script in it. Back and Forward load their entry whole for now.
+  parsed nodes and never runs a script in it. Back and Forward to an entry whose content is not
+  on screen show its page the same way, by the entry's address, without a document request and
+  without adding an entry; an entry a page's own script pushed is shown by its address too, and
+  one whose answer is not a navigation render is reloaded in place. Each history entry the
+  navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
+  beside what a page's script stored there; an entry whose state a script set to something other
+  than a plain object keeps that value and goes without a key, with a console warning.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
@@ -64,7 +81,8 @@ The first public release.
   the new `BackendTag::Memory` (wire code `m`, name `memory`). It is behind the new `sql-memory`
   feature of `fundamental_authz` and of `fundamental`, which also re-exports
   `fundamental_sql_memory` as `fundamental::sql_memory`. Turn it on under `[dev-dependencies]`
-  only: the store forgets everything when its database is dropped.
+  only: the store forgets everything when its database is dropped. It reads, writes and deletes
+  tuples as `SqlTupleStore` does on YugabyteDB.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.
