@@ -1005,6 +1005,87 @@ fn output_speaks_the_structured_bar_language() {
     );
 }
 
+/// The `git` URL of the dependency at `path` (tables, then the dependency) in the manifest at
+/// `manifest`.
+fn git_url_of(manifest: &Path, path: &[&str]) -> String {
+    let table: Table = read(manifest).parse().unwrap();
+    let mut value = &toml::Value::Table(table);
+    for key in path {
+        value = value
+            .get(key)
+            .unwrap_or_else(|| panic!("{} has no {path:?}", manifest.display()));
+    }
+    value
+        .get("git")
+        .and_then(toml::Value::as_str)
+        .unwrap_or_else(|| panic!("{path:?} in {} names no git URL", manifest.display()))
+        .to_owned()
+}
+
+/// Runs `fun new acme --yes` and returns the run's stdout with the `fundamental` git URL its
+/// workspace manifest was written with. The `TempDir` holds the project and must outlive the
+/// test's use of it.
+fn new_acme_note_and_url() -> (TempDir, String, String) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    let stdout = run_new_capture("acme", &root, &["--yes"]);
+    let url = git_url_of(
+        &root.join("Cargo.toml"),
+        &["workspace", "dependencies", "fundamental"],
+    );
+    (tmp, stdout, url)
+}
+
+#[test]
+fn the_url_written_is_https() {
+    let (_tmp, _stdout, url) = new_acme_note_and_url();
+    assert!(
+        url.starts_with("https://"),
+        "the URL written is https: {url}"
+    );
+}
+
+#[test]
+fn the_closing_note_names_the_workspace_url() {
+    let (_tmp, stdout, url) = new_acme_note_and_url();
+    assert!(stdout.contains(&url), "the note names {url}: {stdout}");
+}
+
+#[test]
+fn the_closing_note_asks_for_no_ssh_key() {
+    let (_tmp, stdout, _url) = new_acme_note_and_url();
+    assert!(
+        !stdout.contains("SSH") && !stdout.contains("key"),
+        "the note asks for no SSH key: {stdout}"
+    );
+}
+
+#[test]
+fn the_closing_note_keeps_the_local_path_hint() {
+    let (_tmp, stdout, _url) = new_acme_note_and_url();
+    assert!(
+        stdout.contains("`path`"),
+        "the note still says a local checkout can be used through a `path`: {stdout}"
+    );
+}
+
+#[test]
+fn the_native_crate_is_fetched_from_the_same_url_as_the_workspace() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("acme");
+    run_new_capture("acme", &root, &["--surfaces", "web,native", "--yes"]);
+
+    let workspace = git_url_of(
+        &root.join("Cargo.toml"),
+        &["workspace", "dependencies", "fundamental"],
+    );
+    let native = git_url_of(
+        &root.join("apps/main/native/Cargo.toml"),
+        &["build-dependencies", "fundamental_build"],
+    );
+    assert_eq!(native, workspace);
+}
+
 #[test]
 fn quiet_silences_stdout() {
     let tmp = TempDir::new().unwrap();

@@ -29,9 +29,8 @@ pub fn cargo_in_generated(project: &Path, args: &[&str]) -> Output {
 /// does.
 ///
 /// A `fun` verb that ends in cargo builds the project, so it gets the project's build directory
-/// of its own for the same reason. Offline, because the project's `fundamental` is a
-/// git-over-SSH dependency cargo would fetch. The caller adds what else the verb needs and runs
-/// it.
+/// of its own for the same reason. Offline, because the project's `fundamental` is an https git
+/// dependency cargo would fetch. The caller adds what else the verb needs and runs it.
 ///
 /// # Panics
 /// As [`generated_build_dir`] does.

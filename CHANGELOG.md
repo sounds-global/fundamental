@@ -1176,6 +1176,12 @@ The first public release.
 
 ### Changed
 
+- `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
+  the public repository, and keeps the hint that a local checkout is used by changing the `git`
+  line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
+  check your key: the https URL it writes needs no key. The workspace manifest, the native
+  crate's manifest, the `sqlx-sqlite` patch and the note all read the one URL, so they cannot
+  disagree. The files `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
@@ -1652,6 +1658,18 @@ The first public release.
   `islands` feature, an `ssr` feature and a `hydrate` feature. The commented `Counter` sample is
   `pub`, to put in that crate. This matches the islands crate's own header and what
   `fun add surface web` prints. The sample page of an app without an islands crate is unchanged.
+- `fun generate action <name> --app <app>` leaves a web app compiling. It imports the action's
+  marker by name in the app's `src/lib.rs` and lists it by its bare name:
+  `use domain_acme::CreateInvoice;` and `fundamental::mount_actions! { CreateInvoice }`, written
+  in one edit of the file, with the import and the list entry each printed. The form is the
+  same for an API, a web and a native app, for every app `--app main,admin` names and for the
+  apps chosen at a terminal; a project made by an older `fun` imports `domain::<Marker>`. This
+  replaces the earlier statement that `--app` writes
+  `fundamental::mount_actions! { domain_acme::CreateInvoice }`: in a web app `mount_actions!`
+  reaches each marker from its generated `actions` module, where a crate name is not found, so
+  that line failed to build. The bare name also puts the client stub at `actions::<name>`, the
+  call `fun generate action` prints for an island. Entries already in a list are left as they
+  are, and the slice, projection, message and namespace lists are written as before.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
