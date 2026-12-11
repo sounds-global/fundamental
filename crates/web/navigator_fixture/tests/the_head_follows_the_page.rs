@@ -134,11 +134,6 @@ async fn everything_else_in_the_head_keeps_its_nodes() {
             .expect("the head's other nodes are read");
         assert_eq!(count, marked, "no node was added or removed");
         assert!(kept, "every other node is the node it was");
-        assert_eq!(
-            head_attribute(page, "link[href='/redescribed.css']", "rel").await,
-            None,
-            "a stylesheet only the new page links is never added"
-        );
         assert_no_console_error(page);
     })
     .await;

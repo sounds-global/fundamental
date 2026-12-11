@@ -44,8 +44,9 @@
 //! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
 //! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
-//! that must stay text, beside the stylesheet both link, `/heads.css`, and one only
-//! `/redescribed` links, `/redescribed.css`, which `src/routes.rs` serves; two records,
+//! that must stay text, beside the stylesheet both link, `/heads.css`, which `src/routes.rs` serves; `/styled`
+//! (`pages/styled.rs`), titled "Styled", with a stylesheet of its own, `/styled.css`, which no
+//! other page links; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`, Ada's
 //! with links to Grace's and to `/records/failing`; and
@@ -83,6 +84,8 @@
 //! is answered with the error page (`pages/error.rs`), headed "Something went wrong"; the
 //! not-found page (`pages/not_found.rs`), headed "Not found", for an address such as `/nowhere`;
 //! and, in `src/routes.rs`, `/files/notes.txt`, a file of `served/` that is no page,
+//! `/dutch`, a navigation render of the app's build in another language (`nl`),
+//! `/redeployed`, a navigation render of another build of the app with an island in it,
 //! `/not-html`, a navigation render that is not HTML, `/moved`, a redirect to
 //! `/second?from=moved`, and `/away`, a redirect to `/second` on another origin (`localhost`
 //! instead of `127.0.0.1`). `/links` links to each.

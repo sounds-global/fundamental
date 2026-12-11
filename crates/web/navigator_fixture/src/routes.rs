@@ -4,8 +4,8 @@
 use fundamental::AnyError;
 use fundamental::api::Redirect;
 use fundamental::web::{
-    HttpContext, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, Route, Router, ServerError,
-    StaticAsset, StaticSource,
+    BUILD_META, HttpContext, NAVIGATION_RENDER, NAVIGATION_RENDER_HEADER, Route, Router,
+    ServerError, StaticAsset, StaticSource,
 };
 use fundamental_navigator_fixture_islands::RECORDS;
 
@@ -22,11 +22,11 @@ const HEADS_STYLESHEET_PATH: &str = "/heads.css";
 /// The stylesheet both described pages link, so their heads share one.
 const HEADS_STYLESHEET: &[u8] = b"main { display: block; }\n";
 
-/// Where the stylesheet only `/redescribed` links is served.
-const REDESCRIBED_STYLESHEET_PATH: &str = "/redescribed.css";
+/// Where the stylesheet only `/styled` links is served.
+const STYLED_STYLESHEET_PATH: &str = "/styled.css";
 
-/// The stylesheet only `/redescribed` links, which a navigation to it never adds to the head.
-const REDESCRIBED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
+/// The stylesheet only `/styled` links.
+const STYLED_STYLESHEET: &[u8] = b"h1 { display: block; }\n";
 
 /// Where the stylesheet of the long pages and of the pane's pages is served, which they link.
 pub(crate) const SCROLL_STYLESHEET_PATH: &str = "/scroll.css";
@@ -52,11 +52,28 @@ const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title>
 const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title></head>\
 <body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
 
+/// A navigation render that names `build` and is written in `lang`, its heading `heading`, with
+/// `island` inside when it is given: a document of the app's own, as `/plain` is, whose head
+/// holds nothing the page on screen lacks.
+fn named_answer(build: &str, lang: &str, heading: &str, island: Option<&str>) -> String {
+    let island = island
+        .map(|component| format!("<leptos-island data-component=\"{component}\"></leptos-island>"))
+        .unwrap_or_default();
+    format!(
+        "<!DOCTYPE html><html lang=\"{lang}\"><head><title>{heading}</title>\
+<meta name=\"{BUILD_META}\" content=\"{build}\"></head>\
+<body><!--slot:apart--><h1>{heading}</h1>{island}<!--/slot:apart--></body></html>"
+    )
+}
+
 /// Where the files of `served/` are served: files of the app that are no page.
 const FILES_PATH: &str = "/files";
 
 /// The fixture's files that are no page, served at [`FILES_PATH`].
 const SERVED_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/served");
+
+/// The build `/redeployed` names: another than the one every page of the fixture names.
+const NEXT_BUILD: &str = "the-next-release";
 
 /// Where `/moved` sends a reader: a page of the app.
 const MOVED_TO: &str = "/second?from=moved";
@@ -92,8 +109,8 @@ pub(crate) fn routes(
             StaticAsset::typed(HEADS_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
         )
         .static_asset(
-            REDESCRIBED_STYLESHEET_PATH,
-            StaticAsset::typed(REDESCRIBED_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
+            STYLED_STYLESHEET_PATH,
+            StaticAsset::typed(STYLED_STYLESHEET.to_vec(), "text/css; charset=utf-8"),
         )
         .static_asset(
             SCROLL_STYLESHEET_PATH,
@@ -143,6 +160,30 @@ fn navigation_answers(router: Router<PageState>) -> Result<Router<PageState>, An
             |ctx: HttpContext<PageState>| async move {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
                 Ok::<_, AnyError>(APART.to_owned())
+            },
+        ))?
+        .route(Route::html(
+            "/dutch",
+            |ctx: HttpContext<PageState>| async move {
+                ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
+                Ok::<_, AnyError>(named_answer(
+                    ctx.build_name().as_str(),
+                    "nl",
+                    "Nederlands",
+                    None,
+                ))
+            },
+        ))?
+        .route(Route::html(
+            "/redeployed",
+            |ctx: HttpContext<PageState>| async move {
+                ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
+                Ok::<_, AnyError>(named_answer(
+                    NEXT_BUILD,
+                    "en",
+                    "Redeployed",
+                    Some("PageCounter"),
+                ))
             },
         ))?
         .route(Route::get(

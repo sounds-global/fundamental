@@ -1,7 +1,6 @@
 //! The page at `/redescribed`, titled "Redescribed": the head values of `/described`, each
 //! changed, one of each list gone and one new, and markup in its description and its
-//! structured data that must stay text; the same stylesheet and one of its own, which the
-//! head never takes from a navigation, and a link back.
+//! structured data that must stay text; the same stylesheet, and a link back.
 
 use fundamental::web::PageContext;
 use fundamental::web::prelude::*;
@@ -16,7 +15,6 @@ pub fn page() -> impl IntoView {
     ctx.set_description(MARKUP);
     ctx.set_canonical("https://example.test/redescribed");
     ctx.add_link("stylesheet", "/heads.css");
-    ctx.add_link("stylesheet", "/redescribed.css");
     ctx.add_alternate("nl", "https://example.test/nl/redescribed");
     ctx.add_alternate("de", "https://example.test/de/redescribed");
     ctx.add_meta_property("og:title", "Redescribed");
