@@ -225,12 +225,7 @@ async fn after_a_reload_back_shows_the_page_navigated_to_earlier() {
         shows(page, "Links").await;
         step(page, "back", "Second").await;
         assert_eq!(path(page).await, "/second");
-        assert_title_or(page).await;
+        assert_eq!(title(page).await, "Second");
     })
     .await;
-}
-
-/// Asserts the page navigated back to after the reload is titled "Second".
-async fn assert_title_or(page: &Page) {
-    assert_eq!(title(page).await, "Second");
 }

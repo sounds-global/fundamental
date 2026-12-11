@@ -109,9 +109,6 @@ mod routes;
 mod stand_in;
 mod unbuilt;
 
-use fundamental_test_browser::Page;
-use tracing::instrument;
-
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
 pub(crate) use fundamental_navigator_fixture_islands::{
@@ -124,7 +121,8 @@ pub use let_go::LET_GO;
 pub(crate) use long_page::long_page;
 pub use open::open;
 pub use reading::{
-    UNTIL_SHOWN, assert_no_document_since, follow, literal, path, requests_since, shows, title,
+    UNTIL_SHOWN, assert_no_document_since, follow, literal, path, requests_since, shows, step,
+    title,
 };
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 
@@ -135,21 +133,6 @@ pub(crate) type PageState = hold::Hold;
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.
 pub const MARKUP: &str = "</title><script>window.__ran = true;</script>";
-
-/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
-/// until the page's heading reads `heading`.
-///
-/// # Panics
-/// When the history cannot be stepped, and when the heading does not read `heading` within
-/// [`UNTIL_SHOWN`].
-#[instrument(skip(page))]
-pub async fn step(page: &Page, step: &str, heading: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
-        .await
-        .expect("the history steps");
-    shows(page, heading).await;
-}
 
 /// The routes generated from `pages/`.
 mod pages {
