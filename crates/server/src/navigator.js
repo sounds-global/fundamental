@@ -2,10 +2,11 @@
 //
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
-// shell, everything outside that slot, keeps its nodes. Back and Forward to an entry whose
-// content is not on screen show its page the same way, without adding an entry. Every click it
-// does not take is the browser's, and every answer it does not expect ends in a full page load
-// of the address.
+// shell, everything outside that slot, is patched in place: a node that is in both pages stays
+// the same node, and only what differs is written. Back and Forward to an entry whose content is
+// not on screen show its page the same way, without adding an entry. Every click it does not
+// take is the browser's, and every answer it does not expect ends in a full page load of the
+// address.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
@@ -67,6 +68,10 @@
     history.replaceState({ ...state, [ENTRY]: key }, "");
     return key;
   }
+
+  // The attributes of `<html>` and `<body>` the client owns: the patch never writes them.
+  const CLIENT_OWNED = new Set(["data-hydration", "data-navigation"]);
+  const NONE_OWNED = new Set();
 
   // The address the content on screen belongs to, without its fragment.
   const shown = () => location.origin + location.pathname + location.search;
@@ -136,6 +141,132 @@
   function fallBack(url, cause, reason, detail) {
     console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
     loadWhole(url, cause);
+  }
+
+  const isElement = (node, name) =>
+    node.nodeType === Node.ELEMENT_NODE && node.localName === name;
+
+  // What a node of the page must share with a node of the answer to be kept for it: its kind;
+  // for an element its tag, its id and, for an island, its component; for a slot's comment its
+  // text. An island with the same component is one unit: it is kept and never written.
+  function identity(node) {
+    switch (node.nodeType) {
+      case Node.ELEMENT_NODE: {
+        const component = isElement(node, "leptos-island") ? node.getAttribute("data-component") : "";
+        return `<${node.localName}#${node.id}@${component}`;
+      }
+      case Node.COMMENT_NODE:
+        return node.data.startsWith(OPEN) || node.data.startsWith(CLOSE) ? `#${node.data}` : "#comment";
+      default:
+        return `#${node.nodeType}`;
+    }
+  }
+
+  // The children of `parent` the patch compares, in order: every one but a script, which is
+  // never added, written or removed, and with what lies inside the slot `held` opens left out,
+  // as that part is swapped, not patched.
+  function childrenOf(parent, held) {
+    const children = [];
+    for (let node = parent.firstChild; node; node = node.nextSibling) {
+      if (isElement(node, "script")) continue;
+      children.push(node);
+      if (node === held) {
+        const closing = closingOf(node);
+        if (!closing) break;
+        children.push(closing);
+        node = closing;
+      }
+    }
+    return children;
+  }
+
+  // Writes onto `node` the attributes `source` has, and removes those it lacks, but for `owned`.
+  // Only an attribute whose value differs is written.
+  function patchAttributes(node, source, owned) {
+    for (const { name } of [...node.attributes]) {
+      if (!owned.has(name) && !source.hasAttribute(name)) node.removeAttribute(name);
+    }
+    for (const { name, value } of source.attributes) {
+      if (!owned.has(name) && node.getAttribute(name) !== value) node.setAttribute(name, value);
+    }
+  }
+
+  // Takes `node` off the page, its islands disposed first.
+  function discard(node) {
+    if (node.nodeType === Node.ELEMENT_NODE && typeof window.__disposeWithin === "function") {
+      window.__disposeWithin(node);
+    }
+    node.remove();
+  }
+
+  // A copy of the answer's `node` for the page, with no script in it.
+  function copyOf(node) {
+    const copy = document.importNode(node, true);
+    if (copy.nodeType === Node.ELEMENT_NODE) {
+      for (const script of copy.querySelectorAll("script")) script.remove();
+    }
+    return copy;
+  }
+
+  // Brings the page's `node` in line with the answer's `source`, which has the same identity:
+  // a text or a comment gets the answer's text when it differs; an element its attributes and
+  // its children. An island is left as it is.
+  function patchNode(node, source, held, arrived) {
+    if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.COMMENT_NODE) {
+      if (node.data !== source.data) node.data = source.data;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || isElement(node, "leptos-island")) return;
+    patchAttributes(node, source, NONE_OWNED);
+    patchChildren(node, source, held, arrived);
+  }
+
+  // Brings the children of the page's `parent` in line with those of the answer's `source`, in
+  // order. A child of the page is kept for the next child of the answer with its identity; one
+  // that no later child of the answer has is removed; a child of the answer the page has no
+  // node for is copied in at its place, and its elements are added to `arrived`.
+  function patchChildren(parent, source, held, arrived) {
+    const kept = childrenOf(parent, held.page);
+    const wanted = childrenOf(source, held.answer);
+    const ahead = new Map();
+    for (const node of wanted) {
+      const key = identity(node);
+      ahead.set(key, (ahead.get(key) || 0) + 1);
+    }
+    let at = 0;
+    let last = null;
+    for (const node of wanted) {
+      const key = identity(node);
+      while (at < kept.length && identity(kept[at]) !== key && !ahead.get(identity(kept[at]))) {
+        discard(kept[at]);
+        at += 1;
+      }
+      ahead.set(key, ahead.get(key) - 1);
+      if (at < kept.length && identity(kept[at]) === key) {
+        patchNode(kept[at], node, held, arrived);
+        last = kept[at];
+        at += 1;
+        continue;
+      }
+      const copy = copyOf(node);
+      if (at < kept.length) kept[at].before(copy);
+      else if (last) last.after(copy);
+      else parent.prepend(copy);
+      if (copy.nodeType === Node.ELEMENT_NODE) arrived.push(copy);
+      last = copy;
+    }
+    for (; at < kept.length; at += 1) discard(kept[at]);
+  }
+
+  // Patches the page's shell in place to the answer's: the attributes of `<html>` and `<body>`
+  // but the client's own, and everything in the body outside the shared slot, whose openings in
+  // the page and in the answer `held` names. Answers the elements copied in.
+  function patchShell(answer, held) {
+    const arrived = [];
+    patchAttributes(document.documentElement, answer.documentElement, CLIENT_OWNED);
+    patchAttributes(document.body, answer.body, CLIENT_OWNED);
+    patchChildren(document.body, answer.body, held, arrived);
+    return arrived;
   }
 
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
@@ -236,18 +367,25 @@
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
-    const arrived = swap(onPage[shared], inAnswer[shared]);
-    if (!arrived) {
+    const incoming = inAnswer[shared];
+    if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
       return;
     }
+    const patched = patchShell(answer, { page: onPage[shared], answer: incoming });
+    // The patch keeps the slot's opening, unless it copied in an element around it; then the
+    // slot is the copy's.
+    const opening = onPage[shared].isConnected
+      ? onPage[shared]
+      : slots(document).find((node) => keyOf(node) === keyOf(incoming));
+    const swapped = (opening && swap(opening, incoming)) || [];
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
     onScreen = shown();
-    document.title = answer.title;
-    await hydrate(arrived);
+    if (document.title !== answer.title) document.title = answer.title;
+    await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
   }
 
   document.addEventListener("click", (event) => {

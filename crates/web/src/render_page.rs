@@ -43,6 +43,7 @@ where
         .collect();
     let page_context = PageContext::new(params, ctx.request_id())
         .with_query(ctx.query_raw())
+        .with_route_template(ctx.route_template().map(str::to_owned))
         .with_principal(ctx.principal_opt().cloned())
         .with_locale(ctx.locale().cloned())
         .with_preferences(ctx.preferences().to_vec())
@@ -196,6 +197,22 @@ mod tests {
         let html = rendered.body();
         assert!(html.contains("Hi"), "rendered: {html}");
         assert!(html.contains("42"), "rendered: {html}");
+    }
+
+    #[test]
+    fn a_page_reads_the_template_of_its_route() {
+        let template = |ctx: &HttpContext<AppState>| {
+            render_page(ctx, || {
+                let page = use_context::<PageContext>().expect("page context");
+                let template = page.route_template().unwrap_or("none").to_owned();
+                view! { <p>{template}</p> }
+            })
+            .body()
+            .to_owned()
+        };
+        let routed = context().with_route_template("/teams/{team}".into());
+        assert_eq!(template(&routed), "<p>/teams/{team}</p>");
+        assert_eq!(template(&context()), "<p>none</p>");
     }
 
     #[island]

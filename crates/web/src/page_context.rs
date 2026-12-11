@@ -36,6 +36,7 @@ use crate::page_head::PageHead;
 pub struct PageContext {
     params: Vec<(String, String)>,
     query: String,
+    route_template: Option<String>,
     request_id: String,
     principal: Option<AuthenticatedPrincipal>,
     locale: Option<Locale>,
@@ -65,6 +66,7 @@ impl PageContext {
         Self {
             params,
             query: String::new(),
+            route_template: None,
             request_id: request_id.into(),
             principal: None,
             locale: None,
@@ -231,6 +233,33 @@ impl PageContext {
     #[must_use]
     pub fn query_raw(&self) -> &str {
         &self.query
+    }
+
+    /// Attaches the template of the route that answered this page, `"/teams/{team}"`.
+    #[must_use]
+    pub fn with_route_template(mut self, template: Option<String>) -> Self {
+        self.route_template = template;
+        self
+    }
+
+    /// The template of the route that answered this page, `"/teams/{team}"`: which page this
+    /// is, for a layout that marks its active link or names the section in a breadcrumb.
+    ///
+    /// Each capture is written `{name}`, its value read with [`param`](Self::param). The
+    /// template comes from the router, never from the request, so it is safe to compare and to
+    /// print. `None` when the render was given no route.
+    ///
+    /// ```
+    /// # extern crate fundamental_web;
+    /// use fundamental_web::PageContext;
+    ///
+    /// let ctx = PageContext::new(Vec::new(), "req-1")
+    ///     .with_route_template(Some("/teams/{team}".to_owned()));
+    /// assert_eq!(ctx.route_template(), Some("/teams/{team}"));
+    /// ```
+    #[must_use]
+    pub fn route_template(&self) -> Option<&str> {
+        self.route_template.as_deref()
     }
 
     /// The request's correlation id, for stitching a page render to its logs.

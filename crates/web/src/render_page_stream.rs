@@ -307,6 +307,7 @@ where
         .collect();
     PageContext::new(params, ctx.request_id())
         .with_query(ctx.query_raw())
+        .with_route_template(ctx.route_template().map(str::to_owned))
         .with_principal(ctx.principal_opt().cloned())
         .with_locale(ctx.locale().cloned())
         .with_preferences(ctx.preferences().to_vec())
