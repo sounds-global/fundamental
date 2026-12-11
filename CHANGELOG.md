@@ -9,6 +9,21 @@ The first public release.
 
 ### Added
 
+- The navigator hands every answer it cannot trust to a full page load of the address the
+  person clicked, so nobody ever sees half an app. A request that fails (the browser is offline,
+  the server is gone), a `401`, any server error, an answer without the navigation render's
+  response header and one that is not HTML each end in a full page load: an expired session
+  brings the gate as a whole document, and a server error the error page. The navigator asks only
+  the app's own origin (`mode: same-origin`), so a redirect to another origin fails its request
+  and the browser then follows the address clicked itself; a redirect within the app is followed
+  and its final address is the one shown. It reads an answer's address, status and headers
+  before its body, and asks for `text/html`. A not-found page, and any other client error that
+  is a navigation render, stays inside the shell: it is swapped in under the root layout and the
+  address is the one clicked. In development each hand-over writes one console line naming its
+  reason, with the address and the answer's status or type, never its content; outside
+  development it writes none. A page knows it is in development when its router serves the development live
+  reload (`Router::live_reload`): the navigator's script tag then carries
+  `data-fundamental-development`.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,

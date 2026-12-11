@@ -14,7 +14,7 @@ workspace = true
 
 [dependencies]
 any_spawner.workspace = true
-fundamental = { workspace = true, features = ["web"] }
+fundamental = { workspace = true, features = ["api", "web"] }
 fundamental_build.workspace = true
 fundamental_navigator_fixture_islands = { path = "islands" }
 fundamental_test_browser.workspace = true

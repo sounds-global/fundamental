@@ -1,12 +1,15 @@
 //! The fixture app, served on loopback.
 
 use fundamental::AnyError;
-use fundamental::web::{Document, Router, ServerConfig, ServerListener, WebListener, WebServer};
+use fundamental::web::{
+    CredentialSource, Document, Router, ServerConfig, ServerListener, WebListener, WebServer,
+};
 use tracing::field::Empty;
 use tracing::{Span, info, instrument};
 
 use crate::bundle::{BUNDLE, Bundle};
 use crate::routes::routes;
+use crate::sessions::{SESSION_COOKIE, Sessions};
 use crate::stand_in::stand_in;
 
 /// The fixture app, served by the real router on a loopback port the system picked.
@@ -24,24 +27,31 @@ impl Fixture {
     /// server render carries no component id, which every `#[island]` writes.
     #[instrument]
     pub async fn start() -> Self {
-        Self::serve(stand_in())
+        Self::serve(stand_in(), false)
             .await
             .unwrap_or_else(|error| panic!("the fixture app is not served: {error}"))
     }
 
     /// Serves the fixture with `bundle`, as [`Fixture::start`] does with the stand-in, answering
-    /// why when it cannot.
+    /// why when it cannot. In `development` it is served as an app in development is.
+    ///
+    /// A reader whose [`SESSION_COOKIE`](crate::SESSION_COOKIE) holds
+    /// [`READER`](crate::READER) is signed in.
     ///
     /// # Errors
     /// When a route cannot be registered or the server cannot listen.
     #[instrument(skip(bundle), fields(origin = Empty), err)]
-    pub(crate) async fn serve(bundle: Bundle) -> Result<Self, AnyError> {
-        let router = routes(Router::<()>::new())?;
+    pub(crate) async fn serve(bundle: Bundle, development: bool) -> Result<Self, AnyError> {
+        let router = routes(Router::<()>::new(), development)?;
         let router = Document::new()
             .bundle(BUNDLE)
             .install(bundle.serve(router))?;
-        let config = ServerConfig::new(([127, 0, 0, 1], 0).into());
-        let listener = WebServer::new(config, (), router).serve().await?;
+        let config = ServerConfig::new(([127, 0, 0, 1], 0).into())
+            .with_credential_source(CredentialSource::cookie(SESSION_COOKIE));
+        let listener = WebServer::new(config, (), router)
+            .with_verifier(Sessions)
+            .serve()
+            .await?;
         let origin = format!("http://{}", listener.local_addr());
         Span::current().record("origin", origin.as_str());
         info!("the fixture app is served");

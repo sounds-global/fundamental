@@ -1,5 +1,6 @@
-//! The page at `/links`: a link for each kind of click the navigator leaves to the browser, and
-//! links to answers that end in a full page load.
+//! The page at `/links`: a link for each kind of click the navigator leaves to the browser, links
+//! to answers that end in a full page load, and links to a redirect within the app and to an
+//! address no page answers, which stay inside the shell.
 
 use fundamental::web::prelude::*;
 
@@ -17,6 +18,13 @@ pub fn page() -> impl IntoView {
             <li><a id="plain" href="/plain">"An answer that is no navigation render"</a></li>
             <li><a id="apart" href="/apart">"A page that shares no slot"</a></li>
             <li><a id="inert" href="/inert">"A page with an inline script"</a></li>
+            <li><a id="guarded" href="/guarded">"A page only a signed-in reader sees"</a></li>
+            <li><a id="failing" href="/failing">"A page that fails on the server"</a></li>
+            <li><a id="file" href="/files/notes.txt">"A served file that is no page"</a></li>
+            <li><a id="not-html" href="/not-html">"A navigation render that is not HTML"</a></li>
+            <li><a id="moved" href="/moved">"A redirect within the app"</a></li>
+            <li><a id="away" href="/away">"A redirect to another origin"</a></li>
+            <li><a id="missing" href="/nowhere">"An address no page answers"</a></li>
         </ul>
     }
 }

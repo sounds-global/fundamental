@@ -36,7 +36,9 @@ impl RenderedPage {
     ///
     /// The end of the shell's `<head>`, whatever the shell is, gets the build's name (a `<meta>`
     /// named [`BUILD_META`](crate::BUILD_META)) and the navigator script, so a document of the
-    /// app's own carries both without being changed.
+    /// app's own carries both without being changed. On a router that serves the development
+    /// live reload, the script is marked as in development, where the navigator says in the
+    /// console why it hands a navigation to a full page load.
     #[must_use]
     pub fn into_document(self, shell: impl FnOnce(&PageContext, &str) -> String) -> String {
         let document = in_language(self.context.locale(), || shell(&self.context, &self.body));
@@ -67,16 +69,26 @@ fn load_navigator(context: &PageContext, mut document: String) -> String {
     let markup = navigator_markup(
         context.build_name().as_str(),
         &context.asset_url(NAVIGATOR_PATH).to_string(),
+        context.live_reload(),
     );
     document.insert_str(at, &markup);
     document
 }
 
+/// The attribute that marks the navigator's script on a page served in development, where the
+/// navigator says in the console why it hands a navigation to a full page load.
+const DEVELOPMENT_ATTRIBUTE: &str = "data-fundamental-development";
+
 /// The head markup that names the build and loads the navigator from `navigator_url`, each value
-/// escaped for its attribute.
-fn navigator_markup(build_name: &str, navigator_url: &str) -> String {
+/// escaped for its attribute; in `development`, the script carries [`DEVELOPMENT_ATTRIBUTE`].
+fn navigator_markup(build_name: &str, navigator_url: &str, development: bool) -> String {
+    let development = if development {
+        format!(" {DEVELOPMENT_ATTRIBUTE}")
+    } else {
+        String::new()
+    };
     format!(
-        "<meta name=\"{BUILD_META}\" content=\"{}\"><script type=\"module\" src=\"{}\"></script>",
+        "<meta name=\"{BUILD_META}\" content=\"{}\"><script type=\"module\" src=\"{}\"{development}></script>",
         escape(build_name),
         escape(navigator_url)
     )
@@ -132,6 +144,7 @@ mod tests {
         let markup = navigator_markup(
             "\"><script>alert(1)</script>",
             "/n.js\"><script>alert(2)</script>",
+            false,
         );
         assert!(!markup.contains("<script>"), "{markup}");
         assert_eq!(markup.matches("<script").count(), 1, "{markup}");
@@ -142,6 +155,27 @@ mod tests {
         assert!(
             markup.contains("src=\"/n.js&quot;&gt;&lt;script&gt;"),
             "{markup}"
+        );
+    }
+
+    #[test]
+    fn a_page_in_development_marks_the_navigator_and_one_outside_it_does_not() {
+        let head = |live_reload: bool| {
+            let context = PageContext::new(Vec::new(), "req").with_live_reload(live_reload);
+            RenderedPage::new(context, String::new())
+                .into_document(|_, _| "<html><head></head><body></body></html>".to_owned())
+        };
+        assert!(
+            head(true).contains(
+                "<script type=\"module\" src=\"/_fundamental/navigator.js\" data-fundamental-development></script>"
+            ),
+            "{}",
+            head(true)
+        );
+        assert!(
+            !head(false).contains("data-fundamental-development"),
+            "{}",
+            head(false)
         );
     }
 

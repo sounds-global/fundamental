@@ -6,8 +6,11 @@
 // title, and its page values (description, canonical, alternates, social tags, structured
 // data) by key; every other node of the head stays. Back and Forward to an entry whose
 // content is not on screen show its page the same way, without adding an entry. Every click it
-// does not take is the browser's, and every answer it does not expect ends in a full page load
-// of the address.
+// does not take is the browser's, and every answer it does not trust ends in a full page load
+// of the address: a request that fails, a 401, a server error, an answer that is no navigation
+// render or not HTML, and one that ended on another origin. In development each such hand-over
+// says why in one console line. A not-found page, and any other client error that is a
+// navigation render, is swapped in under the root layout, inside the shell.
 //
 // Each history entry it creates or first sees carries an opaque key in its state, beside what a
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
@@ -39,6 +42,14 @@
 
   // The type of a structured data block, which the browser never runs.
   const LD_JSON = "application/ld+json";
+
+  // The media type of a page: what the navigator asks for, and the only answer it reads.
+  const HTML = "text/html";
+
+  // Whether the app is in development: the document then marks the navigator's script with
+  // this attribute (`DEVELOPMENT_ATTRIBUTE` on the server).
+  const DEVELOPMENT =
+    document.querySelector("script[data-fundamental-development]") !== null;
 
   // The attributes of a head value the navigator writes, by its tag. Nothing else is copied
   // from an answer, so no handler and no other kind of link arrives with a value.
@@ -148,11 +159,41 @@
     else location.assign(url);
   }
 
-  // Logs why a navigation could not swap the content, then loads the address whole. A warning,
-  // not an error: the person still gets the page.
+  // In development, says in one console line why a navigation could not swap the content; then
+  // loads the address whole. A warning, not an error: the person still gets the page. Outside
+  // development it says nothing.
   function fallBack(url, cause, reason, detail) {
-    console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
+    if (DEVELOPMENT) {
+      console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
+    }
     loadWhole(url, cause);
+  }
+
+  // Why the answer `response`, which ended at `arrivedAt`, is not one to swap in, with what to
+  // log beside it; or null when it is. Only the answer's address, status and headers are read,
+  // never its body: an answer from another origin is refused before anything of it is read. A
+  // not-found page and any other client error that is a navigation render are trusted: they
+  // are swapped in under the root layout, inside the shell.
+  function distrust(response, arrivedAt) {
+    if (arrivedAt.origin !== location.origin) {
+      return ["the answer came from another origin", { answeredFrom: arrivedAt.origin }];
+    }
+    const status = response.status;
+    if (status === 401) return ["the answer is a 401: the page asks for a signed-in reader", { status }];
+    if (status >= 500) return ["the answer is a server error", { status }];
+    if (!response.headers.has(RENDER)) return [`the answer carries no ${RENDER} header`, { status }];
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (type !== HTML) return ["the answer is not HTML", { contentType: type }];
+    return null;
+  }
+
+  // Whether `navigation` was dropped for a newer one or by Back and Forward, which is logged.
+  function dropped(navigation, url) {
+    if (!navigation.signal.aborted) return false;
+    console.info(`fundamental: ${navigation.signal.reason}; this navigation is dropped.`, {
+      url: url.href,
+    });
+    return true;
   }
 
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
@@ -302,38 +343,46 @@
     if (current) current.abort(SUPERSEDED);
     const navigation = new AbortController();
     current = navigation;
+    // Only this origin is asked: a redirect to another one fails the request rather than send it
+    // there, and the address clicked is then loaded whole, where the browser follows it.
     let response;
-    let text;
     try {
       response = await fetch(url, {
-        headers: { [NAVIGATE]: "1" },
+        headers: { [NAVIGATE]: "1", Accept: HTML },
         credentials: "same-origin",
+        mode: "same-origin",
         signal: navigation.signal,
       });
+    } catch (error) {
+      if (dropped(navigation, url)) return;
+      if (current === navigation) current = null;
+      fallBack(
+        url,
+        cause,
+        "the navigation render could not be fetched: the request failed, or was redirected to another origin",
+        { error },
+      );
+      return;
+    }
+    if (current !== navigation) return;
+    const arrivedAt = new URL(response.url || url);
+    const distrusted = distrust(response, arrivedAt);
+    if (distrusted) {
+      current = null;
+      fallBack(url, cause, ...distrusted);
+      return;
+    }
+    let text;
+    try {
       text = await response.text();
     } catch (error) {
-      if (navigation.signal.aborted) {
-        console.info(`fundamental: ${navigation.signal.reason}; this navigation is dropped.`, {
-          url: url.href,
-        });
-        return;
-      }
-      fallBack(url, cause, "the navigation render could not be fetched", { error });
+      if (dropped(navigation, url)) return;
+      if (current === navigation) current = null;
+      fallBack(url, cause, "the navigation render could not be read", { error });
       return;
     }
     if (current !== navigation) return;
     current = null;
-    const arrivedAt = new URL(response.url || url);
-    if (arrivedAt.origin !== location.origin) {
-      fallBack(url, cause, "the answer came from another origin", {
-        answeredFrom: arrivedAt.origin,
-      });
-      return;
-    }
-    if (!response.headers.has(RENDER)) {
-      fallBack(url, cause, `the answer carries no ${RENDER} header`, { status: response.status });
-      return;
-    }
     const answer = new DOMParser().parseFromString(text, "text/html");
     const onPage = slots(document);
     const inAnswer = slots(answer);

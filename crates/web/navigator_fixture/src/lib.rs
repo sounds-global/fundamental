@@ -42,6 +42,20 @@
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!
+//! Beside them, for the answers a navigation must not trust: `/guarded` and `/guarded/more`
+//! (`pages/guarded/`), which a policy keeps to a signed-in reader, the one whose
+//! [`SESSION_COOKIE`] holds [`READER`]; the gate (`pages/gate.rs`), headed "Sign in first", which
+//! anyone else gets with a `401`; `/failing` (`pages/failing/`), whose loader always fails, so it
+//! is answered with the error page (`pages/error.rs`), headed "Something went wrong"; the
+//! not-found page (`pages/not_found.rs`), headed "Not found", for an address such as `/nowhere`;
+//! and, in `src/routes.rs`, `/files/notes.txt`, a file of `served/` that is no page,
+//! `/not-html`, a navigation render that is not HTML, `/moved`, a redirect to
+//! `/second?from=moved`, and `/away`, a redirect to `/second` on another origin (`localhost`
+//! instead of `127.0.0.1`). `/links` links to each.
+//!
+//! A test runs the fixture as an app outside development, or, with [`in_development`], as an app
+//! in development is served: its files read from disk and the development live reload mounted.
+//!
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
@@ -89,6 +103,7 @@ mod islands;
 mod open;
 mod real_bundle;
 mod routes;
+mod sessions;
 mod stand_in;
 mod unbuilt;
 
@@ -99,9 +114,14 @@ pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
 };
-pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
+pub use in_the_browser::{BUDGET, in_development, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use open::open;
+pub use sessions::{READER, SESSION_COOKIE};
+
+/// The state the fixture's pages are served over: none. The generated page tree names it, as it
+/// does in an app whose pages have a policy, a loader or a gate.
+pub(crate) type PageState = ();
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.
