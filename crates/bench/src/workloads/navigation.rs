@@ -179,7 +179,9 @@ mod tests {
         assert_eq!(document.matches("<li").count(), ROWS, "{document}");
         assert!(document.contains("Project 19"), "{document}");
         assert!(!document.contains(PENDING), "{document}");
-        assert!(!document.contains("<script"), "{document}");
+        let (_, body) = document.split_once("<body>").expect("a body");
+        assert!(!body.contains("<script"), "{document}");
+        assert!(!body.contains("<template"), "{document}");
     }
 
     #[test]

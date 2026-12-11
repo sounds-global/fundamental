@@ -17,6 +17,7 @@ use fundamental_bench::workloads as w;
 use fundamental_bench::workloads::action::ActionDispatch;
 use fundamental_bench::workloads::config::ConfigLoad;
 use fundamental_bench::workloads::migration::Migration;
+use fundamental_bench::workloads::navigation::{Navigated, NavigationRender};
 use fundamental_bench::workloads::sync::SyncWire;
 
 fn warm<T>(call: fn() -> T) {
@@ -34,6 +35,20 @@ fn page(_: ()) -> String {
 }
 
 library_benchmark_group!(name = render, benchmarks = [page]);
+
+fn navigated() -> NavigationRender {
+    let navigation = NavigationRender::new();
+    black_box(navigation.render());
+    navigation
+}
+
+#[library_benchmark]
+#[bench::nested_layouts(setup = navigated)]
+fn navigate(navigation: NavigationRender) -> (Option<Navigated>, NavigationRender) {
+    (black_box(navigation.render()), navigation)
+}
+
+library_benchmark_group!(name = navigation, benchmarks = [navigate]);
 
 fn mounted() -> ActionDispatch {
     let dispatch = ActionDispatch::new();
@@ -189,6 +204,7 @@ library_benchmark_group!(name = mf2, benchmarks = [format]);
 
 main!(
     library_benchmark_groups = render,
+    navigation,
     action,
     query,
     migration,

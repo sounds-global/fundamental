@@ -7,11 +7,19 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use fundamental_bench::workloads::action::ActionDispatch;
 use fundamental_bench::workloads::config::ConfigLoad;
 use fundamental_bench::workloads::migration::Migration;
+use fundamental_bench::workloads::navigation::NavigationRender;
 use fundamental_bench::workloads::sync::SyncWire;
 use fundamental_bench::workloads::{mf2, query, render};
 
 fn bench_render(c: &mut Criterion) {
     c.bench_function("render/page", |b| b.iter(|| black_box(render::page())));
+}
+
+fn bench_navigation(c: &mut Criterion) {
+    let navigation = NavigationRender::new();
+    c.bench_function("navigation/navigate", |b| {
+        b.iter(|| black_box(navigation.render()));
+    });
 }
 
 fn bench_action(c: &mut Criterion) {
@@ -74,6 +82,7 @@ fn bench_mf2(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_render,
+    bench_navigation,
     bench_action,
     bench_query,
     bench_migration,
