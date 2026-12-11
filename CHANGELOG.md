@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- The navigator changes only the content when a person clicks a link to another page of the
+  app. It fetches the page's navigation render, compares the slot keys of the page on screen
+  and of the answer, outermost first, and replaces what lies below the deepest slot both share:
+  the shell keeps its nodes, the address bar shows the new address as a new history entry, the
+  tab's title is the new page's, and the islands that arrive are brought to life. A click with
+  a modifier key or another button, one a handler already cancelled, and a link to another
+  origin, another scheme, another `target` than `_self`, with `download` or with
+  `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
+  on another origin, and a page that shares no slot with the one on screen end in a full page
+  load of the address. The navigator fetches only from the app's origin, puts the answer in as
+  parsed nodes and never runs a script in it. Back and Forward load their entry whole for now.
 - `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
   in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
   the navigation request header with the resource awaited and the document sent whole. It is
@@ -47,6 +58,16 @@ The first public release.
   A next occurrence outside the years 2000 to 2200 the job table holds is refused with
   `JobOccurrenceError::OutOfRange` (`JOBS_024`), naming the interval and the instant. Nothing
   uses it yet; repeating jobs build on it.
+- `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
+  `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
+  schema) and get real decisions in milliseconds with no container. It implements every
+  `TupleStore` read, write and delete as the SQL store does, keeping its tuples as rows of the SQL
+  store's own tuple model; every read of one evaluation sees the tuples as they stood when it
+  began; its clock follows the wall clock until a test fixes it with `set_now`; its zookies carry
+  the new `BackendTag::Memory` (wire code `m`, name `memory`). It is behind the new `sql-memory`
+  feature of `fundamental_authz` and of `fundamental`, which also re-exports
+  `fundamental_sql_memory` as `fundamental::sql_memory`. Turn it on under `[dev-dependencies]`
+  only: the store forgets everything when its database is dropped.
 - `Arc<T>` is an `ErrorOverride` source whenever `T` is, delegating every override to the
   error it shares, so an `#[error(transparent)]` variant can forward an error held by two
   owners with its code, message, status, retryable flag, exit code and cause.

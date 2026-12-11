@@ -6,7 +6,7 @@ use fundamental_db::DatabaseError;
 use fundamental_sql::{ClusterTime, SqlTransaction};
 
 use super::sql_transaction_scope::SqlTransactionScope;
-use super::sql_tuple_store::SqlTupleStore;
+use super::tuple_reads;
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
 use crate::tuple::{
@@ -16,11 +16,13 @@ use crate::zookie::{BackendTag, Consistency, HybridTs};
 
 /// The relation-tuple store as seen through a transaction somebody else opened.
 ///
-/// The same engine walks it, with the same queries as [`SqlTupleStore`], but every read goes
-/// through the caller's transaction. Built per decision by
+/// The same engine walks it, with the same queries as
+/// [`SqlTupleStore`](super::sql_tuple_store::SqlTupleStore), but every read goes through the
+/// caller's transaction. Built per decision by
 /// [`TransactionalAuthorizer`](crate::authorizer::TransactionalAuthorizer). It never writes:
-/// the caller writes with [`SqlTupleStore::write_in`] and
-/// [`delete_in`](SqlTupleStore::delete_in).
+/// the caller writes with
+/// [`SqlTupleStore::write_in`](super::sql_tuple_store::SqlTupleStore::write_in) and
+/// [`delete_in`](super::sql_tuple_store::SqlTupleStore::delete_in).
 pub(crate) struct SqlTransactionView<'t> {
     scope: Arc<SqlTransactionScope<'t>>,
 }
@@ -75,9 +77,9 @@ impl<'t> TupleStore for SqlTransactionView<'t> {
         subject: &SubjectRef,
     ) -> Result<Option<DirectEdge>, AuthzError> {
         let tuples = scope
-            .query(SqlTupleStore::edge_query(object, relation, subject))
+            .query(tuple_reads::edge_query(object, relation, subject))
             .await?;
-        Ok(SqlTupleStore::edge_of(tuples))
+        Ok(tuple_reads::edge_of(tuples))
     }
 
     async fn read_usersets(
@@ -88,7 +90,7 @@ impl<'t> TupleStore for SqlTransactionView<'t> {
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         scope
-            .query(SqlTupleStore::usersets_query(object, relation, limit))
+            .query(tuple_reads::usersets_query(object, relation, limit))
             .await
     }
 
@@ -100,7 +102,7 @@ impl<'t> TupleStore for SqlTransactionView<'t> {
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         scope
-            .query(SqlTupleStore::all_query(object, relation, limit))
+            .query(tuple_reads::all_query(object, relation, limit))
             .await
     }
 
@@ -113,7 +115,7 @@ impl<'t> TupleStore for SqlTransactionView<'t> {
         limit: usize,
     ) -> Result<Vec<RelationTuple>, AuthzError> {
         scope
-            .query(SqlTupleStore::by_subject_query(
+            .query(tuple_reads::by_subject_query(
                 subject,
                 object_namespace,
                 relation,
