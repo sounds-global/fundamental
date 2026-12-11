@@ -9,13 +9,19 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::Variant as _;
-use fundamental_jobs::{JobHandler, JobInterval, JobsDrain, JobsSettings, Scheduled, ScheduledJob};
+use fundamental_core::model::SqlDb;
+use fundamental_db::OutboxClaimer;
+use fundamental_jobs::{
+    FireOutcome, JobBucket, JobHandler, JobInterval, JobRelay, JobScope, JobsDrain, JobsSettings,
+    Scheduled, ScheduledJob,
+};
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
-    Effect, Recording, Scripted, Step, Ticking, database_now, effects, job, quick, schedule_at,
-    subject,
+    Effect, Parking, Recording, Scripted, Step, Ticking, database_now, effects, job, quick,
+    schedule_at, subject,
 };
+use tokio::sync::Notify;
 use tracing_test::traced_test;
 
 const TICK: Ticking = Ticking::Tick;
@@ -199,4 +205,151 @@ async fn the_drain_counts_a_repeated_run_apart_from_a_one_shot_fire() {
         "a one-shot job keeps its fired mark"
     );
     assert_eq!(effects(&pool).await.len(), 2);
+}
+
+/// Claims the repeating job's row as a worker would, leasing it until `lease` past `now`.
+async fn claim(pool: &SqlPool, now: DateTime<Utc>, lease: TimeDelta) -> ScheduledJob {
+    let scope = JobScope::of::<Ticking>().in_bucket(JobBucket::of(&subject(TICK.value())));
+    let claim = OutboxClaimer::<ScheduledJob, SqlDb>::claim(pool, &scope, 10, now, now + lease)
+        .await
+        .expect("a claim");
+    claim
+        .rows
+        .into_iter()
+        .find(|row| row.subject() == TICK.value())
+        .expect("the repeating job is claimed")
+}
+
+/// Waits past a one-second lease by the database's clock.
+async fn past_the_lease() {
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+}
+
+/// What a worker that lost the row to another must leave exactly as it found it.
+fn state(row: &ScheduledJob) -> (DateTime<Utc>, Option<DateTime<Utc>>, i32) {
+    (row.due_at(), row.fired_at(), row.attempts())
+}
+
+#[tokio::test]
+async fn two_drains_commit_one_effect_for_one_occurrence_of_a_repeating_job() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let due = database_now(&pool).await - TimeDelta::seconds(1);
+    arm(&pool, due).await;
+    let first = drain(&pool, Recording::new());
+    let second = drain(&pool, Recording::new());
+
+    let (one, other) = tokio::join!(first.drain(100), second.drain(100));
+    one.expect("a drain tick");
+    other.expect("a drain tick");
+
+    let fired = effects(&pool).await;
+    assert_eq!(fired.len(), 1, "one occurrence, one effect");
+    assert_eq!(fired[0].due_at, due);
+    let row = tick(&pool).await;
+    assert_eq!(row.fired_at(), None);
+    assert_eq!(
+        row.due_at(),
+        next_grid(fired[0].fired_at),
+        "due once, on the grid"
+    );
+    assert_eq!(row.attempts(), 0);
+}
+
+#[tokio::test]
+async fn a_worker_killed_inside_the_fire_transaction_of_a_repeating_job_fires_nothing_then_once() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let due = database_now(&pool).await - TimeDelta::seconds(1);
+    arm(&pool, due).await;
+    let parking = Arc::new(Parking {
+        reached: Notify::new(),
+    });
+    let doomed = drain(&pool, Recording::parking(Arc::clone(&parking)));
+
+    // Killed before it commits: dropping the task drops its connection, as a dead process would.
+    let worker = tokio::spawn(async move {
+        let _never = doomed.drain(10).await;
+    });
+    parking.reached.notified().await;
+    worker.abort();
+    let _aborted = worker.await;
+
+    assert!(
+        effects(&pool).await.is_empty(),
+        "the killed fire committed nothing"
+    );
+    let pending = tick(&pool).await;
+    assert_eq!(pending.due_at(), due, "still the same occurrence");
+    assert_eq!(pending.fired_at(), None);
+
+    past_the_lease().await;
+    drain(&pool, Recording::new())
+        .drain(100)
+        .await
+        .expect("a drain tick");
+
+    let fired = effects(&pool).await;
+    assert_eq!(fired.len(), 1, "the occurrence fires once");
+    assert_eq!(fired[0].due_at, due);
+    let row = tick(&pool).await;
+    assert_eq!(row.due_at(), next_grid(fired[0].fired_at));
+    assert_eq!(row.fired_at(), None);
+}
+
+#[tokio::test]
+async fn a_worker_whose_lease_lapsed_cannot_arm_the_next_occurrence() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let now = database_now(&pool).await;
+    arm(&pool, now - TimeDelta::seconds(1)).await;
+    let paused = claim(&pool, now, TimeDelta::seconds(1)).await;
+
+    past_the_lease().await;
+    let _reclaimed = claim(&pool, database_now(&pool).await, TimeDelta::seconds(30)).await;
+    let left = state(&tick(&pool).await);
+    let late = JobRelay::<Ticking, Recording>::new(pool.clone(), Recording::new(), &quick())
+        .fire(&paused)
+        .await
+        .expect("answered");
+
+    assert_eq!(late, FireOutcome::Superseded);
+    assert!(effects(&pool).await.is_empty());
+    assert_eq!(
+        state(&tick(&pool).await),
+        left,
+        "as the other worker left it"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_that_claimed_an_occurrence_before_it_was_re_armed_cannot_fire_the_next_early() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let now = database_now(&pool).await;
+    arm(&pool, now - TimeDelta::seconds(1)).await;
+    let slow = claim(&pool, now, TimeDelta::seconds(1)).await;
+
+    past_the_lease().await;
+    drain(&pool, Recording::new())
+        .drain(100)
+        .await
+        .expect("a drain tick");
+    let fired = effects(&pool).await;
+    assert_eq!(fired.len(), 1, "the other worker fired the occurrence");
+    let rearmed = tick(&pool).await;
+    assert_eq!(rearmed.due_at(), next_grid(fired[0].fired_at));
+    let left = state(&rearmed);
+    let late = JobRelay::<Ticking, Recording>::new(pool.clone(), Recording::new(), &quick())
+        .fire(&slow)
+        .await
+        .expect("answered");
+
+    assert_eq!(late, FireOutcome::Superseded);
+    assert_eq!(
+        effects(&pool).await.len(),
+        1,
+        "the next occurrence did not fire early"
+    );
+    assert_eq!(
+        state(&tick(&pool).await),
+        left,
+        "still armed for the next occurrence"
+    );
 }
