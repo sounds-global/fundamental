@@ -4,7 +4,7 @@
 
 use fundamental_navigator_fixture::{
     Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
-    in_the_browser, open, path, requests_since, shows, title,
+    in_the_browser, open, path, requests_since, shows, step, title,
 };
 use fundamental_test_browser::{Page, ResourceType};
 use serde_json::{Map, Value, json};
@@ -12,16 +12,6 @@ use serde_json::{Map, Value, json};
 /// An opaque key, as a script's pattern: random hex, which names no address and holds no
 /// content.
 const OPAQUE: &str = "/^[0-9a-f]{32}$/";
-
-/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
-/// until the page's heading reads `heading`.
-async fn step(page: &Page, step: &str, heading: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
-        .await
-        .expect("the history steps");
-    shows(page, heading).await;
-}
 
 /// The state of the history entry on screen.
 async fn state(page: &Page) -> Value {
@@ -235,7 +225,12 @@ async fn after_a_reload_back_shows_the_page_navigated_to_earlier() {
         shows(page, "Links").await;
         step(page, "back", "Second").await;
         assert_eq!(path(page).await, "/second");
-        assert_eq!(title(page).await, "Second");
+        assert_title_or(page).await;
     })
     .await;
+}
+
+/// Asserts the page navigated back to after the reload is titled "Second".
+async fn assert_title_or(page: &Page) {
+    assert_eq!(title(page).await, "Second");
 }

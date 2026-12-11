@@ -26,7 +26,11 @@
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
-//! `.query` paragraph, so a test reads which address its content belongs to; two records,
+//! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
+//! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
+//! heads hold a value of every kind the head follows, each different, with markup ([`MARKUP`])
+//! that must stay text, beside the stylesheet both link, `/heads.css`, and one only
+//! `/redescribed` links, `/redescribed.css`, which `src/routes.rs` serves; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
@@ -34,12 +38,19 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it; and `/slow` (`pages/slow/`), titled "Slow",
-//! linked from the sidebar, whose loader holds its answer back until a test asks for
-//! [`LET_GO`] (`src/let_go.rs`), which lets the fixture's own hold (`src/hold.rs`, the state
-//! its pages are served over) go. A probe says in the console what it runs and reads
-//! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
-//! and the page's `Ticks`.
+//! island and the probe `after` outside it; `/slow` (`pages/slow/`), titled "Slow", linked
+//! from the sidebar, whose loader holds its answer back until a test asks for [`LET_GO`]
+//! (`src/let_go.rs`), which lets the fixture's own hold (`src/hold.rs`, the state its pages are
+//! served over) go; `/long` and `/longer` (`pages/long.rs`, `pages/longer.rs`), each longer
+//! than the window with a link to the other at its end (`#onward`); and a nested layout,
+//! `pages/pane/layout.rs`, a fixed shell in which a sidebar of its own (`.pane-sidebar`) and the
+//! content pane (`.pane`) each scroll and the window does not, around `/pane/one` and
+//! `/pane/two`, each longer than the pane with a link to the other at its end (`#onward`). The
+//! long pages and the pane's pages are each one call of `src/long_page.rs`, and link
+//! `/scroll.css`, which `src/routes.rs` serves and which sets smooth scrolling on the window,
+//! the sidebar and the pane. A probe says in the console what it runs and reads `/probe` with
+//! its query; the bundle's hydration set-up gives every island the async defaults and the
+//! page's `Ticks`.
 //!
 //! # Adding to it
 //!
@@ -67,8 +78,9 @@
 //!   It reads what a navigation showed with the helpers of `src/reading/`: [`follow`] a link
 //!   and wait until the page [`shows`] its heading, within [`UNTIL_SHOWN`]; the page's [`path`]
 //!   and [`title`]; the [`requests_since`] a point it took, and [`assert_no_document_since`]
-//!   that point; and [`literal`] for a string in a script it runs. A helper only one test file
-//!   needs stays in that file.
+//!   that point; and [`literal`] for a string in a script it runs. It takes the history Back or
+//!   Forward with [`step`], which waits the same way. A helper only one test file needs stays in
+//!   that file.
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -89,12 +101,16 @@ mod hold;
 mod in_the_browser;
 mod islands;
 mod let_go;
+mod long_page;
 mod open;
 mod reading;
 mod real_bundle;
 mod routes;
 mod stand_in;
 mod unbuilt;
+
+use fundamental_test_browser::Page;
+use tracing::instrument;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
@@ -105,14 +121,35 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use let_go::LET_GO;
+pub(crate) use long_page::long_page;
 pub use open::open;
 pub use reading::{
     UNTIL_SHOWN, assert_no_document_since, follow, literal, path, requests_since, shows, title,
 };
+pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 
 /// The state every page and route of the fixture is served over: the hold on `/slow`'s answers,
 /// one per served fixture.
 pub(crate) type PageState = hold::Hold;
+
+/// What `/redescribed` writes in its description and its structured data: markup that would
+/// run, were a head value ever read as HTML.
+pub const MARKUP: &str = "</title><script>window.__ran = true;</script>";
+
+/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
+/// until the page's heading reads `heading`.
+///
+/// # Panics
+/// When the history cannot be stepped, and when the heading does not read `heading` within
+/// [`UNTIL_SHOWN`].
+#[instrument(skip(page))]
+pub async fn step(page: &Page, step: &str, heading: &str) {
+    let _: bool = page
+        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
+        .await
+        .expect("the history steps");
+    shows(page, heading).await;
+}
 
 /// The routes generated from `pages/`.
 mod pages {
