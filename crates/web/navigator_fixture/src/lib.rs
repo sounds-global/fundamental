@@ -25,7 +25,8 @@
 //! click the navigator leaves to the browser and to `/plain` and `/apart`, two answers
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
-//! two records,
+//! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
+//! `.query` paragraph, so a test reads which address its content belongs to; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle

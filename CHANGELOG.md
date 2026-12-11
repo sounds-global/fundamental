@@ -19,7 +19,13 @@ The first public release.
   `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
   on another origin, and a page that shares no slot with the one on screen end in a full page
   load of the address. The navigator fetches only from the app's origin, puts the answer in as
-  parsed nodes and never runs a script in it. Back and Forward load their entry whole for now.
+  parsed nodes and never runs a script in it. Back and Forward to an entry whose content is not
+  on screen show its page the same way, by the entry's address, without a document request and
+  without adding an entry; an entry a page's own script pushed is shown by its address too, and
+  one whose answer is not a navigation render is reloaded in place. Each history entry the
+  navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
+  beside what a page's script stored there; an entry whose state a script set to something other
+  than a plain object keeps that value and goes without a key, with a console warning.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
