@@ -235,20 +235,38 @@ async fn only_the_latest_entries_are_kept() {
     .await;
 }
 
+/// Refuses the tab's storage to every page loaded in `page` from now on.
+async fn refuse_storage(page: &Page) {
+    page.before_every_load(
+        "Object.defineProperty(window, 'sessionStorage', { configurable: true, \
+         get() { throw new DOMException('refused', 'SecurityError'); } });",
+    )
+    .await
+    .expect("the tab's storage is refused");
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn without_the_tabs_storage_back_still_returns_and_the_console_says_so_once() {
+async fn without_the_tabs_storage_back_still_returns() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
-        page.before_every_load(
-            "Object.defineProperty(window, 'sessionStorage', { configurable: true, \
-             get() { throw new DOMException('refused', 'SecurityError'); } });",
-        )
-        .await
-        .expect("the tab's storage is refused");
+        refuse_storage(page).await;
         open(page, fixture, "/long").await;
         let left = scroll_to_the_link(page, &WINDOW).await;
         follow(page, "#onward", "Longer").await;
         step(page, "back", "Long").await;
         assert_eq!(offset(page, &WINDOW).await, left, "Back returns");
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_tabs_storage_the_console_says_so_once() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        refuse_storage(page).await;
+        open(page, fixture, "/long").await;
+        scroll_to_the_link(page, &WINDOW).await;
+        follow(page, "#onward", "Longer").await;
+        step(page, "back", "Long").await;
         step(page, "forward", "Longer").await;
         let said = page
             .console()

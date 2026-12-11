@@ -53,7 +53,8 @@
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
 //! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
-//! `src/assert_no_console_error.rs`, `src/scroller.rs`,
+//! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
+//! `src/scroll_to_the_link.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -98,9 +99,12 @@ mod follow;
 mod in_the_browser;
 mod islands;
 mod long_page;
+mod offset;
 mod open;
 mod real_bundle;
 mod routes;
+mod scroll;
+mod scroll_to_the_link;
 mod scroller;
 mod stand_in;
 mod unbuilt;
@@ -115,9 +119,12 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub(crate) use long_page::long_page;
+pub use offset::offset;
 pub use open::open;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
-pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW, offset, scroll, scroll_to_the_link};
+pub use scroll::scroll;
+pub use scroll_to_the_link::scroll_to_the_link;
+pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.

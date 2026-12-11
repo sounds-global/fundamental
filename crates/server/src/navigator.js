@@ -298,15 +298,40 @@
   // Forward from another site. A page whose entry has nothing remembered (a first visit, a new
   // tab) is left where the browser put it: at the top, or at its `#fragment`. When the document
   // is still too short to reach the place (an image still to come), it is put there again once
-  // the page has loaded.
+  // the page has loaded, which is logged; a place still not reached then is warned about.
   function placeLoaded() {
     const left = entryOnScreen === null ? undefined : positions.get(entryOnScreen);
     if (left === undefined) return;
     put(left);
-    const [x, y] = left.window;
-    if (document.readyState !== "complete" && (window.scrollX !== x || window.scrollY !== y)) {
-      window.addEventListener("load", () => put(left), { once: true });
+    const wanted = left.window;
+    const reached = () => [window.scrollX, window.scrollY];
+    const missed = () => window.scrollX !== wanted[0] || window.scrollY !== wanted[1];
+    if (!missed()) return;
+    if (document.readyState === "complete") {
+      console.warn("fundamental: the page is too short to reach its remembered scroll position.", {
+        entry: entryOnScreen,
+        wanted,
+        reached: reached(),
+      });
+      return;
     }
+    console.info(
+      "fundamental: the page is still too short for its remembered scroll position; it is put there again once loaded.",
+      { entry: entryOnScreen, wanted, reached: reached() },
+    );
+    window.addEventListener(
+      "load",
+      () => {
+        put(left);
+        if (missed()) {
+          console.warn(
+            "fundamental: the page, loaded, is too short to reach its remembered scroll position.",
+            { entry: entryOnScreen, wanted, reached: reached() },
+          );
+        }
+      },
+      { once: true },
+    );
   }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
