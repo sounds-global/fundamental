@@ -46,6 +46,8 @@ pub use web_client_error::{RemoteFault, WebClientError};
 mod document_locale;
 #[cfg(feature = "hydrate")]
 mod first_page_data;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod history_entry;
 #[cfg(feature = "hydrate")]
 mod hydrate;
 #[cfg(feature = "hydrate")]
@@ -61,12 +63,14 @@ mod prefetch;
 mod scroll;
 #[cfg(feature = "hydrate")]
 pub use document_locale::document_locale;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use history_entry::HistoryEntry;
 #[cfg(feature = "hydrate")]
 pub use hydrate::hydrate;
 #[cfg(feature = "hydrate")]
 pub use hydrate_with::hydrate_with;
 #[cfg(any(feature = "ssr", feature = "hydrate"))]
-pub use navigate::{HistoryEntry, navigate};
+pub use navigate::navigate;
 #[cfg(feature = "hydrate")]
 pub use prefetch::prefetch_links;
 #[cfg(feature = "hydrate")]

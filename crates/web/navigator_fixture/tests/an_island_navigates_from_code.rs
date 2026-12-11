@@ -9,6 +9,8 @@ use fundamental_navigator_fixture::{
 };
 use fundamental_test_browser::{ConsoleLine, Page, ResourceType};
 use serde_json::json;
+use std::time::Duration;
+use tokio::time::sleep;
 
 /// What the page's `fundamental:navigation` events said, as `state:path:cause:outcome`, from the
 /// moment [`record`] ran.
@@ -39,7 +41,7 @@ async fn until_refused(page: &Page) {
         if refused(page) {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -107,13 +109,17 @@ async fn the_navigation_events_name_the_cause_code() {
 async fn an_address_on_another_origin_is_never_fetched_by_the_navigator() {
     in_the_browser_with(Islands::Real, async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/commands").await;
+        let origin: String = page.eval("location.origin").await.expect("the origin");
         let before = page.requests().len();
         page.click("#elsewhere")
             .await
             .expect("the button is clicked");
-        page.wait_for("!location.href.startsWith('http://127.0.0.1')", UNTIL_SHOWN)
-            .await
-            .ok();
+        page.wait_for(
+            &format!("!location.href.startsWith('{origin}')"),
+            UNTIL_SHOWN,
+        )
+        .await
+        .expect("the browser leaves the fixture");
         let requests = requests_since(page, before);
         assert!(
             requests
