@@ -36,7 +36,8 @@
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
 //! island and the probe `after` outside it; and `/slow` (`pages/slow/`), titled "Slow",
 //! linked from the sidebar, whose loader holds its answer back until a test asks for
-//! [`LET_GO`] (`src/held.rs`). A probe says in the console what it runs and reads
+//! [`LET_GO`] (`src/let_go.rs`), which lets the fixture's own hold (`src/hold.rs`, the state
+//! its pages are served over) go. A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!
@@ -79,9 +80,10 @@ mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
-mod held;
+mod hold;
 mod in_the_browser;
 mod islands;
+mod let_go;
 mod open;
 mod real_bundle;
 mod routes;
@@ -94,13 +96,14 @@ pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
 };
-pub use held::LET_GO;
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub use let_go::LET_GO;
 pub use open::open;
 
-/// The state every page of the fixture is served over: none.
-pub(crate) type PageState = ();
+/// The state every page and route of the fixture is served over: the hold on `/slow`'s answers,
+/// one per served fixture.
+pub(crate) type PageState = hold::Hold;
 
 /// The routes generated from `pages/`.
 mod pages {
