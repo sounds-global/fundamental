@@ -9,6 +9,15 @@ The first public release.
 
 ### Added
 
+- The `fundamental_authz` crate documentation shows how to draw a page from a
+  many-question check. An example that compiles and runs declares a few relations and guards a
+  page and an action, each with its own `authorize(...)`. The page's handler asks every question
+  in one `can_each` call for the subject built from the request's principal, and the view hides
+  the buttons the answers rule out. The documentation states that the call draws and never
+  protects, so every action keeps its guard. It also gives what one call guarantees (one read
+  point, one zookie, the answers in the order asked), the 256-question limit, that an error
+  fails the whole call, and how to pin freshness with a write's zookie through
+  `at_least_as_fresh`.
 - Links to a section work after a navigation. A link to a `#fragment` of another page opens that
   page with the element of that id at the top of its scroll container (the window, or a content
   pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
