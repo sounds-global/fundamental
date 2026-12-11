@@ -1664,6 +1664,15 @@ The first public release.
   that line failed to build. The bare name also puts the client stub at `actions::<name>`, the
   call `fun generate action` prints for an island. Entries already in a list are left as they
   are, and the slice, projection, message and namespace lists are written as before.
+- `fun generate action --app` knows an action an app already serves in either spelling: listed
+  by its path (`domain_acme::CreateInvoice`, as an earlier `fun` wrote it), or imported by name
+  (`use domain_acme::CreateInvoice;`, in a group or alone) and listed bare. Either is reported as
+  already listed and the app's `src/lib.rs` is left byte for byte as it was. When that file
+  already imports or lists a different item under the action's bare name, such as an action of
+  the same name from another domain, it is left as it is: a warning says the name is taken and
+  prints the import and the list entry to add by hand. No alias is written, and the action file
+  is still generated in its domain. A `src/lib.rs` that does not parse as Rust is left with a
+  warning too.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
