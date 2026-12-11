@@ -79,28 +79,15 @@ impl MountList {
     /// the macro's invocation, holding nothing but the braces around paths separated by commas.
     /// Every other shape is left to the developer.
     pub(crate) fn insert(self, source: &str, item: &str) -> MountInsert {
-        let invocation = self.invocation();
-        let mut lines = source
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| line.trim_start().starts_with(&invocation));
-        let Some((at, line)) = lines.next() else {
-            return MountInsert::Absent;
-        };
-        if lines.next().is_some() {
-            return MountInsert::Unplain {
-                why: "the list is declared more than once",
-            };
-        }
-        let indent = &line[..line.len() - line.trim_start().len()];
-        let rest = line.trim_start()[invocation.len()..].trim();
-        let items = match plain_items(rest) {
-            Ok(items) => items,
-            Err(why) => return MountInsert::Unplain { why },
+        let (at, line, items) = match self.plain(source) {
+            Ok(found) => found,
+            Err(settled) => return settled,
         };
         if items.contains(&item) {
             return MountInsert::AlreadyListed;
         }
+        let invocation = self.invocation();
+        let indent = &line[..line.len() - line.trim_start().len()];
         let listed: Vec<&str> = items.into_iter().chain([item]).collect();
         let edited = format!("{indent}{invocation} {{ {} }}", listed.join(", "));
         let mut out: Vec<&str> = source.lines().collect();
@@ -110,6 +97,36 @@ impl MountList {
             text.push('\n');
         }
         MountInsert::Added(text)
+    }
+
+    /// The entries of the list in `source`, as written: `domain_shop::Greet`, `Greet`. Empty when
+    /// `source` declares no such list or it is not a plain braced list.
+    pub(crate) fn entries(self, source: &str) -> Vec<&str> {
+        self.plain(source)
+            .map(|(_, _, items)| items)
+            .unwrap_or_default()
+    }
+
+    /// The list in `source` when it is a plain braced list: the index of its line, the line, and
+    /// its entries; else what [`Self::insert`] makes of it, absent or not plain.
+    fn plain(self, source: &str) -> Result<(usize, &str, Vec<&str>), MountInsert> {
+        let invocation = self.invocation();
+        let mut lines = source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.trim_start().starts_with(&invocation));
+        let Some((at, line)) = lines.next() else {
+            return Err(MountInsert::Absent);
+        };
+        if lines.next().is_some() {
+            return Err(MountInsert::Unplain {
+                why: "the list is declared more than once",
+            });
+        }
+        let rest = line.trim_start()[invocation.len()..].trim();
+        plain_items(rest)
+            .map(|items| (at, line, items))
+            .map_err(|why| MountInsert::Unplain { why })
     }
 }
 
@@ -268,6 +285,29 @@ mod tests {
         assert_eq!(
             MountList::Actions.insert(source, ITEM),
             MountInsert::AlreadyListed
+        );
+    }
+
+    #[test]
+    fn the_entries_of_a_plain_list_are_read_as_written() {
+        let source = "fundamental::mount_actions! { domain_shop::Greet, Mine }\n";
+        assert_eq!(
+            MountList::Actions.entries(source),
+            ["domain_shop::Greet", "Mine"]
+        );
+    }
+
+    #[test]
+    fn an_absent_list_has_no_entries() {
+        assert!(MountList::Actions.entries("fn x() {}\n").is_empty());
+    }
+
+    #[test]
+    fn a_list_that_is_not_plain_has_no_entries() {
+        assert!(
+            MountList::Actions
+                .entries("fundamental::mount_actions! {\n    a::B,\n}\n")
+                .is_empty()
         );
     }
 

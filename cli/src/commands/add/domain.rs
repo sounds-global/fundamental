@@ -177,14 +177,14 @@ fn refuse_existing(project: &Project, name: &DomainName, domain: &DomainCrate) -
 
 /// Lists `domain` in the root `[workspace] members` and declares it in `[workspace.dependencies]`.
 ///
-/// The root `Cargo.toml` is read once, takes both edits and is written once, so a failed edit
+/// The root `Cargo.toml` is read once, takes every edit and is written once, so a failed edit
 /// leaves it as it was.
 ///
 /// # Errors
 /// [`CliError::FileIo`] when the root `Cargo.toml` cannot be read or written,
 /// [`CliError::TomlSyntax`] when it is not valid TOML, or [`CliError::TomlParse`] when its
 /// `workspace` or `dependencies` entry is not a table or its `members` not an array.
-#[instrument(skip_all, fields(package = domain.package()))]
+#[instrument(skip(project, domain), fields(package = domain.package()))]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"

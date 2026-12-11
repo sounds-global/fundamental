@@ -23,6 +23,9 @@
     "fundamental_bench/instructions/migration/generate.fifty_tables": {
       "ir": 1286351
     },
+    "fundamental_bench/instructions/navigation/navigate.nested_layouts": {
+      "ir": 187953
+    },
     "fundamental_bench/instructions/query/select_cql.ten_clustering": {
       "ir": 31066
     },

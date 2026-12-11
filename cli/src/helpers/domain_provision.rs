@@ -25,7 +25,8 @@ pub(crate) struct DomainProvision {
     dir: PathBuf,
     src: PathBuf,
     manifest: CrateManifest,
-    /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace.
+    /// The workspace's `Cargo.toml`, only read, to say whether a dependency comes from the
+    /// workspace: nothing is staged in it, and [`Self::apply`] never saves it.
     workspace: WorkspaceManifest,
     additions: Vec<DomainAddition>,
 }
@@ -127,8 +128,8 @@ impl DomainProvision {
 
     /// Writes what [`Self::plan`] staged: the manifest when it gained anything, each module's
     /// `mod.rs` when it has none, each module's declaration in the crate root, and each part of
-    /// the messages the crate lacks. Each addition
-    /// is logged and told to the developer on `ui`, one line each, once it is written.
+    /// the messages the crate lacks. Each addition is logged and told to the developer on `ui`,
+    /// one line each, once it is written.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be written.
@@ -684,6 +685,24 @@ mod tests {
             matches!(&error, CliError::FileIo { path, .. } if path.ends_with("lib.rs")),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn applying_what_brings_sqlx_leaves_the_workspace_manifest_as_it_was() {
+        for (contents, engine) in [
+            (DomainContent::Events, None),
+            (DomainContent::Models, Some("sql")),
+        ] {
+            let shop = ShopProject::new();
+            shop.put("Cargo.toml", "[workspace]\nmembers = [\"domain/shop\"]\n");
+            let before = shop.read("Cargo.toml");
+            let mut provision = plan_shop(&shop, &[contents], &[]).unwrap();
+            if let Some(engine) = engine {
+                provision.plan_storage(engine).unwrap();
+            }
+            provision.apply(&Ui::new(true)).unwrap();
+            assert_eq!(shop.read("Cargo.toml"), before, "{contents:?}");
+        }
     }
 
     #[test]

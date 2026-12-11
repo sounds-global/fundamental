@@ -7,6 +7,8 @@ use fundamental_core::asset::{AssetAddresses, AssetUrl};
 use fundamental_core::error::ShownError;
 use fundamental_core::i18n::Locale;
 use fundamental_core::identity::AuthenticatedPrincipal;
+#[cfg(feature = "ssr")]
+use fundamental_server::BuildName;
 use tracing::warn;
 
 use crate::page_head::PageHead;
@@ -34,6 +36,7 @@ use crate::page_head::PageHead;
 pub struct PageContext {
     params: Vec<(String, String)>,
     query: String,
+    route_template: Option<String>,
     request_id: String,
     principal: Option<AuthenticatedPrincipal>,
     locale: Option<Locale>,
@@ -51,6 +54,9 @@ pub struct PageContext {
     refusal: Arc<Mutex<Option<AnyError>>>,
     #[cfg(feature = "ssr")]
     document: Option<Arc<crate::Document>>,
+    // The router's build name, worked out once where its assets are settled.
+    #[cfg(feature = "ssr")]
+    build_name: Option<BuildName>,
 }
 
 impl PageContext {
@@ -60,6 +66,7 @@ impl PageContext {
         Self {
             params,
             query: String::new(),
+            route_template: None,
             request_id: request_id.into(),
             principal: None,
             locale: None,
@@ -75,6 +82,8 @@ impl PageContext {
             refusal: Arc::new(Mutex::new(None)),
             #[cfg(feature = "ssr")]
             document: None,
+            #[cfg(feature = "ssr")]
+            build_name: None,
         }
     }
 
@@ -152,6 +161,27 @@ impl PageContext {
         self.asset_addresses.url(path)
     }
 
+    /// Attaches the name of the app's build, as the router worked it out from its assets.
+    #[cfg(feature = "ssr")]
+    #[must_use]
+    pub(crate) fn with_build_name(mut self, build_name: BuildName) -> Self {
+        self.build_name = Some(build_name);
+        self
+    }
+
+    /// The name of the app's build, taken from the versions of the router's assets.
+    ///
+    /// Every document carries it in its head, and a navigation render in a response header. A
+    /// page rendered by the router reads the name the router worked out; a context built without
+    /// one works it out from its asset addresses.
+    #[cfg(feature = "ssr")]
+    #[must_use]
+    pub fn build_name(&self) -> BuildName {
+        self.build_name
+            .clone()
+            .unwrap_or_else(|| BuildName::of(&self.asset_addresses))
+    }
+
     /// Attaches the error this page is answering — the router's error page only.
     #[must_use]
     pub fn with_shown_error(mut self, shown_error: Option<ShownError>) -> Self {
@@ -203,6 +233,33 @@ impl PageContext {
     #[must_use]
     pub fn query_raw(&self) -> &str {
         &self.query
+    }
+
+    /// Attaches the template of the route that answered this page, `"/teams/{team}"`.
+    #[must_use]
+    pub fn with_route_template(mut self, template: Option<String>) -> Self {
+        self.route_template = template;
+        self
+    }
+
+    /// The template of the route that answered this page, `"/teams/{team}"`: which page this
+    /// is, for a layout that marks its active link or names the section in a breadcrumb.
+    ///
+    /// Each capture is written `{name}`, its value read with [`param`](Self::param). The
+    /// template comes from the router, never from the request, so it is safe to compare and to
+    /// print. `None` when the render was given no route.
+    ///
+    /// ```
+    /// # extern crate fundamental_web;
+    /// use fundamental_web::PageContext;
+    ///
+    /// let ctx = PageContext::new(Vec::new(), "req-1")
+    ///     .with_route_template(Some("/teams/{team}".to_owned()));
+    /// assert_eq!(ctx.route_template(), Some("/teams/{team}"));
+    /// ```
+    #[must_use]
+    pub fn route_template(&self) -> Option<&str> {
+        self.route_template.as_deref()
     }
 
     /// The request's correlation id, for stitching a page render to its logs.
@@ -405,6 +462,8 @@ impl PageContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "ssr")]
+    use fundamental_core::asset::AssetVersion;
     use fundamental_core::identity::UserId;
 
     fn context() -> PageContext {
@@ -528,6 +587,40 @@ mod tests {
         let taken = ctx.take_refusal().expect("a refusal was recorded");
         assert_eq!(taken.get().http_status_code(), 401);
         assert!(ctx.take_refusal().is_none());
+    }
+
+    #[cfg(feature = "ssr")]
+    fn versioned_assets() -> Arc<AssetAddresses> {
+        let mut assets = AssetAddresses::default();
+        assets.insert(
+            "/_f/app.css",
+            AssetVersion::parse("q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA")
+                .expect("a valid version"),
+        );
+        Arc::new(assets)
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_given_build_name_wins_over_the_asset_addresses() {
+        let ctx = context()
+            .with_asset_addresses(versioned_assets())
+            .with_build_name(BuildName::UNVERSIONED);
+        assert_ne!(BuildName::of(&versioned_assets()), BuildName::UNVERSIONED);
+        assert_eq!(ctx.build_name(), BuildName::UNVERSIONED);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_context_given_no_build_name_works_it_out_from_its_asset_addresses() {
+        let ctx = context().with_asset_addresses(versioned_assets());
+        assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_context_with_no_assets_has_the_unversioned_name() {
+        assert_eq!(context().build_name(), BuildName::UNVERSIONED);
     }
 
     #[cfg(feature = "ssr")]

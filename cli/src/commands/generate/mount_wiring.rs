@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use syn::Error;
 use tracing::{debug, info, instrument, warn};
 
-use super::{MountInsert, MountList, MountedItem};
+use super::{MountInsert, MountList, MountedItem, added_import, bare_name, imported_as};
 use crate::CliResult;
 use crate::commands::scaffold::PlanResolver;
 use crate::helpers::{
@@ -96,17 +97,25 @@ impl MountWiring {
         self.apps.is_empty()
     }
 
-    /// When no app was chosen, prints `note` and the line that lists the item in a server's
-    /// mount list, such as `mount_slices! { domain_shop::slices::Mine }`, for the developer to
-    /// paste; otherwise prints nothing.
+    /// When no app was chosen, prints `note` and the lines that list the item in a server's
+    /// mount list, for the developer to paste; otherwise prints nothing.
+    ///
+    /// The lines are [`MountedItem::unwired`]'s, one code line each.
     pub(crate) fn print_unwired(&self, ui: &Ui, note: &str) {
-        if self.wires_nothing() {
-            ui.note(note);
-            ui.code(format!(
-                "{}! {{ {} }}",
-                self.item.kind().server_list().macro_name(),
-                self.item.path()
-            ));
+        if !self.wires_nothing() {
+            return;
+        }
+        ui.note(note);
+        for line in self.item.unwired() {
+            ui.code(line);
+        }
+    }
+
+    /// Prints the lines that list the item in `list`, for the developer to paste:
+    /// [`MountedItem::paste`]'s, one code line each.
+    fn print_paste(&self, ui: &Ui, list: MountList) {
+        for line in self.item.paste(list) {
+            ui.code(line);
         }
     }
 
@@ -155,7 +164,7 @@ impl MountWiring {
             "{} the app {app} has no surface that serves the new {noun}; list it by hand where it is served:",
             ui.warn("warning:"),
         ));
-        ui.code(self.item.kind().server_list().line(self.item.path()));
+        self.print_paste(ui, self.item.kind().server_list());
     }
 
     /// Adds the item to `list` in the app `app` at `dir`, or says why it is left as it is.
@@ -166,7 +175,12 @@ impl MountWiring {
     fn settle(&self, dir: &Path, app: &str, list: MountList, ui: &Ui) -> CliResult<()> {
         let path = dir.join(list.file());
         let shown = format!("apps/{app}/{}", list.file());
-        match read_and_insert(&path, list, self.item.path())? {
+        match read_and_insert(&path, list, &self.item)? {
+            MountInsert::Imported { source, import } => {
+                write_file(&path, &source)?;
+                report_imported(ui, &shown, &import);
+                self.report_added(ui, list, &shown);
+            }
             MountInsert::Added(source) => {
                 write_file(&path, &source)?;
                 self.report_added(ui, list, &shown);
@@ -174,12 +188,21 @@ impl MountWiring {
                     self.depend_native_on_domain(dir, app, ui)?;
                 }
             }
-            MountInsert::AlreadyListed => self.report_listed(ui, list, &shown),
+            MountInsert::AlreadyListed => self.report_listed(ui, list, &shown, self.item.entry()),
+            MountInsert::ListedByPath => self.report_listed(ui, list, &shown, self.item.path()),
             MountInsert::Absent if list.file_written_later() && !path.exists() => {
                 self.note_no_schema(ui, app, &shown);
             }
             MountInsert::Absent => self.warn_unedited(ui, list, &shown, NO_SUCH_LIST),
             MountInsert::Unplain { why } => self.warn_unedited(ui, list, &shown, why),
+            MountInsert::NameTaken => {
+                let why = format!(
+                    "the name {} is taken by another item it imports or lists",
+                    self.item.name()
+                );
+                self.warn_unedited(ui, list, &shown, &why);
+            }
+            MountInsert::Unparsed { why } => self.warn_unedited(ui, list, &shown, &why),
         }
         Ok(())
     }
@@ -189,21 +212,20 @@ impl MountWiring {
         info!(file = shown, "added the item to the mount list");
         ui.status(format!(
             "added {} to `{}!` in {shown}",
-            self.item.path(),
+            self.item.entry(),
             list.macro_name()
         ));
     }
 
-    /// Reports that `list` in the file `shown` already named the item.
-    fn report_listed(&self, ui: &Ui, list: MountList, shown: &str) {
+    /// Reports that `list` in the file `shown` already named the item, as `entry`.
+    fn report_listed(&self, ui: &Ui, list: MountList, shown: &str, entry: &str) {
         info!(
             file = shown,
-            "the mount list already names the item; left as it is"
+            entry, "the mount list already names the item; left as it is"
         );
         ui.status(format!(
-            "`{}!` in {shown} already lists {}",
-            list.macro_name(),
-            self.item.path()
+            "`{}!` in {shown} already lists {entry}",
+            list.macro_name()
         ));
     }
 
@@ -219,10 +241,10 @@ impl MountWiring {
         ui.status(format!(
             "{} {shown} was not edited: {why}. Add {} to its `{}!` by hand:",
             ui.warn("warning:"),
-            self.item.path(),
+            self.item.entry(),
             list.macro_name()
         ));
-        ui.code(list.line(self.item.path()));
+        self.print_paste(ui, list);
     }
 
     /// Says that the app `app` assembles no authorization schema yet, since it has no file
@@ -236,7 +258,7 @@ impl MountWiring {
         ui.status(format!(
             "the app {app} assembles no authorization schema yet: run `fun add authz --app {app}`, which writes {shown} assembling every namespace of its domains, this one among them:"
         ));
-        ui.code(MountList::Namespaces.line(self.item.path()));
+        self.print_paste(ui, MountList::Namespaces);
     }
 
     /// Makes the native crate of the app at `dir` depend on the domain, asking for the feature
@@ -278,6 +300,12 @@ impl MountWiring {
     }
 }
 
+/// Reports that the file `shown` now has `import`, for its list to name the item bare.
+fn report_imported(ui: &Ui, shown: &str, import: &str) {
+    info!(file = shown, import, "added the item's import to the file");
+    ui.status(format!("added `{import}` to {shown}"));
+}
+
 /// Whether the app at `dir` names the item in `lists` once wired: it has a list that serves it,
 /// and every list that lies in a file written later ([`MountList::file_written_later`]) has that
 /// file, as [`MountWiring::apply`] finds it.
@@ -293,19 +321,133 @@ fn names_the_item(dir: &Path, lists: &[MountList]) -> bool {
 ///
 /// # Errors
 /// [`CliError::FileIo`](crate::CliError::FileIo) when the file exists and cannot be read.
-#[instrument(fields(path = %path.display(), list = list.macro_name()), skip(path, list))]
+#[instrument(
+    fields(path = %path.display(), list = list.macro_name(), item = item.path()),
+    skip(path, list, item)
+)]
 #[expect(
     clippy::cognitive_complexity,
     reason = "each tracing event's expansion is counted"
 )]
-fn read_and_insert(path: &Path, list: MountList, item: &str) -> CliResult<MountInsert> {
+fn read_and_insert(path: &Path, list: MountList, item: &MountedItem) -> CliResult<MountInsert> {
     match read_if_present(path)? {
-        Some(source) => Ok(list.insert(&source, item)),
+        Some(source) => Ok(insert_item(path, list, &source, item)),
         None => {
             debug!(path = %path.display(), "the file of the list does not exist");
             Ok(MountInsert::Absent)
         }
     }
+}
+
+/// What adding `item` to `list` in `source`, the file at `path`, comes to. An item its list
+/// names by its path is added by its path. An action is imported beside the file's other
+/// imports and added by its bare name, both in the one edited source.
+///
+/// An action is known as listed by its marker, in either spelling: by its path in the list, or
+/// by its bare name with an import of that marker. Either is left as it is, and a file that
+/// imports it already only gains the list entry. A file that imports or lists a different item
+/// under the action's bare name is left as it is: a second import of the name would clash, and
+/// no alias is written. Each of these is logged.
+fn insert_item(path: &Path, list: MountList, source: &str, item: &MountedItem) -> MountInsert {
+    let Some(import) = item.import() else {
+        return list.insert(source, item.path());
+    };
+    match list.insert(source, item.path()) {
+        MountInsert::Added(_) => {}
+        MountInsert::AlreadyListed => {
+            log_listed_by_path(path, item.path());
+            return MountInsert::ListedByPath;
+        }
+        settled => return settled,
+    }
+    let bound = match imported_as(source, item.name()) {
+        Ok(bound) => bound,
+        Err(error) => return unparsed(&error),
+    };
+    if let Some(taken) = other_named(list, source, item, &bound) {
+        log_name_taken(path, item.name(), taken);
+        return MountInsert::NameTaken;
+    }
+    match list.insert(source, item.name()) {
+        MountInsert::Added(listed) if imports(&bound, item) => {
+            log_import_present(path, &import);
+            MountInsert::Added(listed)
+        }
+        MountInsert::Added(listed) => MountInsert::Imported {
+            source: added_import(&listed, &import),
+            import,
+        },
+        settled => settled,
+    }
+}
+
+/// The [`MountInsert::Unparsed`] for a file whose parse failed with `error`, its reason giving the
+/// line and 1-based column of the failure.
+fn unparsed(error: &Error) -> MountInsert {
+    let at = error.span().start();
+    MountInsert::Unparsed {
+        why: format!(
+            "it does not parse as Rust (line {}, column {}: {error}), so what it imports is unknown",
+            at.line,
+            at.column + 1
+        ),
+    }
+}
+
+/// Whether `bound`, the paths a file imports under `item`'s bare name, holds `item` itself.
+fn imports(bound: &[String], item: &MountedItem) -> bool {
+    bound.iter().any(|path| path == item.path())
+}
+
+/// A different item that `source` imports under `item`'s bare name, one of `bound`, or that
+/// `list` names by it: an entry of another path ending in the name, or the bare name itself
+/// when `source` does not import `item`. `None` when the name is free or is `item`'s.
+fn other_named<'a>(
+    list: MountList,
+    source: &'a str,
+    item: &MountedItem,
+    bound: &'a [String],
+) -> Option<&'a str> {
+    let name = item.name();
+    let imported = imports(bound, item);
+    let listed = list
+        .entries(source)
+        .into_iter()
+        .filter(move |entry| bare_name(entry) == name && (*entry != name || !imported));
+    bound
+        .iter()
+        .map(String::as_str)
+        .chain(listed)
+        .find(|taken| *taken != item.path())
+}
+
+/// Logs that the file at `path` already imports or lists `taken` under the bare name `name`.
+fn log_name_taken(path: &Path, name: &str, taken: &str) {
+    debug!(
+        path = %path.display(),
+        name,
+        taken,
+        "the file imports or lists another item under the name; left as it is"
+    );
+}
+
+/// Logs that the list in the file at `path` names an item it lists by its bare name by its
+/// path, `entry`, as an older `fun` wrote it.
+fn log_listed_by_path(path: &Path, entry: &str) {
+    debug!(
+        path = %path.display(),
+        entry,
+        "the mount list names the item by its path, not by its bare name; left as it is"
+    );
+}
+
+/// Logs that the file at `path` already has the item's `import`.
+fn log_import_present(path: &Path, import: &str) {
+    debug!(
+        path = %path.display(),
+        import,
+        "the file already imports the item; its import is left as it is"
+    );
 }
 
 #[cfg(test)]
@@ -346,11 +488,167 @@ mod tests {
         result.unwrap();
         assert_eq!(
             project.read("apps/www/src/lib.rs"),
-            "fundamental::mount_actions! { domain_shop::Mine }\n"
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n"
         );
         assert!(
-            logs.contains("added the item to the mount list")
+            logs.contains("added the item's import to the file")
+                && logs.contains("added the item to the mount list")
                 && logs.contains("file=\"apps/www/src/lib.rs\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn a_slice_is_added_by_its_path_with_no_import() {
+        let project = ShopProject::new();
+        project.put("apps/www/src/lib.rs", "fundamental::mount_slices! {}\n");
+        let (result, logs) = applied(&wiring(MountKind::Slice, &[MountList::Slices]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "fundamental::mount_slices! { domain_shop::slices::Mine }\n"
+        );
+        assert!(!logs.contains("import"), "{logs}");
+    }
+
+    #[test]
+    fn an_action_imported_and_listed_by_its_bare_name_is_left_as_listed() {
+        let project = ShopProject::new();
+        let listed = "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n";
+        project.put("apps/www/src/lib.rs", listed);
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/lib.rs"), listed);
+        assert!(
+            logs.contains("the mount list already names the item; left as it is"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_already_imported_is_only_added_to_the_list() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! {}\n",
+        );
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n"
+        );
+        assert!(
+            !logs.contains("added the item's import to the file")
+                && logs.contains("the file already imports the item; its import is left as it is")
+                && logs.contains("import=\"use domain_shop::Mine;\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_imported_only_inside_a_module_gains_a_top_level_import() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "mod inner {\n    use domain_shop::Mine;\n}\n\nfundamental::mount_actions! {}\n",
+        );
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "use domain_shop::Mine;\n\nmod inner {\n    use domain_shop::Mine;\n}\n\nfundamental::mount_actions! { Mine }\n"
+        );
+        assert!(
+            logs.contains("added the item's import to the file")
+                && !logs.contains("the file already imports the item"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_imported_in_a_group_and_listed_by_its_bare_name_is_left_as_listed() {
+        let project = ShopProject::new();
+        let listed =
+            "use domain_shop::{Mine, Other};\n\nfundamental::mount_actions! { Other, Mine }\n";
+        project.put("apps/www/src/lib.rs", listed);
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/lib.rs"), listed);
+        assert!(
+            logs.contains("the mount list already names the item; left as it is"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_added_beside_crate_qualified_entries_leaves_them_as_they_are() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "fundamental::mount_actions! { domain_shop::Other }\n",
+        );
+        let (result, _logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(
+            project.read("apps/www/src/lib.rs"),
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { domain_shop::Other, Mine }\n"
+        );
+    }
+
+    /// Applies the wiring of the action `Mine` to a library `lib` that already takes its name;
+    /// asserts the library is left as it was and the warning says the name is taken.
+    fn assert_name_taken(lib: &str) {
+        let project = ShopProject::new();
+        project.put("apps/www/src/lib.rs", lib);
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/lib.rs"), lib);
+        assert!(
+            logs.contains("WARN")
+                && logs.contains("the mount list was not edited; left as it is")
+                && logs
+                    .contains("why=\"the name Mine is taken by another item it imports or lists\"")
+                && !logs.contains("already names the item"),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_whose_name_another_domain_serves_by_import_is_left_to_the_developer() {
+        assert_name_taken("use domain_bill::Mine;\n\nfundamental::mount_actions! { Mine }\n");
+    }
+
+    #[test]
+    fn an_action_whose_name_another_import_holds_is_left_to_the_developer() {
+        assert_name_taken("use domain_bill::Mine;\n\nfundamental::mount_actions! {}\n");
+    }
+
+    #[test]
+    fn an_action_whose_name_a_renamed_import_holds_is_left_to_the_developer() {
+        assert_name_taken("use domain_bill::Thing as Mine;\n\nfundamental::mount_actions! {}\n");
+    }
+
+    #[test]
+    fn an_action_whose_name_another_domain_serves_by_path_is_left_to_the_developer() {
+        assert_name_taken("fundamental::mount_actions! { domain_bill::Mine }\n");
+    }
+
+    #[test]
+    fn an_action_listed_bare_with_no_import_of_its_marker_is_left_to_the_developer() {
+        assert_name_taken("use domain_bill::*;\n\nfundamental::mount_actions! { Mine }\n");
+    }
+
+    #[test]
+    fn a_library_that_does_not_parse_is_left_with_a_warning() {
+        let project = ShopProject::new();
+        let broken = "use domain_shop::{;\n\nfundamental::mount_actions! {}\n";
+        project.put("apps/www/src/lib.rs", broken);
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert_eq!(project.read("apps/www/src/lib.rs"), broken);
+        assert!(
+            logs.contains("WARN") && logs.contains("does not parse as Rust (line 1, column "),
             "{logs}"
         );
     }
@@ -383,7 +681,26 @@ mod tests {
         result.unwrap();
         assert_eq!(project.read("apps/www/src/lib.rs"), listed);
         assert!(
-            logs.contains("the mount list already names the item; left as it is"),
+            logs.contains("the mount list already names the item; left as it is")
+                && logs.contains(
+                    "the mount list names the item by its path, not by its bare name; left as it is"
+                )
+                && logs.contains("entry=\"domain_shop::Mine\""),
+            "{logs}"
+        );
+    }
+
+    #[test]
+    fn an_action_listed_by_its_bare_name_is_reported_by_that_name() {
+        let project = ShopProject::new();
+        project.put(
+            "apps/www/src/lib.rs",
+            "use domain_shop::Mine;\n\nfundamental::mount_actions! { Mine }\n",
+        );
+        let (result, logs) = applied(&wiring(MountKind::Action, &[MountList::Actions]), &project);
+        result.unwrap();
+        assert!(
+            logs.contains("entry=\"Mine\"") && !logs.contains("by its path"),
             "{logs}"
         );
     }

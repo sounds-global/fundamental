@@ -134,6 +134,15 @@ impl DomainCrate {
         sanitize_crate_name(self.dependency_key())
     }
 
+    /// The domain's own name, which its package carries after `domain_`: `shared` for the package
+    /// `domain_shared`, whether a member calls it by that package or by the alias `domain`;
+    /// `domain` for the single crate.
+    pub(crate) fn own_name(&self) -> &str {
+        self.package
+            .strip_prefix(PACKAGE_PREFIX)
+            .unwrap_or(&self.package)
+    }
+
     /// Its line in the root manifest's `[workspace.dependencies]`.
     pub(crate) fn workspace_dependency(&self) -> String {
         format!("{} = {{ path = \"{}\" }}", self.package, self.dir)
@@ -354,6 +363,21 @@ mod tests {
     #[test]
     fn the_scaffolded_crate_is_called_by_its_package_name() {
         assert_eq!(scaffolded("acme").crate_name(), "domain_acme");
+    }
+
+    #[test]
+    fn the_scaffolded_crate_is_named_without_its_package_prefix() {
+        assert_eq!(scaffolded("acme").own_name(), "acme");
+    }
+
+    #[test]
+    fn the_single_crate_is_named_domain() {
+        assert_eq!(DomainCrate::single().own_name(), "domain");
+    }
+
+    #[test]
+    fn a_split_domain_the_workspace_does_not_declare_is_named_by_its_package() {
+        assert_eq!(undeclared_read().own_name(), "shared");
     }
 
     #[test]

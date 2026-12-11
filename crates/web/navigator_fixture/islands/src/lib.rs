@@ -16,6 +16,7 @@ mod record_name;
 mod records;
 mod run_probe;
 mod shell_counter;
+mod shell_section;
 mod ticks;
 // Compiled for the server only: the real bundle, the one wasm build, does not carry it. It is
 // gated on the target, not on `hydrate`, so a native build with every feature on still has it
@@ -32,6 +33,7 @@ pub use record_name::RecordName;
 pub use records::RECORDS;
 pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
+pub use shell_section::ShellSection;
 pub use ticks::Ticks;
 #[cfg(not(target_arch = "wasm32"))]
 pub use unbundled_record_name::UnbundledRecordName;
