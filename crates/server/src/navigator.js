@@ -88,12 +88,28 @@
     loadWhole(url);
   }
 
+  // Disposes the islands between `opening` and `closing` while their nodes are still in the
+  // page: each one's clean-up runs and its effects stop. A page without a bundle has none.
+  function dispose(opening, closing) {
+    if (typeof window.__disposeWithin !== "function") return;
+    for (let node = opening.nextSibling; node && node !== closing; node = node.nextSibling) {
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      try {
+        window.__disposeWithin(node);
+      } catch (error) {
+        console.error("fundamental: an island leaving by navigation was not disposed.", error);
+      }
+    }
+  }
+
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
-  // and its closing comment in the answer, and answers the elements put in.
+  // and its closing comment in the answer, and answers the elements put in. The islands that
+  // leave are disposed first; the ones that arrive are the caller's to bring to life.
   function swap(opening, incoming) {
     const closing = closingOf(opening);
     const incomingClosing = closingOf(incoming);
     if (!closing || !incomingClosing) return null;
+    dispose(opening, closing);
     while (opening.nextSibling && opening.nextSibling !== closing) {
       opening.nextSibling.remove();
     }

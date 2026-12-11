@@ -17,13 +17,21 @@ const UNTIL_HYDRATED: Duration = Duration::from_secs(15);
 /// Opens the fixture's page at `path` in `page` and waits until its islands are live.
 ///
 /// # Panics
-/// When the page does not load, and when its islands are not live within 15 seconds.
+/// When the page does not load, and when its islands are not live within 15 seconds, with
+/// the hydration state the page declared and what its console holds.
 #[instrument(skip(page, fixture), fields(until_hydrated = ?UNTIL_HYDRATED))]
 pub async fn open(page: &Page, fixture: &Fixture, path: &str) {
     if let Err(error) = page.goto(&fixture.url(path)).await {
         panic!("the page at {path} loads: {error:?}");
     }
-    page.wait_for(HYDRATED, UNTIL_HYDRATED)
-        .await
-        .expect("hydration completes");
+    if let Err(error) = page.wait_for(HYDRATED, UNTIL_HYDRATED).await {
+        let declared: Option<String> = page
+            .eval("document.documentElement.dataset.hydration")
+            .await
+            .unwrap_or_default();
+        panic!(
+            "hydration of {path} did not complete, it is {declared:?}: {error:?}; console: {:?}",
+            page.console()
+        );
+    }
 }

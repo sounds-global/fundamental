@@ -119,22 +119,45 @@
     }
   }
 
-  async function traverse(node, mod) {
+  // Walks `node`, bringing its islands to life parents before their children. Without
+  // `onFailure` an island that throws stops the walk; with it, the island is handed to
+  // `onFailure` with its component id and the error, and the walk goes on.
+  async function traverse(node, mod, onFailure) {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const tag = node.tagName.toLowerCase();
     if (tag === "leptos-island") {
-      await hydrateIsland(node, node.getAttribute("data-component"), mod);
-      for (const child of node.children) await traverse(child, mod);
+      const id = node.getAttribute("data-component");
+      if (onFailure) {
+        try {
+          await hydrateIsland(node, id, mod);
+        } catch (error) {
+          onFailure(id, error);
+        }
+      } else {
+        await hydrateIsland(node, id, mod);
+      }
+      for (const child of node.children) await traverse(child, mod, onFailure);
       return;
     }
     if (tag === "leptos-children") {
       childrenCallbacks.push(node.$$on_hydrate);
-      for (const child of node.children) await traverse(child, mod);
-      childrenCallbacks.pop();
+      try {
+        for (const child of node.children) await traverse(child, mod, onFailure);
+      } finally {
+        childrenCallbacks.pop();
+      }
       return;
     }
-    for (const child of node.children) await traverse(child, mod);
+    for (const child of node.children) await traverse(child, mod, onFailure);
   }
+
+  // Says which island of a swapped part did not start. The part's other islands still do.
+  const reportSwappedIn = (id, error) => {
+    console.error(
+      `fundamental: the island \`${id}\` did not start; the other islands of the page still do.`,
+      error,
+    );
+  };
 
   // Settles once the first walk is over, however it ended. An island brought to life after the
   // page's first load waits for it, so it never runs while the first page's data is still served.
@@ -167,11 +190,13 @@
       // root reactive owner every island hydrates beneath. It must run before the walk.
       mod.hydrate();
       // A part of the page swapped in place by script brings islands this walk never saw: it is
-      // walked as the body is, parents before their children. Published once the root owner is.
+      // walked as the body is, parents before their children, except that an island of it that
+      // throws is reported by its component id and the walk goes on, so one failing island does
+      // not keep the part's others dead. Published once the root owner is.
       window.__hydrateWithin = async (root) => {
         await firstWalkOver;
         if (!firstHydrationEnded) refuseAfterFailure();
-        return traverse(root, mod);
+        return traverse(root, mod, reportSwappedIn);
       };
       // Its counterpart, for a part of the page about to be swapped out.
       window.__disposeWithin = disposeWithin;

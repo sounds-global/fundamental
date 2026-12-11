@@ -8,7 +8,10 @@
 //!
 //! - **The stand-in**, with [`in_the_browser`]: the shape the bootstrap expects of a bundle and
 //!   no wasm. It records on the page, in `window.__standIn.hydrated`, the name of each island it
-//!   was asked to bring to life, in order. Most tests use it.
+//!   was asked to bring to life, in order, and in `window.__standIn.steps` each island brought
+//!   to life or disposed, in order, saying whether it was nested in another island and whether
+//!   its element was in the page then. Its `FailingIsland` throws as it is brought to life. Most
+//!   tests use it.
 //! - **The real bundle**, with [`in_the_browser_with`] and [`Islands::Real`]: the islands crate
 //!   in `islands/` compiled to wasm and bound by the framework's build engine, as `fun build`
 //!   builds an app's, with the `wasm-bindgen` the workspace's lockfile names. It is for what
@@ -17,7 +20,8 @@
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with a link to
-//! each section and the `ShellCounter` island, and its pages: `/` (`pages/index.rs`), titled
+//! each section (`/records/ada` and `/disposal` among them) and the `ShellCounter` island, and
+//! its pages: `/` (`pages/index.rs`), titled
 //! "Home", with the `PageCounter` island; `/second` (`pages/second.rs`), titled "Second", with
 //! none; a nested layout, `pages/people/layout.rs`, a list beside the detail of `/people/ada` or
 //! `/people/grace`; a layout under a captured segment, `pages/teams/[team]/layout.rs`, whose
@@ -27,13 +31,15 @@
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
 //! two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
-//! resource loads the record's name, which the server also answers at `/names/<record>`; and
+//! resource loads the record's name, which the server also answers at `/names/<record>`, Ada's
+//! with links to Grace's and to `/records/failing`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
 //! does not carry, so its first load leaves a serialised value unread; and `/records/failing`,
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! island and the probe `after` outside it, and a link on to `/saving` (`pages/saving.rs`), the
+//! `Controls` island and the probe `arrived`. A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!
