@@ -9,6 +9,16 @@ The first public release.
 
 ### Added
 
+- Links to a section work after a navigation. A link to a `#fragment` of another page opens that
+  page with the element of that id at the top of its scroll container (the window, or a content
+  pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
+  keeps it clear of a sticky header and the page's `scroll-behavior` and the person's
+  reduced-motion setting decide the motion; the navigator sets none. A fragment that names no
+  element opens the page at the top. A fragment is only looked up as an id, never read as a
+  selector or put into the page as markup. A link to a section of the page on screen makes no
+  request: the browser scrolls and the address shows the fragment, and Back and Forward between
+  the two entries put the page back where the person left each. Back to a page opened at a
+  section returns to where the person had scrolled, not to the section.
 - Focus moves to the new page after a navigation swaps the content, by a link or by Back and
   Forward, so a keyboard user's next Tab starts in the new content and not in the sidebar, and
   a screen reader reads the new page's heading. Focus goes to the element of the new content
