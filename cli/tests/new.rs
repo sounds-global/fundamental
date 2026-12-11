@@ -1293,20 +1293,15 @@ fn add_surface_then_builds() {
 }
 
 /// Points the git sources at this checkout; `sqlx-sqlite` at its stub directory, `fundamental_build` at its own.
+/// Every manifest is rewritten, the nested crates' too (an app's islands, native and hooks).
 fn build_against_this_checkout(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let mut manifests = vec![root.join("Cargo.toml")];
     for members in ["apps", "domain"] {
-        if let Ok(crates) = fs::read_dir(root.join(members)) {
-            manifests.extend(
-                crates
-                    .flatten()
-                    .map(|member| member.path().join("Cargo.toml")),
-            );
-        }
+        manifests_under(&root.join(members), &mut manifests);
     }
-    for manifest in manifests.into_iter().filter(|m| m.exists()) {
+    for manifest in manifests {
         let patched = read(&manifest)
             .replace(
                 &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
@@ -1334,6 +1329,20 @@ fn build_against_this_checkout(root: &Path) {
                 &format!("path = {:?}", repo.display()),
             );
         fs::write(&manifest, patched).unwrap();
+    }
+}
+
+/// Adds the `Cargo.toml` of every crate under `dir`, at any depth, to `found`.
+fn manifests_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            manifests_under(&path, found);
+        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            found.push(path);
+        }
     }
 }
 
@@ -1617,6 +1626,78 @@ fn adding_a_sql_database_rebuilds_a_removed_patch_and_cargo_resolves_the_project
         1
     );
     assert_workspace_resolves(&root);
+}
+
+/// `fun new <name> <extra> --yes`, pointed at this checkout: its workspace patches `sqlx-sqlite`
+/// exactly when cargo's resolution of it puts `sqlx-sqlite` in the crate graph. A patch in a graph
+/// without it is the warning cargo prints on every command; a graph with it and no patch is a
+/// `Cargo.lock` naming `sqlx-sqlite`. Each `name` resolves in a build directory of its own.
+fn assert_new_project_patches_sqlx_sqlite_only_where_used(name: &str, extra: &[&str]) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join(name);
+    let mut args = extra.to_vec();
+    args.push("--yes");
+    run_new(name, &root, &args);
+    let patched = read(&root.join("Cargo.toml")).contains("sqlx-sqlite");
+    build_against_this_checkout(&root);
+
+    let metadata = cargo_in_generated(&root, &["metadata", "--format-version", "1"]);
+
+    let stderr = String::from_utf8_lossy(&metadata.stderr);
+    assert!(
+        metadata.status.success(),
+        "the {extra:?} workspace does not resolve:\n{stderr}"
+    );
+    let unused = stderr.contains("was not used in the crate graph");
+    let in_graph = read(&root.join("Cargo.lock")).contains("[[package]]\nname = \"sqlx-sqlite\"");
+    assert!(
+        !unused && patched == in_graph,
+        "the {extra:?} workspace is patched: {patched}; its graph holds sqlx-sqlite: {in_graph}; \
+         cargo calls the patch unused: {unused}\n{stderr}"
+    );
+}
+
+#[test]
+fn a_new_library_builds_a_graph_with_no_sqlx_sqlite_patch() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchlib", &[]);
+}
+
+#[test]
+fn a_new_worker_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchworker", &["--surfaces", "worker"]);
+}
+
+#[test]
+fn a_new_socket_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchsocket", &["--surfaces", "socket"]);
+}
+
+#[test]
+fn a_new_api_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchapi", &["--surfaces", "api"]);
+}
+
+#[test]
+fn a_new_web_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchweb", &["--surfaces", "web"]);
+}
+
+#[test]
+fn a_new_web_project_with_a_sql_database_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used(
+        "patchwebsql",
+        &["--surfaces", "web", "--db", "sql"],
+    );
+}
+
+#[test]
+fn a_new_sync_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchsync", &["--surfaces", "sync"]);
+}
+
+#[test]
+fn a_new_native_project_builds_a_graph_patching_sqlx_sqlite_only_where_used() {
+    assert_new_project_patches_sqlx_sqlite_only_where_used("patchnative", &["--surfaces", "native"]);
 }
 
 /// Runs `fun` with `args` in the project at `root`, which must succeed; its stdout.
