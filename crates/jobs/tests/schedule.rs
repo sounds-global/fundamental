@@ -6,15 +6,19 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
-use fundamental_core::Error as _;
-use fundamental_db::IsolationLevel;
-use fundamental_jobs::{Cancelled, JobError, Rescheduled, ScheduleJobs, Scheduled};
+use fundamental_core::{Error as _, Variant};
+use fundamental_db::{IsolationLevel, KeyedRepository};
+use fundamental_jobs::{
+    Cancelled, Held, JobError, JobId, JobKind, JobSubject, Rescheduled, ScheduleJobs, Scheduled,
+    ScheduledJob,
+};
 use fundamental_sql::SqlPool;
 use support::{
     Deadline, Recording, count_jobs, database_now, drain, drain_until_idle, job, schedule_at,
-    subject,
+    schedule_created_at, subject,
 };
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
@@ -294,6 +298,211 @@ async fn a_job_written_in_a_committed_transaction_fires_once() {
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].subject, "hold/1");
     assert!(effects[0].fired_at >= effects[0].due_at);
+}
+
+/// A repeating kind of the enum style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, fundamental_macros::Variant)]
+enum Cadence {
+    #[variant(value = "tick.minute")]
+    Minute,
+}
+
+impl JobKind for Cadence {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(60))
+    }
+}
+
+/// A repeating kind named by a marker, as a `#[job]` function's marker is: one kind, one value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SweepMarker;
+
+impl Variant for SweepMarker {
+    const KEY: &'static str = "job";
+    const OPTIONS: &'static [Self] = &[Self];
+
+    fn value(&self) -> &'static str {
+        "sweep"
+    }
+
+    fn from_value(value: &str) -> Option<Self> {
+        (value == "sweep").then_some(Self)
+    }
+}
+
+impl JobKind for SweepMarker {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(120))
+    }
+}
+
+/// The same stored names declared one-shot, as an older deploy did: the way a test puts a
+/// repeating kind's row in the table, since the repeating kind itself cannot be scheduled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, fundamental_macros::Variant)]
+enum OneShotTick {
+    #[variant(value = "tick.minute")]
+    Minute,
+    #[variant(value = "sweep")]
+    Sweep,
+}
+
+impl JobKind for OneShotTick {}
+
+/// The reserved subject of a repeating kind: its own stored name.
+fn reserved<K: JobKind>(kind: K) -> JobSubject {
+    subject(kind.value())
+}
+
+/// Puts a pending row of the repeating kind named by `twin` into the table, due in `days`.
+async fn seed_repeating(pool: &SqlPool, twin: OneShotTick, days: i64) -> DateTime<Utc> {
+    let due = database_now(pool).await + TimeDelta::days(days);
+    schedule_created_at(pool, twin, &reserved(twin), due).await;
+    due.trunc_subsecs(6)
+}
+
+async fn stored<K: JobKind>(pool: &SqlPool, kind: K) -> Option<ScheduledJob> {
+    pool.repository::<ScheduledJob>()
+        .find(&JobId::of(kind, &reserved(kind)).as_uuid())
+        .await
+        .expect("read the job")
+}
+
+fn assert_refused(error: &JobError, kind: &str) {
+    assert!(
+        matches!(error, JobError::RepeatingKind { kind: named } if named == kind),
+        "{error:?}"
+    );
+    assert_eq!(error.error_code(), "JOBS_025");
+}
+
+/// Schedules `kind` far in the future and asserts the refusal, which wrote nothing.
+async fn schedule_is_refused<K: JobKind>(pool: &SqlPool, kind: K) {
+    let far = database_now(pool).await + TimeDelta::days(300);
+    let before = count_jobs(pool).await;
+
+    let error = schedule_at(pool, kind, &reserved(kind), far)
+        .await
+        .expect_err("refused");
+
+    assert_refused(&error, kind.value());
+    assert_eq!(count_jobs(pool).await, before, "no row was written");
+}
+
+#[tokio::test]
+async fn scheduling_a_repeating_kind_is_refused_before_any_write() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+
+    schedule_is_refused(&pool, Cadence::Minute).await;
+    schedule_is_refused(&pool, SweepMarker).await;
+
+    assert_eq!(count_jobs(&pool).await, 0, "no row was created");
+}
+
+#[tokio::test]
+async fn scheduling_over_a_pending_repeating_row_leaves_it_where_it_was() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let due = seed_repeating(&pool, OneShotTick::Minute, 1).await;
+
+    schedule_is_refused(&pool, Cadence::Minute).await;
+
+    let row = stored(&pool, Cadence::Minute).await.expect("the row");
+    assert_eq!(row.due_at(), due);
+    assert_eq!(count_jobs(&pool).await, 1);
+}
+
+#[tokio::test]
+async fn rescheduling_a_repeating_kind_is_refused_and_the_row_stays_put() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let minute_due = seed_repeating(&pool, OneShotTick::Minute, 1).await;
+    let sweep_due = seed_repeating(&pool, OneShotTick::Sweep, 1).await;
+    let far = database_now(&pool).await + TimeDelta::days(300);
+
+    let by_variant = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.reschedule(Cadence::Minute, &reserved(Cadence::Minute), far)
+                .await
+        })
+        .await
+        .expect_err("refused");
+    let by_marker = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.reschedule(SweepMarker, &reserved(SweepMarker), far)
+                .await
+        })
+        .await
+        .expect_err("refused");
+
+    assert_refused(&by_variant, "tick.minute");
+    assert_refused(&by_marker, "sweep");
+    let minute = stored(&pool, Cadence::Minute).await.expect("the row");
+    let sweep = stored(&pool, SweepMarker).await.expect("the row");
+    assert_eq!(minute.due_at(), minute_due);
+    assert_eq!(sweep.due_at(), sweep_due);
+}
+
+#[tokio::test]
+async fn cancelling_a_repeating_kind_is_refused_and_the_row_stays_in_place() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    seed_repeating(&pool, OneShotTick::Minute, 1).await;
+    seed_repeating(&pool, OneShotTick::Sweep, 1).await;
+
+    let by_variant = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.cancel(Cadence::Minute, &reserved(Cadence::Minute)).await
+        })
+        .await
+        .expect_err("refused");
+    let by_marker = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.cancel(SweepMarker, &reserved(SweepMarker)).await
+        })
+        .await
+        .expect_err("refused");
+
+    assert_refused(&by_variant, "tick.minute");
+    assert_refused(&by_marker, "sweep");
+    assert_eq!(count_jobs(&pool).await, 2);
+    assert!(stored(&pool, Cadence::Minute).await.is_some());
+    assert!(stored(&pool, SweepMarker).await.is_some());
+}
+
+#[tokio::test]
+async fn a_repeating_kind_is_refused_whatever_its_subject() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let due = database_now(&pool).await + TimeDelta::days(1);
+    let other = subject("customer/7");
+
+    let error = schedule_at(&pool, Cadence::Minute, &other, due)
+        .await
+        .expect_err("refused");
+
+    assert_refused(&error, "tick.minute");
+    assert_eq!(count_jobs(&pool).await, 0);
+}
+
+#[tokio::test]
+async fn a_hold_on_a_repeating_kind_locks_the_pending_row_and_says_whether_it_is_due() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let later = seed_repeating(&pool, OneShotTick::Minute, 1).await;
+    let due = database_now(&pool).await - TimeDelta::seconds(5);
+    schedule_created_at(&pool, OneShotTick::Sweep, &reserved(SweepMarker), due).await;
+
+    let (pending, due_now, nothing) = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            let pending = tx.hold(Cadence::Minute, &reserved(Cadence::Minute)).await?;
+            let due_now = tx.hold(SweepMarker, &reserved(SweepMarker)).await?;
+            let nothing = tx.hold(Cadence::Minute, &subject("customer/7")).await?;
+            Ok::<_, JobError>((pending, due_now, nothing))
+        })
+        .await
+        .expect("held");
+
+    assert!(
+        matches!(pending, Held::Pending { due_at, .. } if due_at == later),
+        "{pending:?}"
+    );
+    assert!(matches!(due_now, Held::Due { .. }), "{due_now:?}");
+    assert!(matches!(nothing, Held::NotPending { .. }), "{nothing:?}");
 }
 
 /// Runs `work` and counts the statements it ran inside its transaction.

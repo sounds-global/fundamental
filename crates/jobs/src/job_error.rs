@@ -260,6 +260,19 @@ pub enum JobError {
         name: String,
     },
 
+    /// Application code tried to schedule, move or cancel a repeating job. Its schedule belongs
+    /// to the jobs surface, so nothing was written.
+    #[error(
+        code = "JOBS_025",
+        message = "A repeating job cannot be scheduled, moved or cancelled by hand",
+        developer_message = "job `{kind}` repeats on a fixed interval; its schedule is kept by the jobs surface, so schedule, reschedule and cancel refuse it",
+        status = 500
+    )]
+    RepeatingKind {
+        /// Which kind.
+        kind: String,
+    },
+
     /// A store error, as it arrives: one raised by the caller's own transaction's begin or commit.
     #[error(transparent)]
     Store(#[from] DatabaseError),
@@ -407,6 +420,13 @@ mod tests {
                 },
                 "JOBS_019",
                 409,
+            ),
+            (
+                JobError::RepeatingKind {
+                    kind: "tick.minute".into(),
+                },
+                "JOBS_025",
+                500,
             ),
         ];
         for (error, code, status) in cases {
