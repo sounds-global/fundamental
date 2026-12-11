@@ -199,20 +199,26 @@ mod tests {
         assert!(html.contains("42"), "rendered: {html}");
     }
 
+    /// The route template the page reads while `ctx` renders, or `none`.
+    fn template_read_by_the_page(ctx: &HttpContext<AppState>) -> String {
+        render_page(ctx, || {
+            let page = use_context::<PageContext>().expect("page context");
+            let template = page.route_template().unwrap_or("none").to_owned();
+            view! { <p>{template}</p> }
+        })
+        .body()
+        .to_owned()
+    }
+
     #[test]
     fn a_page_reads_the_template_of_its_route() {
-        let template = |ctx: &HttpContext<AppState>| {
-            render_page(ctx, || {
-                let page = use_context::<PageContext>().expect("page context");
-                let template = page.route_template().unwrap_or("none").to_owned();
-                view! { <p>{template}</p> }
-            })
-            .body()
-            .to_owned()
-        };
         let routed = context().with_route_template("/teams/{team}".into());
-        assert_eq!(template(&routed), "<p>/teams/{team}</p>");
-        assert_eq!(template(&context()), "<p>none</p>");
+        assert_eq!(template_read_by_the_page(&routed), "<p>/teams/{team}</p>");
+    }
+
+    #[test]
+    fn a_page_no_route_answered_reads_no_template() {
+        assert_eq!(template_read_by_the_page(&context()), "<p>none</p>");
     }
 
     #[island]

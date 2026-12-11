@@ -171,7 +171,7 @@ async fn entering_the_section_adds_its_sub_menu_and_the_siblings_after_it_stay()
         mark(page, "nav a[href='/teams/acme']").await;
         follow(page, "nav a[href='/people/ada']", "Ada Lovelace").await;
         let items: Vec<String> = page
-            .eval("[...document.querySelectorAll('nav .sub-menu a')].map((a) => a.textContent)")
+            .eval("[...document.querySelectorAll('nav a.sub-menu')].map((a) => a.textContent)")
             .await
             .expect("the sub-menu is read");
         assert_eq!(items, ["Ada", "Grace"]);
@@ -191,7 +191,7 @@ async fn leaving_the_section_removes_its_sub_menu_and_the_siblings_after_it_stay
         mark(page, "nav a[href='/teams/acme']").await;
         follow(page, "nav a[href='/second']", "Second").await;
         let left: bool = page
-            .eval("document.querySelector('nav .sub-menu') === null")
+            .eval("document.querySelector('nav a.sub-menu') === null")
             .await
             .expect("the sidebar is read");
         assert!(left, "the sub-menu is gone");
@@ -233,6 +233,23 @@ async fn the_documents_attributes_follow_the_new_page_except_the_clients() {
                 Some("idle".to_owned())
             ]
         );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_attribute_the_new_page_renders_differently_is_written() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/").await;
+        // The page on screen now carries another value of `lang` than the new page renders.
+        run(page, "document.documentElement.setAttribute('lang', 'fr')").await;
+        follow(page, "nav a[href='/second']", "Second").await;
+        let lang: Option<String> = page
+            .eval("document.documentElement.getAttribute('lang')")
+            .await
+            .expect("the attribute is read");
+        assert_eq!(lang.as_deref(), Some("en"));
         assert_no_console_error(page);
     })
     .await;

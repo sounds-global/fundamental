@@ -191,7 +191,8 @@
     }
   }
 
-  // Takes `node` off the page, its islands disposed first.
+  // Takes `node` off the page, its islands disposed first. A page without a bundle has no
+  // island alive to dispose.
   function discard(node) {
     if (node.nodeType === Node.ELEMENT_NODE && typeof window.__disposeWithin === "function") {
       window.__disposeWithin(node);
@@ -221,10 +222,23 @@
     patchChildren(node, source, held, arrived);
   }
 
+  // Whether a node in `nodes` from `from` on has `node`'s identity and the same markup.
+  function twinAfter(node, nodes, from) {
+    const key = identity(node);
+    for (let index = from; index < nodes.length; index += 1) {
+      if (identity(nodes[index]) === key && node.isEqualNode(nodes[index])) return true;
+    }
+    return false;
+  }
+
   // Brings the children of the page's `parent` in line with those of the answer's `source`, in
-  // order. A child of the page is kept for the next child of the answer with its identity; one
-  // that no later child of the answer has is removed; a child of the answer the page has no
-  // node for is copied in at its place, and its elements are added to `arrived`.
+  // order. A child of the page is kept for the next child of the answer with its identity, unless
+  // the markup tells them apart: a page child whose markup a later child of the answer has is
+  // kept for that one, and one that differs from this child while a later page child has this
+  // child's markup makes way for it. So among siblings of one tag the ones that are the same in
+  // both pages stay the same nodes. A child of the page that no later child of the answer has is
+  // removed; a child of the answer the page has no node for is copied in at its place, and its
+  // elements are added to `arrived`.
   function patchChildren(parent, source, held, arrived) {
     const kept = childrenOf(parent, held.page);
     const wanted = childrenOf(source, held.answer);
@@ -235,14 +249,29 @@
     }
     let at = 0;
     let last = null;
-    for (const node of wanted) {
+    // Whether the page's `candidate`, of `node`'s identity, is removed to keep a later page
+    // child for `node`, the answer's child at `index`.
+    const makesWay = (candidate, node, index) =>
+      !candidate.isEqualNode(node) &&
+      !twinAfter(candidate, wanted, index + 1) &&
+      twinAfter(node, kept, at + 1);
+    for (const [index, node] of wanted.entries()) {
       const key = identity(node);
-      while (at < kept.length && identity(kept[at]) !== key && !ahead.get(identity(kept[at]))) {
+      while (
+        at < kept.length &&
+        (identity(kept[at]) === key
+          ? makesWay(kept[at], node, index)
+          : !ahead.get(identity(kept[at])))
+      ) {
         discard(kept[at]);
         at += 1;
       }
       ahead.set(key, ahead.get(key) - 1);
-      if (at < kept.length && identity(kept[at]) === key) {
+      if (
+        at < kept.length &&
+        identity(kept[at]) === key &&
+        (kept[at].isEqualNode(node) || !twinAfter(kept[at], wanted, index + 1))
+      ) {
         patchNode(kept[at], node, held, arrived);
         last = kept[at];
         at += 1;
@@ -380,7 +409,11 @@
     const opening = onPage[shared].isConnected
       ? onPage[shared]
       : slots(document).find((node) => keyOf(node) === keyOf(incoming));
-    const swapped = (opening && swap(opening, incoming)) || [];
+    const swapped = opening ? swap(opening, incoming) : null;
+    if (!swapped) {
+      fallBack(url, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
+      return;
+    }
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
     onScreen = shown();

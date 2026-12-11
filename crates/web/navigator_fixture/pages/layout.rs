@@ -36,13 +36,13 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                 {link("Home", "/")}
                 {link("Second", "/second")}
                 {link("People", "/people/ada")}
+                // The sub-menu's links are bare `<a>` siblings of the section links, so its
+                // items share their tag with the links around them.
                 {(section == Some("People"))
                     .then(|| {
                         view! {
-                            <ul class="sub-menu">
-                                <li><a href="/people/ada">"Ada"</a></li>
-                                <li><a href="/people/grace">"Grace"</a></li>
-                            </ul>
+                            <a class="sub-menu" href="/people/ada">"Ada"</a>
+                            <a class="sub-menu" href="/people/grace">"Grace"</a>
                         }
                     })}
                 {link("Teams", "/teams/acme")}
