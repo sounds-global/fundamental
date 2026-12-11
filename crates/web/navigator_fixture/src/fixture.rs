@@ -7,6 +7,7 @@ use fundamental::web::{
 use tracing::field::Empty;
 use tracing::{Span, info, instrument};
 
+use crate::PageState;
 use crate::bundle::{BUNDLE, Bundle};
 use crate::routes::routes;
 use crate::sessions::{SESSION_COOKIE, Sessions};
@@ -59,13 +60,13 @@ impl Fixture {
     /// When a route cannot be registered or the server cannot listen.
     #[instrument(skip(bundle), fields(origin = Empty), err)]
     pub(crate) async fn serve(bundle: Bundle, served: Served) -> Result<Self, AnyError> {
-        let router = routes(Router::<()>::new(), served)?;
+        let router = routes(Router::<PageState>::new(), served)?;
         let router = Document::new()
             .bundle(BUNDLE)
             .install(bundle.serve(router))?;
         let config = ServerConfig::new(([127, 0, 0, 1], 0).into())
             .with_credential_source(CredentialSource::cookie(SESSION_COOKIE));
-        let listener = WebServer::new(config, (), router)
+        let listener = WebServer::new(config, PageState::default(), router)
             .with_verifier(Sessions)
             .serve()
             .await?;

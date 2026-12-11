@@ -6,9 +6,9 @@ use std::thread;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use fundamental_core::secrets::SecretString;
-use p256::elliptic_curve::sec1::FromEncodedPoint as _;
+use p256::elliptic_curve::sec1::FromSec1Point as _;
 use p256::pkcs8::EncodePublicKey as _;
-use p256::{EncodedPoint, FieldBytes, PublicKey};
+use p256::{FieldBytes, PublicKey, Sec1Point};
 use sha2::{Digest as _, Sha256};
 use tracing::{debug, error, info, warn};
 use tss_esapi::Context;
@@ -270,12 +270,12 @@ fn public_key_der(public: &Public) -> Result<Vec<u8>, KeyError> {
             "the TPM key is not an ECC key".to_owned(),
         ));
     };
-    let point = EncodedPoint::from_affine_coordinates(
+    let point = Sec1Point::from_affine_coordinates(
         &field_bytes(unique.x().value())?,
         &field_bytes(unique.y().value())?,
         false,
     );
-    Option::<PublicKey>::from(PublicKey::from_encoded_point(&point))
+    Option::<PublicKey>::from(PublicKey::from_sec1_point(&point))
         .ok_or_else(|| KeyError::Malformed("the TPM key's point is not on P-256".to_owned()))?
         .to_public_key_der()
         .map(|der| der.into_vec())

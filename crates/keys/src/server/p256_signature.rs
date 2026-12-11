@@ -21,7 +21,7 @@ impl P256Signature {
     pub fn from_bytes(bytes: &[u8; 64]) -> Result<Self, KeyError> {
         let parsed = EcdsaSignature::from_slice(bytes)
             .map_err(|_| KeyError::Malformed("not a valid P-256 signature".to_owned()))?;
-        let normalised = parsed.normalize_s().unwrap_or(parsed);
+        let normalised = parsed.normalize_s();
         let mut out = [0u8; 64];
         out.copy_from_slice(&normalised.to_bytes());
         Ok(Self(out))
@@ -78,7 +78,7 @@ mod tests {
         assert_ne!(parsed.to_bytes(), raw, "the high s was rewritten");
 
         let public =
-            P256VerifyingKey::from_sec1(key.verifying_key().to_encoded_point(false).as_bytes())
+            P256VerifyingKey::from_sec1(key.verifying_key().to_sec1_point(false).as_bytes())
                 .expect("valid key");
         public
             .verify(message, &parsed)

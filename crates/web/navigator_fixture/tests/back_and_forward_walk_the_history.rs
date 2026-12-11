@@ -3,41 +3,15 @@
 //! an opaque key in its state.
 
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, open, shows, step,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, open, path, requests_since, shows, step, title,
 };
-use fundamental_test_browser::{Page, ResourceType, SeenRequest};
+use fundamental_test_browser::{Page, ResourceType};
 use serde_json::{Map, Value, json};
 
 /// An opaque key, as a script's pattern: random hex, which names no address and holds no
 /// content.
 const OPAQUE: &str = "/^[0-9a-f]{32}$/";
-
-/// The page's address, without its origin.
-async fn path(page: &Page) -> String {
-    page.eval("location.pathname + location.search")
-        .await
-        .expect("the address")
-}
-
-/// The browser tab's title.
-async fn title(page: &Page) -> String {
-    page.eval("document.title").await.expect("the title")
-}
-
-/// The requests the page made after its first `before`.
-fn since(page: &Page, before: usize) -> Vec<SeenRequest> {
-    page.requests().into_iter().skip(before).collect()
-}
-
-/// Asserts that none of `requests` loaded a document.
-fn no_document(requests: &[SeenRequest]) {
-    assert!(
-        !requests
-            .iter()
-            .any(|request| request.resource == ResourceType::Document),
-        "{requests:?}"
-    );
-}
 
 /// The state of the history entry on screen.
 async fn state(page: &Page) -> Value {
@@ -69,7 +43,7 @@ async fn back_shows_the_page_before_without_a_document_request() {
         follow(page, "nav a[href='/second']", "Second").await;
         let before = page.requests().len();
         step(page, "back", "Home").await;
-        no_document(&since(page, before));
+        assert_no_document_since(page, before);
         assert_eq!(path(page).await, "/");
         assert_eq!(title(page).await, "Home");
         assert_no_console_error(page);
@@ -85,7 +59,7 @@ async fn forward_shows_the_page_again_without_a_document_request() {
         step(page, "back", "Home").await;
         let before = page.requests().len();
         step(page, "forward", "Second").await;
-        no_document(&since(page, before));
+        assert_no_document_since(page, before);
         assert_eq!(path(page).await, "/second");
         assert_eq!(title(page).await, "Second");
         assert_no_console_error(page);
@@ -131,7 +105,7 @@ async fn an_entry_from_a_full_load_comes_back_the_same_way() {
         follow(page, "nav a[href='/teams/acme']", "The work of acme").await;
         let before = page.requests().len();
         step(page, "back", "Ada Lovelace").await;
-        no_document(&since(page, before));
+        assert_no_document_since(page, before);
         assert_eq!(path(page).await, "/people/ada");
         assert_eq!(key_of(page).await, Some(loaded));
     })
@@ -158,7 +132,7 @@ async fn an_entry_a_page_pushed_is_shown_by_its_address_with_its_state_kept() {
         )
         .await
         .expect("the content is the entry's address's");
-        no_document(&since(page, before));
+        assert_no_document_since(page, before);
         assert_eq!(path(page).await, "/filtered?panel=open");
         let kept = state(page).await;
         assert_eq!(kept["panel"], json!("open"), "{kept}");
@@ -184,7 +158,7 @@ async fn a_state_that_is_not_a_plain_object_is_kept_without_a_key() {
         step(page, "back", "Home").await;
         let before = page.requests().len();
         step(page, "forward", "Second").await;
-        no_document(&since(page, before));
+        assert_no_document_since(page, before);
         assert_eq!(state(page).await, json!("mine"));
         assert_eq!(key_of(page).await, None);
         let console = page.console();
@@ -219,7 +193,7 @@ async fn an_entry_that_is_no_navigation_render_is_reloaded_in_place() {
             .await
             .expect("the window is read");
         assert!(!stayed, "the page was loaded whole");
-        let requests = since(page, before);
+        let requests = requests_since(page, before);
         assert!(
             requests
                 .iter()

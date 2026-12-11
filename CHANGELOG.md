@@ -9,6 +9,15 @@ The first public release.
 
 ### Added
 
+- The `fundamental_authz` crate documentation shows how to draw a page from a
+  many-question check. An example that compiles and runs declares a few relations and guards a
+  page and an action, each with its own `authorize(...)`. The page's handler asks every question
+  in one `can_each` call for the subject built from the request's principal, and the view hides
+  the buttons the answers rule out. The documentation states that the call draws and never
+  protects, so every action keeps its guard. It also gives what one call guarantees (one read
+  point, one zookie, the answers in the order asked), the 256-question limit, that an error
+  fails the whole call, and how to pin freshness with a write's zookie through
+  `at_least_as_fresh`.
 - Links to a section work after a navigation. A link to a `#fragment` of another page opens that
   page with the element of that id at the top of its scroll container (the window, or a content
   pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
@@ -89,6 +98,18 @@ The first public release.
   A hand-written `Authorizer` or `DynAuthorizer` must add `check_many`: it is required, because
   a default asking each question alone would break the one read point. Every `Authorizer`
   gets `DynAuthorizer::check_many` through the blanket implementation.
+- Many permission questions are asked in the fluent form, next to `can`.
+  `authz.can_each(subject, [Document::Editor, Document::Owner], "readme")` asks several
+  relations of one namespace for one subject on one object, writing the subject and the object
+  once; `.and_can(..)` and `.and_can_each(..)` add questions about other subjects, objects and
+  namespaces to the same call. Awaiting the `CheckManyBuilder` yields one `bool` per question in
+  the order asked, all from one read scope; `.response()` yields the `CheckManyResponse` with its
+  one zookie. `consistency(..)` and `at_least_as_fresh(..)` tune it as they tune `can`, and its
+  default freshness is `can`'s. An argument that fails to validate is the call's error when it is
+  awaited. It takes no caveat context, a relation of another namespace than the object's does
+  not compile, and `Questions::can_each` / `and_can_each` give the same typed form for building
+  a set by hand. It works on every `Authorizer` and on `Arc<dyn DynAuthorizer>`. The answers draw
+  a page; every action keeps its `authorize(...)` guard.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
@@ -110,7 +131,11 @@ The first public release.
   one whose answer is not a navigation render is reloaded in place. Each history entry the
   navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
   beside what a page's script stored there; an entry whose state a script set to something other
-  than a plain object keeps that value and goes without a key, with a console warning.
+  than a plain object keeps that value and goes without a key, with a console warning. A newer
+  navigation supersedes an older one: two quick clicks end on the last link, its request
+  aborted and its answer never applied however late it arrives, and Back pressed while a page
+  is loading ends on the page before. An aborted request is no failure: it loads no document
+  and logs no error.
 - `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
   in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
   the navigation request header with the resource awaited and the document sent whole. It is
@@ -140,6 +165,14 @@ The first public release.
   in the console at info level.
 - `PageContext::route_template` names the template of the route that answered the page
   (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
+- A form post the navigator sends is answered as the browser's own form post. An urlencoded
+  `POST` that carries the navigation request header (`NAVIGATE_HEADER`) and that the browser marks
+  as a same-origin `fetch` (`Sec-Fetch-Mode: cors` or `same-origin`, `Sec-Fetch-Site:
+  same-origin`) counts as a person's navigation (`Audience::Navigation`): without a session it is
+  sent to sign in, and a refused input gets the error page, with the same status and the same
+  redirect address a browser form post gets. A post without the header, a post from another site
+  and a post without fetch metadata are answered as before, and the cross-site write guard decides
+  exactly as before.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
@@ -1311,6 +1344,20 @@ The first public release.
 
 ### Changed
 
+- Three dependencies move off versions with open RustSec advisories, so a project on
+  `fundamental` passes `cargo deny check advisories` for them once its lock moves
+  (`cargo update -p fundamental`): `fundamental_offline` takes rusqlite 0.41, whose
+  `libsqlite3-sys` 0.39 bundles SQLite 3.54 or later (RUSTSEC-2026-0459);
+  `fundamental_keys` takes ed25519-dalek 3, on curve25519-dalek 5.1 (RUSTSEC-2026-0620), and
+  p256 0.14, on crypto-bigint 0.7 (RUSTSEC-2026-0387). No public API changes. `fundamental_nats`
+  still reaches curve25519-dalek 4 through async-nats, whose newest release (0.53) requires
+  nkeys 0.4 on ed25519-dalek 2, so a project with the `nats` feature sees RUSTSEC-2026-0620
+  until async-nats moves.
+- A hand-written `Relation` whose `relation_name()` is not a valid relation name is refused
+  with `AuthzError::InvalidName` (`AUTHZ_001`, 400) by `can`, `grant`, `revoke`, `list` and the
+  typed `Questions` and `LockedQuestions` forms, where it used to panic. A grant or revoke so
+  refused writes nothing. `#[derive(Namespace)]` only emits valid names, so derived relations
+  are unaffected.
 - `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
   `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
   `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
@@ -1796,6 +1843,11 @@ The first public release.
 
 ### Fixed
 
+- A `fun` command that edits `fun.toml` (`fun add ...` and the others) no longer leaves an
+  untracked file in the project. The `.fun/` folder that holds the manifest's lock ignores
+  itself: it gets a `.gitignore` holding `*` when it has none, the way Cargo's `target/` does,
+  so a project need not list `.fun/` in its own `.gitignore`. A `.gitignore` already in
+  `.fun/` is left as it is.
 - The sample home page (`pages/index.rs`) of a web app with an islands crate, written by
   `fun new --surfaces web` and `fun add surface web`, no longer says to write an `#[island]` in
   `apps/<app>/islands`, where the app's pages cannot reach it. It says an island lives in a crate

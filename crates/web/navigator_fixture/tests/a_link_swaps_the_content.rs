@@ -3,15 +3,10 @@
 
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, mark, marked,
-    open,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, assert_no_document_since, follow,
+    in_the_browser, literal, mark, marked, open, requests_since,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-
-/// The requests the page made after its first `before`.
-fn since(page: &Page, before: usize) -> Vec<SeenRequest> {
-    page.requests().into_iter().skip(before).collect()
-}
 
 /// Whether `request` asked for a navigation render.
 fn navigates(request: &SeenRequest) -> bool {
@@ -24,17 +19,12 @@ async fn a_click_fetches_the_page_and_requests_no_document() {
         open(page, fixture, "/").await;
         let before = page.requests().len();
         follow(page, "nav a[href='/second']", "Second").await;
-        let requests = since(page, before);
+        let requests = requests_since(page, before);
         let fetched: Vec<&SeenRequest> = requests.iter().filter(|r| navigates(r)).collect();
         assert_eq!(fetched.len(), 1, "{requests:?}");
         assert_eq!(fetched[0].resource, ResourceType::Fetch, "{requests:?}");
         assert!(fetched[0].url.ends_with("/second"), "{requests:?}");
-        assert!(
-            !requests
-                .iter()
-                .any(|request| request.resource == ResourceType::Document),
-            "{requests:?}"
-        );
+        assert_no_document_since(page, before);
         assert_no_console_error(page);
     })
     .await;
@@ -168,7 +158,10 @@ async fn reaches_the_window_uncancelled(page: &Page, selector: &str, init: &str)
 /// requests answered include it, however slow the runner.
 async fn navigations_up_to_a_taken_click(page: &Page, before: usize) -> Vec<SeenRequest> {
     follow(page, "#same-app", "Second").await;
-    since(page, before).into_iter().filter(navigates).collect()
+    requests_since(page, before)
+        .into_iter()
+        .filter(navigates)
+        .collect()
 }
 
 /// Asserts that `navigations` holds only the request of the plain click on `#same-app`.
@@ -251,7 +244,7 @@ async fn a_full_load_after(page: &Page, fixture: &Fixture, selector: &str, headi
         .await
         .expect("the window is read");
     assert!(!stayed, "the page was loaded whole");
-    let requests = since(page, before);
+    let requests = requests_since(page, before);
     assert!(
         requests
             .iter()

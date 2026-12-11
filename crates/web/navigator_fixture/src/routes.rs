@@ -9,9 +9,9 @@ use fundamental::web::{
 };
 use fundamental_navigator_fixture_islands::RECORDS;
 
-use crate::PROBE_PATH;
 use crate::fixture::Served;
 use crate::pages::register_pages;
+use crate::{LET_GO, PROBE_PATH, PageState};
 
 /// What a probe island's query reads; only the request matters.
 const PROBE_ANSWER: &[u8] = b"read";
@@ -63,10 +63,11 @@ const MOVED_TO: &str = "/second?from=moved";
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
 /// route a page's island or form asks the server for, what a probe island reads, the stylesheets
-/// the described pages and the scrolling pages link, the files of `served/`, and the answers a
+/// the described pages and the scrolling pages link, the files of `served/`, the answers a
 /// navigation is tested against: `/plain` (no navigation render), `/apart` (a slot of its own),
 /// `/not-html` (a navigation render that is not HTML), `/moved` (a redirect within the app) and
-/// `/away` (a redirect to another origin).
+/// `/away` (a redirect to another origin), and [`LET_GO`], which lets the held answers of `/slow`
+/// go through the hold in the state it is served over.
 ///
 /// Served in development ([`Served::InDevelopment`]), `served/` is read from disk and the
 /// development live reload is mounted, as an app in development serves its files: every page then
@@ -76,7 +77,10 @@ const MOVED_TO: &str = "/second?from=moved";
 ///
 /// # Errors
 /// When a generated page cannot be registered, and when `served/` cannot be read.
-pub(crate) fn routes(router: Router<()>, served: Served) -> Result<Router<()>, AnyError> {
+pub(crate) fn routes(
+    router: Router<PageState>,
+    served: Served,
+) -> Result<Router<PageState>, AnyError> {
     let development = served.in_development();
     let mut router = register_pages(router)?
         .static_asset(
@@ -102,34 +106,54 @@ pub(crate) fn routes(router: Router<()>, served: Served) -> Result<Router<()>, A
         )?
         .live_reload_when(development)?;
     router = router
-        .route(Route::html("/plain", |_: HttpContext<()>| async {
+        .route(Route::html("/plain", |_: HttpContext<PageState>| async {
             Ok::<_, AnyError>(PLAIN.to_owned())
         }))?
-        .route(Route::html("/apart", |ctx: HttpContext<()>| async move {
-            ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
-            Ok::<_, AnyError>(APART.to_owned())
-        }))?
+        .route(Route::html(
+            "/apart",
+            |ctx: HttpContext<PageState>| async move {
+                ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
+                Ok::<_, AnyError>(APART.to_owned())
+            },
+        ))?
         .route(Route::get(
             "/not-html",
-            |ctx: HttpContext<()>, (): ()| async move {
+            |ctx: HttpContext<PageState>, (): ()| async move {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
                 Ok::<_, AnyError>("a navigation render that is not HTML".to_owned())
             },
         ))?
-        .route(Route::html("/moved", |ctx: HttpContext<()>| async move {
-            ctx.redirect(Redirect::temporary(MOVED_TO)?);
-            Ok::<_, AnyError>(String::new())
-        }))?
-        .route(Route::html("/away", |ctx: HttpContext<()>| async move {
-            ctx.redirect(Redirect::temporary(another_origin(&ctx)?)?);
-            Ok::<_, AnyError>(String::new())
-        }))?;
+        .route(Route::html(
+            "/moved",
+            |ctx: HttpContext<PageState>| async move {
+                ctx.redirect(Redirect::temporary(MOVED_TO)?);
+                Ok::<_, AnyError>(String::new())
+            },
+        ))?
+        .route(Route::html(
+            "/away",
+            |ctx: HttpContext<PageState>| async move {
+                ctx.redirect(Redirect::temporary(another_origin(&ctx)?)?);
+                Ok::<_, AnyError>(String::new())
+            },
+        ))?;
+    // What a test asks for to let the held answers of `/slow` go.
+    router = router.route(Route::get(
+        LET_GO,
+        |ctx: HttpContext<PageState>, (): ()| async move {
+            ctx.state().let_go();
+            Ok::<_, AnyError>("let go".to_owned())
+        },
+    ))?;
     // The name of each record, which the `RecordName` island asks for at `/names/<record>`.
     for (record, name) in RECORDS {
-        router = router.route(Route::get(
-            format!("/names/{record}"),
-            move |_: HttpContext<()>, (): ()| async move { Ok::<_, AnyError>(name.to_owned()) },
-        ))?;
+        router =
+            router.route(Route::get(
+                format!("/names/{record}"),
+                move |_: HttpContext<PageState>, (): ()| async move {
+                    Ok::<_, AnyError>(name.to_owned())
+                },
+            ))?;
     }
     Ok(router)
 }
@@ -139,7 +163,7 @@ pub(crate) fn routes(router: Router<()>, served: Served) -> Result<Router<()>, A
 ///
 /// # Errors
 /// When the request names no host with a port.
-fn another_origin(ctx: &HttpContext<()>) -> Result<String, ServerError> {
+fn another_origin(ctx: &HttpContext<PageState>) -> Result<String, ServerError> {
     let port = ctx
         .header("host")
         .and_then(|host| host.rsplit_once(':'))

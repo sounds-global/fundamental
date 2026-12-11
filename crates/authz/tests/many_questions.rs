@@ -2,6 +2,8 @@
 #![cfg(feature = "sql-memory")]
 #![allow(missing_docs, reason = "test binary")]
 
+mod many_questions_cases;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::mem;
@@ -9,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{
-    Authorizer, DynAuthorizer, HasAuthorizer, NativeEngine, Questions,
+    Authorizer, AuthorizerExt, DynAuthorizer, HasAuthorizer, NativeEngine, Questions,
 };
 use fundamental_authz::backend::MemoryTupleStore;
 use fundamental_authz::engine::{Engine, EvalLimits, TransitiveClosureIndex};
@@ -25,13 +27,13 @@ use fundamental_authz::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 use fundamental_core::Error as _;
 use fundamental_macros::Namespace;
 use fundamental_sql_memory::MemoryDatabase;
-use tracing::Subscriber;
+use many_questions_cases::{Spans, ask, members_of, nn, obj, rn, tuple, user};
 use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::set_default;
+use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
-use tracing_subscriber::registry::{LookupSpan, Registry};
+use tracing_subscriber::registry::Registry;
 
 // ── The store: the memory store, with every read it serves recorded ───────────────────────
 
@@ -45,6 +47,8 @@ struct RecordingStore {
     scopes: Arc<Mutex<Vec<Consistency>>>,
     /// Tuples another writer commits while the next edge is read.
     meanwhile: Arc<Mutex<Vec<RelationTuple>>>,
+    /// How many writes and deletes this store was asked for.
+    writes: Arc<Mutex<usize>>,
 }
 
 impl RecordingStore {
@@ -55,6 +59,7 @@ impl RecordingStore {
             fail_at: None,
             scopes: Arc::new(Mutex::new(Vec::new())),
             meanwhile: Arc::new(Mutex::new(Vec::new())),
+            writes: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -80,6 +85,15 @@ impl RecordingStore {
 
     fn reads(&self) -> Vec<String> {
         self.reads.lock().expect("not poisoned").clone()
+    }
+
+    /// How many writes and deletes this store was asked for.
+    fn writes(&self) -> usize {
+        *self.writes.lock().expect("not poisoned")
+    }
+
+    fn count_write(&self) {
+        *self.writes.lock().expect("not poisoned") += 1;
     }
 
     /// Records one read, and fails it when it is the one this store was told to fail.
@@ -170,38 +184,18 @@ impl TupleStore for RecordingStore {
     }
 
     async fn write(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
+        self.count_write();
         self.inner.write(tuples).await
     }
 
     async fn delete(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
+        self.count_write();
         self.inner.delete(tuples).await
     }
 }
 
 // ── The schema: documents in folders, groups, and a team of roles and capabilities ───────
 
-fn nn(name: &str) -> NamespaceName {
-    NamespaceName::new(name).expect("a valid namespace")
-}
-fn rn(name: &str) -> RelationName {
-    RelationName::new(name).expect("a valid relation")
-}
-fn obj(namespace: &str, id: &str) -> ObjectRef {
-    ObjectRef::new(nn(namespace), CanonicalId::new(id).expect("a valid id"))
-}
-fn user(id: &str) -> SubjectRef {
-    SubjectRef::leaf(nn("user"), CanonicalId::new(id).expect("a valid id"))
-}
-fn members_of(group: &str) -> SubjectRef {
-    SubjectRef::userset(
-        nn("group"),
-        CanonicalId::new(group).expect("a valid id"),
-        rn("member"),
-    )
-}
-fn tuple(object: ObjectRef, relation: &str, subject: SubjectRef) -> RelationTuple {
-    RelationTuple::new(object, rn(relation), subject)
-}
 fn computed(relation: &str) -> RewriteIr {
     RewriteIr::ComputedUserset {
         relation: rn(relation),
@@ -388,15 +382,6 @@ async fn one_by_one<S: TupleStore>(
     Ok(answers)
 }
 
-fn ask(questions: &[(ObjectRef, &str, SubjectRef)]) -> Questions {
-    let mut asked = questions.iter().cloned();
-    let (object, relation, subject) = asked.next().expect("at least one question");
-    asked.fold(
-        Questions::new(object, rn(relation), subject),
-        |questions, (object, relation, subject)| questions.and(object, rn(relation), subject),
-    )
-}
-
 // ── The questions type ───────────────────────────────────────────────────────────────────
 
 #[derive(Namespace)]
@@ -405,6 +390,22 @@ enum User {}
 #[derive(Namespace)]
 enum Folder {
     #[relation(direct(User))]
+    Viewer,
+}
+
+#[derive(Namespace)]
+enum Group {
+    #[relation(direct(User))]
+    Member,
+}
+
+#[derive(Namespace)]
+enum Document {
+    #[relation(direct(User))]
+    Owner,
+    #[relation(union(Owner, direct(User)))]
+    Editor,
+    #[relation(union(Editor, direct(User)))]
     Viewer,
 }
 
@@ -1010,60 +1011,335 @@ async fn many_questions_are_asked_through_the_object_safe_handle_in_app_state() 
     assert_eq!(response.evaluated_at.backend(), BackendTag::Memory);
 }
 
-// ── The call's span ──────────────────────────────────────────────────────────────────────
+// ── The fluent form ──────────────────────────────────────────────────────────────────────
 
-/// One span: its id, its module, its name, and the fields it was given or later recorded.
-type OpenedSpan = (u64, &'static str, &'static str, BTreeMap<String, String>);
+#[tokio::test]
+async fn the_fluent_form_answers_many_relations_of_one_object_in_order_from_one_read_scope() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(
+        store.clone(),
+        &[tuple(obj("document", "readme"), "editor", user("alice"))],
+    )
+    .await;
 
-/// Every span opened while it is a layer of the default subscriber.
-#[derive(Clone, Default)]
-struct Spans(Arc<Mutex<Vec<OpenedSpan>>>);
+    let answers = authz
+        .can_each(
+            User::subject("alice"),
+            [Document::Owner, Document::Editor, Document::Viewer],
+            "readme",
+        )
+        .await
+        .expect("answered");
 
-impl Spans {
-    /// The name and fields of every span opened outside the tuple store, whose reads open
-    /// spans of their own as they do for a single check.
-    fn above_the_store(&self) -> Vec<(&'static str, BTreeMap<String, String>)> {
-        self.0
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .filter(|(_, target, _, _)| !target.starts_with("fundamental_authz::backend"))
-            .map(|(_, _, name, fields)| (*name, fields.clone()))
-            .collect()
+    assert_eq!(answers, vec![false, true, true]);
+    assert_eq!(store.scopes().len(), 1, "one read scope");
+}
+
+#[tokio::test]
+async fn the_fluent_form_mixes_objects_namespaces_and_subjects_in_one_call() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(
+        store.clone(),
+        &[
+            tuple(obj("document", "readme"), "owner", user("bob")),
+            tuple(obj("group", "eng"), "member", user("alice")),
+            tuple(obj("folder", "shared"), "viewer", user("bob")),
+        ],
+    )
+    .await;
+
+    let answers = authz
+        .can_each(User::subject("alice"), [Document::Editor], "readme")
+        .and_can(User::subject("alice"), Group::Member, "eng")
+        .and_can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Viewer],
+            "readme",
+        )
+        .and_can(User::subject("bob"), Folder::Viewer, "shared")
+        .and_can(User::subject("bob"), Group::Member, "eng")
+        .await
+        .expect("answered");
+
+    assert_eq!(answers, vec![false, true, true, true, true, false]);
+    assert_eq!(store.scopes().len(), 1, "one read scope");
+}
+
+#[tokio::test]
+async fn the_fluent_response_carries_the_answers_and_the_one_zookie() {
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+
+    let response = authz
+        .can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Editor],
+            "readme",
+        )
+        .and_can(User::subject("alice"), Document::Viewer, "readme")
+        .response()
+        .await
+        .expect("answered");
+
+    assert_eq!(response.answers, vec![true, true, false]);
+    assert_eq!(response.evaluated_at.backend(), BackendTag::Memory);
+}
+
+#[tokio::test]
+async fn the_fluent_form_tunes_its_freshness_as_a_single_can_does() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    let written = authz
+        .grant(User::subject("bob"), Document::Owner, "readme")
+        .await
+        .expect("granted");
+
+    // The default freshness is the one a single `can` reads at.
+    authz
+        .can(User::subject("bob"), Document::Owner, "readme")
+        .await
+        .expect("a single check");
+    authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .await
+        .expect("answered");
+    let fresh = authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .at_least_as_fresh(written.clone())
+        .await
+        .expect("answered");
+    assert_eq!(fresh, vec![true]);
+    authz
+        .can_each(User::subject("bob"), [Document::Owner], "readme")
+        .consistency(Consistency::FullConsistency)
+        .await
+        .expect("answered");
+
+    let scopes = store.scopes();
+    assert_eq!(
+        scopes[1..],
+        [
+            scopes[0].clone(),
+            Consistency::AtLeastAsFresh(written),
+            Consistency::FullConsistency,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_argument_that_fails_to_validate_is_the_calls_error_when_awaited() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+
+    let bad_object = authz
+        .can_each(User::subject("alice"), [Document::Viewer], "not an id")
+        .and_can(User::subject("alice"), Group::Member, "eng")
+        .await
+        .expect_err("an invalid object id");
+    assert!(matches!(bad_object, AuthzError::InvalidCanonicalId { .. }));
+    assert_eq!(bad_object.error_code(), "AUTHZ_006");
+    assert_eq!(bad_object.http_status_code(), 400);
+
+    let bad_subject = authz
+        .can_each(User::subject("alice"), [Document::Viewer], "readme")
+        .and_can(User::subject("not an id"), Group::Member, "eng")
+        .response()
+        .await
+        .expect_err("an invalid subject id");
+    assert!(matches!(bad_subject, AuthzError::InvalidCanonicalId { .. }));
+    assert_eq!(bad_subject.error_code(), "AUTHZ_006");
+    assert_eq!(bad_subject.http_status_code(), 400);
+
+    assert!(store.scopes().is_empty(), "no read scope was opened");
+}
+
+// ── A hand-written relation with an invalid name ─────────────────────────────────────────
+
+/// A hand-written relation whose name is not a safe identifier.
+struct Misnamed;
+
+impl fundamental_authz::schema::Relation for Misnamed {
+    fn relation_name(&self) -> &'static str {
+        "not a name"
     }
 }
 
+impl fundamental_authz::schema::Namespace for Misnamed {
+    const NAME: &'static str = "document";
+    type Relation = Self;
+    fn ir() -> NamespaceIr {
+        NamespaceIr::new(nn(Self::NAME), vec![])
+    }
+}
+
+fn assert_misnamed(refused: &AuthzError) {
+    assert!(
+        matches!(
+            refused,
+            AuthzError::InvalidName {
+                kind: "relation",
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.error_code(), "AUTHZ_001");
+    assert_eq!(refused.http_status_code(), 400);
+}
+
+#[tokio::test]
+async fn a_misnamed_relation_is_refused_by_can_grant_revoke_and_list_and_nothing_is_written() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+
+    let can = authz
+        .can(User::subject("alice"), Misnamed, "readme")
+        .await
+        .expect_err("a misnamed relation");
+    assert_misnamed(&can);
+    let granted = authz
+        .grant(User::subject("alice"), Misnamed, "readme")
+        .await
+        .expect_err("a misnamed relation");
+    assert_misnamed(&granted);
+    let revoked = authz
+        .revoke(User::subject("alice"), Misnamed, "readme")
+        .await
+        .expect_err("a misnamed relation");
+    assert_misnamed(&revoked);
+    let listed = authz
+        .list(User::subject("alice"), Misnamed)
+        .await
+        .expect_err("a misnamed relation");
+    assert_misnamed(&listed);
+    let asked = authz
+        .can_each(User::subject("alice"), [Document::Viewer], "readme")
+        .and_can(User::subject("alice"), Misnamed, "readme")
+        .await
+        .expect_err("a misnamed relation");
+    assert_misnamed(&asked);
+
+    assert_eq!(store.writes(), 0, "nothing was written or deleted");
+    assert!(store.scopes().is_empty(), "no read scope was opened");
+    assert!(store.reads().is_empty(), "nothing was read");
+}
+
+#[tokio::test]
+async fn the_fluent_form_works_on_the_object_safe_handle_in_app_state() {
+    #[derive(Clone)]
+    struct AppState {
+        authz: Arc<dyn DynAuthorizer>,
+    }
+
+    let authz = authorizer_with(
+        RecordingStore::new(),
+        &[tuple(obj("document", "readme"), "owner", user("bob"))],
+    )
+    .await;
+    let state = AppState {
+        authz: Arc::new(authz),
+    };
+
+    let answers = state
+        .authz
+        .can_each(
+            User::subject("bob"),
+            [Document::Owner, Document::Editor, Document::Viewer],
+            "readme",
+        )
+        .and_can(User::subject("alice"), Document::Viewer, "readme")
+        .await
+        .expect("answered");
+    assert_eq!(answers, vec![true, true, true, false]);
+
+    let handle: &dyn DynAuthorizer = state.authz.as_ref();
+    let through_the_trait_object = handle
+        .can_each(User::subject("alice"), [Document::Owner], "readme")
+        .await
+        .expect("answered");
+    assert_eq!(through_the_trait_object, vec![false]);
+}
+
+// ── The call's span ──────────────────────────────────────────────────────────────────────
+
+/// The name and fields of every span opened outside the tuple store, whose reads open spans
+/// of their own as they do for a single check.
+fn above_the_store(spans: &Spans) -> Vec<(&'static str, BTreeMap<String, String>)> {
+    spans
+        .opened()
+        .into_iter()
+        .filter(|(target, _, _)| !target.starts_with("fundamental_authz::backend"))
+        .map(|(_, name, fields)| (name, fields))
+        .collect()
+}
+
+/// An event's fields, a string field as it was given rather than in its `Debug` form.
 struct FieldValues<'a>(&'a mut BTreeMap<String, String>);
 
 impl Visit for FieldValues<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 }
 
-impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Spans {
-    fn on_new_span(&self, span: &Attributes<'_>, id: &Id, _ctx: Context<'_, S>) {
+/// One event: its level, its module, and its fields.
+type RecordedEvent = (Level, &'static str, BTreeMap<String, String>);
+
+/// Every event raised while it is a layer of the default subscriber.
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<RecordedEvent>>>);
+
+impl Events {
+    fn recorded(&self) -> Vec<RecordedEvent> {
+        self.0.lock().expect("not poisoned").clone()
+    }
+}
+
+impl<S: Subscriber> Layer<S> for Events {
+    fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut fields = BTreeMap::new();
-        span.record(&mut FieldValues(&mut fields));
+        event.record(&mut FieldValues(&mut fields));
         self.0.lock().expect("not poisoned").push((
-            id.into_u64(),
-            span.metadata().target(),
-            span.metadata().name(),
+            *event.metadata().level(),
+            event.metadata().target(),
             fields,
         ));
     }
+}
 
-    fn on_record(&self, id: &Id, values: &Record<'_>, _ctx: Context<'_, S>) {
-        let mut opened = self.0.lock().expect("not poisoned");
-        // The latest span with this id: the registry reuses the id of a closed span.
-        if let Some((_, _, _, fields)) = opened
-            .iter_mut()
-            .rev()
-            .find(|(opened, _, _, _)| *opened == id.into_u64())
-        {
-            values.record(&mut FieldValues(fields));
-        }
+#[tokio::test]
+async fn a_refused_argument_is_a_debug_event_with_its_code_and_no_warning() {
+    let store = RecordingStore::new();
+    let authz = authorizer_with(store.clone(), &[]).await;
+    let events = Events::default();
+
+    {
+        let subscriber = Registry::default().with(events.clone().with_filter(LevelFilter::DEBUG));
+        let _default = set_default(subscriber);
+        authz
+            .can_each(User::subject("alice"), [Document::Viewer], "not an id")
+            .await
+            .expect_err("an invalid object id");
     }
+
+    let events = events.recorded();
+    let [(level, target, fields)] = events.as_slice() else {
+        panic!("one event for the refusal: {events:?}");
+    };
+    assert_eq!(*level, Level::DEBUG, "the caller logs the error it handles");
+    assert!(
+        target.starts_with("fundamental_authz::authorizer"),
+        "{target}"
+    );
+    assert_eq!(fields.get("code").map(String::as_str), Some("AUTHZ_006"));
+    assert!(store.scopes().is_empty(), "no read scope was opened");
 }
 
 #[tokio::test]
@@ -1090,7 +1366,7 @@ async fn one_span_per_call_carries_the_counts_and_no_question() {
     }
 
     // One span for the call, none per question, and it carries counts only.
-    let spans = spans.above_the_store();
+    let spans = above_the_store(&spans);
     let [(name, call)] = spans.as_slice() else {
         panic!("one span for the call: {spans:?}");
     };
