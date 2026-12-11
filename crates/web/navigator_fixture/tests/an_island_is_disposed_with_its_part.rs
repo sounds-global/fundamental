@@ -9,15 +9,16 @@
 use std::time::Duration;
 
 use fundamental_navigator_fixture::{
-    Fixture, Islands, assert_no_console_error, in_the_browser_with, open,
+    Fixture, Islands, assert_no_console_error, in_the_browser_with, open, reads, said, until_read,
+    until_said,
 };
 use fundamental_test_browser::Page;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 /// How long a reactive change has to show what it does, or that it does nothing.
 const SETTLE: Duration = Duration::from_millis(750);
 
-/// How long to wait for something the page is about to say or do.
+/// How long the shell's counter has to count a click.
 const SOON: Duration = Duration::from_secs(5);
 
 /// The probes of `#part`, the outer one holding the inner one.
@@ -44,48 +45,6 @@ async fn dispose(page: &Page, selector: &str) {
         .await
         .expect("the page offers its dispose entry");
     assert!(disposed);
-}
-
-/// How many times the page logged exactly `line`.
-fn said(page: &Page, line: &str) -> usize {
-    page.console()
-        .iter()
-        .filter(|logged| logged.text == line)
-        .count()
-}
-
-/// How many times the probe `island` read its address.
-fn reads(page: &Page, island: &str) -> usize {
-    let address = format!("/probe?island={island}");
-    page.requests()
-        .iter()
-        .filter(|request| request.url.ends_with(&address))
-        .count()
-}
-
-/// Waits until `holds`, failing with `what` when it does not within [`SOON`].
-async fn until(page: &Page, what: &str, holds: impl Fn() -> bool) {
-    let deadline = Instant::now() + SOON;
-    while !holds() {
-        assert!(
-            Instant::now() < deadline,
-            "{what} did not happen; the console: {:?}",
-            page.console()
-        );
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// Waits until the page has logged `line` exactly `times` times.
-async fn until_said(page: &Page, line: &str, times: usize) {
-    let what = format!("`{line}` logged {times} times");
-    until(page, &what, || said(page, line) == times).await;
-}
-
-/// Waits until the probe `island` has read its address exactly `times` times.
-async fn until_read(page: &Page, island: &str, times: usize) {
-    let what = format!("{island} read {times} times");
-    until(page, &what, || reads(page, island) == times).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use fundamental_test_browser::Page;
+use tracing::instrument;
 
 use crate::literal;
 
@@ -31,6 +32,7 @@ pub async fn shows(page: &Page, heading: &str) {
 /// # Panics
 /// When the link cannot be clicked, and when the heading does not read `heading` within
 /// [`UNTIL_SHOWN`].
+#[instrument(skip(page), fields(until_shown = ?UNTIL_SHOWN))]
 pub async fn follow(page: &Page, selector: &str, heading: &str) {
     page.click(selector).await.expect("the link is clicked");
     shows(page, heading).await;
