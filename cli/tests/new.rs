@@ -1547,7 +1547,7 @@ fn a_native_project_given_a_sql_database_builds_a_graph_with_no_patch() {
     let stdout = add_billing_app_with_db(&root, "sql");
 
     assert_no_patch(&root, &stdout);
-    assert_workspace_resolves(&root);
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, "native with sql");
 }
 
 /// `fun new <name> <extra> --yes`, pointed at this checkout: its workspace patches no crate, and
@@ -1564,18 +1564,25 @@ fn assert_new_project_resolves_with_no_patch(name: &str, extra: &[&str]) {
         !manifest.contains("[patch") && !manifest.contains("sqlx-sqlite"),
         "the {extra:?} workspace patches a crate:\n{manifest}"
     );
-    build_against_this_checkout(&root);
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, &format!("{extra:?}"));
+}
 
-    let metadata = cargo_in_generated(&root, &["metadata", "--format-version", "1"]);
+/// Points every manifest of the workspace at `root`, nested crates' too, at this checkout, and
+/// asserts cargo resolves it without the warning a patch outside the crate graph prints on every
+/// command. `label` names the workspace in a failure.
+fn assert_resolves_against_this_checkout_with_no_patch_warning(root: &Path, label: &str) {
+    build_against_this_checkout(root);
+
+    let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
 
     let stderr = String::from_utf8_lossy(&metadata.stderr);
     assert!(
         metadata.status.success(),
-        "the {extra:?} workspace does not resolve:\n{stderr}"
+        "the {label} workspace does not resolve:\n{stderr}"
     );
     assert!(
         !stderr.contains("was not used in the crate graph"),
-        "the {extra:?} workspace warns of an unused patch:\n{stderr}"
+        "the {label} workspace warns of an unused patch:\n{stderr}"
     );
 }
 
@@ -1699,7 +1706,7 @@ fn adding_to_a_workspace_with_the_patch_leaves_the_patch_as_it_was() {
 }
 
 #[test]
-fn a_refused_surface_writes_no_patch() {
+fn a_refused_surface_leaves_the_workspace_manifest_as_it_was() {
     let (_tmp, root) = worker_project();
     let before = read(&root.join("Cargo.toml"));
 
@@ -1710,7 +1717,7 @@ fn a_refused_surface_writes_no_patch() {
 }
 
 #[test]
-fn a_refused_app_writes_no_patch() {
+fn a_refused_app_leaves_the_workspace_manifest_as_it_was() {
     let (_tmp, root) = worker_project();
     let before = read(&root.join("Cargo.toml"));
 
@@ -1750,7 +1757,7 @@ fn adding_a_domain_adds_no_patch_whatever_it_declares() {
 }
 
 #[test]
-fn a_refused_domain_writes_no_patch() {
+fn a_refused_domain_leaves_the_workspace_manifest_as_it_was() {
     let (_tmp, root) = library_project();
     let before = read(&root.join("Cargo.toml"));
 

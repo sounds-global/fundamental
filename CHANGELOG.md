@@ -1176,13 +1176,17 @@ The first public release.
   a SQL database resolves with no patch. The patch `fun` used to write named a version cargo no
   longer picks, so every cargo command in the project warned that it "was not used in the crate
   graph". A project created before this change keeps its `[patch.crates-io]` line, which no
-  command touches; delete it to silence the warning. This replaces the earlier entries saying
-  that every app workspace carries the patch and that `fun add` and `fun generate` add it.
+  command touches: delete it when you update `fundamental`. The line points `sqlx-sqlite` at the
+  `fundamental` git repository, which no longer holds a `sqlx-sqlite` package, so once the
+  project's lock moves to a newer `fundamental` commit, cargo refuses to resolve the workspace
+  until the line is gone. This replaces the earlier entries saying that every app workspace
+  carries the patch and that `fun add` and `fun generate` add it.
 - `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
   the public repository, and keeps the hint that a local checkout is used by changing the `git`
   line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
   check your key: the https URL it writes needs no key. The workspace manifest, the native
-  crate's manifest and the note all read the one URL, so they cannot disagree. The files `fun new` writes are unchanged.
+  crate's manifest and the note all read the one URL, so they cannot disagree. The files
+  `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as

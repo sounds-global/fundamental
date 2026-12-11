@@ -25,7 +25,8 @@ pub(crate) struct DomainProvision {
     dir: PathBuf,
     src: PathBuf,
     manifest: CrateManifest,
-    /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace.
+    /// The workspace's `Cargo.toml`, only read, to say whether a dependency comes from the
+    /// workspace: nothing is staged in it, and [`Self::apply`] never saves it.
     workspace: WorkspaceManifest,
     additions: Vec<DomainAddition>,
 }
