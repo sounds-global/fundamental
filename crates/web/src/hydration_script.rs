@@ -11,7 +11,12 @@ const LIVE_RELOAD_CLIENT: &str = "<script type=\"module\" src=\"/_fundamental/li
 /// Builds the document markup that boots a page's islands from the bundle served at `js_url`.
 ///
 /// It belongs in `<head>`: the bootstrap refuses a page with a second hydration element.
-/// `data-hydration` on `<html>` reads `pending`, `complete` or `failed`.
+/// `data-hydration` on `<html>` reads `pending`, `complete` or `failed`, and the document gets a
+/// `fundamental:hydration` event, with the same word as `detail.state`, each time it changes.
+///
+/// The navigator declares its own state the same way, in `data-navigation` and the
+/// `fundamental:navigation` event; the header of its script, `navigator.js` in
+/// `fundamental_server`, describes both.
 ///
 /// ```
 /// # extern crate fundamental_web;

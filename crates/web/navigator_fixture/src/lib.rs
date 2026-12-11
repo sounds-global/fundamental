@@ -189,7 +189,7 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 };
 pub use in_the_browser::{BUDGET, in_development, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
-pub use let_go::LET_GO;
+pub use let_go::{LET_GO, let_go};
 pub(crate) use long_page::long_page;
 pub use mark::mark;
 pub use mark_the_window::mark_the_window;

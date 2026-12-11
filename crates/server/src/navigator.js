@@ -50,6 +50,14 @@
 // the field that asks for it with `autofocus`, else to the new content's first heading, else to
 // the element that holds the content, without scrolling. It adds no element to announce a page.
 //
+// It declares its state as hydration does: `data-navigation` on `<html>` reads `pending` from
+// the moment a navigation starts until its answer is applied or handed to a full page load, and
+// `idle` otherwise; the document gets a `fundamental:navigation` event when a navigation starts
+// and when it ends, carrying the destination address, the cause (`link` or `history`) and, at
+// its end, the outcome (`swap`, `load`, or `superseded` for one a newer navigation or Back to
+// the page on screen dropped). It shows nothing itself: the page on screen stays in place and
+// usable until the answer is applied.
+//
 // It fetches a link's page ahead when the pointer rests on a link it would take, or the link is
 // touched or focused: the answer is kept in this tab's memory for about ten seconds and used by
 // the next click on that link, once. Fetching ahead is bounded (one request per address, a few
@@ -164,6 +172,32 @@
 
   // The navigation under way, so a newer one supersedes it.
   let current = null;
+
+  // The newest navigation begun and not yet ended: the one `data-navigation` is `pending` for.
+  let active = null;
+
+  // How a navigation ends: its answer applied, handed to a full page load, or dropped for a
+  // newer navigation (or Back to the page on screen).
+  const OUTCOME = Object.freeze({ SWAP: "swap", LOAD: "load", SUPERSEDED: "superseded" });
+
+  // Publishes the navigation state on the element and as an event, as hydration does. The
+  // attribute is the race-free half; the event carries the same state beside the destination,
+  // the cause and, at an end, the outcome: nothing from the answer.
+  function declare(navigation, state, outcome) {
+    root.setAttribute("data-navigation", state);
+    const detail = { state, destination: navigation.url, cause: navigation.cause };
+    if (outcome !== undefined) detail.outcome = outcome;
+    document.dispatchEvent(new CustomEvent("fundamental:navigation", { detail, bubbles: true }));
+  }
+
+  // Ends `navigation` once, with `outcome`. The state goes back to `idle` unless a newer
+  // navigation is under way, which keeps it `pending`.
+  function finish(navigation, outcome) {
+    if (navigation.ended) return;
+    navigation.ended = true;
+    if (active === navigation) active = null;
+    declare(navigation, active ? "pending" : "idle", outcome);
+  }
 
   // The key of the entry whose content is on screen: the entry Back or Forward leaves, which is
   // no longer the current one when `popstate` arrives.
@@ -1084,46 +1118,77 @@
     history.pushState({ [ENTRY]: newKey() }, "", arrivedAt.href);
   }
 
-  // Shows the page at `url` in place of the content on screen. `cause` is the `CAUSE` that
-  // asked for it.
+  // Shows the page at `url` in place of the content on screen, and declares it. `cause` is the
+  // `CAUSE` that asked for it. However `run` ends, the navigation ends with it: the state is
+  // never left on `pending`.
   async function navigate(url, cause) {
-    if (current) current.abort(SUPERSEDED);
+    const older = current;
     const navigation = new AbortController();
+    navigation.url = url.href;
+    navigation.cause = cause;
+    navigation.ended = false;
     current = navigation;
+    active = navigation;
+    if (older) {
+      older.abort(SUPERSEDED);
+      finish(older, OUTCOME.SUPERSEDED);
+    }
+    declare(navigation, "pending");
+    let outcome;
+    try {
+      outcome = await run(url, cause, navigation);
+    } catch (error) {
+      if (navigation.signal.aborted) {
+        outcome = OUTCOME.SUPERSEDED;
+      } else {
+        if (current === navigation) current = null;
+        console.error("fundamental: a navigation failed; the page is loaded whole.", {
+          url: url.href,
+          error,
+        });
+        loadWhole(url, cause);
+        outcome = OUTCOME.LOAD;
+      }
+    }
+    finish(navigation, outcome);
+  }
+
+  // Fetches and applies the page at `url` for `navigation`; answers its `OUTCOME`.
+  async function run(url, cause, navigation) {
     // The page fetched ahead for this address, when a link's click finds one: it stands in for
     // the request, and an answer fetched ahead that could not be trusted is no answer here.
     const early = cause === CAUSE.LINK ? await heldAhead(url) : null;
-    if (current !== navigation) return;
-    const asked = early ?? (await ask(url, cause, navigation));
-    if (!asked) return;
-    if (current !== navigation) return;
+    if (current !== navigation) return OUTCOME.SUPERSEDED;
+    const asked = early ? { answer: early } : await ask(url, cause, navigation);
+    if (!asked.answer) return asked.outcome;
+    if (current !== navigation) return OUTCOME.SUPERSEDED;
     current = null;
-    await show(url, cause, asked);
+    return show(url, cause, asked.answer);
   }
 
-  // Asks the server for the page at `url`, as `navigation` and no other: what it answers
-  // (`{ text, arrivedAt }`) when it is one to swap in. Else null: the navigation was dropped, or
-  // the address is loaded whole, which is said.
+  // Asks the server for the page at `url`, as `navigation` and no other: answers `{ answer }`
+  // (`{ text, arrivedAt }`) when it is one to swap in. Else `{ outcome }`: the navigation was
+  // dropped (`superseded`), or the address is loaded whole (`load`), which is said.
   async function ask(url, cause, navigation) {
     const result = await requestRender(url, navigation.signal);
     if (result.failure) {
-      if (dropped(navigation, url)) return;
+      if (dropped(navigation, url)) return { outcome: OUTCOME.SUPERSEDED };
       if (current === navigation) current = null;
       fallBack(url, cause, result.failure, { error: result.error });
-      return;
+      return { outcome: OUTCOME.LOAD };
     }
-    if (current !== navigation) return;
+    if (current !== navigation) return { outcome: OUTCOME.SUPERSEDED };
     if (result.foreign) {
       current = null;
       fallBack(url, cause, "the answer came from another origin", { answeredFrom: result.foreign });
-      return;
+      return { outcome: OUTCOME.LOAD };
     }
     if (result.distrusted) {
       current = null;
       handOver(url, cause, ...result.distrusted);
-      return;
+      return { outcome: OUTCOME.LOAD };
     }
-    return result.answer;
+    return { answer: result.answer };
   }
 
   // Makes the request for the navigation render of `url`, which `ask` and `fetchAhead` share so
@@ -1166,13 +1231,13 @@
   }
 
   // Shows the answer `text`, which the server sent for `url` and ended at `arrivedAt`, in place
-  // of the content on screen. `cause` is the `CAUSE` that asked for it.
+  // of the content on screen. `cause` is the `CAUSE` that asked for it. Answers its `OUTCOME`.
   async function show(url, cause, { text, arrivedAt }) {
     const answer = new DOMParser().parseFromString(text, "text/html");
     const apart = mixes(answer);
     if (apart) {
       handOver(url, cause, ...apart);
-      return;
+      return OUTCOME.LOAD;
     }
     const onPage = slots(document);
     const inAnswer = slots(answer);
@@ -1186,14 +1251,14 @@
     }
     if (shared < 0) {
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
-      return;
+      return OUTCOME.LOAD;
     }
     const incoming = inAnswer[shared];
     if (!closingOf(onPage[shared]) || !closingOf(incoming)) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
-      return;
+      return OUTCOME.LOAD;
     }
     // The entry being left is the one whose content is on screen: Back and Forward have already
     // made another entry the current one, and so has a Back still on its way when a link is
@@ -1208,7 +1273,7 @@
     const swapped = opening ? await swap(opening, incoming) : null;
     if (!swapped) {
       fallBack(url, cause, "the patched shell lost the shared slot", { slot: keyOf(incoming) });
-      return;
+      return OUTCOME.LOAD;
     }
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
@@ -1218,6 +1283,7 @@
     followHead(answer);
     focusArrived(opening.parentElement ?? document.body, swapped);
     await hydrate([...patched, ...swapped].filter((element) => element.isConnected));
+    return OUTCOME.SWAP;
   }
 
   // How long the pointer rests on a link before its page is fetched ahead, in milliseconds: a
@@ -1230,9 +1296,9 @@
   const AHEAD_AT_ONCE = 3;
 
   // The pages fetched ahead, by the address without its fragment, oldest first: each is
-  // `{ at, answer }`, `answer` a promise of what `ask` answers (`{ text, arrivedAt }`), or of
-  // null when the answer was one to distrust. `at` is null while the request is under way, and
-  // the moment its answer was in after. They live in this tab's memory only: nothing is
+  // `{ at, answer }`, `answer` a promise of what `requestRender` answers (`{ text, arrivedAt }`),
+  // or of null when the answer was one to distrust. `at` is null while the request is under way,
+  // and the moment its answer was in after. They live in this tab's memory only: nothing is
   // written to any storage, and nothing is shared with another tab.
   const ahead = new Map();
 
@@ -1255,7 +1321,7 @@
   }
 
   // The page fetched ahead for `url`, taken out of those kept so it is used once: a promise of
-  // what `ask` answers, or null when none is kept or its time is up.
+  // `{ text, arrivedAt }` or null, or null when none is kept or its time is up.
   function heldAhead(url) {
     expireAhead();
     const key = aheadKey(url);
@@ -1385,8 +1451,10 @@
       return;
     }
     if (current) {
-      current.abort(RETURNED);
+      const returned = current;
+      returned.abort(RETURNED);
       current = null;
+      finish(returned, OUTCOME.SUPERSEDED);
     }
     if (added) {
       entryOnScreen = entryKey();

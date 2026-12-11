@@ -19,6 +19,20 @@ The first public release.
   nothing, and an answer the navigator could not trust is dropped without a trace, so the click
   asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
   navigation state, and writes nothing to any storage.
+- A page can tell that a navigation is under way and how it ended, as it can tell how its
+  hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
+  starts until its answer is applied or handed to a full page load, and `idle` otherwise. The
+  document gets a bubbling `fundamental:navigation` event when a navigation starts and one when
+  it ends. Its `detail` holds `state` (what the attribute reads once the event is sent),
+  `destination` (the address asked for, always on the app's own origin) and `cause` (`link` or
+  `history`), and, on the event that ends it, `outcome`: `swap` when its answer was applied,
+  `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
+  Back to the page on screen) dropped it. A superseded navigation ends with its own event and the
+  state stays `pending` for the newer one. The event carries nothing from the answer. The
+  navigator shows nothing itself: the page on screen stays in place and usable until the answer
+  is applied, and an app builds its own loading state, skeletons and page-view counting on the
+  attribute and the event. A navigation that fails in a way the navigator did not foresee is
+  logged with `console.error` and loaded whole, so the state never stays `pending`.
 - The `fundamental_authz` crate documentation shows how to draw a page from a
   many-question check. An example that compiles and runs declares a few relations and guards a
   page and an action, each with its own `authorize(...)`. The page's handler asks every question
