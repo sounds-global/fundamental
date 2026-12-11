@@ -1825,6 +1825,11 @@ The first public release.
 
 ### Fixed
 
+- A `fun` command that edits `fun.toml` (`fun add ...` and the others) no longer leaves an
+  untracked file in the project. The `.fun/` folder that holds the manifest's lock ignores
+  itself: it gets a `.gitignore` holding `*` when it has none, the way Cargo's `target/` does,
+  so a project need not list `.fun/` in its own `.gitignore`. A `.gitignore` already in
+  `.fun/` is left as it is.
 - The sample home page (`pages/index.rs`) of a web app with an islands crate, written by
   `fun new --surfaces web` and `fun add surface web`, no longer says to write an `#[island]` in
   `apps/<app>/islands`, where the app's pages cannot reach it. It says an island lives in a crate
