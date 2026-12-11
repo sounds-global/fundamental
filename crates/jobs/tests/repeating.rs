@@ -12,9 +12,10 @@ use fundamental_core::Variant as _;
 use fundamental_core::model::SqlDb;
 use fundamental_db::OutboxClaimer;
 use fundamental_jobs::{
-    FireOutcome, JobBucket, JobHandler, JobInterval, JobRelay, JobScope, JobsDrain, JobsSettings,
-    Scheduled, ScheduledJob,
+    FireOutcome, JobBucket, JobHandler, JobInterval, JobKind, JobRelay, JobScope, JobsDrain,
+    JobsSettings, Scheduled, ScheduledJob,
 };
+use fundamental_macros::Variant;
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
@@ -46,9 +47,19 @@ fn next_grid(instant: DateTime<Utc>) -> DateTime<Utc> {
         .expect("in range")
 }
 
+/// The repeating kind's stored name as a one-shot kind: scheduling a repeating kind by hand is
+/// refused, and the row it names is the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum Unarmed {
+    #[variant(value = "tick.two-seconds")]
+    Tick,
+}
+
+impl JobKind for Unarmed {}
+
 /// Puts the repeating row in the table, due at `due`.
 async fn arm(pool: &SqlPool, due: DateTime<Utc>) {
-    let scheduled = schedule_at(pool, TICK, &subject(TICK.value()), due)
+    let scheduled = schedule_at(pool, Unarmed::Tick, &subject(TICK.value()), due)
         .await
         .expect("scheduled");
     assert_eq!(scheduled, Scheduled::Created);
@@ -226,7 +237,7 @@ async fn past_the_lease() {
 }
 
 /// What a worker that lost the row to another must leave exactly as it found it.
-fn state(row: &ScheduledJob) -> (DateTime<Utc>, Option<DateTime<Utc>>, i32) {
+fn state(row: &ScheduledJob) -> (DateTime<Utc>, Option<DateTime<Utc>>, i64) {
     (row.due_at(), row.fired_at(), row.attempts())
 }
 
