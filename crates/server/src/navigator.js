@@ -1,1 +1,176 @@
-document.documentElement.setAttribute("data-navigation", "idle");
+// The navigator: a click on a link to another page of this app changes only the content.
+//
+// It fetches the page's navigation render, compares the slot keys of the page on screen with
+// the answer's, outermost first, and swaps what lies below the deepest slot both share. The
+// shell, everything outside that slot, keeps its nodes. Every click it does not take is the
+// browser's, and every answer it does not expect ends in a full page load of the address.
+//
+// It never patches a global, and never runs a script from fetched content: the answer is parsed
+// with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
+(() => {
+  const root = document.documentElement;
+  root.setAttribute("data-navigation", "idle");
+
+  // The request header that asks for a navigation render, and the response header that names
+  // one (`NAVIGATE_HEADER` and `NAVIGATION_RENDER_HEADER` on the server).
+  const NAVIGATE = "Fundamental-Navigate";
+  const RENDER = "Fundamental-Navigation";
+
+  // A slot is a pair of comments, `<!--slot:KEY-->` and `<!--/slot:KEY-->`, around a layout's
+  // children or the page itself.
+  const OPEN = "slot:";
+  const CLOSE = "/slot:";
+
+  // The address the content on screen belongs to, without its fragment.
+  const shown = () => location.origin + location.pathname + location.search;
+  let onScreen = shown();
+
+  // The navigation under way, so a newer one supersedes it.
+  let current = null;
+
+  // The opening comments of `doc`'s slots, in document order: outermost first.
+  function slots(doc) {
+    const found = [];
+    const walker = doc.createTreeWalker(doc.body || doc, NodeFilter.SHOW_COMMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.data.startsWith(OPEN)) found.push(node);
+    }
+    return found;
+  }
+
+  const keyOf = (opening) => opening.data.slice(OPEN.length);
+
+  // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
+  function closingOf(opening) {
+    const closing = CLOSE + keyOf(opening);
+    for (let node = opening.nextSibling; node; node = node.nextSibling) {
+      if (node.nodeType === Node.COMMENT_NODE && node.data === closing) return node;
+    }
+    return null;
+  }
+
+  // The URL a click on this event's link goes to, when the navigator takes the click; else null.
+  function taken(event) {
+    if (event.defaultPrevented || event.button !== 0) return null;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
+    const origin = event.target instanceof Element ? event.target : null;
+    const link = origin && origin.closest("a[href]");
+    if (!(link instanceof HTMLAnchorElement)) return null;
+    const target = link.getAttribute("target");
+    if (target && target.toLowerCase() !== "_self") return null;
+    if (link.hasAttribute("download") || link.relList.contains("external")) return null;
+    let url;
+    try {
+      url = new URL(link.href, document.baseURI);
+    } catch {
+      return null;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    if (url.origin !== location.origin) return null;
+    // Another fragment of the page on screen is the browser's to scroll to.
+    if (url.hash && url.origin + url.pathname + url.search === onScreen) return null;
+    return url;
+  }
+
+  // The address loaded whole, as the browser would have loaded it.
+  function loadWhole(url) {
+    location.assign(url);
+  }
+
+  // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
+  // and its closing comment in the answer, and answers the elements put in.
+  function swap(opening, incoming) {
+    const closing = closingOf(opening);
+    const incomingClosing = closingOf(incoming);
+    if (!closing || !incomingClosing) return null;
+    while (opening.nextSibling && opening.nextSibling !== closing) {
+      opening.nextSibling.remove();
+    }
+    const arrived = [];
+    for (let node = incoming.nextSibling; node && node !== incomingClosing; ) {
+      const next = node.nextSibling;
+      const adopted = document.adoptNode(node);
+      closing.before(adopted);
+      if (adopted.nodeType === Node.ELEMENT_NODE) arrived.push(adopted);
+      node = next;
+    }
+    return arrived;
+  }
+
+  // Brings the islands in `arrived` to life, parents before their children, as the first load
+  // does. A page without a bundle has none to bring to life.
+  async function hydrate(arrived) {
+    if (typeof window.__hydrateWithin !== "function") return;
+    for (const element of arrived) {
+      try {
+        await window.__hydrateWithin(element);
+      } catch (error) {
+        console.error("fundamental: an island that arrived by navigation did not start.", error);
+      }
+    }
+  }
+
+  async function navigate(url) {
+    if (current) current.abort();
+    const navigation = new AbortController();
+    current = navigation;
+    let response;
+    let text;
+    try {
+      response = await fetch(url, {
+        headers: { [NAVIGATE]: "1" },
+        credentials: "same-origin",
+        signal: navigation.signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      if (navigation.signal.aborted) return;
+      loadWhole(url);
+      return;
+    }
+    if (current !== navigation) return;
+    current = null;
+    const arrivedAt = new URL(response.url || url);
+    if (arrivedAt.origin !== location.origin || !response.headers.has(RENDER)) {
+      loadWhole(url);
+      return;
+    }
+    const answer = new DOMParser().parseFromString(text, "text/html");
+    const onPage = slots(document);
+    const inAnswer = slots(answer);
+    let shared = -1;
+    while (
+      shared + 1 < onPage.length &&
+      shared + 1 < inAnswer.length &&
+      keyOf(onPage[shared + 1]) === keyOf(inAnswer[shared + 1])
+    ) {
+      shared += 1;
+    }
+    if (shared < 0) {
+      loadWhole(url);
+      return;
+    }
+    const arrived = swap(onPage[shared], inAnswer[shared]);
+    if (!arrived) {
+      loadWhole(url);
+      return;
+    }
+    arrivedAt.hash = url.hash;
+    history.pushState(history.state, "", arrivedAt.href);
+    onScreen = shown();
+    document.title = answer.title;
+    await hydrate(arrived);
+  }
+
+  document.addEventListener("click", (event) => {
+    const url = taken(event);
+    if (!url) return;
+    event.preventDefault();
+    navigate(url);
+  });
+
+  // Back and Forward to an entry whose content is not on screen load it whole.
+  window.addEventListener("popstate", () => {
+    if (shown() !== onScreen) location.reload();
+  });
+})();

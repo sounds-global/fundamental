@@ -6,6 +6,11 @@ pub struct SeenRequest {
     pub method: String,
     /// The whole URL, query included — a fragment never leaves a browser.
     pub url: String,
+    /// What the browser sent it for, as DevTools names the resource type: `Document` for a page
+    /// load, `Fetch` for a script's `fetch`, `Script`, `Stylesheet`, and so on.
+    pub resource: String,
+    /// The headers the request left with, by name as sent.
+    pub headers: Vec<(String, String)>,
     /// The body, when it had one the browser would show.
     pub body: Option<String>,
     /// The answer's status, once one arrived; a redirect's is the redirect's own.
@@ -15,6 +20,15 @@ pub struct SeenRequest {
 }
 
 impl SeenRequest {
+    /// The value of the request header `name`, which matches whatever its case, when it was sent.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(sent, _)| sent.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
     /// Whether the request failed: it was answered with a client or server error, or not at all.
     ///
     /// A request still waiting for its answer has not failed.
@@ -32,10 +46,20 @@ mod tests {
         SeenRequest {
             method: "GET".to_owned(),
             url: "http://127.0.0.1/".to_owned(),
+            resource: "Document".to_owned(),
+            headers: vec![("Fundamental-Navigate".to_owned(), "1".to_owned())],
             body: None,
             status,
             failure: failure.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_header_is_found_whatever_its_case_and_an_absent_one_is_none() {
+        let request = answered(None, None);
+        assert_eq!(request.header("fundamental-navigate"), Some("1"));
+        assert_eq!(request.header("Fundamental-Navigate"), Some("1"));
+        assert_eq!(request.header("Accept"), None);
     }
 
     #[test]

@@ -16,9 +16,16 @@
 //!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
-//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and seven pages: `/` (`pages/index.rs`), with the
-//! `PageCounter` island; `/second` (`pages/second.rs`), with none; two records,
+//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with a link to
+//! each section and the `ShellCounter` island, and its pages: `/` (`pages/index.rs`), titled
+//! "Home", with the `PageCounter` island; `/second` (`pages/second.rs`), titled "Second", with
+//! none; a nested layout, `pages/people/layout.rs`, a list beside the detail of `/people/ada` or
+//! `/people/grace`; a layout under a captured segment, `pages/teams/[team]/layout.rs`, whose
+//! header names the team, above `/teams/{team}`; `/links` (`pages/links.rs`), a link for each
+//! click the navigator leaves to the browser and to `/plain` and `/apart`, two answers
+//! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
+//! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
+//! two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
 //! `/records/unfinished`, Ada's again beside `UnbundledRecordName`, an island the real bundle
