@@ -276,7 +276,9 @@
   // holder are made focusable with `tabindex="-1"`, which keeps them out of the Tab order, so
   // the next Tab reaches what follows in the content, not the shell. Focus moves without
   // scrolling: the page stays where `place` put it. Focus on the new heading is what tells a
-  // screen reader the page changed; nothing is added to the page to announce it.
+  // screen reader the page changed; nothing is added to the page to announce it. Each fallback
+  // (an `autofocus` that cannot take focus, content without an `h1`, a target that does not
+  // take focus) is logged with the address and where focus went.
   function focusArrived(holder, arrived) {
     const first = (selector) => {
       for (const element of arrived) {
@@ -289,14 +291,29 @@
     if (asking) {
       asking.focus({ preventScroll: true });
       if (document.activeElement === asking) return;
+    }
+    const heading = first("h1");
+    const target = heading ?? holder;
+    const goesTo = heading ? "heading" : "holder";
+    if (asking) {
       console.info(
-        "fundamental: the element with autofocus cannot take focus; focus goes to the heading.",
-        { url: location.href, element: asking.localName },
+        `fundamental: the element with autofocus cannot take focus; focus goes to the ${goesTo}.`,
+        { url: location.href, element: asking.localName, target: target.localName },
+      );
+    } else if (!heading) {
+      console.info(
+        "fundamental: the new content has no h1; focus goes to the holder.",
+        { url: location.href, target: target.localName },
       );
     }
-    const target = first("h1") ?? holder;
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.focus({ preventScroll: true });
+    if (document.activeElement !== target) {
+      console.info(
+        `fundamental: the ${goesTo} did not take focus; focus stays where it was.`,
+        { url: location.href, target: target.localName, focused: document.activeElement?.localName },
+      );
+    }
   }
 
   // Brings the islands in `arrived` to life, parents before their children, as the first load

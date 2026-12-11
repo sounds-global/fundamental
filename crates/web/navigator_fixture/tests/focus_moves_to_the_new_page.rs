@@ -32,6 +32,13 @@ async fn window_offset(page: &Page) -> i64 {
         .expect("the scroll offset")
 }
 
+/// Whether the console holds an info line that contains `message`.
+fn logged(page: &Page, message: &str) -> bool {
+    page.console()
+        .iter()
+        .any(|line| line.level == "info" && line.text.contains(message))
+}
+
 /// How many elements the page has outside its content, and how many announce what changes.
 async fn elements_around_the_content(page: &Page) -> (u32, u32) {
     page.eval(
@@ -103,6 +110,27 @@ async fn the_heading_takes_focus_without_scrolling_the_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn after_a_link_a_heading_below_the_window_takes_focus_where_it_is() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/links").await;
+        follow(page, "#lowered", "Lowered").await;
+        let below: bool = page
+            .eval("document.querySelector('h1').getBoundingClientRect().top > window.innerHeight")
+            .await
+            .expect("the heading is measured");
+        assert!(below, "the heading starts below the window");
+        the_heading_is_focused(page, "Lowered").await;
+        assert_eq!(
+            window_offset(page).await,
+            0,
+            "the page stays at the top, where the link put it"
+        );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn tab_from_the_heading_reaches_the_new_content() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/").await;
@@ -129,6 +157,25 @@ async fn a_field_with_autofocus_gets_focus_instead() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_field_with_autofocus_that_cannot_take_it_leaves_focus_to_the_heading() {
+    in_the_browser(async |page: &Page, fixture: &Fixture| {
+        open(page, fixture, "/links").await;
+        follow(page, "#closed", "Closed").await;
+        the_heading_is_focused(page, "Closed").await;
+        assert!(
+            logged(
+                page,
+                "the element with autofocus cannot take focus; focus goes to the heading."
+            ),
+            "{:?}",
+            page.console()
+        );
+        assert_no_console_error(page);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn content_without_a_heading_puts_focus_on_what_holds_it() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open(page, fixture, "/links").await;
@@ -138,6 +185,11 @@ async fn content_without_a_heading_puts_focus_on_what_holds_it() {
             .expect("the page is shown");
         let (tag, _, _) = focused(page).await;
         assert_eq!(tag, "main");
+        assert!(
+            logged(page, "the new content has no h1; focus goes to the holder."),
+            "{:?}",
+            page.console()
+        );
         assert_no_console_error(page);
     })
     .await;
