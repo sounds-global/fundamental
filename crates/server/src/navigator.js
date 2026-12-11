@@ -1009,6 +1009,33 @@
   // (`{ text, arrivedAt }`) when it is one to swap in. Else null: the navigation was dropped, or
   // the address is loaded whole, which is said.
   async function ask(url, cause, navigation) {
+    const result = await requestRender(url, navigation.signal);
+    if (result.failure) {
+      if (dropped(navigation, url)) return;
+      if (current === navigation) current = null;
+      fallBack(url, cause, result.failure, { error: result.error });
+      return;
+    }
+    if (current !== navigation) return;
+    if (result.foreign) {
+      current = null;
+      fallBack(url, cause, "the answer came from another origin", { answeredFrom: result.foreign });
+      return;
+    }
+    if (result.distrusted) {
+      current = null;
+      handOver(url, cause, ...result.distrusted);
+      return;
+    }
+    return result.answer;
+  }
+
+  // Makes the request for the navigation render of `url`, which `ask` and `fetchAhead` share so
+  // that what is asked, and what is trusted, is decided in one place. It answers one of:
+  // `{ failure, error }` (the request or the reading of the answer failed, `failure` saying
+  // which), `{ foreign }` (the origin the answer came from, which is not this one),
+  // `{ distrusted }` (what `distrust` says), or `{ answer }` (`{ text, arrivedAt }`).
+  async function requestRender(url, signal) {
     // Only this origin is asked: a redirect to another one fails the request rather than send it
     // there, and the address clicked is then loaded whole, where the browser follows it.
     let response;
@@ -1017,48 +1044,29 @@
         headers: { [NAVIGATE]: "1", Accept: HTML },
         credentials: "same-origin",
         mode: "same-origin",
-        signal: navigation.signal,
+        signal,
       });
     } catch (error) {
-      if (dropped(navigation, url)) return;
-      if (current === navigation) current = null;
-      fallBack(
-        url,
-        cause,
-        "the navigation render could not be fetched: the request failed, or was redirected to another origin",
-        { error },
-      );
-      return;
+      return {
+        failure:
+          "the navigation render could not be fetched: the request failed, or was redirected to another origin",
+        error,
+      };
     }
-    if (current !== navigation) return;
     const arrivedAt = new URL(response.url || url);
     // The request's same-origin mode already fails a redirect to another origin before any
     // answer exists. This check stays as a second guard, so no change to how the request is
     // made can ever let a foreign answer be read into the shell. It is checked before anything
     // of the answer is read, and it is no answer the server meant to send: it warns in every
     // build.
-    if (arrivedAt.origin !== location.origin) {
-      current = null;
-      fallBack(url, cause, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
-      return;
-    }
+    if (arrivedAt.origin !== location.origin) return { foreign: arrivedAt.origin };
     const distrusted = distrust(response);
-    if (distrusted) {
-      current = null;
-      handOver(url, cause, ...distrusted);
-      return;
-    }
-    let text;
+    if (distrusted) return { distrusted };
     try {
-      text = await response.text();
+      return { answer: { text: await response.text(), arrivedAt } };
     } catch (error) {
-      if (dropped(navigation, url)) return;
-      if (current === navigation) current = null;
-      fallBack(url, cause, "the navigation render could not be read", { error });
-      return;
+      return { failure: "the navigation render could not be read", error };
     }
-    if (current !== navigation) return null;
-    return { text, arrivedAt };
   }
 
   // Shows the answer `text`, which the server sent for `url` and ended at `arrivedAt`, in place
@@ -1116,14 +1124,14 @@
   const REST = 80;
 
   // How long a page fetched ahead is kept, in milliseconds, from the moment its answer was in;
-  // how many requests ahead are under way at once; and how many pages are kept at most.
+  // and how many requests ahead are under way at once.
   const AHEAD_KEPT = 10000;
   const AHEAD_AT_ONCE = 3;
-  const AHEAD_HELD = 10;
 
   // The pages fetched ahead, by the address without its fragment, oldest first: each is
   // `{ at, answer }`, `answer` a promise of what `ask` answers (`{ text, arrivedAt }`), or of
-  // null when the answer was one to distrust. They live in this tab's memory only: nothing is
+  // null when the answer was one to distrust. `at` is null while the request is under way, and
+  // the moment its answer was in after. They live in this tab's memory only: nothing is
   // written to any storage, and nothing is shared with another tab.
   const ahead = new Map();
 
@@ -1136,17 +1144,18 @@
   // Whether the browser asks to save data, in which case nothing is fetched ahead.
   const savingData = () => navigator.connection?.saveData === true;
 
-  // Drops the pages fetched ahead whose time is up, answered or not yet.
+  // Drops the pages fetched ahead whose time is up. A request still under way is not dropped:
+  // its address is not fetched again until its answer is in.
   function expireAhead() {
     const now = Date.now();
     for (const [key, held] of ahead) {
-      if (now - held.at >= AHEAD_KEPT) ahead.delete(key);
+      if (held.at !== null && now - held.at >= AHEAD_KEPT) ahead.delete(key);
     }
   }
 
   // The page fetched ahead for `url`, taken out of those kept so it is used once: a promise of
   // what `ask` answers, or null when none is kept or its time is up.
-  async function heldAhead(url) {
+  function heldAhead(url) {
     expireAhead();
     const key = aheadKey(url);
     const held = ahead.get(key);
@@ -1159,40 +1168,38 @@
   // it: not when one is kept or under way for its address, when the requests ahead under way
   // are all in use, or when the browser asks to save data. The answer is kept only when it is
   // one the navigator trusts; anything else (a failed request, an answer from another origin,
-  // a 401, a server error, no navigation render, not HTML) is dropped without a trace, so a
-  // click on the link asks as if nothing had been fetched. The request is no navigation: the
-  // state and the history stay as they are, and a navigation under way is not touched.
+  // a 401, a server error, no navigation render, not HTML) is dropped, so a click on the link
+  // asks as if nothing had been fetched. It leaves no trace on the page, in the state or in the
+  // history, and is logged at debug level only, as a drop that is routine and not a fault. The
+  // request is no navigation: a navigation under way is not touched.
   function fetchAhead(url) {
     if (savingData()) return;
     expireAhead();
     const key = aheadKey(url);
     if (ahead.has(key) || aheadUnderWay >= AHEAD_AT_ONCE) return;
     aheadUnderWay += 1;
-    const held = { at: Date.now(), answer: null };
-    held.answer = (async () => {
-      try {
-        const response = await fetch(url, {
-          headers: { [NAVIGATE]: "1", Accept: HTML },
-          credentials: "same-origin",
-          mode: "same-origin",
+    const held = { at: null, answer: null };
+    held.answer = requestRender(url)
+      .then((result) => {
+        if (result.answer) return result.answer;
+        const reason =
+          result.failure ??
+          (result.foreign ? "the answer came from another origin" : result.distrusted[0]);
+        console.debug(`fundamental: a page fetched ahead is dropped: ${reason}.`, {
+          url: url.href,
+          ...(result.error ? { error: result.error } : {}),
         });
-        const arrivedAt = new URL(response.url || url);
-        if (arrivedAt.origin !== location.origin || distrust(response)) return null;
-        const text = await response.text();
-        arrivedAt.hash = url.hash;
-        return { text, arrivedAt };
-      } catch (error) {
         return null;
-      } finally {
+      })
+      .finally(() => {
         aheadUnderWay -= 1;
         held.at = Date.now();
-      }
-    })().then((answer) => {
-      if (answer === null && ahead.get(key) === held) ahead.delete(key);
-      return answer;
-    });
+      })
+      .then((answer) => {
+        if (answer === null && ahead.get(key) === held) ahead.delete(key);
+        return answer;
+      });
     ahead.set(key, held);
-    while (ahead.size > AHEAD_HELD) ahead.delete(ahead.keys().next().value);
   }
 
   // Fetches ahead the page the link at `node` goes to, when the navigator would take a click on
