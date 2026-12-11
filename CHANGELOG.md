@@ -9,22 +9,6 @@ The first public release.
 
 ### Added
 
-- Every `fun add` and `fun generate` command that brings sqlx into a project makes sure the
-  workspace has the `sqlx-sqlite` patch: when the root `Cargo.toml` has none, it adds
-  `sqlx-sqlite = { git = "…fundamental" }` to `[patch.crates-io]`, creating the table or
-  extending one that holds other patches, and says so. These are `fun add app` with a server
-  surface (worker, socket, API, web or sync) or a SQL database (`--db sql`); `fun add surface`
-  with a server surface; `fun add domain` when the new domain declares `events` or
-  `sync-server` (`--with events`, `slices` or `projections`, or asked for them by an `--app`);
-  and `fun generate event`, `projection`, `slice` and `model --db sql` when they add `events`,
-  `sync-server` or the `sql` feature to a domain that lacked it. Each command writes the root
-  `Cargo.toml` once, with the patch beside its other edits, so a refused edit leaves it as it
-  was. A `sqlx-sqlite` line already there, by git or by path, is left as it is and nothing is
-  printed. A native app or surface, a CQL database, a domain declaring neither feature,
-  `fun generate action`, `fun add authz`, `fun add commands`, `fun add command`,
-  `fun add migrations` and `fun add seeds` add no patch, and a refused command still writes
-  nothing. A project whose patch was removed by hand still resolves after a SQL database is
-  added.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
@@ -1186,12 +1170,23 @@ The first public release.
 
 ### Changed
 
+- `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
+  `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
+  `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
+  a SQL database resolves with no patch. The patch `fun` used to write named a version cargo no
+  longer picks, so every cargo command in the project warned that it "was not used in the crate
+  graph". A project created before this change keeps its `[patch.crates-io]` line, which no
+  command touches: delete it when you update `fundamental`. The line points `sqlx-sqlite` at the
+  `fundamental` git repository, which no longer holds a `sqlx-sqlite` package, so once the
+  project's lock moves to a newer `fundamental` commit, cargo refuses to resolve the workspace
+  until the line is gone. This replaces the earlier entries saying that every app workspace
+  carries the patch and that `fun add` and `fun generate` add it.
 - `fun new` ends by naming the URL the workspace fetches `fundamental` from, the https URL of
   the public repository, and keeps the hint that a local checkout is used by changing the `git`
   line to a `path`. It no longer says `fundamental` is pulled from git over SSH or asks you to
   check your key: the https URL it writes needs no key. The workspace manifest, the native
-  crate's manifest, the `sqlx-sqlite` patch and the note all read the one URL, so they cannot
-  disagree. The files `fun new` writes are unchanged.
+  crate's manifest and the note all read the one URL, so they cannot disagree. The files
+  `fun new` writes are unchanged.
 - `ManualJobs::fire` now returns `Result<FireOutcome, JobError>`, where it returned
   `Result<FireOutcome, AnyError>`, so a caller matches on `NotMounted`, `SubjectRequired`,
   `ClaimFailed`, `NotClaimed` and the rest without downcasting; a job's own failure arrives as
@@ -1438,7 +1433,7 @@ The first public release.
   wired a `Runtime` and gated each surface on `surface_enabled` is gone, and with it a web
   app's `pages/document.rs` (its pages wear the app's document shell) and the per-app tracing
   setup (the `App` installs telemetry). An app crate asks for `fundamental`'s `app` feature
-  and each surface's, so the workspace always carries the `sqlx-sqlite` patch.
+  and each surface's.
 - `fun add surface worker|socket|api|sync` adds the surface's one builder line to `app()` in
   the app's `lib.rs`, right after `fundamental::app!()`, with its handlers, its mount macro
   and its `fundamental` feature, and leaves `main.rs` alone: the line is generated, so the

@@ -17,8 +17,7 @@ const EVENTS: DomainModule = DomainModule::Events;
 
 /// Write the event into the domain crate's `src/events/`, bound to `--subject` (by default
 /// `events.<name>`), and add the `events` module gated on the `events` feature, and that
-/// feature, to a domain that lacks them, each reported; adding the feature, which pulls sqlx,
-/// adds the `sqlx-sqlite` patch to a workspace that lacks it, and reports it. Then add it to the `mount_messages!`
+/// feature, to a domain that lacks them, each reported. Then add it to the `mount_messages!`
 /// list of each worker app `--app` names; at a terminal without the flag, the apps are chosen
 /// from those that depend on the domain and run a worker. Each edit is reported, and a list that
 /// cannot be edited is left with a warning and the line to paste. Each such app's dependency on
@@ -64,9 +63,7 @@ pub(crate) fn run(args: GenerateEventArgs, ctx: CommandContext) -> CliResult<()>
         args.app.as_deref(),
     )?;
     // Planned before the event is written, so a conflicting feature leaves the domain untouched.
-    let mut provision =
-        DomainProvision::plan(project.root(), &domain, &[DomainContent::Events], &[])?;
-    provision.plan_sqlx_sqlite_patch()?;
+    let provision = DomainProvision::plan(project.root(), &domain, &[DomainContent::Events], &[])?;
     let events_declared = file.write(&event_template(&name, &subject), &provision, prompts.ui())?;
 
     wiring.apply(&project, prompts.ui())?;

@@ -57,16 +57,6 @@ impl Surface {
         }
     }
 
-    /// Whether an app serving this surface pulls sqlx, and so needs the workspace's
-    /// `sqlx-sqlite` patch: every server surface does, through what its app asks of
-    /// `fundamental`; the native surface alone does not.
-    pub(crate) const fn brings_sqlx(self) -> bool {
-        match self {
-            Surface::Worker | Surface::Socket | Surface::Api | Surface::Web | Surface::Sync => true,
-            Surface::Native => false,
-        }
-    }
-
     /// The feature this surface asks of each of its app's domains: `sync-server` for the slices
     /// a sync surface serves, `events` for the messages a worker subscribes to; `None` for a
     /// surface that asks none.
@@ -108,20 +98,6 @@ mod tests {
         for surface in [Surface::Web, Surface::Native] {
             assert_eq!(surface.fundamental_feature(), None, "{surface:?}");
         }
-    }
-
-    #[test]
-    fn every_surface_but_native_brings_sqlx() {
-        for surface in [
-            Surface::Worker,
-            Surface::Socket,
-            Surface::Api,
-            Surface::Web,
-            Surface::Sync,
-        ] {
-            assert!(surface.brings_sqlx(), "{surface:?}");
-        }
-        assert!(!Surface::Native.brings_sqlx());
     }
 
     #[test]

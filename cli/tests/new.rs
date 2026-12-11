@@ -1295,29 +1295,17 @@ fn add_surface_then_builds() {
     );
 }
 
-/// Points the git sources at this checkout; `sqlx-sqlite` at its stub directory, `fundamental_build` at its own.
+/// Points the git sources at this checkout; `fundamental_build` and `fundamental_messages_build` at their own.
+/// Every manifest is rewritten, the nested crates' too (an app's islands, native and hooks).
 fn build_against_this_checkout(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let mut manifests = vec![root.join("Cargo.toml")];
     for members in ["apps", "domain"] {
-        if let Ok(crates) = fs::read_dir(root.join(members)) {
-            manifests.extend(
-                crates
-                    .flatten()
-                    .map(|member| member.path().join("Cargo.toml")),
-            );
-        }
+        manifests_under(&root.join(members), &mut manifests);
     }
-    for manifest in manifests.into_iter().filter(|m| m.exists()) {
+    for manifest in manifests {
         let patched = read(&manifest)
-            .replace(
-                &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-                &format!(
-                    "sqlx-sqlite = {{ path = {:?} }}",
-                    repo.join("vendor/sqlx-sqlite-stub")
-                ),
-            )
             .replace(
                 &format!("fundamental_build = {{ git = \"{git}\" }}"),
                 &format!(
@@ -1337,6 +1325,20 @@ fn build_against_this_checkout(root: &Path) {
                 &format!("path = {:?}", repo.display()),
             );
         fs::write(&manifest, patched).unwrap();
+    }
+}
+
+/// Adds the `Cargo.toml` of every crate under `dir`, at any depth, to `found`.
+fn manifests_under(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            manifests_under(&path, found);
+        } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
+            found.push(path);
+        }
     }
 }
 
@@ -1455,18 +1457,10 @@ fn assert_workspace_resolves(root: &Path) {
     let git = "https://github.com/sounds-global/fundamental";
     let repo = repo_root();
     let workspace_cargo = root.join("Cargo.toml");
-    let local = read(&workspace_cargo)
-        .replace(
-            &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-            &format!(
-                "sqlx-sqlite = {{ path = {:?} }}",
-                repo.join("vendor/sqlx-sqlite-stub")
-            ),
-        )
-        .replace(
-            &format!("git = \"{git}\""),
-            &format!("path = {:?}", repo.display()),
-        );
+    let local = read(&workspace_cargo).replace(
+        &format!("git = \"{git}\""),
+        &format!("path = {:?}", repo.display()),
+    );
     fs::write(&workspace_cargo, local).unwrap();
     let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
     assert!(
@@ -1512,22 +1506,18 @@ fn a_new_project_with_an_app_added_is_a_graph_cargo_resolves() {
     assert_workspace_resolves(&root);
 }
 
-/// The `sqlx-sqlite` patch `fun` writes, naming the framework's repository.
-const SQLX_SQLITE_PATCH: &str =
-    "[patch.crates-io]\nsqlx-sqlite = { git = \"https://github.com/sounds-global/fundamental\" }\n";
+/// The `sqlx-sqlite` patch an earlier `fun` wrote, which a workspace keeps until its owner removes it.
+const SQLX_SQLITE_PATCH: &str = "\n[patch.crates-io]\nsqlx-sqlite = { git = \"https://github.com/sounds-global/fundamental\" }\n";
 
-/// A worker project with no database whose `sqlx-sqlite` patch was removed by hand.
-fn unpatched_worker_project() -> (TempDir, PathBuf) {
+/// A worker project whose workspace still carries the `sqlx-sqlite` patch an earlier `fun` wrote.
+fn patched_worker_project() -> (TempDir, PathBuf) {
     let (tmp, root) = worker_project();
-    remove_the_sqlx_sqlite_patch(&root);
-    (tmp, root)
-}
-
-/// Removes the `sqlx-sqlite` patch from the workspace manifest at `root`, when it has one.
-fn remove_the_sqlx_sqlite_patch(root: &Path) {
     let manifest = root.join("Cargo.toml");
-    fs::write(&manifest, read(&manifest).replace(SQLX_SQLITE_PATCH, "")).unwrap();
-    assert!(!read(&manifest).contains("sqlx-sqlite"));
+    let mut text = read(&manifest);
+    assert!(!text.contains("[patch"), "{text}");
+    text.push_str(SQLX_SQLITE_PATCH);
+    fs::write(&manifest, text).unwrap();
+    (tmp, root)
 }
 
 /// Adds the worker app `billing` with the database `db` to the project at `root`; its stdout.
@@ -1549,77 +1539,94 @@ fn add_billing_app_with_db(root: &Path, db: &str) -> String {
     String::from_utf8(out.stdout).expect("stdout is utf-8")
 }
 
-#[test]
-fn adding_a_sql_database_to_a_workspace_without_the_patch_adds_it_and_says_so() {
-    let (_tmp, root) = unpatched_worker_project();
-
-    let stdout = add_billing_app_with_db(&root, "sql");
-
-    let manifest = read(&root.join("Cargo.toml"));
-    assert_eq!(
-        manifest.matches("[patch.crates-io]").count(),
-        1,
-        "{manifest}"
-    );
-    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
-    assert!(
-        stdout.contains("added the `sqlx-sqlite` patch to Cargo.toml"),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn adding_a_sql_database_to_a_workspace_with_the_patch_keeps_its_one_line_quietly() {
-    let (_tmp, root) = worker_project();
-
-    let stdout = add_billing_app_with_db(&root, "sql");
-
-    let manifest = read(&root.join("Cargo.toml"));
-    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
-    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
-}
-
-#[test]
-fn adding_a_native_app_with_a_cql_database_adds_no_patch() {
-    let (_tmp, root) = unpatched_worker_project();
-
-    let stdout = fun_stdout(
-        &root,
-        &[
-            "add",
-            "app",
-            "desk",
-            "--surfaces",
-            "native",
-            "--db",
-            "cql",
-            "--yes",
-        ],
-    );
-
-    let manifest = read(&root.join("Cargo.toml"));
-    assert!(!manifest.contains("[patch.crates-io]"), "{manifest}");
-    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
-}
-
 /// rusqlite, which a native app pulls, and sqlx, which a SQL database pulls, resolve together
-/// only through the patch. Slow and bounded: `builds`, in `rebuilds`, puts it in the
-/// `cargo-builds` group of `.config/nextest.toml`, out of the default run.
+/// with no patch. Slow and bounded: `builds` puts it in the `cargo-builds` group of
+/// `.config/nextest.toml`, out of the default run.
 #[test]
-fn adding_a_sql_database_rebuilds_a_removed_patch_and_cargo_resolves_the_project() {
+fn a_native_project_given_a_sql_database_builds_a_graph_with_no_patch() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "native", "--yes"]);
-    remove_the_sqlx_sqlite_patch(&root);
-    add_billing_app_with_db(&root, "sql");
+    let stdout = add_billing_app_with_db(&root, "sql");
 
-    assert_eq!(
-        read(&root.join("Cargo.toml"))
-            .matches("[patch.crates-io]")
-            .count(),
-        1
+    assert_no_patch(&root, &stdout);
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, "native with sql");
+}
+
+/// `fun new <name> <extra> --yes`, pointed at this checkout: its workspace patches no crate, and
+/// cargo resolves it without the warning a patch outside the crate graph prints on every command.
+/// Each `name` resolves in a build directory of its own.
+fn assert_new_project_resolves_with_no_patch(name: &str, extra: &[&str]) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join(name);
+    let mut args = extra.to_vec();
+    args.push("--yes");
+    run_new(name, &root, &args);
+    let manifest = read(&root.join("Cargo.toml"));
+    assert!(
+        !manifest.contains("[patch") && !manifest.contains("sqlx-sqlite"),
+        "the {extra:?} workspace patches a crate:\n{manifest}"
     );
-    assert_workspace_resolves(&root);
+    assert_resolves_against_this_checkout_with_no_patch_warning(&root, &format!("{extra:?}"));
+}
+
+/// Points every manifest of the workspace at `root`, nested crates' too, at this checkout, and
+/// asserts cargo resolves it without the warning a patch outside the crate graph prints on every
+/// command. `label` names the workspace in a failure.
+fn assert_resolves_against_this_checkout_with_no_patch_warning(root: &Path, label: &str) {
+    build_against_this_checkout(root);
+
+    let metadata = cargo_in_generated(root, &["metadata", "--format-version", "1"]);
+
+    let stderr = String::from_utf8_lossy(&metadata.stderr);
+    assert!(
+        metadata.status.success(),
+        "the {label} workspace does not resolve:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("was not used in the crate graph"),
+        "the {label} workspace warns of an unused patch:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_new_library_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchlib", &[]);
+}
+
+#[test]
+fn a_new_worker_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchworker", &["--surfaces", "worker"]);
+}
+
+#[test]
+fn a_new_socket_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchsocket", &["--surfaces", "socket"]);
+}
+
+#[test]
+fn a_new_api_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchapi", &["--surfaces", "api"]);
+}
+
+#[test]
+fn a_new_web_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchweb", &["--surfaces", "web"]);
+}
+
+#[test]
+fn a_new_web_project_with_a_sql_database_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchwebsql", &["--surfaces", "web", "--db", "sql"]);
+}
+
+#[test]
+fn a_new_sync_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchsync", &["--surfaces", "sync"]);
+}
+
+#[test]
+fn a_new_native_project_builds_a_graph_with_no_patch() {
+    assert_new_project_resolves_with_no_patch("patchnative", &["--surfaces", "native"]);
 }
 
 /// Runs `fun` with `args` in the project at `root`, which must succeed; its stdout.
@@ -1629,98 +1636,81 @@ fn fun_stdout(root: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).expect("stdout is utf-8")
 }
 
-/// The line `fun` prints when it adds the `sqlx-sqlite` patch.
-const PATCH_ADDED: &str = "added the `sqlx-sqlite` patch to Cargo.toml";
-
-/// Asserts the workspace at `root` patches `sqlx-sqlite` once and `stdout` says it was added.
-fn assert_patch_added(root: &Path, stdout: &str) {
-    let manifest = read(&root.join("Cargo.toml"));
-    assert_eq!(
-        manifest.matches("[patch.crates-io]").count(),
-        1,
-        "{manifest}"
-    );
-    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
-    assert!(stdout.contains(PATCH_ADDED), "{stdout}");
-}
-
-/// Asserts the workspace at `root` has no `sqlx-sqlite` patch and `stdout` names none.
+/// Asserts the workspace at `root` patches no crate and `stdout` names no `sqlx-sqlite` patch.
 fn assert_no_patch(root: &Path, stdout: &str) {
     let manifest = read(&root.join("Cargo.toml"));
+    assert!(!manifest.contains("[patch"), "{manifest}");
     assert!(!manifest.contains("sqlx-sqlite"), "{manifest}");
     assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
 }
 
 #[test]
-fn adding_an_app_with_a_server_surface_and_no_database_adds_the_patch() {
-    let (_tmp, root) = unpatched_worker_project();
+fn adding_an_app_adds_no_patch_whatever_its_surfaces_and_database() {
+    for (surfaces, db) in [
+        ("worker", Some("sql")),
+        ("api", None),
+        ("web", None),
+        ("native", None),
+        ("native", Some("cql")),
+    ] {
+        let (_tmp, root) = worker_project();
+        let mut args = vec!["add", "app", "billing", "--surfaces", surfaces, "--yes"];
+        if let Some(db) = db {
+            args.extend(["--db", db]);
+        }
 
-    let stdout = fun_stdout(
-        &root,
-        &["add", "app", "billing", "--surfaces", "api", "--yes"],
-    );
+        let stdout = fun_stdout(&root, &args);
 
-    assert_patch_added(&root, &stdout);
-}
-
-#[test]
-fn adding_a_native_app_with_no_database_adds_no_patch() {
-    let (_tmp, root) = unpatched_worker_project();
-
-    let stdout = fun_stdout(
-        &root,
-        &["add", "app", "desk", "--surfaces", "native", "--yes"],
-    );
-
-    assert_no_patch(&root, &stdout);
-}
-
-#[test]
-fn adding_a_server_surface_adds_the_patch_to_a_workspace_without_it() {
-    for kind in ["api", "socket", "sync", "web"] {
-        let (_tmp, root) = unpatched_worker_project();
-
-        let stdout = fun_stdout(&root, &["add", "surface", kind]);
-
-        assert_patch_added(&root, &stdout);
+        assert_no_patch(&root, &stdout);
     }
 }
 
 #[test]
-fn adding_a_worker_surface_adds_the_patch_to_a_workspace_without_it() {
+fn adding_a_surface_adds_no_patch() {
+    for kind in ["api", "socket", "sync", "web", "native"] {
+        let (_tmp, root) = worker_project();
+
+        let stdout = fun_stdout(&root, &["add", "surface", kind]);
+
+        assert_no_patch(&root, &stdout);
+    }
+}
+
+#[test]
+fn adding_a_worker_surface_adds_no_patch() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("app");
     run_new("app", &root, &["--surfaces", "api", "--yes"]);
-    remove_the_sqlx_sqlite_patch(&root);
 
     let stdout = fun_stdout(&root, &["add", "surface", "worker"]);
-
-    assert_patch_added(&root, &stdout);
-}
-
-#[test]
-fn adding_a_server_surface_to_a_workspace_with_the_patch_leaves_its_manifest_as_it_was() {
-    let (_tmp, root) = worker_project();
-    let before = read(&root.join("Cargo.toml"));
-
-    let stdout = fun_stdout(&root, &["add", "surface", "api"]);
-
-    assert_eq!(read(&root.join("Cargo.toml")), before);
-    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
-}
-
-#[test]
-fn adding_the_native_surface_adds_no_patch() {
-    let (_tmp, root) = unpatched_worker_project();
-
-    let stdout = fun_stdout(&root, &["add", "surface", "native"]);
 
     assert_no_patch(&root, &stdout);
 }
 
 #[test]
-fn a_refused_surface_writes_no_patch() {
-    let (_tmp, root) = unpatched_worker_project();
+fn adding_to_a_workspace_with_the_patch_leaves_the_patch_as_it_was() {
+    let (_tmp, root) = patched_worker_project();
+
+    let stdouts = [
+        fun_stdout(&root, &["add", "surface", "api"]),
+        add_billing_app_with_db(&root, "sql"),
+        fun_stdout(
+            &root,
+            &["add", "domain", "ledger", "--with", "events", "--yes"],
+        ),
+    ];
+
+    let manifest = read(&root.join("Cargo.toml"));
+    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
+    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
+    for stdout in stdouts {
+        assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
+    }
+}
+
+#[test]
+fn a_refused_surface_leaves_the_workspace_manifest_as_it_was() {
+    let (_tmp, root) = worker_project();
     let before = read(&root.join("Cargo.toml"));
 
     let out = fun_in(&root, &["add", "surface", "api", "--app", "nowhere"]);
@@ -1730,8 +1720,8 @@ fn a_refused_surface_writes_no_patch() {
 }
 
 #[test]
-fn a_refused_app_writes_no_patch() {
-    let (_tmp, root) = unpatched_worker_project();
+fn a_refused_app_leaves_the_workspace_manifest_as_it_was() {
+    let (_tmp, root) = worker_project();
     let before = read(&root.join("Cargo.toml"));
 
     let out = fun_in(&root, &["add", "app", "main", "--surfaces", "api", "--yes"]);
@@ -1740,32 +1730,24 @@ fn a_refused_app_writes_no_patch() {
     assert_eq!(read(&root.join("Cargo.toml")), before);
 }
 
-/// A library-only project, whose workspace has no app and so no `sqlx-sqlite` patch.
+/// A library-only project, whose workspace has no app.
 fn library_project() -> (TempDir, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("acme");
     run_new("acme", &root, &["--yes"]);
-    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
+    assert!(!read(&root.join("Cargo.toml")).contains("[patch"));
     (tmp, root)
 }
 
 #[test]
-fn adding_a_domain_with_events_or_slices_adds_the_patch_to_a_workspace_without_it() {
-    for with in ["events", "slices", "projections"] {
-        let (_tmp, root) = library_project();
-
-        let stdout = fun_stdout(
-            &root,
-            &["add", "domain", "billing", "--with", with, "--yes"],
-        );
-
-        assert_patch_added(&root, &stdout);
-    }
-}
-
-#[test]
-fn adding_a_domain_that_declares_nothing_bringing_sqlx_adds_no_patch() {
-    for with in ["none", "models,actions,authz,messages"] {
+fn adding_a_domain_adds_no_patch_whatever_it_declares() {
+    for with in [
+        "events",
+        "slices",
+        "projections",
+        "none",
+        "models,actions,authz,messages",
+    ] {
         let (_tmp, root) = library_project();
 
         let stdout = fun_stdout(
@@ -1778,22 +1760,7 @@ fn adding_a_domain_that_declares_nothing_bringing_sqlx_adds_no_patch() {
 }
 
 #[test]
-fn adding_a_domain_with_events_to_a_workspace_with_the_patch_keeps_its_one_line() {
-    let (_tmp, root) = worker_project();
-
-    let stdout = fun_stdout(
-        &root,
-        &["add", "domain", "billing", "--with", "events", "--yes"],
-    );
-
-    let manifest = read(&root.join("Cargo.toml"));
-    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
-    assert!(manifest.contains(SQLX_SQLITE_PATCH), "{manifest}");
-    assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
-}
-
-#[test]
-fn a_refused_domain_writes_no_patch() {
+fn a_refused_domain_leaves_the_workspace_manifest_as_it_was() {
     let (_tmp, root) = library_project();
     let before = read(&root.join("Cargo.toml"));
 

@@ -12,12 +12,15 @@ comments, order and spacing. A member crate's manifest is a `CrateManifest` inst
 - A command reads the manifest once and writes it once (`load`, the edits, `save`), so a refused
   edit leaves the file as it was. A shared edit gets a static form taking the root, which does
   the load, the edit and the save for its callers; an edit some callers need too is a parameter
-  of that form, not a second static call. `list_workspace_members(root, members, sqlx_sqlite,
-  ui)` lists members and makes the `sqlx-sqlite` patch as a `SqlxSqlitePatch` (`Ensure` or
-  `Leave`) says; a command holding its own loaded manifest calls `make_sqlx_sqlite_patch` on it.
-- Code that already holds a loaded manifest for another reason stages its edit there and saves
-  it in its own write step: `DomainProvision::plan_sqlx_sqlite_patch` stages the patch in the
-  manifest `plan` loaded, and `apply` saves it, so a refusal comes before anything is written.
+  of that form, not a second static call: `list_workspace_members(root, members)` loads, lists
+  and saves only when a member was added.
+- Several edits of one command go in one write step: `register_in_workspace` in
+  `fun add domain` loads the manifest, lists the domain in `members`, declares it in
+  `[workspace.dependencies]` and saves once, after every refusal the command can make.
+- Code that only asks the manifest something (`declares_workspace_dependency`) loads it and
+  never saves it.
+- A command leaves every table it does not own byte-for-byte: an edit of `members` keeps a
+  `[patch.crates-io]` or `[profile.*]` the developer wrote exactly as it was.
 - Save only when something changed, so a manifest that already holds the entry stays
   byte-for-byte the same, and report the edit on the `Ui` after the save, never before it.
 - A new table is written after the others. Give it a blank line before its header with
@@ -26,10 +29,9 @@ comments, order and spacing. A member crate's manifest is a `CrateManifest` inst
 
 ```rust
 let mut workspace = WorkspaceManifest::load(root)?;
-if workspace.ensure_some_entry()? {
-    workspace.save()?;
-    ui.status("added <the entry> to Cargo.toml");
-}
+workspace.ensure_workspace_member(domain.dir())?;
+workspace.declare_workspace_path_dependency(domain.package(), domain.dir())?;
+workspace.save()?;
 ```
 
 ## Avoid
@@ -38,12 +40,15 @@ if workspace.ensure_some_entry()? {
   developer wrote, and a table header written twice makes the file invalid TOML.
 - Saving unconditionally after an edit that may change nothing: re-serialising is not
   guaranteed to keep every byte.
-- Two static edits in one command (say the members, then the patch): that is two loads and two
-  saves, and a refusal in the second leaves the first written.
-- A bare `bool` switching an edit on: pass `SqlxSqlitePatch`, decided where the command knows
-  what it brings, which also logs the branch that leaves the patch alone.
+- Two static edits in one command (say the members, then a dependency): that is two loads and
+  two saves, and a refusal in the second leaves the first written.
+- A bare `bool` switching how an edit is made: pass an enum naming each way, as
+  `CrateManifest::ensure_crate_feature` takes `FeatureListGrowth::FirstInExisting` (edit only a
+  list the developer already wrote) or `FeatureListGrowth::Appended` (write the list when it is
+  not there).
+- A `[patch.crates-io]` for sqlx's SQLite driver: see `practices/sqlx/sqlite-resolution.md`.
 
 ## Source
 
-`cli/src/helpers/workspace_manifest.rs` and `cli/src/helpers/domain_provision.rs`, toml_edit
-0.25; checked 2026-12-11.
+`cli/src/helpers/workspace_manifest.rs`, `cli/src/commands/add/domain.rs` and
+`cli/src/helpers/feature_list_growth.rs`, toml_edit 0.25; checked 2026-12-11.

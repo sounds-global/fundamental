@@ -17,9 +17,7 @@ const PROJECTIONS: DomainModule = DomainModule::Projections;
 
 /// Write the projection into the domain crate's `src/projections/`, naming each `--source` model
 /// it is recomputed from, and add the `projections` module gated on the `sync-server` feature
-/// and the sync features to a domain that lacks them, each reported; adding `sync-server`, which
-/// pulls sqlx, adds the `sqlx-sqlite` patch to a workspace that lacks it, and reports it. Then
-/// add it to the
+/// and the sync features to a domain that lacks them, each reported. Then add it to the
 /// `mount_projections!` list of each sync app `--app` names that runs a server; at a terminal
 /// without the flag, the apps are chosen from those that depend on the domain and serve
 /// projections. Each edit is reported, and a list that cannot be edited is left with a warning
@@ -67,9 +65,8 @@ pub(crate) fn run(args: GenerateProjectionArgs, ctx: CommandContext) -> CliResul
         args.app.as_deref(),
     )?;
     // Planned before the projection is written, so a conflicting feature leaves the domain untouched.
-    let mut provision =
+    let provision =
         DomainProvision::plan(project.root(), &domain, &[DomainContent::Projections], &[])?;
-    provision.plan_sqlx_sqlite_patch()?;
     let projections_declared = file.write(
         &projection_template(&name, &sources),
         &provision,

@@ -107,9 +107,6 @@ pub(super) fn workspace_cargo_toml(plan: &ProjectPlan) -> String {
              tauri-plugin = \"2\"\n",
         );
     }
-    if plan.brings_sqlx() {
-        out.push_str(&sql_sqlite_patch());
-    }
     out.push_str(&readability_lints_toml());
     out.push_str(TEST_PROFILE);
     out
@@ -173,11 +170,6 @@ pub(super) fn nextest_toml() -> String {
      [profile.agent.junit]\n\
      path = \"junit.xml\"\n"
         .to_string()
-}
-
-/// sqlx and rusqlite cannot co-resolve `libsqlite3-sys`, and `[patch]` never propagates, so every consumer repeats it.
-fn sql_sqlite_patch() -> String {
-    format!("\n[patch.crates-io]\nsqlx-sqlite = {{ git = \"{FUNDAMENTAL_GIT}\" }}\n")
 }
 
 /// The root `.gitignore`.
@@ -1263,32 +1255,20 @@ mod tests {
     }
 
     #[test]
-    fn sql_plan_emits_the_sqlx_sqlite_patch() {
+    fn no_workspace_patches_a_crate_whatever_its_surfaces_and_databases() {
         use crate::engine::Engine;
 
-        let workspace =
-            workspace_cargo_toml(&plan(&[Surface::Web]).with_databases(vec![Engine::SqlDb]));
-        assert!(workspace.contains("[patch.crates-io]"), "{workspace}");
-        assert!(
-            workspace.contains(&format!("sqlx-sqlite = {{ git = \"{FUNDAMENTAL_GIT}\" }}")),
-            "{workspace}"
-        );
-    }
-
-    #[test]
-    fn every_app_with_a_server_surface_emits_the_sqlx_sqlite_patch() {
-        use crate::engine::Engine;
-
-        let workspace =
-            workspace_cargo_toml(&plan(&[Surface::Api]).with_databases(vec![Engine::CqlDb]));
-        assert!(workspace.contains("sqlx-sqlite"), "{workspace}");
-        assert!(workspace_cargo_toml(&plan(&[Surface::Worker])).contains("[patch.crates-io]"));
-    }
-
-    #[test]
-    fn an_appless_plan_omits_the_sqlx_sqlite_patch() {
-        let workspace = workspace_cargo_toml(&plan(&[]));
-        assert!(!workspace.contains("[patch.crates-io]"), "{workspace}");
+        for plan in [
+            plan(&[]),
+            plan(&[Surface::Web]),
+            plan(&[Surface::Web]).with_databases(vec![Engine::SqlDb]),
+            plan(&[Surface::Api]).with_databases(vec![Engine::CqlDb]),
+            plan(&[Surface::Worker, Surface::Sync, Surface::Native]),
+        ] {
+            let workspace = workspace_cargo_toml(&plan);
+            assert!(!workspace.contains("[patch"), "{workspace}");
+            assert!(!workspace.contains("sqlx-sqlite"), "{workspace}");
+        }
     }
 
     #[test]

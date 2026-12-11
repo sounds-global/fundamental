@@ -1352,30 +1352,17 @@ fn webkit2gtk_available() -> bool {
         .unwrap_or(false)
 }
 
-/// Points `fundamental` and the `sqlx-sqlite` stub at this checkout, for an offline build.
+/// Points `fundamental` at this checkout, for an offline build.
 fn point_at_local_repo(root: &Path) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("cli crate has a parent (the workspace root)");
-    let stub = repo.join("vendor/sqlx-sqlite-stub");
     let git = "https://github.com/sounds-global/fundamental";
     let cargo_path = root.join("Cargo.toml");
-    let mut cargo = read(&cargo_path)
-        .replace(
-            &format!("fundamental = {{ git = \"{git}\" }}"),
-            &format!("fundamental = {{ path = \"{}\" }}", repo.display()),
-        )
-        .replace(
-            &format!("sqlx-sqlite = {{ git = \"{git}\" }}"),
-            &format!("sqlx-sqlite = {{ path = \"{}\" }}", stub.display()),
-        );
-    // A db-less project has no `sqlx-sqlite` patch yet, but a YSQL model needs one.
-    if !cargo.contains("sqlx-sqlite") {
-        cargo.push_str(&format!(
-            "\n[patch.crates-io]\nsqlx-sqlite = {{ path = \"{}\" }}\n",
-            stub.display()
-        ));
-    }
+    let cargo = read(&cargo_path).replace(
+        &format!("fundamental = {{ git = \"{git}\" }}"),
+        &format!("fundamental = {{ path = \"{}\" }}", repo.display()),
+    );
     fs::write(&cargo_path, cargo).unwrap();
 
     // A domain with messages builds them with `fundamental_messages_build`, a build dependency.
@@ -2663,76 +2650,49 @@ fn generate_event_takes_no_force_flag() {
     assert_takes_no_force_flag(&["generate", "event", "order_placed", "--force"]);
 }
 
-/// Runs `fun <args>` in a library-only project, whose workspace has no `sqlx-sqlite` patch, and
-/// asserts the root `Cargo.toml` then patches it once and the output says it was added.
-fn assert_adds_the_sqlx_sqlite_patch(args: &[&str]) {
+/// Runs `fun <args>` in a library-only project and asserts the root `Cargo.toml` still patches no
+/// crate and the output names no `sqlx-sqlite` patch.
+fn assert_adds_no_patch(args: &[&str]) {
     let (_tmp, root) = new_project("acme", &["--yes"]);
-    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
 
     let out = run_in(&root, args);
     assert!(out.status.success(), "fun {args:?} failed: {out:?}");
 
     let manifest = read(&root.join("Cargo.toml"));
-    assert_eq!(
-        manifest.matches("[patch.crates-io]").count(),
-        1,
-        "{manifest}"
-    );
-    assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("added the `sqlx-sqlite` patch to Cargo.toml"),
-        "{stdout}"
-    );
-}
-
-#[test]
-fn generating_an_event_into_a_domain_without_events_adds_the_sqlx_sqlite_patch() {
-    assert_adds_the_sqlx_sqlite_patch(&["generate", "event", "order_placed"]);
-}
-
-#[test]
-fn generating_a_projection_into_a_domain_without_the_sync_server_adds_the_sqlx_sqlite_patch() {
-    assert_adds_the_sqlx_sqlite_patch(&[
-        "generate",
-        "projection",
-        "summary",
-        "--source",
-        "Message",
-    ]);
-}
-
-#[test]
-fn generating_a_slice_into_a_domain_without_the_sync_server_adds_the_sqlx_sqlite_patch() {
-    assert_adds_the_sqlx_sqlite_patch(&["generate", "slice", "mine"]);
-}
-
-#[test]
-fn generating_a_sql_model_into_a_domain_without_the_sql_feature_adds_the_sqlx_sqlite_patch() {
-    assert_adds_the_sqlx_sqlite_patch(&["generate", "model", "Post", "--db", "sql"]);
-}
-
-#[test]
-fn generating_an_action_adds_no_sqlx_sqlite_patch() {
-    let (_tmp, root) = new_project("acme", &["--yes"]);
-    let before = read(&root.join("Cargo.toml"));
-
-    let out = run_in(&root, &["generate", "action", "greet"]);
-    assert!(out.status.success(), "generate action failed: {out:?}");
-
-    assert_eq!(read(&root.join("Cargo.toml")), before);
+    assert!(!manifest.contains("[patch"), "{manifest}");
+    assert!(!manifest.contains("sqlx-sqlite"), "{manifest}");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("sqlx-sqlite"), "{stdout}");
 }
 
 #[test]
-fn generating_a_cql_model_adds_no_sqlx_sqlite_patch() {
-    let (_tmp, root) = new_project("acme", &["--yes"]);
+fn generating_an_event_into_a_domain_without_events_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "event", "order_placed"]);
+}
 
-    let out = run_in(&root, &["generate", "model", "Post", "--db", "cql"]);
-    assert!(out.status.success(), "generate model failed: {out:?}");
+#[test]
+fn generating_a_projection_into_a_domain_without_the_sync_server_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "projection", "summary", "--source", "Message"]);
+}
 
-    assert!(!read(&root.join("Cargo.toml")).contains("sqlx-sqlite"));
+#[test]
+fn generating_a_slice_into_a_domain_without_the_sync_server_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "slice", "mine"]);
+}
+
+#[test]
+fn generating_a_sql_model_into_a_domain_without_the_sql_feature_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "model", "Post", "--db", "sql"]);
+}
+
+#[test]
+fn generating_an_action_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "action", "greet"]);
+}
+
+#[test]
+fn generating_a_cql_model_adds_no_patch() {
+    assert_adds_no_patch(&["generate", "model", "Post", "--db", "cql"]);
 }
 
 #[test]
