@@ -2,7 +2,9 @@
 //
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
-// shell, everything outside that slot, keeps its nodes. Back and Forward to an entry whose
+// shell, everything outside that slot, keeps its nodes. The head follows the new page: its
+// title, and its page values (description, canonical, alternates, social tags, structured
+// data) by key; every other node of the head stays. Back and Forward to an entry whose
 // content is not on screen show its page the same way, without adding an entry. Every click it
 // does not take is the browser's, and every answer it does not expect ends in a full page load
 // of the address.
@@ -11,6 +13,13 @@
 // page's own script stored there, and nothing else of the navigator's. An entry whose state a
 // page's script set to something other than a plain object keeps that value and goes without a
 // key, and the navigator says so in the console.
+//
+// It takes scroll restoration over from the browser. When an entry is left, the positions of
+// the window and of the elements around the slots that scroll on their own are remembered by
+// the entry's key, in the tab's memory: numbers, nothing else. A new page starts at the top of
+// each; Back and Forward put each where the person left the entry. The positions are written
+// at once, in the same task that puts the content in place, so the page is never seen at
+// another place first and no smooth scrolling a page's CSS asks for animates them.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -30,6 +39,21 @@
 
   // The name of the entry's key in a history entry's state.
   const ENTRY = "fundamental:entry";
+
+  // The `<meta name>` that names the app's build (`BUILD_META` on the server): the
+  // navigator's own, never a page value.
+  const BUILD = "fundamental-build";
+
+  // The type of a structured data block, which the browser never runs.
+  const LD_JSON = "application/ld+json";
+
+  // The attributes of a head value the navigator writes, by its tag. Nothing else is copied
+  // from an answer, so no handler and no other kind of link arrives with a value.
+  const VALUE_ATTRIBUTES = Object.freeze({
+    meta: ["name", "property", "content"],
+    link: ["rel", "href", "hreflang", "type", "title", "media"],
+    script: ["type"],
+  });
 
   // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
   // whose entry is already the current one.
@@ -68,12 +92,31 @@
     return key;
   }
 
+  // The key the current entry holds, without giving it one; null when it holds none.
+  function entryKey() {
+    const state = history.state;
+    if (state === null || typeof state !== "object") return null;
+    return typeof state[ENTRY] === "string" ? state[ENTRY] : null;
+  }
+
   // The address the content on screen belongs to, without its fragment.
   const shown = () => location.origin + location.pathname + location.search;
   let onScreen = shown();
 
   // The navigation under way, so a newer one supersedes it.
   let current = null;
+
+  // The key of the entry whose content is on screen: the entry Back or Forward leaves, which is
+  // no longer the current one when `popstate` arrives.
+  let entryOnScreen = null;
+
+  // The scroll positions of each entry left, by its key: the window's `[left, top]`, and each
+  // scrolling element around the slots as `[steps, left, top]`, `steps` counted up from the
+  // innermost slot.
+  const positions = new Map();
+
+  // The `overflow` values that let an element's content scroll.
+  const SCROLLING = new Set(["auto", "scroll", "overlay"]);
 
   // The opening comments of `doc`'s slots, in document order: outermost first.
   function slots(doc) {
@@ -86,6 +129,71 @@
   }
 
   const keyOf = (opening) => opening.data.slice(OPEN.length);
+
+  // Whether `element` lets its content scroll.
+  function scrolls(element) {
+    const style = getComputedStyle(element);
+    return SCROLLING.has(style.overflowX) || SCROLLING.has(style.overflowY);
+  }
+
+  // The elements around the slots of the page on screen that scroll on their own, each with how
+  // many steps up from the innermost slot it is: every element that holds the innermost slot and
+  // lets its content scroll, but the root and the body, whose scroll is the window's. A content
+  // pane inside a fixed shell is one; a sidebar beside the content holds no slot and is none.
+  function scrollers() {
+    const all = slots(document);
+    const found = [];
+    if (all.length === 0) return found;
+    let steps = 0;
+    for (
+      let element = all[all.length - 1].parentElement;
+      element && element !== document.body && element !== root;
+      element = element.parentElement
+    ) {
+      if (scrolls(element)) found.push([steps, element]);
+      steps += 1;
+    }
+    return found;
+  }
+
+  // Remembers where the window and the scrolling elements around the slots are, for the entry
+  // `key` that is being left by the `CAUSE` `cause`. An entry without a key is not remembered,
+  // which is logged: Back or Forward to it later puts its page at the top.
+  function remember(key, cause) {
+    if (key === null) {
+      console.info(
+        "fundamental: the entry being left has no key; its scroll positions are not remembered.",
+        { url: location.href, cause },
+      );
+      return;
+    }
+    positions.set(key, {
+      window: [window.scrollX, window.scrollY],
+      elements: scrollers().map(([steps, element]) => [steps, element.scrollLeft, element.scrollTop]),
+    });
+  }
+
+  // Puts the page just shown at its place, at once: Back and Forward put the window and each
+  // scrolling element around the slots where the person left the entry; a new page, and an
+  // entry with nothing remembered, starts at the top of each. Positions live only in the tab's
+  // memory, so after a reload Back and Forward find none; that is logged. `instant` overrides
+  // the smooth scrolling a page's CSS may ask for.
+  function place(cause) {
+    const left =
+      cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (cause === CAUSE.HISTORY && left === undefined) {
+      console.info(
+        "fundamental: no scroll positions are remembered for this entry; its page starts at the top.",
+        { url: location.href, entry: entryOnScreen, cause },
+      );
+    }
+    for (const [steps, element] of scrollers()) {
+      const at = left?.elements.find(([held]) => held === steps);
+      element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
+    }
+    const [x, y] = left ? left.window : [0, 0];
+    window.scrollTo({ left: x, top: y, behavior: "instant" });
+  }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
   function closingOf(opening) {
@@ -204,6 +312,102 @@
     return each("__hydrateWithin", arrived, "an island that arrived by navigation did not start.");
   }
 
+  // What kind of page value `element` of a head is, or null when it is none: a meta tag on
+  // `property` (Open Graph), a named meta tag, the canonical link, an alternate link, or a
+  // structured data block. Every named meta tag but the viewport and the build's name is a page
+  // value, not only the description and Twitter's tags: a page writes any of them
+  // (`PageContext::add_meta`), and one left from the page before (`robots`, `theme-color`) would
+  // describe a page no longer shown. The character set, the viewport, the build's name,
+  // stylesheets and every script that can run are no page value.
+  function valueKind(element) {
+    const attribute = (name) => (element.getAttribute(name) ?? "").trim().toLowerCase();
+    switch (element.localName) {
+      case "meta": {
+        if (element.hasAttribute("property")) return `property:${attribute("property")}`;
+        if (!element.hasAttribute("name")) return null;
+        const name = attribute("name");
+        return name === "viewport" || name === BUILD ? null : `name:${name}`;
+      }
+      case "link": {
+        const rel = attribute("rel");
+        if (rel === "canonical") return "canonical";
+        if (rel === "alternate") return `alternate:${attribute("hreflang")}:${attribute("type")}`;
+        return null;
+      }
+      case "script":
+        return attribute("type") === LD_JSON ? "structured-data" : null;
+      default:
+        return null;
+    }
+  }
+
+  // The page values of `head`, in order, each with its key: its kind and how many of that kind
+  // come before it, so a kind a page writes twice (`og:locale:alternate`) keeps both.
+  function headValues(head) {
+    const counted = new Map();
+    const values = [];
+    for (const element of head.children) {
+      const kind = valueKind(element);
+      if (kind === null) continue;
+      const before = counted.get(kind) ?? 0;
+      counted.set(kind, before + 1);
+      values.push([`${kind}#${before}`, element]);
+    }
+    return values;
+  }
+
+  // Writes onto `element` the value `incoming` holds: its attributes the navigator writes, and
+  // a data block's text. Each is set as an attribute or as text, never parsed as markup.
+  function align(element, incoming) {
+    for (const name of VALUE_ATTRIBUTES[element.localName]) {
+      const value = incoming.getAttribute(name);
+      if (value === null) element.removeAttribute(name);
+      else if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+    }
+    if (element.localName === "script" && element.textContent !== incoming.textContent) {
+      element.textContent = incoming.textContent;
+    }
+  }
+
+  // A new element of this document holding the value `incoming` holds. A structured data block
+  // gets its type before it is put in, so it is a data block from the start and never runs.
+  function headValue(incoming) {
+    const element = document.createElement(incoming.localName);
+    align(element, incoming);
+    return element;
+  }
+
+  // Brings the head in line with `answer`'s: the title is replaced, and each page value is
+  // matched by its key. A value in both is the same node with the answer's value; a value only
+  // the page on screen has is removed; one only the answer has is put in, beside the others.
+  // Every other node of the head stays as it is.
+  function followHead(answer) {
+    document.title = answer.title;
+    const head = document.head;
+    if (!head || !answer.head) {
+      console.warn(
+        "fundamental: a head to compare is missing; the head keeps the previous page's values.",
+        { url: location.href, onPage: Boolean(head), inAnswer: Boolean(answer.head) },
+      );
+      return;
+    }
+    const onPage = new Map(headValues(head));
+    let previous = head.querySelector("title");
+    for (const [key, incoming] of headValues(answer.head)) {
+      let element = onPage.get(key);
+      if (element) {
+        onPage.delete(key);
+        align(element, incoming);
+      } else {
+        element = headValue(incoming);
+        if (previous) previous.after(element);
+        else head.append(element);
+      }
+      previous = element;
+    }
+    for (const element of onPage.values()) element.remove();
+  }
+
   // Brings the history in line with the page now shown, which answered from `arrivedAt`. A link
   // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
   // answered it from another address does the entry take that address.
@@ -269,6 +473,10 @@
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
+    // The entry being left is the one whose content is on screen: Back and Forward have already
+    // made another entry the current one, and so has a Back still on its way when a link is
+    // followed.
+    remember(entryOnScreen, cause);
     const arrived = await swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
@@ -279,7 +487,9 @@
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
     onScreen = shown();
-    document.title = answer.title;
+    entryOnScreen = entryKey();
+    place(cause);
+    followHead(answer);
     await hydrate(arrived);
   }
 
@@ -297,11 +507,15 @@
     keyEntry();
     if (shown() !== onScreen) {
       navigate(new URL(location.href), CAUSE.HISTORY);
-    } else if (current) {
+      return;
+    }
+    entryOnScreen = entryKey();
+    if (current) {
       current.abort(RETURNED);
       current = null;
     }
   });
 
-  keyEntry();
+  history.scrollRestoration = "manual";
+  entryOnScreen = keyEntry();
 })();

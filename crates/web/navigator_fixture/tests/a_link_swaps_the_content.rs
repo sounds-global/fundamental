@@ -1,16 +1,11 @@
 //! A click on a link to another page of the app changes only the content: the navigator fetches
 //! the page's navigation render and swaps what lies below the deepest slot both pages share.
 
-use std::time::Duration;
-
 use fundamental::web::NAVIGATE_HEADER;
 use fundamental_navigator_fixture::{
-    Fixture, assert_no_console_error, follow, in_the_browser, literal, open,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, open,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-
-/// How long an arriving island has to come to life.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// Puts a mark on the first element `selector` matches: a property of the node itself, which
 /// no other node built from the same HTML carries.

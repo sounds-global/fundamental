@@ -6,21 +6,18 @@
     reason = "readability baseline"
 )]
 
-use std::collections::BTreeMap;
+mod guard_cases;
+
 use std::sync::{Arc, Mutex};
 
-use fundamental_auth::{AuthenticatedPrincipal, UserId};
 use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::{Authorizer, DynAuthorizer, HasAuthorizer, NativeEngine};
 use fundamental_authz::backend::OfflineTupleStore;
 use fundamental_authz::middleware::authorize;
-use fundamental_authz::schema::{
-    CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, Namespace, NamespaceExt,
-    NamespaceName, RelationName, SchemaIr,
-};
+use fundamental_authz::schema::{NamespaceExt, NamespaceName, RelationName, SchemaIr};
 use fundamental_authz::tuple::CaveatContext;
 use fundamental_authz::tuple::{
-    CanonicalId, Caveat, ClockScope, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef,
+    CanonicalId, ClockScope, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef,
     TupleStore, WallTime,
 };
 use fundamental_authz::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
@@ -30,16 +27,22 @@ use fundamental_offline::db::{OfflineConfig, OfflineDatabase};
 use fundamental_server::{HttpContext, PathParams, Route};
 use tracing_test::traced_test;
 
-#[derive(Namespace)]
-enum User {}
+use guard_cases::{
+    Document, GuardState, SHIFT_FROM, SHIFT_UNTIL, User, assert_forbidden, document, on_shift,
+    principal, request, state_over, team_route, user,
+};
 
-#[derive(Namespace)]
-enum Document {
-    #[relation(direct(User))]
-    Owner,
-    #[relation(union(Owner, direct(User)))]
-    Viewer,
+/// An empty offline tuple store over an in-memory database it owns.
+async fn empty_store() -> (OfflineTupleStore, ()) {
+    let db = OfflineDatabase::open(OfflineConfig::memory())
+        .await
+        .expect("open");
+    let store = OfflineTupleStore::new(db.into_shared());
+    store.ensure_schema().await.expect("schema");
+    (store, ())
 }
+
+guard_cases::guard_cases!(empty_store);
 
 #[derive(Clone)]
 struct AppState {
@@ -54,45 +57,18 @@ impl HasAuthorizer for AppState {
     }
 }
 
+/// The guard cases' schema, plus `Cased`.
 fn schema() -> Arc<SchemaIr> {
     Arc::new(
-        SchemaIr::builder()
-            .namespace::<User>()
-            .namespace::<Document>()
+        guard_cases::schema_builder()
             .namespace::<Cased>()
             .build()
             .expect("valid schema"),
     )
 }
 
-fn tuple(object: &str, relation: &str, subject: SubjectRef) -> RelationTuple {
-    RelationTuple::new(
-        ObjectRef::new(
-            NamespaceName::new("document").unwrap(),
-            CanonicalId::new(object).unwrap(),
-        ),
-        RelationName::new(relation).unwrap(),
-        subject,
-    )
-}
-
-fn user(id: &str) -> SubjectRef {
-    SubjectRef::leaf(
-        NamespaceName::new("user").unwrap(),
-        CanonicalId::new(id).unwrap(),
-    )
-}
-
-fn everyone() -> SubjectRef {
-    SubjectRef::wildcard(NamespaceName::new("user").unwrap())
-}
-
 async fn app_state_with(tuples: &[RelationTuple]) -> AppState {
-    let db = OfflineDatabase::open(OfflineConfig::memory())
-        .await
-        .expect("open");
-    let store = OfflineTupleStore::new(db.into_shared());
-    store.ensure_schema().await.expect("schema");
+    let (store, ()) = empty_store().await;
     let authz: Arc<dyn DynAuthorizer> = Arc::new(NativeEngine::new(store, schema()));
     authz.write(tuples).await.expect("write");
     AppState {
@@ -102,16 +78,7 @@ async fn app_state_with(tuples: &[RelationTuple]) -> AppState {
 }
 
 async fn app_state() -> AppState {
-    app_state_with(&[tuple("readme", "owner", user("alice"))]).await
-}
-
-fn principal(user: &str) -> AuthenticatedPrincipal {
-    AuthenticatedPrincipal {
-        user_id: UserId::new(user),
-        device_id: None,
-        scopes: Vec::new(),
-        expires_at: 0,
-    }
+    app_state_with(&[document("readme", "owner", user("alice"))]).await
 }
 
 /// A namespace whose ids have one spelling; deliberately not a UUID, to test the seam.
@@ -161,73 +128,6 @@ fn context(state: AppState, user: Option<&str>) -> HttpContext<AppState> {
         Some(u) => ctx.with_principal(Some(principal(u))),
         None => ctx,
     }
-}
-
-#[tokio::test]
-async fn allows_a_principal_that_holds_the_relation() {
-    let state = app_state().await;
-    let body = guarded_route()
-        .dispatch(context(state, Some("alice")), Vec::new())
-        .await
-        .expect("guard allows alice");
-    assert_eq!(body, b"null"); // the unit handler serializes to JSON null
-}
-
-#[tokio::test]
-async fn denies_a_principal_without_the_relation() {
-    let state = app_state().await;
-    let err = guarded_route()
-        .dispatch(context(state, Some("bob")), Vec::new())
-        .await
-        .expect_err("guard denies bob");
-    assert_eq!(err.get().http_status_code(), 403);
-    assert_eq!(err.get().error_code(), "AUTHZ_014");
-}
-
-/// An anonymous caller with no wildcard grant gets `401`, not `403`.
-#[tokio::test]
-async fn rejects_an_unauthenticated_request() {
-    let state = app_state().await;
-    let err = guarded_route()
-        .dispatch(context(state, None), Vec::new())
-        .await
-        .expect_err("no principal");
-    assert_eq!(err.get().http_status_code(), 401);
-}
-
-// ── The guard can express "public" ──────────────────────────────────────────────
-
-/// A `user:*` grant is reachable through the middleware for an anonymous request.
-#[tokio::test]
-async fn a_public_wildcard_grant_admits_an_anonymous_request() {
-    let state = app_state_with(&[tuple("readme", "viewer", everyone())]).await;
-    let body = guarded_route()
-        .dispatch(context(state, None), Vec::new())
-        .await
-        .expect("a wildcard grant is reachable without a principal");
-    assert_eq!(body, b"null");
-}
-
-/// The wildcard admits every subject of the namespace, named or not.
-#[tokio::test]
-async fn a_public_wildcard_grant_admits_a_named_principal_too() {
-    let state = app_state_with(&[tuple("readme", "viewer", everyone())]).await;
-    let body = guarded_route()
-        .dispatch(context(state, Some("nobody-in-particular")), Vec::new())
-        .await
-        .expect("wildcard covers concrete leaves");
-    assert_eq!(body, b"null");
-}
-
-/// A wildcard on one object must not leak to another.
-#[tokio::test]
-async fn a_wildcard_on_another_object_does_not_admit_this_one() {
-    let state = app_state_with(&[tuple("secrets", "viewer", everyone())]).await;
-    let err = guarded_route()
-        .dispatch(context(state, None), Vec::new())
-        .await
-        .expect_err("readme is not public");
-    assert_eq!(err.get().http_status_code(), 401);
 }
 
 // ── The object need not be a path parameter ───────────────────────────────────
@@ -490,11 +390,7 @@ impl TupleStore for RecordingStore {
 }
 
 async fn recording_state() -> (AppState, Arc<Mutex<Vec<Consistency>>>) {
-    let db = OfflineDatabase::open(OfflineConfig::memory())
-        .await
-        .expect("open");
-    let inner = OfflineTupleStore::new(db.into_shared());
-    inner.ensure_schema().await.expect("schema");
+    let (inner, ()) = empty_store().await;
     let asked = Arc::new(Mutex::new(Vec::new()));
     let store = RecordingStore {
         inner,
@@ -502,7 +398,7 @@ async fn recording_state() -> (AppState, Arc<Mutex<Vec<Consistency>>>) {
     };
     let authz: Arc<dyn DynAuthorizer> = Arc::new(NativeEngine::new(store, schema()));
     authz
-        .write(&[tuple("readme", "owner", user("alice"))])
+        .write(&[document("readme", "owner", user("alice"))])
         .await
         .expect("write");
     (
@@ -618,11 +514,7 @@ fn the_form_governs_subjects_as_well_as_objects() {
 /// The typed check answers the same question about the same id as the guard.
 #[tokio::test]
 async fn the_typed_check_reduces_the_spelling_the_guard_reduces() {
-    let db = OfflineDatabase::open(OfflineConfig::memory())
-        .await
-        .expect("open");
-    let store = OfflineTupleStore::new(db.into_shared());
-    store.ensure_schema().await.expect("schema");
+    let (store, ()) = empty_store().await;
     let engine = NativeEngine::new(store, schema());
     Authorizer::write(
         &engine,
@@ -653,42 +545,6 @@ async fn the_typed_check_reduces_the_spelling_the_guard_reduces() {
 }
 
 // ── Time-bounded grants: the guard judges a window at the evaluation's own clock ─
-
-#[derive(Namespace)]
-enum Team {
-    #[relation(direct(User))]
-    Operator,
-}
-
-/// 2026-10-01T09:00:00Z.
-const SHIFT_FROM: u64 = 1_790_845_200;
-const SHIFT_UNTIL: u64 = SHIFT_FROM + 8 * 3600;
-
-fn team_schema() -> Arc<SchemaIr> {
-    let now = || CaveatOperand::Param("now".into());
-    let on_duty = CaveatIr::And(vec![
-        CaveatIr::Compare {
-            left: now(),
-            op: CompareOp::Gte,
-            right: CaveatOperand::Param("from".into()),
-        },
-        CaveatIr::Compare {
-            left: now(),
-            op: CompareOp::Lt,
-            right: CaveatOperand::Param("until".into()),
-        },
-    ]);
-    Arc::new(
-        SchemaIr::builder()
-            .namespace::<User>()
-            .namespace_ir(Team::ir().with_caveats(BTreeMap::from([(
-                CaveatName::new("on_duty").expect("a valid caveat name"),
-                on_duty,
-            )])))
-            .build()
-            .expect("valid schema"),
-    )
-}
 
 /// The offline store with a clock the test moves.
 #[derive(Clone)]
@@ -772,56 +628,14 @@ impl TupleStore for ShiftClockStore {
 }
 
 /// A state granting `team:night#operator@user:olga` for the shift only, and its clock.
-async fn shift_state() -> (AppState, Arc<Mutex<WallTime>>) {
-    let db = OfflineDatabase::open(OfflineConfig::memory())
-        .await
-        .expect("open");
-    let inner = OfflineTupleStore::new(db.into_shared());
-    inner.ensure_schema().await.expect("schema");
+async fn shift_state() -> (GuardState, Arc<Mutex<WallTime>>) {
+    let (inner, ()) = empty_store().await;
     let now = Arc::new(Mutex::new(WallTime::from_unix_seconds(SHIFT_FROM)));
     let store = ShiftClockStore {
         inner,
         now: Arc::clone(&now),
     };
-    let authz: Arc<dyn DynAuthorizer> = Arc::new(NativeEngine::new(store, team_schema()));
-    let shift = Caveat::new(
-        CaveatName::new("on_duty").expect("a valid caveat name"),
-        CaveatContext::new()
-            .with("from", CaveatValue::Timestamp(SHIFT_FROM.cast_signed()))
-            .with("until", CaveatValue::Timestamp(SHIFT_UNTIL.cast_signed())),
-    );
-    authz
-        .write(&[RelationTuple::new(
-            Team::object("night").expect("a valid object"),
-            RelationName::new("operator").expect("a valid relation"),
-            user("olga"),
-        )
-        .with_caveat(shift)])
-        .await
-        .expect("write");
-    (
-        AppState {
-            authz,
-            tenant_document: "readme".to_string(),
-        },
-        now,
-    )
-}
-
-fn team_route() -> Route<AppState> {
-    Route::get("/teams/{id}", |_ctx, _input: ()| async move {
-        Ok::<_, AnyError>(())
-    })
-    .middleware(authorize(Team::Operator))
-}
-
-fn olga_on(state: AppState, team: &str) -> HttpContext<AppState> {
-    HttpContext::new(state, "req-1")
-        .with_params(PathParams::from_iter([(
-            "id".to_string(),
-            team.to_string(),
-        )]))
-        .with_principal(Some(principal("olga")))
+    (state_over(store, &[on_shift()]).await, now)
 }
 
 /// A windowed grant admits inside the window and is a `403` after it, never a `500`.
@@ -842,7 +656,7 @@ async fn a_time_caveated_grant_admits_until_valid_until_then_denies() {
     ] {
         set(at);
         team_route()
-            .dispatch(olga_on(state.clone(), "night"), Vec::new())
+            .dispatch(request(state.clone(), "night", Some("olga")), Vec::new())
             .await
             .unwrap_or_else(|err| panic!("olga is on duty {label}: {err:?}"));
     }
@@ -850,47 +664,27 @@ async fn a_time_caveated_grant_admits_until_valid_until_then_denies() {
     for at in [SHIFT_UNTIL, SHIFT_FROM - 1] {
         set(WallTime::from_unix_seconds(at));
         let err = team_route()
-            .dispatch(olga_on(state.clone(), "night"), Vec::new())
+            .dispatch(request(state.clone(), "night", Some("olga")), Vec::new())
             .await
             .expect_err("olga is off duty");
-        assert_eq!(err.get().error_code(), "AUTHZ_014", "at {at}");
-        assert_eq!(err.get().http_status_code(), 403, "at {at}");
+        assert_forbidden(&err);
     }
 }
 
-/// What the guard allowed reaches the handler as a type; nothing the request carries can.
+/// Only the guard puts an authorized object in the context; nothing the request carries can.
 #[tokio::test]
-#[expect(clippy::excessive_nesting, reason = "readability baseline")]
-async fn the_handler_sees_the_object_the_guard_authorized() {
+async fn a_context_the_guard_did_not_pass_carries_no_authorized_object() {
     use fundamental_authz::middleware::Authorized;
 
     let state = app_state().await;
-    let seen = Arc::new(Mutex::new(None::<String>));
-    let route = {
-        let seen = Arc::clone(&seen);
-        Route::get(
-            "/documents/{id}",
-            move |ctx: HttpContext<AppState>, _input: ()| {
-                let seen = Arc::clone(&seen);
-                async move {
-                    *seen.lock().unwrap() =
-                        Authorized::<Document>::from_context(&ctx).map(|a| a.id().to_owned());
-                    Ok::<_, AnyError>(())
-                }
-            },
-        )
-        .middleware(authorize(Document::Viewer))
-    };
-    route
-        .dispatch(context(state.clone(), Some("alice")), Vec::new())
-        .await
-        .expect("alice may view readme");
-    assert_eq!(seen.lock().unwrap().as_deref(), Some("readme"));
-
     let unguarded = HttpContext::new(state, "req-2").with_params(PathParams::from_iter([(
         "id".to_string(),
         "readme".to_string(),
     )]));
     assert!(Authorized::<Document>::from_context(&unguarded).is_none());
+}
+
+#[test]
+fn the_guard_names_the_namespace_of_its_object() {
     assert_eq!(authorize(Document::Viewer).object_namespace(), "document");
 }

@@ -9,6 +9,14 @@ The first public release.
 
 ### Added
 
+- Scroll follows the history as on a page load. The navigator takes scroll restoration over
+  from the browser: a page reached by a link starts at the top, of the window and of each
+  element around the slots that scrolls on its own (a content pane inside a fixed shell), and
+  Back and Forward bring the window and those elements back to where the person left the entry.
+  A sidebar beside the content keeps its own scroll offset. The positions are put in place in
+  the same step as the content, so the page is never seen at the top first, and at once, even
+  where the page's CSS asks for smooth scrolling. They are kept in the tab's memory by the
+  entry's opaque key, as numbers only.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
@@ -20,6 +28,14 @@ The first public release.
   each question alone passes. Any error fails the whole call with no answers. A set of more than
   `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
   (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
+- The head follows the page after a navigation: the description, the canonical link, the
+  alternate links, the social tags (Open Graph on `property`, the other named `<meta>` tags) and
+  the structured data are the new page's, matched by key, so sharing, bookmarking and the tab
+  show the page the person sees. A value only the old page had is removed, one only the new page
+  has is added, and a value in both keeps its node. Every other node of the head (the character
+  set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
+  as it is. Values are written as attributes and text, never parsed as markup, and structured
+  data arrives as a data block, which never runs.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
@@ -125,9 +141,8 @@ The first public release.
   with no versioned assets is named `unversioned` (`BuildName::UNVERSIONED`).
   The name is worked out once per router, when a page first asks for it, and kept until the
   router's assets change (`Router::build_name`); a request that renders no page never works it
-  out. Every request (`HttpContext::build_name`) and page (`PageContext::with_build_name`,
-  `PageContext::build_name`) reads that one name. A context given no name works it out from its
-  asset addresses.
+  out. Every request (`HttpContext::build_name`) and page (`PageContext::build_name`) reads
+  that one name. A page context built without one works it out from its asset addresses.
   `AssetAddresses::iter` lists a router's versioned assets.
 - The test browser records how each request a page made was answered. `SeenRequest` carries
   the answer's `status`, a redirect keeping its own, and the `failure` the browser gives when no

@@ -1,3 +1,31 @@
+//! Following a link in a fixture page, or stepping its history Back or Forward, and waiting until
+//! the page it leads to is shown.
+
+
+
+pub const UNTIL_SHOWN: Duration = Duration::from_secs(15);
+
+#[must_use]
+
+/// Waits until the page's heading reads `heading`.
+/// When the heading does not read `heading` within [`UNTIL_SHOWN`].
+pub async fn shows(page: &Page, heading: &str) {
+    .expect("the page is shown");
+
+/// When the link cannot be clicked, and when the heading does not read `heading` within
+/// [`UNTIL_SHOWN`].
+    shows(page, heading).await;
+
+/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
+/// until the page's heading reads `heading`.
+/// When the history cannot be stepped, and when the heading does not read `heading` within
+/// [`UNTIL_SHOWN`].
+pub async fn step(page: &Page, step: &str, heading: &str) {
+    let _: bool = page
+        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
+        .await
+        .expect("the history steps");
+    shows(page, heading).await;
 //! Following a link of a fixture page to the next page.
 
 use std::time::Duration;

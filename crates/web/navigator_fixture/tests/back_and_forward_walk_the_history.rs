@@ -2,52 +2,15 @@
 //! entry's page without a document request and without adding an entry, and gives each entry
 //! an opaque key in its state.
 
-use std::time::Duration;
-
-use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
+use fundamental_navigator_fixture::{
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, open, shows, step,
+};
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-use serde_json::{Map, Value, json, to_string};
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
+use serde_json::{Map, Value, json};
 
 /// An opaque key, as a script's pattern: random hex, which names no address and holds no
 /// content.
 const OPAQUE: &str = "/^[0-9a-f]{32}$/";
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    to_string(text).expect("a string as JSON")
-}
-
-/// Waits until the page's heading reads `heading`.
-async fn shows(page: &Page, heading: &str) {
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the page is shown");
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    shows(page, heading).await;
-}
-
-/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
-/// until the page's heading reads `heading`.
-async fn step(page: &Page, step: &str, heading: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
-        .await
-        .expect("the history steps");
-    shows(page, heading).await;
-}
 
 /// The page's address, without its origin.
 async fn path(page: &Page) -> String {
