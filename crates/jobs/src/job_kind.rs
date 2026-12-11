@@ -89,7 +89,9 @@ fn validate_interval(name: &str, every: Option<Duration>, problems: &mut Validat
         return;
     };
     if let Err(refusal) = JobInterval::declared(every) {
-        let bound = refusal.developer_message().unwrap_or_default();
+        let bound = refusal
+            .developer_message()
+            .map_or_else(|| refusal.to_string(), |message| message.to_string());
         problems.add_for_field("kinds", "interval", format!("`{name}`: {bound}"));
     }
 }
@@ -105,10 +107,10 @@ pub(crate) fn refuse_no_kind(problems: &mut ValidationErrors) {
 
 #[cfg(test)]
 mod tests {
-    use fundamental_core::Error as _;
     use fundamental_macros::Variant;
 
     use super::*;
+    use crate::test_kinds::kind_problems;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
     enum Deadline {
@@ -211,19 +213,6 @@ mod tests {
         }
     }
 
-    /// The `kinds` problems of `error`, which must be an [`JobError::InvalidKinds`].
-    fn kind_problems(error: JobError) -> Vec<(String, String)> {
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        problems
-            .errors_for_field("kinds")
-            .iter()
-            .map(|problem| (problem.code.clone(), problem.message.clone()))
-            .collect()
-    }
-
     #[test]
     fn a_kind_that_declares_no_interval_does_not_repeat() {
         assert_eq!(Deadline::HoldLapse.every(), None);
@@ -279,22 +268,15 @@ mod tests {
 
     #[test]
     fn every_problem_with_the_kinds_is_reported_together() {
-        let error = validate_kinds::<Broken>().expect_err("refused");
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        let codes: Vec<_> = problems
-            .errors_for_field("kinds")
-            .iter()
-            .map(|problem| problem.code.as_str())
-            .collect();
+        let problems = kind_problems(validate_kinds::<Broken>().expect_err("refused"));
+        let codes: Vec<_> = problems.iter().map(|(code, _)| code.as_str()).collect();
         assert_eq!(codes, ["pattern", "duplicate"]);
     }
 
     #[test]
     fn an_application_with_no_kinds_is_refused() {
-        let error = validate_kinds::<Nothing>().expect_err("refused");
-        assert_eq!(error.error_code(), "JOBS_002");
+        let problems = kind_problems(validate_kinds::<Nothing>().expect_err("refused"));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].0, "empty");
     }
 }

@@ -6,7 +6,7 @@ use tracing::instrument;
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
 use crate::kind_set::{HandlerSet, KindSet};
-use crate::{JobError, JobHandler, JobInterval, JobKind, JobMounts, JobScope};
+use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
 
 /// The kind sets a surface or a drain serves, and the rules for growing the list: no kind may be
 /// served by two sets, whether the sets are enum-based or mounted `#[job]` functions.
@@ -14,7 +14,6 @@ use crate::{JobError, JobHandler, JobInterval, JobKind, JobMounts, JobScope};
 pub(crate) struct ServedSets {
     sets: Vec<Arc<dyn KindSet>>,
     kinds: Vec<&'static str>,
-    intervals: Vec<Option<JobInterval>>,
 }
 
 impl ServedSets {
@@ -53,15 +52,7 @@ impl ServedSets {
             .iter()
             .flat_map(|set| set.kinds().iter().copied())
             .collect();
-        let intervals = sets
-            .iter()
-            .flat_map(|set| set.intervals().iter().copied())
-            .collect();
-        Self {
-            sets,
-            kinds,
-            intervals,
-        }
+        Self { sets, kinds }
     }
 
     /// These sets also serving `K`'s kinds through `handler`.
@@ -106,7 +97,6 @@ impl ServedSets {
     fn add_set(mut self, set: Arc<dyn KindSet>) -> Result<Self, JobError> {
         validate_unserved(set.kinds(), &self.kinds)?;
         self.kinds.extend_from_slice(set.kinds());
-        self.intervals.extend_from_slice(set.intervals());
         self.sets.push(set);
         Ok(self)
     }
@@ -114,19 +104,6 @@ impl ServedSets {
     /// The stored value of every kind served, set by set in the order the sets were added.
     pub(crate) fn kinds(&self) -> &[&'static str] {
         &self.kinds
-    }
-
-    /// The interval of every kind served, in the order of [`Self::kinds`]: `None` for a kind
-    /// that fires once per subject.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "arming and firing by hand read it in a later change"
-        )
-    )]
-    pub(crate) fn intervals(&self) -> &[Option<JobInterval>] {
-        &self.intervals
     }
 
     /// The scope that claims the kinds served, and the finished list of sets that fire them.
@@ -165,6 +142,7 @@ mod tests {
 
     use super::*;
     use crate::kind_set::FireFuture;
+    use crate::test_kinds::kind_problems;
     use crate::test_log::logged;
     use crate::{
         Fire, FireOutcome, FiringJob, JobContext, JobFunction, JobsDrain, JobsSettings,
@@ -209,30 +187,18 @@ mod tests {
         }
     }
 
-    /// A set that declares `kinds`, each with its interval; no test here fires it.
-    struct Declared(&'static [&'static str], Vec<Option<JobInterval>>);
+    /// A set that declares `kinds`; no test here fires it.
+    struct Declared(&'static [&'static str]);
 
     impl Declared {
-        /// `kinds`, every one of them one-shot.
         fn of(kinds: &'static [&'static str]) -> Self {
-            Self(kinds, vec![None; kinds.len()])
-        }
-
-        /// `kinds`, repeating every `secs` seconds where one is given.
-        fn repeating(kinds: &'static [&'static str], secs: &[Option<u64>]) -> Self {
-            let interval = |secs| JobInterval::new(Duration::from_secs(secs)).expect("valid");
-            let intervals = secs.iter().map(|secs| secs.map(interval)).collect();
-            Self(kinds, intervals)
+            Self(kinds)
         }
     }
 
     impl KindSet for Declared {
         fn kinds(&self) -> &[&'static str] {
             self.0
-        }
-
-        fn intervals(&self) -> &[Option<JobInterval>] {
-            &self.1
         }
 
         fn fire<'a>(
@@ -279,14 +245,10 @@ mod tests {
 
     /// Asserts that `error` refuses `clash`, and only it, as served twice.
     fn assert_served_twice(error: JobError, clash: &str) {
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        let problems = problems.errors_for_field("kinds");
+        let problems = kind_problems(error);
         assert_eq!(problems.len(), 1, "only the clashing kind is named");
-        assert_eq!(problems[0].code, "served_twice");
-        assert!(problems[0].message.contains(clash), "{problems:?}");
+        assert_eq!(problems[0].0, "served_twice");
+        assert!(problems[0].1.contains(clash), "{problems:?}");
     }
 
     fn enum_sets() -> ServedSets {
@@ -314,40 +276,6 @@ mod tests {
         assert_eq!(sets.len(), 3);
     }
 
-    #[test]
-    fn every_kind_served_answers_whether_it_repeats_in_the_order_added() {
-        let every = |secs| Some(JobInterval::new(Duration::from_secs(secs)).expect("valid"));
-        let served = enum_sets()
-            .add_set(Arc::new(Declared::repeating(
-                &["library.expire", "library.tick"],
-                &[None, Some(60)],
-            )))
-            .expect("accepted")
-            .add_mounted(vec![Mounted {
-                name: "lapse_hold",
-                set: Arc::new(Declared::repeating(&["lapse_hold"], &[Some(900)])),
-                check: || Ok(()),
-            }])
-            .expect("accepted");
-
-        assert_eq!(
-            served.intervals(),
-            [None, None, None, every(60), every(900)]
-        );
-        assert_eq!(served.intervals().len(), served.kinds().len());
-    }
-
-    #[test]
-    fn a_set_the_list_starts_from_keeps_its_intervals() {
-        let served = ServedSets::from_served(vec![
-            Arc::new(Declared::repeating(&["tick"], &[Some(1)])),
-            Arc::new(Declared::of(&["lapse_hold"])),
-        ]);
-
-        let one_second = JobInterval::new(Duration::from_secs(1)).expect("valid");
-        assert_eq!(served.intervals(), [Some(one_second), None]);
-    }
-
     /// A kind that repeats faster than once a second, which nothing may serve.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
     enum Blink {
@@ -373,16 +301,12 @@ mod tests {
 
     /// Asserts that `error` refuses the interval of `blink` as a problem of the kinds.
     fn assert_blink_refused(error: JobError) {
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        let problems = problems.errors_for_field("kinds");
+        let problems = kind_problems(error);
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert_eq!(problems[0].code, "interval");
-        assert!(problems[0].message.contains("`blink`"), "{problems:?}");
+        assert_eq!(problems[0].0, "interval");
+        assert!(problems[0].1.contains("`blink`"), "{problems:?}");
         assert!(
-            problems[0].message.contains("at least one second"),
+            problems[0].1.contains("at least one second"),
             "{problems:?}"
         );
     }
@@ -415,18 +339,6 @@ mod tests {
         let mounts = JobMounts::new(()).mount::<Blink>();
         let by_hand = ManualJobs::mounting(lazy_pool(), mounts, JobsSettings::default());
         assert_blink_refused(by_hand.expect_err("the by-hand firer refuses"));
-    }
-
-    #[test]
-    fn the_interval_a_kind_is_served_at_is_the_one_it_declares() {
-        let served = enum_sets()
-            .add_set(Arc::new(Declared::repeating(&["tick"], &[Some(60)])))
-            .expect("accepted");
-
-        // No settings, environment or stored row takes part: a kind set is built from the
-        // declarations of its kinds alone.
-        let sixty = JobInterval::new(Duration::from_secs(60)).expect("valid");
-        assert_eq!(served.intervals(), [None, None, Some(sixty)]);
     }
 
     #[test]
@@ -507,13 +419,9 @@ mod tests {
             .err()
             .expect("refused");
 
-        assert_eq!(error.error_code(), "JOBS_002");
-        let JobError::InvalidKinds { problems } = error else {
-            panic!("not an InvalidKinds: {error:?}");
-        };
-        let problems = problems.errors_for_field("kinds");
+        let problems = kind_problems(error);
         assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].code, "empty");
+        assert_eq!(problems[0].0, "empty");
     }
 
     #[test]

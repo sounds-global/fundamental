@@ -8,9 +8,7 @@ use fundamental_sql::SqlPool;
 use tracing::{Span, info};
 
 use crate::job_relay::{Claimed, fire_in};
-use crate::{
-    FireOutcome, JobError, JobHandler, JobId, JobInterval, JobKind, JobSubject, ScheduledJob,
-};
+use crate::{FireOutcome, JobError, JobHandler, JobId, JobKind, JobSubject, ScheduledJob};
 
 /// A boxed future answering one fire.
 pub(crate) type FireFuture<'a> =
@@ -20,10 +18,6 @@ pub(crate) type FireFuture<'a> =
 pub(crate) trait KindSet: Send + Sync {
     /// The stored values of every kind this set declares.
     fn kinds(&self) -> &[&'static str];
-
-    /// The interval of each kind in [`Self::kinds`], in the same order: `None` for a kind that
-    /// fires once per subject.
-    fn intervals(&self) -> &[Option<JobInterval>];
 
     /// Fires `job`, whose kind this set declares, in a transaction at the handler's isolation;
     /// a deferral is due again `defer` later.
@@ -39,7 +33,6 @@ pub(crate) trait KindSet: Send + Sync {
 pub(crate) struct HandlerSet<K, H> {
     handler: Arc<H>,
     kinds: Arc<[&'static str]>,
-    intervals: Arc<[Option<JobInterval>]>,
     _kind: PhantomData<fn() -> K>,
 }
 
@@ -53,14 +46,6 @@ where
         Self {
             handler,
             kinds: K::OPTIONS.iter().map(|kind| kind.value()).collect(),
-            // A declaration out of bounds is refused before a set is built, so none is lost here.
-            intervals: K::OPTIONS
-                .iter()
-                .map(|kind| {
-                    kind.every()
-                        .and_then(|every| JobInterval::declared(every).ok())
-                })
-                .collect(),
             _kind: PhantomData,
         }
     }
@@ -73,10 +58,6 @@ where
 {
     fn kinds(&self) -> &[&'static str] {
         &self.kinds
-    }
-
-    fn intervals(&self) -> &[Option<JobInterval>] {
-        &self.intervals
     }
 
     fn fire<'a>(
