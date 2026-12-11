@@ -53,7 +53,7 @@
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
 //! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`,
-//! `src/assert_no_console_error.rs`,
+//! `src/assert_no_console_error.rs`, `src/scroller.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
 //! `src/stand_in.rs`):
 //!
@@ -74,7 +74,10 @@
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, follows a link with [`follow`], which waits until the new
 //!   page's heading shows, steps the history with [`step`], which waits until the entry's page
-//!   heading shows, and checks a clean console with [`assert_no_console_error`].
+//!   heading shows, and checks a clean console with [`assert_no_console_error`]. It reads and
+//!   sets how far down the window ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar
+//!   ([`SIDEBAR`]) is scrolled with [`offset`] and [`scroll`], and scrolls a long page's link
+//!   into view, to click it, with [`scroll_to_the_link`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -98,6 +101,7 @@ mod long_page;
 mod open;
 mod real_bundle;
 mod routes;
+mod scroller;
 mod stand_in;
 mod unbuilt;
 
@@ -113,6 +117,7 @@ pub use islands::Islands;
 pub(crate) use long_page::long_page;
 pub use open::open;
 pub(crate) use routes::SCROLL_STYLESHEET_PATH;
+pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW, offset, scroll, scroll_to_the_link};
 
 /// What `/redescribed` writes in its description and its structured data: markup that would
 /// run, were a head value ever read as HTML.

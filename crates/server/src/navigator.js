@@ -14,12 +14,14 @@
 // page's script set to something other than a plain object keeps that value and goes without a
 // key, and the navigator says so in the console.
 //
-// It takes scroll restoration over from the browser. When an entry is left, the positions of
-// the window and of the elements around the slots that scroll on their own are remembered by
-// the entry's key, in the tab's memory: numbers, nothing else. A new page starts at the top of
-// each; Back and Forward put each where the person left the entry. The positions are written
-// at once, in the same task that puts the content in place, so the page is never seen at
-// another place first and no smooth scrolling a page's CSS asks for animates them.
+// It takes scroll restoration over from the browser. When an entry is left (a navigation, Back
+// or Forward, the page being hidden), the positions of the window and of the elements around
+// the slots that scroll on their own are remembered by the entry's key, in the tab's storage:
+// keys and numbers, nothing else, for a bounded number of entries. A new page starts at the top
+// of each; Back and Forward put each where the person left the entry, and so does a full page
+// load of the entry (a reload, Back from another site). The positions are written at once, in
+// the same task that puts the content in place, so the page is never seen at another place
+// first and no smooth scrolling a page's CSS asks for animates them.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -58,6 +60,18 @@
   // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
   // whose entry is already the current one.
   const CAUSE = Object.freeze({ LINK: "link", HISTORY: "history" });
+
+  // What leaves an entry without a navigation: the page being hidden, by a reload, another
+  // site, another tab or the browser closing.
+  const HIDDEN = "hidden";
+
+  // The `sessionStorage` item that keeps the remembered positions across a full page load of
+  // the tab, and how many entries' positions it keeps: the oldest are dropped first.
+  const STORED = "fundamental:scroll";
+  const KEPT = 50;
+
+  // An entry's key as `newKey` writes it.
+  const KEY = /^[0-9a-f]{32}$/;
 
   // Why a navigation under way is dropped, given to its `abort` and logged where it stops.
   const SUPERSEDED = "a newer navigation superseded this one";
@@ -110,10 +124,86 @@
   // no longer the current one when `popstate` arrives.
   let entryOnScreen = null;
 
-  // The scroll positions of each entry left, by its key: the window's `[left, top]`, and each
-  // scrolling element around the slots as `[steps, left, top]`, `steps` counted up from the
-  // innermost slot.
+  // The scroll positions of each entry left, by its key, oldest first: the window's
+  // `[left, top]`, and each scrolling element around the slots as `[steps, left, top]`, `steps`
+  // counted up from the innermost slot.
   const positions = new Map();
+
+  // The tab's storage, which keeps `positions` across a full page load; null when the browser
+  // refuses it, and then positions live in this document's memory only.
+  let storage = null;
+
+  // Says, once, that the tab's storage is refused.
+  function refused(error) {
+    console.warn(
+      "fundamental: the tab's storage is not available; scroll positions will not survive a reload.",
+      { error },
+    );
+  }
+
+  // The tab's storage, or null when the browser refuses it, which is said.
+  function openStorage() {
+    try {
+      return window.sessionStorage;
+    } catch (error) {
+      refused(error);
+      return null;
+    }
+  }
+
+  const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+  const numbers = (value, length) =>
+    Array.isArray(value) && value.length === length && value.every(isNumber);
+
+  // Whether `item` has the shape `store` writes: an entry's key, the window's two numbers, and
+  // three numbers for each scrolling element.
+  function isKept(item) {
+    return (
+      Array.isArray(item) &&
+      item.length === 3 &&
+      typeof item[0] === "string" &&
+      KEY.test(item[0]) &&
+      numbers(item[1], 2) &&
+      Array.isArray(item[2]) &&
+      item[2].every((element) => numbers(element, 3))
+    );
+  }
+
+  // Puts in `positions` what the tab's storage keeps. What has another shape is left out, which
+  // is logged: the entries it was for start at the top.
+  function load() {
+    if (storage === null) return;
+    let kept;
+    try {
+      kept = JSON.parse(storage.getItem(STORED) ?? "[]");
+    } catch (error) {
+      console.warn("fundamental: the kept scroll positions could not be read; they are dropped.", {
+        error,
+      });
+      return;
+    }
+    const items = Array.isArray(kept) ? kept : [];
+    const dropped = (Array.isArray(kept) ? 0 : 1) + items.filter((item) => !isKept(item)).length;
+    for (const item of items.filter(isKept)) {
+      positions.set(item[0], { window: item[1], elements: item[2] });
+    }
+    if (dropped > 0) {
+      console.warn("fundamental: kept scroll positions of another shape are dropped.", { dropped });
+    }
+  }
+
+  // Writes `positions` to the tab's storage: each entry's key and numbers, nothing else. When
+  // the browser refuses the write, that is said once and positions stay in memory only.
+  function store() {
+    if (storage === null) return;
+    const kept = Array.from(positions, ([key, at]) => [key, at.window, at.elements]);
+    try {
+      storage.setItem(STORED, JSON.stringify(kept));
+    } catch (error) {
+      storage = null;
+      refused(error);
+    }
+  }
 
   // The `overflow` values that let an element's content scroll.
   const SCROLLING = new Set(["auto", "scroll", "overlay"]);
@@ -157,8 +247,9 @@
   }
 
   // Remembers where the window and the scrolling elements around the slots are, for the entry
-  // `key` that is being left by the `CAUSE` `cause`. An entry without a key is not remembered,
-  // which is logged: Back or Forward to it later puts its page at the top.
+  // `key` that is being left by `cause` (a `CAUSE`, or `HIDDEN`), as its newest; past `KEPT`
+  // entries the oldest is dropped. An entry without a key is not remembered, which is logged:
+  // Back or Forward to it later puts its page at the top.
   function remember(key, cause) {
     if (key === null) {
       console.info(
@@ -167,17 +258,30 @@
       );
       return;
     }
+    positions.delete(key);
     positions.set(key, {
       window: [window.scrollX, window.scrollY],
       elements: scrollers().map(([steps, element]) => [steps, element.scrollLeft, element.scrollTop]),
     });
+    while (positions.size > KEPT) positions.delete(positions.keys().next().value);
+    store();
   }
 
-  // Puts the page just shown at its place, at once: Back and Forward put the window and each
-  // scrolling element around the slots where the person left the entry; a new page, and an
-  // entry with nothing remembered, starts at the top of each. Positions live only in the tab's
-  // memory, so after a reload Back and Forward find none; that is logged. `instant` overrides
-  // the smooth scrolling a page's CSS may ask for.
+  // Puts the window and each scrolling element around the slots where `left` holds them, at
+  // once, and at the top where it holds nothing. `instant` overrides the smooth scrolling a
+  // page's CSS may ask for.
+  function put(left) {
+    for (const [steps, element] of scrollers()) {
+      const at = left?.elements.find(([held]) => held === steps);
+      element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
+    }
+    const [x, y] = left ? left.window : [0, 0];
+    window.scrollTo({ left: x, top: y, behavior: "instant" });
+  }
+
+  // Puts the page just shown at its place: Back and Forward where the person left the entry; a
+  // new page, and an entry with nothing remembered, at the top, which for Back and Forward is
+  // logged.
   function place(cause) {
     const left =
       cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
@@ -187,12 +291,22 @@
         { url: location.href, entry: entryOnScreen, cause },
       );
     }
-    for (const [steps, element] of scrollers()) {
-      const at = left?.elements.find(([held]) => held === steps);
-      element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
+    put(left);
+  }
+
+  // Puts a page loaded whole where the person left its entry: after a reload, or Back or
+  // Forward from another site. A page whose entry has nothing remembered (a first visit, a new
+  // tab) is left where the browser put it: at the top, or at its `#fragment`. When the document
+  // is still too short to reach the place (an image still to come), it is put there again once
+  // the page has loaded.
+  function placeLoaded() {
+    const left = entryOnScreen === null ? undefined : positions.get(entryOnScreen);
+    if (left === undefined) return;
+    put(left);
+    const [x, y] = left.window;
+    if (document.readyState !== "complete" && (window.scrollX !== x || window.scrollY !== y)) {
+      window.addEventListener("load", () => put(left), { once: true });
     }
-    const [x, y] = left ? left.window : [0, 0];
-    window.scrollTo({ left: x, top: y, behavior: "instant" });
   }
 
   // The closing comment of the slot `opening` opens: its sibling, as the server writes them.
@@ -483,6 +597,16 @@
     }
   });
 
+  // The entry on screen is left without a navigation when the page is hidden; what is
+  // remembered then is what a full page load of the entry finds.
+  window.addEventListener("pagehide", () => remember(entryOnScreen, HIDDEN));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") remember(entryOnScreen, HIDDEN);
+  });
+
   history.scrollRestoration = "manual";
   entryOnScreen = keyEntry();
+  storage = openStorage();
+  load();
+  placeLoaded();
 })();
