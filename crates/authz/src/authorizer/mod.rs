@@ -21,6 +21,7 @@ mod locked_decision;
 #[cfg(feature = "sql")]
 mod locked_questions;
 mod native_engine;
+mod questions;
 #[cfg(feature = "sql")]
 mod transactional_authorizer;
 
@@ -38,5 +39,6 @@ pub use locked_decision::LockedDecision;
 #[cfg(feature = "sql")]
 pub use locked_questions::LockedQuestions;
 pub use native_engine::NativeEngine;
+pub use questions::Questions;
 #[cfg(feature = "sql")]
 pub use transactional_authorizer::TransactionalAuthorizer;

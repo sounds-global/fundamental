@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tracing::error;
 
@@ -16,12 +16,19 @@ use crate::tuple::{ReadScope, WallTime};
 ///
 /// Shared across concurrent branches, so the budget is atomic and the memo locked; both are
 /// path-independent, unlike cycle detection. `now` is read once, so the memo stays sound.
+///
+/// One context can answer several questions in turn (see
+/// [`next_question`](Self::next_question)): the read budget is each question's own, and a
+/// sub-question one question decided is shared with the questions after it only when that
+/// question met no cycle, since a decision cut short by a cycle belongs to its path.
 pub(super) struct EvalContext<'s, K: ReadScope, J: Justification = ()> {
     limits: EvalLimits,
     scope: &'s K,
     reads_used: AtomicUsize,
     now: i64,
     memo: Mutex<HashMap<CheckKey, Option<J>>>,
+    settled: HashMap<CheckKey, Option<J>>,
+    cycle_cut: AtomicBool,
 }
 
 impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
@@ -38,7 +45,28 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
             reads_used: AtomicUsize::new(0),
             now,
             memo: Mutex::new(HashMap::new()),
+            settled: HashMap::new(),
+            cycle_cut: AtomicBool::new(false),
         })
+    }
+
+    /// Ends the current question and readies the context for the next one, returning the
+    /// reads the ended question used.
+    ///
+    /// The next question gets the whole read budget again. Its walk keeps what the ended
+    /// question decided only when that walk met no cycle; otherwise those decisions are
+    /// dropped, and the next question decides them again for itself.
+    pub(super) fn next_question(&mut self) -> usize {
+        let decided = std::mem::take(self.memo.get_mut().expect("eval memo mutex poisoned"));
+        if !std::mem::take(self.cycle_cut.get_mut()) {
+            self.settled.extend(decided);
+        }
+        std::mem::take(self.reads_used.get_mut())
+    }
+
+    /// Records that the walk denied a branch because it closed a cycle.
+    pub(super) fn mark_cycle_cut(&self) {
+        self.cycle_cut.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn limits(&self) -> &EvalLimits {
@@ -77,6 +105,9 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
 
     /// A memoized decision for `key`: `Some(None)` a denial, `Some(Some(j))` an allow.
     pub(super) fn memoized(&self, key: &CheckKey) -> Option<Option<J>> {
+        if let Some(decision) = self.settled.get(key) {
+            return Some(decision.clone());
+        }
         self.memo
             .lock()
             .expect("eval memo mutex poisoned")
