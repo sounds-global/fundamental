@@ -63,6 +63,14 @@ The first public release.
   navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
   beside what a page's script stored there; an entry whose state a script set to something other
   than a plain object keeps that value and goes without a key, with a console warning.
+- `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
+  in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
+  the navigation request header with the resource awaited and the document sent whole. It is
+  `navigation/navigate` in `benches/instructions.rs` (with its count in
+  `benches/baseline/aarch64.json`) and in `benches/wall.rs`. `NavigationRender::new` and
+  `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
+  cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
+  step that failed and keeping its cause as the error's source.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
