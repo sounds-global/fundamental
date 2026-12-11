@@ -8,15 +8,15 @@ crates' ranges overlap.
 ## Use
 
 - sqlx 0.9.1 or newer: its `sqlx-sqlite` accepts `libsqlite3-sys` below 0.41, which takes in
-  the 0.38 rusqlite 0.40 asks for, so the workspace resolves with no patch.
+  the 0.39 rusqlite 0.41 asks for, so the workspace resolves with no patch.
 - Before raising rusqlite or sqlx, compare the `libsqlite3-sys` requirement each new version
   lists under its dependencies on crates.io, then check in a project that uses both that one
   version serves them:
 
 ```sh
 cargo tree -i libsqlite3-sys -e normal --depth 1
-# libsqlite3-sys v0.38.1
-# ├── rusqlite v0.40.1
+# libsqlite3-sys v0.39.1
+# ├── rusqlite v0.41.1
 # └── sqlx-sqlite v0.9.1
 ```
 
@@ -29,5 +29,5 @@ cargo tree -i libsqlite3-sys -e normal --depth 1
 
 ## Source
 
-The dependencies of `sqlx-sqlite` 0.9.1 and `rusqlite` 0.40.1 on crates.io;
+The dependencies of `sqlx-sqlite` 0.9.1 and `rusqlite` 0.41.1 on crates.io;
 <https://docs.rs/sqlx/0.9/sqlx/>; checked 2026-12-11.

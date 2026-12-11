@@ -3,6 +3,7 @@ use std::fmt;
 use fundamental_core::secrets::SecretString;
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{DerSignature, SigningKey};
+use p256::elliptic_curve::Generate as _;
 use p256::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _, LineEnding};
 use tracing::{info, instrument};
 
@@ -32,7 +33,7 @@ impl SealedDeviceKey {
                 KeyError::Malformed(format!("the sealed device key is not P-256: {error}"))
             })?,
             None => {
-                let signing = SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+                let signing = SigningKey::generate();
                 let pem = signing
                     .to_pkcs8_pem(LineEnding::LF)
                     .map_err(|error| KeyError::Generate(error.to_string()))?;
