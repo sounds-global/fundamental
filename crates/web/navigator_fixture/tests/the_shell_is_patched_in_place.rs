@@ -2,36 +2,15 @@
 //! the count and the section's sub-menu show the new page's values, while every node that exists
 //! in both pages stays the same node.
 
-use std::time::Duration;
-
-use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
+use fundamental_navigator_fixture::{
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, mark, marked,
+    open, stand_in_record,
+};
 use fundamental_test_browser::Page;
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// The shell's own markup, its content left out: the top bar and the sidebar.
 const SHELL_HTML: &str = "document.querySelector('.shell > header').outerHTML \
      + document.querySelector('.shell > nav').outerHTML";
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// Runs `script`, a statement, for its effect on the page.
 async fn run(page: &Page, script: &str) {
@@ -39,29 +18,6 @@ async fn run(page: &Page, script: &str) {
         .eval(&format!("(() => {{ {script}; return true; }})()"))
         .await
         .expect("the script runs");
-}
-
-/// Puts a mark on the first element `selector` matches: a property of the node itself, which
-/// no other node built from the same HTML carries.
-async fn mark(page: &Page, selector: &str) {
-    run(
-        page,
-        &format!(
-            "document.querySelector({}).__mark = 'kept'",
-            literal(selector)
-        ),
-    )
-    .await;
-}
-
-/// Whether the first element `selector` matches is the node [`mark`] marked.
-async fn marked(page: &Page, selector: &str) -> bool {
-    page.eval(&format!(
-        "document.querySelector({})?.__mark === 'kept'",
-        literal(selector)
-    ))
-    .await
-    .expect("the node is read")
 }
 
 /// The text of the first element `selector` matches, or `null` when none does.
@@ -394,10 +350,7 @@ async fn a_shell_island_is_left_alone_when_items_are_added_before_it() {
             marked(page, "nav leptos-island").await,
             "the island is the same node"
         );
-        let (hydrated, disposed): (Vec<String>, Vec<String>) = page
-            .eval("[window.__standIn.hydrated, window.__standIn.disposed]")
-            .await
-            .expect("reads the stand-in's record");
+        let (hydrated, disposed) = stand_in_record(page).await;
         let shell = |names: &[String]| names.iter().filter(|name| *name == "ShellCounter").count();
         assert_eq!(shell(&hydrated), 1, "brought to life once: {hydrated:?}");
         assert_eq!(shell(&disposed), 0, "never disposed: {disposed:?}");

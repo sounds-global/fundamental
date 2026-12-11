@@ -2,12 +2,15 @@
 //!
 //! What in it depends on the page is rendered on the server from the request's address, as an
 //! app's shell renders it: the sidebar's active link, the breadcrumb and the count in the top
-//! bar, and the people's sub-menu, which shows while a person's page is open.
+//! bar, and the people's sub-menu, which shows while a person's page is open. So are the
+//! shell's islands that depend on the section: in the people's and the teams' sections the top
+//! bar holds `ShellSection`, whose props name the section, and the probe `frame`, whose
+//! children name it; in the links' section the probe `links` stands in `ShellSection`'s place.
 
 use fundamental::web::PageContext;
 use fundamental::web::prelude::*;
 
-use crate::ShellCounter;
+use crate::{Probe, ProbeFrame, ShellCounter, ShellSection};
 
 /// Every page's shell, with the page as `children`.
 pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
@@ -31,6 +34,18 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                         .map(|name| view! { <li>{name}</li> })}
                 </ol>
                 <span class="count">{depth}</span>
+                {section
+                    .filter(|name| matches!(*name, "People" | "Teams"))
+                    .map(|name| {
+                        view! {
+                            <ShellSection section=name.to_owned() />
+                            <ProbeFrame name="frame".to_owned()>
+                                <span class="frame-section">{name}</span>
+                            </ProbeFrame>
+                        }
+                    })}
+                {(section == Some("Links"))
+                    .then(|| view! { <Probe name="links".to_owned() /> })}
             </header>
             <nav aria-label="Sections">
                 {link("Home", "/")}
