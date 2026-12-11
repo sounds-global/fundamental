@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use fundamental_navigator_fixture::{
     Fixture, READER, SESSION_COOKIE, UNTIL_SHOWN, assert_no_console_error, follow, in_development,
-    in_the_browser, literal, open, shows,
+    in_the_browser, literal, mark, marked, open, shows,
 };
 use fundamental_test_browser::{ConsoleLine, Page, ResourceType, SeenRequest};
 use serde_json::json;
@@ -27,28 +27,6 @@ async fn the_window_stayed(page: &Page) -> bool {
     page.eval("window.__stayed === true")
         .await
         .expect("the window is read")
-}
-
-/// Puts a mark on the first element `selector` matches: a property of the node itself, which no
-/// other node built from the same HTML carries.
-async fn mark(page: &Page, selector: &str) {
-    let _: bool = page
-        .eval(&format!(
-            "(() => {{ document.querySelector({}).__mark = 'kept'; return true; }})()",
-            literal(selector)
-        ))
-        .await
-        .expect("the node is marked");
-}
-
-/// Whether the first element `selector` matches is the node [`mark`] marked.
-async fn marked(page: &Page, selector: &str) -> bool {
-    page.eval(&format!(
-        "document.querySelector({})?.__mark === 'kept'",
-        literal(selector)
-    ))
-    .await
-    .expect("the node is read")
 }
 
 /// The requests the page made after its first `before`.
