@@ -85,13 +85,14 @@ impl MountedItem {
     /// `mount_slices! { domain_acme::slices::Mine }`.
     pub(crate) fn unwired(&self) -> impl Iterator<Item = String> {
         let list = self.kind.server_list();
-        let line = match self.kind {
-            MountKind::Action => list.line(self.entry()),
-            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
-                format!("{}! {{ {} }}", list.macro_name(), self.path)
-            }
+        let (pasted, bare) = match self.kind {
+            MountKind::Action => (Some(self.paste(list)), None),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => (
+                None,
+                Some(format!("{}! {{ {} }}", list.macro_name(), self.path)),
+            ),
         };
-        self.import().into_iter().chain([line])
+        pasted.into_iter().flatten().chain(bare)
     }
 }
 
