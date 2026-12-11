@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `fun add app` with a SQL database (`--db sql`) makes sure the workspace has the `sqlx-sqlite`
+  patch: when the root `Cargo.toml` has none, it adds `sqlx-sqlite = { git = "…fundamental" }`
+  to `[patch.crates-io]`, creating the table or extending one that holds other patches, and
+  says so. A `sqlx-sqlite` line already there, by
+  git or by path, is left as it is and nothing is printed; a CQL database adds no patch. A
+  project whose patch was removed by hand still resolves after a SQL database is added.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
