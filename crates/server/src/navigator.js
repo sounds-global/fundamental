@@ -2,8 +2,13 @@
 //
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
-// shell, everything outside that slot, keeps its nodes. Every click it does not take is the
-// browser's, and every answer it does not expect ends in a full page load of the address.
+// shell, everything outside that slot, keeps its nodes. Back and Forward to an entry whose
+// content is not on screen show its page the same way, without adding an entry. Every click it
+// does not take is the browser's, and every answer it does not expect ends in a full page load
+// of the address.
+//
+// Each history entry it creates or first sees carries an opaque key in its state, beside what a
+// page's own script stored there, and nothing else of the navigator's.
 //
 // It never patches a global, and never runs a script from fetched content: the answer is parsed
 // with `DOMParser`, which marks its scripts as already started, and only its nodes are moved in.
@@ -20,6 +25,34 @@
   // children or the page itself.
   const OPEN = "slot:";
   const CLOSE = "/slot:";
+
+  // The name of the entry's key in a history entry's state.
+  const ENTRY = "fundamental:entry";
+
+  // A fresh entry key: random hex, which names no address and holds no content.
+  function newKey() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  // The key of the entry on screen, which it is given now when it has none yet. What a page's
+  // script stored is kept: a plain object gets the key beside its own values; a state of any
+  // other kind is left as it is, and that entry goes without a key.
+  function keyEntry() {
+    const state = history.state;
+    if (state === null) {
+      const key = newKey();
+      history.replaceState({ [ENTRY]: key }, "");
+      return key;
+    }
+    if (typeof state !== "object" || Object.getPrototypeOf(state) !== Object.prototype) {
+      return null;
+    }
+    if (typeof state[ENTRY] === "string") return state[ENTRY];
+    const key = newKey();
+    history.replaceState({ ...state, [ENTRY]: key }, "");
+    return key;
+  }
 
   // The address the content on screen belongs to, without its fragment.
   const shown = () => location.origin + location.pathname + location.search;
@@ -76,16 +109,19 @@
     return url;
   }
 
-  // The address loaded whole, as the browser would have loaded it.
-  function loadWhole(url) {
-    location.assign(url);
+  // The address loaded whole, as the browser would have loaded it. Back and Forward have made
+  // their entry the current one already, so it is reloaded in place, with its state, and no
+  // entry is added.
+  function loadWhole(url, cause) {
+    if (cause === "history") location.reload();
+    else location.assign(url);
   }
 
   // Logs why a navigation could not swap the content, then loads the address whole. A warning,
   // not an error: the person still gets the page.
-  function fallBack(url, reason, detail) {
+  function fallBack(url, cause, reason, detail) {
     console.warn(`fundamental: ${reason}; the page is loaded whole.`, { url: url.href, ...detail });
-    loadWhole(url);
+    loadWhole(url, cause);
   }
 
   // Swaps what lies between `opening` and its closing comment for what lies between `incoming`
@@ -121,7 +157,21 @@
     }
   }
 
-  async function navigate(url) {
+  // Brings the history in line with the page now shown, which answered from `arrivedAt`. A link
+  // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
+  // answered it from another address does the entry take that address.
+  function enter(arrivedAt, cause) {
+    if (cause === "history") {
+      if (arrivedAt.href !== location.href) history.replaceState(history.state, "", arrivedAt.href);
+      return;
+    }
+    keyEntry();
+    history.pushState({ [ENTRY]: newKey() }, "", arrivedAt.href);
+  }
+
+  // Shows the page at `url` in place of the content on screen. `cause` is what asked for it: a
+  // `link`, which adds an entry, or the `history`, whose entry is already the current one.
+  async function navigate(url, cause) {
     if (current) current.abort();
     const navigation = new AbortController();
     current = navigation;
@@ -139,18 +189,20 @@
         console.info("fundamental: a newer navigation superseded this one.", { url: url.href });
         return;
       }
-      fallBack(url, "the navigation render could not be fetched", { error });
+      fallBack(url, cause, "the navigation render could not be fetched", { error });
       return;
     }
     if (current !== navigation) return;
     current = null;
     const arrivedAt = new URL(response.url || url);
     if (arrivedAt.origin !== location.origin) {
-      fallBack(url, "the answer came from another origin", { answeredFrom: arrivedAt.origin });
+      fallBack(url, cause, "the answer came from another origin", {
+        answeredFrom: arrivedAt.origin,
+      });
       return;
     }
     if (!response.headers.has(RENDER)) {
-      fallBack(url, `the answer carries no ${RENDER} header`, { status: response.status });
+      fallBack(url, cause, `the answer carries no ${RENDER} header`, { status: response.status });
       return;
     }
     const answer = new DOMParser().parseFromString(text, "text/html");
@@ -165,18 +217,18 @@
       shared += 1;
     }
     if (shared < 0) {
-      fallBack(url, "the new page shares no slot with the page on screen", {});
+      fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
     const arrived = swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
-      fallBack(url, "the deepest shared slot has no closing comment", {
+      fallBack(url, cause, "the deepest shared slot has no closing comment", {
         slot: keyOf(onPage[shared]),
       });
       return;
     }
     arrivedAt.hash = url.hash;
-    history.pushState(null, "", arrivedAt.href);
+    enter(arrivedAt, cause);
     onScreen = shown();
     document.title = answer.title;
     await hydrate(arrived);
@@ -186,11 +238,21 @@
     const url = taken(event);
     if (!url) return;
     event.preventDefault();
-    navigate(url);
+    navigate(url, "link");
   });
 
-  // Back and Forward to an entry whose content is not on screen load it whole.
+  // Back and Forward to an entry whose content is not on screen show its page by its address:
+  // an entry a page's script pushed is handled like any other. Back to the content on screen
+  // while another page is on its way cancels that one.
   window.addEventListener("popstate", () => {
-    if (shown() !== onScreen) location.reload();
+    keyEntry();
+    if (shown() !== onScreen) {
+      navigate(new URL(location.href), "history");
+    } else if (current) {
+      current.abort();
+      current = null;
+    }
   });
+
+  keyEntry();
 })();
