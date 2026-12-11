@@ -48,6 +48,8 @@ mod current_address;
 mod document_locale;
 #[cfg(feature = "hydrate")]
 mod first_page_data;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod history_entry;
 #[cfg(feature = "hydrate")]
 mod hydrate;
 #[cfg(feature = "hydrate")]
@@ -55,6 +57,8 @@ mod hydrate_with;
 // Exported to the island bootstrap by `wasm-bindgen`, not to Rust.
 #[cfg(feature = "hydrate")]
 mod island_owner;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+mod navigate;
 #[cfg(feature = "hydrate")]
 mod prefetch;
 #[cfg(feature = "hydrate")]
@@ -63,10 +67,14 @@ mod scroll;
 pub use current_address::current_address;
 #[cfg(feature = "hydrate")]
 pub use document_locale::document_locale;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use history_entry::HistoryEntry;
 #[cfg(feature = "hydrate")]
 pub use hydrate::hydrate;
 #[cfg(feature = "hydrate")]
 pub use hydrate_with::hydrate_with;
+#[cfg(any(feature = "ssr", feature = "hydrate"))]
+pub use navigate::navigate;
 #[cfg(feature = "hydrate")]
 pub use prefetch::prefetch_links;
 #[cfg(feature = "hydrate")]
