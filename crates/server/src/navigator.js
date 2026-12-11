@@ -2,7 +2,9 @@
 //
 // It fetches the page's navigation render, compares the slot keys of the page on screen with
 // the answer's, outermost first, and swaps what lies below the deepest slot both share. The
-// shell, everything outside that slot, keeps its nodes. Back and Forward to an entry whose
+// shell, everything outside that slot, keeps its nodes. The head follows the new page: its
+// title, and its page values (description, canonical, alternates, social tags, structured
+// data) by key; every other node of the head stays. Back and Forward to an entry whose
 // content is not on screen show its page the same way, without adding an entry. Every click it
 // does not take is the browser's, and every answer it does not expect ends in a full page load
 // of the address.
@@ -30,6 +32,21 @@
 
   // The name of the entry's key in a history entry's state.
   const ENTRY = "fundamental:entry";
+
+  // The `<meta name>` that names the app's build (`BUILD_META` on the server): the
+  // navigator's own, never a page value.
+  const BUILD = "fundamental-build";
+
+  // The type of a structured data block, which the browser never runs.
+  const LD_JSON = "application/ld+json";
+
+  // The attributes of a head value the navigator writes, by its tag. Nothing else is copied
+  // from an answer, so no handler and no other kind of link arrives with a value.
+  const VALUE_ATTRIBUTES = Object.freeze({
+    meta: ["name", "property", "content"],
+    link: ["rel", "href", "hreflang", "type", "title", "media"],
+    script: ["type"],
+  });
 
   // What asks for a navigation: a click on a link, which adds an entry, or Back and Forward,
   // whose entry is already the current one.
@@ -171,6 +188,102 @@
     }
   }
 
+  // What kind of page value `element` of a head is, or null when it is none: a meta tag on
+  // `property` (Open Graph), a named meta tag, the canonical link, an alternate link, or a
+  // structured data block. Every named meta tag but the viewport and the build's name is a page
+  // value, not only the description and Twitter's tags: a page writes any of them
+  // (`PageContext::add_meta`), and one left from the page before (`robots`, `theme-color`) would
+  // describe a page no longer shown. The character set, the viewport, the build's name,
+  // stylesheets and every script that can run are no page value.
+  function valueKind(element) {
+    const attribute = (name) => (element.getAttribute(name) ?? "").trim().toLowerCase();
+    switch (element.localName) {
+      case "meta": {
+        if (element.hasAttribute("property")) return `property:${attribute("property")}`;
+        if (!element.hasAttribute("name")) return null;
+        const name = attribute("name");
+        return name === "viewport" || name === BUILD ? null : `name:${name}`;
+      }
+      case "link": {
+        const rel = attribute("rel");
+        if (rel === "canonical") return "canonical";
+        if (rel === "alternate") return `alternate:${attribute("hreflang")}:${attribute("type")}`;
+        return null;
+      }
+      case "script":
+        return attribute("type") === LD_JSON ? "structured-data" : null;
+      default:
+        return null;
+    }
+  }
+
+  // The page values of `head`, in order, each with its key: its kind and how many of that kind
+  // come before it, so a kind a page writes twice (`og:locale:alternate`) keeps both.
+  function headValues(head) {
+    const counted = new Map();
+    const values = [];
+    for (const element of head.children) {
+      const kind = valueKind(element);
+      if (kind === null) continue;
+      const before = counted.get(kind) ?? 0;
+      counted.set(kind, before + 1);
+      values.push([`${kind}#${before}`, element]);
+    }
+    return values;
+  }
+
+  // Writes onto `element` the value `incoming` holds: its attributes the navigator writes, and
+  // a data block's text. Each is set as an attribute or as text, never parsed as markup.
+  function align(element, incoming) {
+    for (const name of VALUE_ATTRIBUTES[element.localName]) {
+      const value = incoming.getAttribute(name);
+      if (value === null) element.removeAttribute(name);
+      else if (element.getAttribute(name) !== value) element.setAttribute(name, value);
+    }
+    if (element.localName === "script" && element.textContent !== incoming.textContent) {
+      element.textContent = incoming.textContent;
+    }
+  }
+
+  // A new element of this document holding the value `incoming` holds. A structured data block
+  // gets its type before it is put in, so it is a data block from the start and never runs.
+  function headValue(incoming) {
+    const element = document.createElement(incoming.localName);
+    align(element, incoming);
+    return element;
+  }
+
+  // Brings the head in line with `answer`'s: the title is replaced, and each page value is
+  // matched by its key. A value in both is the same node with the answer's value; a value only
+  // the page on screen has is removed; one only the answer has is put in, beside the others.
+  // Every other node of the head stays as it is.
+  function followHead(answer) {
+    document.title = answer.title;
+    const head = document.head;
+    if (!head || !answer.head) {
+      console.warn(
+        "fundamental: a head to compare is missing; the head keeps the previous page's values.",
+        { url: location.href, onPage: Boolean(head), inAnswer: Boolean(answer.head) },
+      );
+      return;
+    }
+    const onPage = new Map(headValues(head));
+    let previous = head.querySelector("title");
+    for (const [key, incoming] of headValues(answer.head)) {
+      let element = onPage.get(key);
+      if (element) {
+        onPage.delete(key);
+        align(element, incoming);
+      } else {
+        element = headValue(incoming);
+        if (previous) previous.after(element);
+        else head.append(element);
+      }
+      previous = element;
+    }
+    for (const element of onPage.values()) element.remove();
+  }
+
   // Brings the history in line with the page now shown, which answered from `arrivedAt`. A link
   // adds an entry, with a key of its own. Back and Forward keep theirs: only when a redirect
   // answered it from another address does the entry take that address.
@@ -246,7 +359,7 @@
     arrivedAt.hash = url.hash;
     enter(arrivedAt, cause);
     onScreen = shown();
-    document.title = answer.title;
+    followHead(answer);
     await hydrate(arrived);
   }
 

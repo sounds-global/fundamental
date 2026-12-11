@@ -1,33 +1,11 @@
 //! A click on a link to another page of the app changes only the content: the navigator fetches
 //! the page's navigation render and swaps what lies below the deepest slot both pages share.
 
-use std::time::Duration;
-
 use fundamental::web::NAVIGATE_HEADER;
-use fundamental_navigator_fixture::{Fixture, assert_no_console_error, in_the_browser, open};
+use fundamental_navigator_fixture::{
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, literal, open,
+};
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
-
-/// How long a navigation has to show its page.
-const UNTIL_SHOWN: Duration = Duration::from_secs(15);
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// Puts a mark on the first element `selector` matches: a property of the node itself, which
 /// no other node built from the same HTML carries.
