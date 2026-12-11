@@ -1678,7 +1678,10 @@ The first public release.
   the same name from another domain, it is left as it is: a warning says the name is taken and
   prints the import and the list entry to add by hand. No alias is written, and the action file
   is still generated in its domain. A `src/lib.rs` that does not parse as Rust is left with a
-  warning too.
+  warning too. Whether the file imports the action is read from its top-level `use` items alone:
+  a file whose only `use domain_acme::CreateInvoice;` sits indented inside a `mod` gets a
+  top-level import with the bare entry, where it was given the bare entry with no import and no
+  longer built.
 - An island brought to life after the page's first walk (in content put into the page by
   script, through the bootstrap's entry for a swapped part) loads its own data. It never takes a
   resource value, error or pending chunk the server serialised into the first page: those belong
