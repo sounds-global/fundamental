@@ -51,11 +51,7 @@ impl Driver {
     pub(crate) fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>, OfflineDbError> {
         let mut stmt = self.conn.prepare(sql)?;
 
-        let columns: Arc<[String]> = stmt
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let columns: Arc<[String]> = stmt.column_names().map(str::to_string).collect();
         let column_count = columns.len();
 
         let mut rows = stmt.query(rusqlite::params_from_iter(params.iter().map(to_sql_value)))?;

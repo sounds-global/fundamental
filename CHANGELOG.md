@@ -1293,6 +1293,15 @@ The first public release.
 
 ### Changed
 
+- Three dependencies move off versions with open RustSec advisories, so a project on
+  `fundamental` passes `cargo deny check advisories` for them once its lock moves
+  (`cargo update -p fundamental`): `fundamental_offline` takes rusqlite 0.41, whose
+  `libsqlite3-sys` 0.39 bundles SQLite 3.54 or later (RUSTSEC-2026-0459);
+  `fundamental_keys` takes ed25519-dalek 3, on curve25519-dalek 5.1 (RUSTSEC-2026-0620), and
+  p256 0.14, on crypto-bigint 0.7 (RUSTSEC-2026-0387). No public API changes. `fundamental_nats`
+  still reaches curve25519-dalek 4 through async-nats, whose newest release (0.53) requires
+  nkeys 0.4 on ed25519-dalek 2, so a project with the `nats` feature sees RUSTSEC-2026-0620
+  until async-nats moves.
 - `fun new`, `fun add` and `fun generate` no longer write a `sqlx-sqlite` patch, and
   `fundamental` no longer carries a `sqlx-sqlite` stub: it depends on sqlx 0.9.1, whose
   `sqlx-sqlite` accepts the `libsqlite3-sys` rusqlite pulls, so a project with a native app and
