@@ -6,17 +6,10 @@ use std::time::Duration;
 use fundamental_test_browser::Page;
 use tracing::instrument;
 
-/// How long a navigation has to show its page.
-pub const UNTIL_SHOWN: Duration = Duration::from_secs(15);
+use crate::literal;
 
-/// `text` as a script's string literal.
-///
-/// # Panics
-/// Never: a string always serialises as JSON.
-#[must_use]
-pub fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
+/// How long a navigation has to show its page, and an island to show what it shows.
+pub const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// Waits until the page's heading reads `heading`.
 ///

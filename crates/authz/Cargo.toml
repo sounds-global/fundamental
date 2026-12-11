@@ -82,6 +82,7 @@ fundamental_test_containers = { workspace = true, features = [
 ] }
 uuid = { workspace = true, features = ["v4"] }
 # `no-env-filter`: the log assertions must not depend on `RUST_LOG`.
+tracing-subscriber.workspace = true
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 criterion.workspace = true
 

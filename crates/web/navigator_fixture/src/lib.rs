@@ -19,9 +19,15 @@
 //!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
-//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with a link to
-//! each section (`/records/ada` and `/disposal` among them) and the `ShellCounter` island, and
-//! its pages: `/` (`pages/index.rs`), titled
+//! The app today is a root layout (`pages/layout.rs`), whose shell is a top bar with a
+//! breadcrumb and a count, and a sidebar with a link to each section, the active one marked
+//! `aria-current`, the people's sub-menu while a person's page is open, an inbox link whose
+//! badge shows the count, links to `/records/ada` and `/disposal`, and the `ShellCounter`
+//! island, all rendered from the request's address.
+//! In the people's and the teams' sections the top bar also holds the `ShellSection` island,
+//! whose props name the section, and the probe `frame`, a `ProbeFrame` whose children name the
+//! section; in the links' section the probe `links` stands where `ShellSection` stands in those.
+//! Its pages: `/` (`pages/index.rs`), titled
 //! "Home", with the `PageCounter` island; `/second` (`pages/second.rs`), titled "Second", with
 //! none; a nested layout, `pages/people/layout.rs`, a list beside the detail of `/people/ada` or
 //! `/people/grace`; a layout under a captured segment, `pages/teams/[team]/layout.rs`, whose
@@ -29,6 +35,11 @@
 //! click the navigator leaves to the browser and to `/plain` and `/apart`, two answers
 //! `src/routes.rs` serves that end a navigation in a full page load (no navigation render, and
 //! a slot of its own); `/inert` (`pages/inert.rs`), with an inline script that must never run;
+//! `/ready` (`pages/ready.rs`), titled "Ready", whose heading is followed by a link and then a
+//! field with `autofocus`; `/closed` (`pages/closed.rs`), titled "Closed", whose `autofocus`
+//! field is disabled; `/lowered` (`pages/lowered.rs`), titled "Lowered", whose heading comes
+//! after lines enough to put it below the window; and `/untitled` (`pages/untitled.rs`),
+//! content without a heading, all linked from `/links`;
 //! `/filtered` (`pages/filtered.rs`), titled "Filtered", which shows its query string in its
 //! `.query` paragraph, so a test reads which address its content belongs to; `/described` and
 //! `/redescribed` (`pages/described.rs`, `pages/redescribed.rs`), linked to each other, whose
@@ -65,9 +76,12 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`, `src/probe.rs`,
-//! `src/assert_no_console_error.rs`, `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`,
-//! `src/unbuilt.rs` and `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/until_live.rs`, `src/follow.rs`,
+//! `src/probe.rs`, `src/literal.rs`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
+//! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
+//! `src/scroll_to_the_link.rs`,
+//! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
+//! `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -84,10 +98,17 @@
 //! - **A test**: a file in `tests/` that calls [`in_the_browser`], or [`in_the_browser_with`]
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
-//!   until its islands are live, follows a link with [`follow`], which waits until the new
-//!   page's heading shows, steps the history with [`step`], which waits until the entry's page
-//!   heading shows, watches the page with [`said`], [`reads`], [`until_said`] and
-//!   [`until_read`], and checks a clean console with [`assert_no_console_error`].
+//!   until its islands are live; after a full page load it causes itself (a reload, Back from
+//!   another site) it waits for the same with [`until_live`](until_live()). It follows a link
+//!   with [`follow`](follow()), which waits until the new page's heading shows, steps the
+//!   history with [`step`], which waits until the entry's page heading shows, marks a node with
+//!   [`mark`](mark()) and checks with [`marked`](marked()) that it is still the same node, reads
+//!   what the stand-in recorded with [`stand_in_record`](stand_in_record()), watches the page
+//!   with [`said`], [`reads`], [`until_said`] and [`until_read`], and checks a clean console
+//!   with [`assert_no_console_error`]. It reads and sets how far down the window
+//!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
+//!   [`offset`] and [`scroll`], and scrolls a long page's link into view, to click it, with
+//!   [`scroll_to_the_link`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -109,7 +130,10 @@ mod follow;
 mod frames_showing;
 mod in_the_browser;
 mod islands;
+mod literal;
 mod long_page;
+mod mark;
+mod marked;
 mod offset;
 mod open;
 mod probe;
@@ -120,21 +144,26 @@ mod scroll;
 mod scroll_to_the_link;
 mod scroller;
 mod stand_in;
+mod stand_in_record;
 mod unbuilt;
+mod until_live;
 mod watch_frames;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use every_frame_at::every_frame_at;
 pub use fixture::Fixture;
-pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};
+pub use follow::{UNTIL_SHOWN, follow, shows, step};
 pub use frames_showing::{FRAMES, frames_showing};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
-    UnbundledRecordName,
+    ShellSection, UnbundledRecordName,
 };
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
+pub use literal::literal;
 pub(crate) use long_page::long_page;
+pub use mark::mark;
+pub use marked::marked;
 pub use offset::offset;
 pub use open::open;
 pub use probe::{reads, said, until_read, until_said};
@@ -143,6 +172,8 @@ pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
+pub use stand_in_record::stand_in_record;
+pub use until_live::until_live;
 pub use watch_frames::watch_frames;
 
 /// What `/redescribed` writes in its description and its structured data: markup that would

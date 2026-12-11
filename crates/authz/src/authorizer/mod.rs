@@ -10,6 +10,7 @@
 mod authorizer;
 mod authorizer_ext;
 mod check_builder;
+mod check_many_response;
 mod check_response;
 mod dyn_authorizer;
 mod expand_response;
@@ -28,6 +29,7 @@ mod transactional_authorizer;
 pub use authorizer::Authorizer;
 pub use authorizer_ext::AuthorizerExt;
 pub use check_builder::CheckBuilder;
+pub use check_many_response::CheckManyResponse;
 pub use check_response::CheckResponse;
 pub use dyn_authorizer::DynAuthorizer;
 pub use expand_response::ExpandResponse;

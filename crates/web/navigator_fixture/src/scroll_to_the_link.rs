@@ -1,14 +1,15 @@
-//! Scrolling down to the link at the end of a long fixture page.
+//! Scrolling a long fixture page down to the link at its end.
 
 use fundamental_test_browser::Page;
 
-use crate::{Scroller, offset};
+use crate::offset::offset;
+use crate::scroller::Scroller;
 
-/// Scrolls down to the link at the end of the page (`#onward`), at once, as a person does
-/// before following it, and answers how far down `scroller` is then.
+/// Scrolls down to the link at the end of the page (`#onward`), at once, as a person does before
+/// following it, and answers how far down `scroller` is then.
 ///
 /// # Panics
-/// When the page cannot be scrolled, or `scroller` is still at the top.
+/// When the page cannot be scrolled, and when `scroller` is not scrolled down after.
 pub async fn scroll_to_the_link(page: &Page, scroller: &Scroller) -> i64 {
     let _: bool = page
         .eval(
