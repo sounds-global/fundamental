@@ -1901,6 +1901,103 @@ fn an_action_already_in_an_apps_mount_list_is_not_added_twice() {
     );
 }
 
+#[test]
+fn an_action_imported_and_listed_by_its_bare_name_is_not_added_twice() {
+    let (_tmp, root) = api_project();
+    let lib_path = root.join("apps/main/src/lib.rs");
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    fs::remove_file(root.join("domain/acme/src/actions/create_invoice.rs")).unwrap();
+    let listed = read(&lib_path);
+
+    let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    assert_eq!(read(&lib_path), listed);
+    assert!(stdout.contains("already lists CreateInvoice"), "{stdout}");
+}
+
+/// The project `acme` whose API app `main` lists `domain_acme::SendInvoice` crate-qualified, as
+/// an older `fun` wrote it, then is given the action `create_invoice`; the library after.
+fn action_beside_a_crate_qualified_entry() -> (TempDir, PathBuf, String) {
+    let (tmp, root) = api_project();
+    generated_stdout(&root, &["action", "send_invoice"]);
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let older = read(&lib_path).replace(
+        "fundamental::mount_actions! {}",
+        "fundamental::mount_actions! { domain_acme::SendInvoice }",
+    );
+    fs::write(&lib_path, older).unwrap();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&lib_path);
+    (tmp, root, lib)
+}
+
+#[test]
+fn a_crate_qualified_entry_is_left_as_it_is_beside_a_new_action() {
+    let (_tmp, _root, lib) = action_beside_a_crate_qualified_entry();
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains(
+                "fundamental::mount_actions! { domain_acme::SendInvoice, CreateInvoice }\n"
+            ),
+        "{lib}"
+    );
+}
+
+/// An API app listing one action crate-qualified and one by its bare name compiles.
+#[test]
+fn an_action_beside_a_crate_qualified_entry_builds() {
+    let (_tmp, root, _lib) = action_beside_a_crate_qualified_entry();
+    point_at_local_repo(&root);
+
+    let checked = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        checked.status.success(),
+        "the API app serving both spellings must compile:\n{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
+#[test]
+fn an_action_whose_name_another_domain_serves_leaves_the_app_and_says_what_to_add() {
+    let (_tmp, root) = api_project();
+    generated_stdout(&root, &["action", "create_thing", "--app", "main"]);
+    let added = run_in(
+        &root,
+        &["add", "domain", "billing", "--app", "main", "--yes"],
+    );
+    assert!(added.status.success(), "add domain failed: {added:?}");
+    let lib_path = root.join("apps/main/src/lib.rs");
+    let before = read(&lib_path);
+
+    let stdout = generated_stdout(
+        &root,
+        &[
+            "action",
+            "create_thing",
+            "--domain",
+            "billing",
+            "--app",
+            "main",
+        ],
+    );
+
+    assert_eq!(read(&lib_path), before);
+    assert!(
+        root.join("domain/billing/src/actions/create_thing.rs")
+            .is_file()
+    );
+    assert!(
+        stdout.contains("warning:")
+            && stdout.contains("the name CreateThing is taken")
+            && stdout.contains("use domain_billing::CreateThing;")
+            && stdout.contains("fundamental::mount_actions! { CreateThing }")
+            && !stdout.contains(" as "),
+        "{stdout}"
+    );
+}
+
 /// Generates the action `create_invoice` for `main` after its `lib.rs` is rewritten by `edit`;
 /// the file as it was rewritten and what the run printed.
 fn action_beside_an_edited_mount_list(edit: impl Fn(&str) -> String) -> (String, String, String) {

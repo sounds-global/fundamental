@@ -18,6 +18,15 @@ pub(crate) enum MountInsert {
     /// The list names an item it lists by its bare name by its path instead, as an older `fun`
     /// wrote it; the source is left as it is.
     ListedByPath,
+    /// The file already imports or lists a different item under the bare name the item would be
+    /// listed by; the source is left as it is, since a second import of the name would clash.
+    NameTaken,
+    /// The file does not parse as Rust, so what it imports is unknown; the source is left as it
+    /// is.
+    Unparsed {
+        /// Why the list is not edited, as the warning says it: where the parse failed, and why.
+        why: String,
+    },
     /// The source declares no such list.
     Absent,
     /// The list is no longer a plain braced list, for the reason given.

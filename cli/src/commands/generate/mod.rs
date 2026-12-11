@@ -3,6 +3,7 @@
 mod action;
 mod action_template;
 mod added_import;
+mod bare_name;
 mod domain_module_file;
 mod event;
 mod event_subject;
@@ -17,6 +18,7 @@ mod generate_model_args;
 mod generate_namespace_args;
 mod generate_projection_args;
 mod generate_slice_args;
+mod imported_as;
 mod is_rust_identifier;
 mod item_name;
 mod message;
@@ -52,10 +54,12 @@ pub(crate) use generate_slice_args::GenerateSliceArgs;
 pub(crate) use run::run;
 
 pub(super) use added_import::added_import;
+pub(super) use bare_name::bare_name;
 pub(super) use domain_module_file::DomainModuleFile;
 pub(super) use event_subject::EventSubject;
 pub(super) use field::Field;
 pub(super) use generate_command::GenerateCommand;
+pub(super) use imported_as::imported_as;
 pub(super) use is_rust_identifier::is_rust_identifier;
 pub(super) use item_name::ItemName;
 pub(super) use message_id::MessageId;
