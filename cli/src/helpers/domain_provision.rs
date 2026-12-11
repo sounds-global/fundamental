@@ -5,25 +5,13 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, instrument};
 
 use crate::CliError;
-use crate::engine::Engine;
 use crate::helpers::{
     CrateManifest, DomainAddition, DomainCargoFeature, DomainContent, DomainContentHome,
     DomainCrate, DomainDependency, DomainMessages, DomainModule, FeatureListEdit,
-    FeatureListGrowth, ModuleSource, SqlxSqlitePatch, WorkspaceManifest, ensure_module_decl,
-    quoted_list, write_file,
+    FeatureListGrowth, ModuleSource, WorkspaceManifest, ensure_module_decl, quoted_list,
+    write_file,
 };
 use crate::ui::Ui;
-
-/// Logs whether a feature staged for the crate brings sqlx, which decides the `sqlx-sqlite`
-/// patch; a helper so the event's expansion stays out of
-/// [`DomainProvision::plan_sqlx_sqlite_patch`]'s `cognitive_complexity` score, as
-/// `practices/rust/instrument-sync.md` asks.
-fn log_sqlx_brought(brings_sqlx: bool) {
-    debug!(
-        brings_sqlx,
-        "checked whether a feature added to the domain crate brings sqlx"
-    );
-}
 
 /// The modules, dependencies and Cargo features a domain crate lacks to hold some kinds of
 /// domain code and declare some features, staged in memory by [`Self::plan`] and written, and
@@ -37,12 +25,9 @@ pub(crate) struct DomainProvision {
     dir: PathBuf,
     src: PathBuf,
     manifest: CrateManifest,
-    /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace,
-    /// and takes the `sqlx-sqlite` patch [`Self::plan_sqlx_sqlite_patch`] stages.
+    /// The workspace's `Cargo.toml`, which says whether a dependency comes from the workspace.
     workspace: WorkspaceManifest,
     additions: Vec<DomainAddition>,
-    /// Whether [`Self::plan_sqlx_sqlite_patch`] staged the `sqlx-sqlite` line in `workspace`.
-    patches_sqlx_sqlite: bool,
 }
 
 impl DomainProvision {
@@ -77,7 +62,6 @@ impl DomainProvision {
             dir,
             src,
             additions: Vec::new(),
-            patches_sqlx_sqlite: false,
         };
         provision.plan_modules(contents)?;
         let (dependencies, features) = DomainContent::takes(contents, features.iter().copied());
@@ -131,35 +115,6 @@ impl DomainProvision {
         Ok(())
     }
 
-    /// Stages, beside what [`Self::plan`] and [`Self::plan_storage`] staged, the `sqlx-sqlite`
-    /// patch in the workspace's `Cargo.toml` when a feature staged for the crate brings sqlx (one
-    /// that [does](DomainCargoFeature::brings_sqlx), or the feature of an engine that
-    /// [does](Engine::brings_sqlx)) and the workspace lacks the patch; [`Self::apply`] writes and
-    /// reports it. Whether a staged feature brings sqlx is logged.
-    ///
-    /// A generator calls it, since it edits the root manifest nowhere else. A command that edits
-    /// the root manifest itself (`fun add app`, `fun add surface`, `fun add domain`) makes the
-    /// patch within its own edit instead, so the manifest is written once.
-    ///
-    /// # Errors
-    /// [`CliError::TomlParse`] when the workspace's `patch` or `patch.crates-io` is not a table.
-    #[instrument(skip(self), fields(package = %self.package))]
-    pub(crate) fn plan_sqlx_sqlite_patch(&mut self) -> Result<(), CliError> {
-        let brings_sqlx = self.additions.iter().any(|addition| match addition {
-            DomainAddition::Feature(feature) => feature.brings_sqlx(),
-            DomainAddition::EngineFeature(engine) => Engine::parse(engine).brings_sqlx(),
-            DomainAddition::Module(_)
-            | DomainAddition::Messages(_)
-            | DomainAddition::Dependency(_)
-            | DomainAddition::ServerEngine(_) => false,
-        });
-        log_sqlx_brought(brings_sqlx);
-        self.patches_sqlx_sqlite = self
-            .workspace
-            .make_sqlx_sqlite_patch(SqlxSqlitePatch::when(brings_sqlx))?;
-        Ok(())
-    }
-
     /// The package of the domain crate this provision is for.
     pub(crate) fn package(&self) -> &str {
         &self.package
@@ -172,9 +127,8 @@ impl DomainProvision {
 
     /// Writes what [`Self::plan`] staged: the manifest when it gained anything, each module's
     /// `mod.rs` when it has none, each module's declaration in the crate root, and each part of
-    /// the messages the crate lacks; then the workspace's `Cargo.toml` when
-    /// [`Self::plan_sqlx_sqlite_patch`] staged the `sqlx-sqlite` patch in it. Each addition
-    /// is logged and told to the developer on `ui`, one line each, once it is written.
+    /// the messages the crate lacks. Each addition is logged and told to the developer on `ui`,
+    /// one line each, once it is written.
     ///
     /// # Errors
     /// [`CliError::FileIo`] when a file cannot be written.
@@ -197,10 +151,6 @@ impl DomainProvision {
                 | DomainAddition::ServerEngine(_) => {}
             }
             addition.report(ui, &self.package);
-        }
-        if self.patches_sqlx_sqlite {
-            self.workspace.save()?;
-            WorkspaceManifest::report_sqlx_sqlite_patch_added(ui);
         }
         Ok(())
     }
@@ -736,67 +686,22 @@ mod tests {
         );
     }
 
-    /// The shop, its workspace's `Cargo.toml` holding no `sqlx-sqlite` patch.
-    fn unpatched_shop() -> ShopProject {
-        let shop = ShopProject::new();
-        shop.put("Cargo.toml", "[workspace]\nmembers = [\"domain/shop\"]\n");
-        shop
-    }
-
     #[test]
-    fn a_staged_feature_that_brings_sqlx_patches_the_workspace_once_applied() {
-        let shop = unpatched_shop();
-        let mut provision = plan_shop(&shop, &[DomainContent::Events], &[]).unwrap();
-        let (planned, logs) = logged(|| provision.plan_sqlx_sqlite_patch());
-        planned.unwrap();
-        assert!(logs.contains("brings_sqlx=true"), "{logs}");
-        assert!(!shop.read("Cargo.toml").contains("sqlx-sqlite"));
-        provision.apply(&Ui::new(true)).unwrap();
-        let manifest = shop.read("Cargo.toml");
-        assert_eq!(manifest.matches("sqlx-sqlite").count(), 1, "{manifest}");
-    }
-
-    #[test]
-    fn a_staged_sql_engine_patches_the_workspace_and_a_cql_one_does_not() {
-        for (engine, patched) in [("sql", true), ("cql", false)] {
-            let shop = unpatched_shop();
-            let mut provision = plan_storage(&shop, engine).unwrap();
-            provision.plan_sqlx_sqlite_patch().unwrap();
+    fn applying_what_brings_sqlx_leaves_the_workspace_manifest_as_it_was() {
+        for (contents, engine) in [
+            (DomainContent::Events, None),
+            (DomainContent::Models, Some("sql")),
+        ] {
+            let shop = ShopProject::new();
+            shop.put("Cargo.toml", "[workspace]\nmembers = [\"domain/shop\"]\n");
+            let before = shop.read("Cargo.toml");
+            let mut provision = plan_shop(&shop, &[contents], &[]).unwrap();
+            if let Some(engine) = engine {
+                provision.plan_storage(engine).unwrap();
+            }
             provision.apply(&Ui::new(true)).unwrap();
-            assert_eq!(
-                shop.read("Cargo.toml").contains("sqlx-sqlite"),
-                patched,
-                "{engine}"
-            );
+            assert_eq!(shop.read("Cargo.toml"), before, "{contents:?}");
         }
-    }
-
-    #[test]
-    fn no_staged_feature_bringing_sqlx_leaves_the_workspace_and_says_why() {
-        let shop = unpatched_shop();
-        let before = shop.read("Cargo.toml");
-        let mut provision = plan_shop(&shop, &[DomainContent::Actions], &[]).unwrap();
-        let (planned, logs) = logged(|| provision.plan_sqlx_sqlite_patch());
-        planned.unwrap();
-        assert!(
-            logs.contains("checked whether a feature added to the domain crate brings sqlx")
-                && logs.contains("brings_sqlx=false"),
-            "{logs}"
-        );
-        provision.apply(&Ui::new(true)).unwrap();
-        assert_eq!(shop.read("Cargo.toml"), before);
-    }
-
-    #[test]
-    fn a_workspace_patch_entry_that_is_not_a_table_is_refused_before_anything_is_written() {
-        let shop = ShopProject::new();
-        shop.put("Cargo.toml", "patch = 1\n\n[workspace]\n");
-        let mut provision = plan_shop(&shop, &[DomainContent::Events], &[]).unwrap();
-        let error = provision
-            .plan_sqlx_sqlite_patch()
-            .expect_err("patch is a number");
-        assert!(matches!(error, CliError::TomlParse { .. }), "{error:?}");
-        assert!(!shop.path("domain/shop/src/events").exists());
     }
 
     #[test]

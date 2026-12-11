@@ -180,14 +180,6 @@ impl ProjectPlan {
         self
     }
 
-    /// Whether the app pulls sqlx, and so needs the workspace's `sqlx-sqlite` patch: a database
-    /// that [brings it](Engine::brings_sqlx), or a surface that [does](Surface::brings_sqlx).
-    /// `fun new` and `fun add app` both decide the patch here.
-    pub(crate) fn brings_sqlx(&self) -> bool {
-        self.databases.iter().any(Engine::brings_sqlx)
-            || self.surfaces().into_iter().any(Surface::brings_sqlx)
-    }
-
     /// Whether any runtime surface was selected (otherwise: domain-only).
     pub(crate) fn has_app(&self) -> bool {
         self.worker || self.socket || self.api || self.web || self.sync || self.native
@@ -279,23 +271,6 @@ mod tests {
         let domains = AppDomains::scaffolded_as(&["shared", "billing"]);
         let plan = ProjectPlan::new("acme", PathBuf::from("acme"), &[Surface::Api], domains);
         assert_eq!(plan.app_surfaces().domains(), &plan.domains);
-    }
-
-    #[test]
-    fn a_plan_brings_sqlx_through_a_server_surface_or_a_sql_database() {
-        assert!(plan("shop", &[Surface::Api]).brings_sqlx());
-        assert!(
-            plan("shop", &[Surface::Native])
-                .with_databases(vec![Engine::SqlDb])
-                .brings_sqlx()
-        );
-        assert!(!plan("shop", &[Surface::Native]).brings_sqlx());
-        assert!(
-            !plan("shop", &[Surface::Native])
-                .with_databases(vec![Engine::CqlDb])
-                .brings_sqlx()
-        );
-        assert!(!plan("shop", &[]).brings_sqlx());
     }
 
     #[test]

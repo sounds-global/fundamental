@@ -3,7 +3,7 @@
 use crate::helpers::{DependencySource, DependencyTable, quoted_list};
 
 /// The one repository URL `fun` fetches `fundamental` from: the workspace manifest, the native
-/// crate's manifest, the `sqlx-sqlite` patch and the closing note of `fun new` all read it, as
+/// crate's manifest and the closing note of `fun new` all read it, as
 /// does a domain crate whose workspace does not declare `fundamental`. Point every new use here
 /// rather than spelling the URL a second time.
 pub(crate) const FUNDAMENTAL_GIT: &str = "https://github.com/sounds-global/fundamental";
