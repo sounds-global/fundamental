@@ -42,14 +42,13 @@ const EXTRA_SCRIPT: &str = "(() => { const script = document.createElement('scri
 /// island bootstrap's hooks, writes a line starting with [`OLD_PAGE`] to the console, which the
 /// browser keeps when the document is replaced.
 async fn watch_the_old_page(page: &Page) {
-    let _: bool = page
+    let watched: bool = page
         .eval(&format!(
             "(() => {{ \
                for (const name of ['__hydrateWithin', '__disposeWithin']) {{ \
                  const hook = window[name]; \
-                 if (typeof hook === 'function') {{ \
-                   window[name] = (...args) => {{ console.info({prefix} + ' ' + name); return hook(...args); }}; \
-                 }} \
+                 if (typeof hook !== 'function') return false; \
+                 window[name] = (...args) => {{ console.info({prefix} + ' ' + name); return hook(...args); }}; \
                }} \
                new MutationObserver(() => console.info({prefix} + ' changed')).observe(document, \
                  {{ subtree: true, childList: true, attributes: true, characterData: true }}); \
@@ -58,6 +57,10 @@ async fn watch_the_old_page(page: &Page) {
         ))
         .await
         .expect("the old page is watched");
+    assert!(
+        watched,
+        "the page defines the island bootstrap's hooks, so a bundle brought to life would be seen"
+    );
 }
 
 /// The lines the old page wrote after it was watched.

@@ -52,10 +52,26 @@ const PLAIN: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Plain</title>
 const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title></head>\
 <body><!--slot:apart--><h1>Apart</h1><!--/slot:apart--></body></html>";
 
+/// What [`named_answer`] writes: the build the answer names, its language, its heading and the
+/// island inside it, when it has one.
+#[derive(Clone, Copy)]
+struct NamedAnswer<'a> {
+    build: &'a str,
+    lang: &'a str,
+    heading: &'a str,
+    island: Option<&'a str>,
+}
+
 /// A navigation render that names `build` and is written in `lang`, its heading `heading`, with
 /// `island` inside when it is given: a document of the app's own, as `/plain` is, whose head
 /// holds nothing the page on screen lacks.
-fn named_answer(build: &str, lang: &str, heading: &str, island: Option<&str>) -> String {
+fn named_answer(answer: &NamedAnswer<'_>) -> String {
+    let NamedAnswer {
+        build,
+        lang,
+        heading,
+        island,
+    } = *answer;
     let island = island
         .map(|component| format!("<leptos-island data-component=\"{component}\"></leptos-island>"))
         .unwrap_or_default();
@@ -166,24 +182,24 @@ fn navigation_answers(router: Router<PageState>) -> Result<Router<PageState>, An
             "/dutch",
             |ctx: HttpContext<PageState>| async move {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
-                Ok::<_, AnyError>(named_answer(
-                    ctx.build_name().as_str(),
-                    "nl",
-                    "Nederlands",
-                    None,
-                ))
+                Ok::<_, AnyError>(named_answer(&NamedAnswer {
+                    build: ctx.build_name().as_str(),
+                    lang: "nl",
+                    heading: "Nederlands",
+                    island: None,
+                }))
             },
         ))?
         .route(Route::html(
             "/redeployed",
             |ctx: HttpContext<PageState>| async move {
                 ctx.set_response_header(NAVIGATION_RENDER_HEADER, NAVIGATION_RENDER);
-                Ok::<_, AnyError>(named_answer(
-                    NEXT_BUILD,
-                    "en",
-                    "Redeployed",
-                    Some("PageCounter"),
-                ))
+                Ok::<_, AnyError>(named_answer(&NamedAnswer {
+                    build: NEXT_BUILD,
+                    lang: "en",
+                    heading: "Redeployed",
+                    island: Some("PageCounter"),
+                }))
             },
         ))?
         .route(Route::get(

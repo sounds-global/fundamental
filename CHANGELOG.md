@@ -53,8 +53,10 @@ The first public release.
 - The navigator never mixes two pages that do not belong together. An answer that names another
   build of the app than the page on screen (the `fundamental-build` meta every document
   carries), that is in another language or text direction (`lang`, `dir` of `<html>`), or whose
-  head differs from the page's in a stylesheet or in a script that can run, ends in a full page
-  load of the address, before anything of the page on screen is changed. A stylesheet is known
+  head differs from the page's in a stylesheet or in a script that can run (an inline `<style>`
+  or script counts by its text), ends in a full page
+  load of the address, before anything of the page on screen is changed. A page or an answer
+  that names no build is not compared by build. A stylesheet is known
   by its address without its `v` query value, so a page whose stylesheets the development live
   reload swapped in place is still swapped to a page served with the same ones; structured data
   and the other page values of the head are no script and no stylesheet. A click while
