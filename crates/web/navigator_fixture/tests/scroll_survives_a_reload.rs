@@ -7,13 +7,10 @@
 
 use fundamental_navigator_fixture::{
     Fixture, PANE, Scroller, UNTIL_SHOWN, WINDOW, assert_no_console_error, follow, in_the_browser,
-    offset, open, scroll, scroll_to_the_link, shows, step,
+    offset, open, scroll, scroll_to_the_link, shows, step, until_live,
 };
 use fundamental_test_browser::Page;
 use serde_json::{Value, json};
-
-/// True once the page's islands are live, after a full page load.
-const HYDRATED: &str = "document.documentElement.dataset.hydration === 'complete'";
 
 /// The key the current history entry holds in its state.
 const ENTRY_KEY: &str = "history.state['fundamental:entry']";
@@ -29,9 +26,7 @@ const VISITS: usize = 60;
 
 /// Waits until the page headed `heading` is shown after a full page load, its islands live.
 async fn loaded(page: &Page, heading: &str) {
-    page.wait_for(HYDRATED, UNTIL_SHOWN)
-        .await
-        .expect("hydration completes");
+    until_live(page).await;
     shows(page, heading).await;
 }
 
