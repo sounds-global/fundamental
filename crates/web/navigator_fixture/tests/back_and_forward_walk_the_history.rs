@@ -3,7 +3,7 @@
 //! an opaque key in its state.
 
 use fundamental_navigator_fixture::{
-    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, open, shows,
+    Fixture, UNTIL_SHOWN, assert_no_console_error, follow, in_the_browser, open, shows, step,
 };
 use fundamental_test_browser::{Page, ResourceType, SeenRequest};
 use serde_json::{Map, Value, json};
@@ -11,16 +11,6 @@ use serde_json::{Map, Value, json};
 /// An opaque key, as a script's pattern: random hex, which names no address and holds no
 /// content.
 const OPAQUE: &str = "/^[0-9a-f]{32}$/";
-
-/// Takes the history one `step` (`back` or `forward`), as the browser's button does, and waits
-/// until the page's heading reads `heading`.
-async fn step(page: &Page, step: &str, heading: &str) {
-    let _: bool = page
-        .eval(&format!("(() => {{ history.{step}(); return true; }})()"))
-        .await
-        .expect("the history steps");
-    shows(page, heading).await;
-}
 
 /// The page's address, without its origin.
 async fn path(page: &Page) -> String {

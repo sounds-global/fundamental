@@ -73,7 +73,8 @@
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, follows a link with [`follow`], which waits until the new
-//!   page's heading shows, and checks a clean console with [`assert_no_console_error`].
+//!   page's heading shows, steps the history with [`step`], which waits until the entry's page
+//!   heading shows, and checks a clean console with [`assert_no_console_error`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -102,7 +103,7 @@ mod unbuilt;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
-pub use follow::{UNTIL_SHOWN, follow, literal, shows};
+pub use follow::{UNTIL_SHOWN, follow, literal, shows, step};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
