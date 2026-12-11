@@ -16,7 +16,7 @@ use fundamental_authz::authorizer::{DynAuthorizer, HasAuthorizer, NativeEngine};
 use fundamental_authz::middleware::{Authorized, authorize};
 use fundamental_authz::schema::{
     CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, Namespace, NamespaceExt,
-    NamespaceName, RelationName, SchemaIr,
+    NamespaceName, RelationName, SchemaBuilder, SchemaIr,
 };
 use fundamental_authz::tuple::{Caveat, CaveatContext, RelationTuple, SubjectRef, TupleStore};
 use fundamental_core::AnyError;
@@ -85,8 +85,14 @@ impl HasAuthorizer for GuardState {
     }
 }
 
-/// user / document / team, with an `on_duty` window caveat on `team`.
+/// The schema every guard case runs against.
 pub(crate) fn schema() -> Arc<SchemaIr> {
+    Arc::new(schema_builder().build().expect("valid schema"))
+}
+
+/// user / document / team, with an `on_duty` window caveat on `team`; a binary that needs
+/// a namespace of its own adds it here, so the shared namespaces are described once.
+pub(crate) fn schema_builder() -> SchemaBuilder {
     let now = || CaveatOperand::Param("now".into());
     let on_duty = CaveatIr::And(vec![
         CaveatIr::Compare {
@@ -100,17 +106,13 @@ pub(crate) fn schema() -> Arc<SchemaIr> {
             right: CaveatOperand::Param("until".into()),
         },
     ]);
-    Arc::new(
-        SchemaIr::builder()
-            .namespace::<User>()
-            .namespace::<Document>()
-            .namespace_ir(Team::ir().with_caveats(BTreeMap::from([(
-                CaveatName::new("on_duty").expect("a valid caveat name"),
-                on_duty,
-            )])))
-            .build()
-            .expect("valid schema"),
-    )
+    SchemaIr::builder()
+        .namespace::<User>()
+        .namespace::<Document>()
+        .namespace_ir(Team::ir().with_caveats(BTreeMap::from([(
+            CaveatName::new("on_duty").expect("a valid caveat name"),
+            on_duty,
+        )])))
 }
 
 pub(crate) fn user(id: &str) -> SubjectRef {

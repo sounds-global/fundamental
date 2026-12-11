@@ -57,11 +57,10 @@ impl HasAuthorizer for AppState {
     }
 }
 
+/// The guard cases' schema, plus `Cased`.
 fn schema() -> Arc<SchemaIr> {
     Arc::new(
-        SchemaIr::builder()
-            .namespace::<User>()
-            .namespace::<Document>()
+        guard_cases::schema_builder()
             .namespace::<Cased>()
             .build()
             .expect("valid schema"),
