@@ -10,7 +10,7 @@ use fundamental_db::{
 };
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
-use tracing::{Span, info, instrument};
+use tracing::{Span, info, instrument, warn};
 
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::schedule_jobs::{due_assignments, in_range, key};
@@ -218,7 +218,6 @@ async fn record_verdict<K: JobKind>(
                 return Ok(FireOutcome::Fired);
             };
             Span::current().record("next_due", display(next));
-            info!(next_due = %next, "repeating job armed for its next occurrence");
             let mut assignments = vec![(ScheduledJob::FIRED_AT.to_owned(), FilterValue::Null)];
             assignments.extend(due_assignments(next));
             (FireOutcome::Repeated, assignments)
@@ -281,10 +280,16 @@ fn next_occurrence<K: JobKind>(kind: K, marked: Marked) -> Result<Option<DateTim
         reason,
     };
     JobInterval::declared(every)
-        .map_err(|_| not_recorded("the kind's interval is not valid"))?
+        .map_err(|cause| {
+            warn!(job_id = %marked.job_id, error = ?cause, "a repeating kind's interval is not valid");
+            not_recorded("the kind's interval is not valid")
+        })?
         .next_occurrence(marked.at)
         .map(Some)
-        .map_err(|_| not_recorded(OUTSIDE_SUPPORTED_YEARS))
+        .map_err(|cause| {
+            warn!(job_id = %marked.job_id, error = ?cause, "a repeating job's next occurrence is out of range");
+            not_recorded(OUTSIDE_SUPPORTED_YEARS)
+        })
 }
 
 /// `at` as a postponed due time: in range, strictly after `now`, and rounded up to the

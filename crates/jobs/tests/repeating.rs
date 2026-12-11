@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::Variant as _;
-use fundamental_jobs::{JobHandler, JobInterval, JobsDrain, Scheduled, ScheduledJob};
+use fundamental_jobs::{JobHandler, JobInterval, JobsDrain, JobsSettings, Scheduled, ScheduledJob};
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
@@ -24,7 +24,7 @@ fn drain<H: JobHandler<Ticking>>(pool: &SqlPool, handler: Arc<H>) -> JobsDrain<T
     JobsDrain::new(
         pool.clone(),
         handler,
-        fundamental_jobs::JobsSettings {
+        JobsSettings {
             defer_secs: 2,
             ..quick()
         },

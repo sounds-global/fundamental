@@ -196,7 +196,12 @@ where
         }
         let span = Span::current();
         span.record("claimed", total.claimed);
-        let (fired, postponed, deferred, repeated) = verdicts.totals();
+        let VerdictTotals {
+            fired,
+            postponed,
+            deferred,
+            repeated,
+        } = verdicts.totals();
         span.record("fired", fired);
         span.record("postponed", postponed);
         span.record("deferred", deferred);
@@ -412,14 +417,22 @@ impl Verdicts {
         counter.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn totals(&self) -> (usize, usize, usize, usize) {
-        (
-            self.fired.load(Ordering::Relaxed),
-            self.postponed.load(Ordering::Relaxed),
-            self.deferred.load(Ordering::Relaxed),
-            self.repeated.load(Ordering::Relaxed),
-        )
+    fn totals(&self) -> VerdictTotals {
+        VerdictTotals {
+            fired: self.fired.load(Ordering::Relaxed),
+            postponed: self.postponed.load(Ordering::Relaxed),
+            deferred: self.deferred.load(Ordering::Relaxed),
+            repeated: self.repeated.load(Ordering::Relaxed),
+        }
     }
+}
+
+/// What one tick's relay answered, by verdict.
+struct VerdictTotals {
+    fired: usize,
+    postponed: usize,
+    deferred: usize,
+    repeated: usize,
 }
 
 /// The relay one tick drains through: fires each job and counts what it answered.
