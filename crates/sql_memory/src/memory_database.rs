@@ -2,15 +2,21 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fundamental_db::{DatabaseResult, FilterValue};
+use fundamental_core::model::SqlDb;
+use fundamental_db::{
+    DatabaseError, DatabaseResult, FilterValue, TransactionOptions, Transactional,
+};
 use parking_lot::Mutex;
 
 use chrono::{DateTime, Utc};
 
 use crate::cells::cells_of;
-use crate::{Held, MemoryRepository};
+use crate::compare::same;
+use crate::{Held, MemoryRepository, MemoryTransaction};
 
 /// Every model's rows, held in memory and shared by each clone.
+///
+/// [`begin`](Transactional::begin) opens a [`MemoryTransaction`] on it.
 #[derive(Clone, Default)]
 pub struct MemoryDatabase {
     tables: Arc<Mutex<HashMap<TypeId, Box<dyn Any + Send>>>>,
@@ -91,6 +97,80 @@ impl MemoryDatabase {
             // Each table is keyed by its own model's type, so the downcast always holds.
             None => work(&mut Vec::new()),
         }
+    }
+
+    /// A copy of `M`'s rows as they are now.
+    pub(crate) fn rows<M: Clone + Send + 'static>(&self) -> Vec<Row<M>> {
+        self.with_rows(|rows: &mut Vec<Row<M>>| rows.clone())
+    }
+
+    /// Writes every table of `staged` over this database's own, in one step, unless a table
+    /// `read` holds changed here since it was read.
+    ///
+    /// # Errors
+    ///
+    /// [`DatabaseError::Transaction`], retryable, naming the first table another writer changed;
+    /// nothing is written then.
+    pub(crate) fn commit(
+        &self,
+        staged: &Self,
+        read: &HashMap<TypeId, Box<dyn Snapshot>>,
+    ) -> DatabaseResult<()> {
+        let mut tables = self.tables.lock();
+        if let Some(changed) = read
+            .iter()
+            .find(|(model, snapshot)| !snapshot.unchanged(tables.get(model).map(Box::as_ref)))
+            .map(|(_, snapshot)| snapshot.table())
+        {
+            return Err(DatabaseError::transaction(
+                format!(
+                    "could not serialize access: `{changed}` was written outside the transaction \
+                     after the transaction read it"
+                ),
+                true,
+            ));
+        }
+        for (model, table) in staged.tables.lock().drain() {
+            tables.insert(model, table);
+        }
+        Ok(())
+    }
+}
+
+/// A table as a transaction first read it, to tell at commit whether another writer changed it.
+pub(crate) trait Snapshot: Send + Sync {
+    /// The table's name, for the error that refuses a commit.
+    fn table(&self) -> &'static str;
+
+    /// Whether `table`, the shared table now, still holds the rows this snapshot read.
+    fn unchanged(&self, table: Option<&(dyn Any + Send)>) -> bool;
+}
+
+impl<M: Held> Snapshot for Vec<Row<M>> {
+    fn table(&self) -> &'static str {
+        M::TABLE
+    }
+
+    fn unchanged(&self, table: Option<&(dyn Any + Send)>) -> bool {
+        let now = table
+            .and_then(|table| table.downcast_ref::<Self>())
+            .map_or(&[][..], Vec::as_slice);
+        self.len() == now.len()
+            && self.iter().zip(now).all(|(read, held)| {
+                read.cells.len() == held.cells.len()
+                    && read.cells.iter().zip(&held.cells).all(|(a, b)| {
+                        matches!((a, b), (FilterValue::Null, FilterValue::Null)) || same(a, b)
+                    })
+            })
+    }
+}
+
+impl Transactional<SqlDb> for MemoryDatabase {
+    type Transaction = MemoryTransaction;
+
+    /// Opens a transaction on this database's rows; every level is kept as `SERIALIZABLE`.
+    async fn begin_with(&self, options: TransactionOptions) -> DatabaseResult<MemoryTransaction> {
+        Ok(MemoryTransaction::new(self.clone(), options.read_only))
     }
 }
 

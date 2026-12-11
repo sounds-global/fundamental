@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `fundamental_sql_memory::MemoryTransaction`: `MemoryDatabase` is `Transactional<SqlDb>`, so
+  an app's fast tests write through a transaction. Its `insert`, `update`, `upsert`,
+  `insert_if_absent`, `find`, `exists` and `delete` hold rows as `MemoryRepository` does and see
+  the transaction's own writes; `commit` makes them every clone's in one step, `rollback` or a
+  drop discards them. A commit is refused, retryably, when a model it used was written outside
+  it since. Savepoints are refused.
 - A `POST` form goes through the navigator and shows its result without a page refresh. The form
   is sent once, with the fields and the pressed button's name and value as the browser would send
   them (a `formmethod` on the button is honoured). When the action redirects after saving, the
