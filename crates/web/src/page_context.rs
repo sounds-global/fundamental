@@ -162,7 +162,7 @@ impl PageContext {
     /// Attaches the name of the app's build, as the router worked it out from its assets.
     #[cfg(feature = "ssr")]
     #[must_use]
-    pub fn with_build_name(mut self, build_name: BuildName) -> Self {
+    pub(crate) fn with_build_name(mut self, build_name: BuildName) -> Self {
         self.build_name = Some(build_name);
         self
     }
@@ -170,8 +170,8 @@ impl PageContext {
     /// The name of the app's build, taken from the versions of the router's assets.
     ///
     /// Every document carries it in its head, and a navigation render in a response header. A
-    /// context given no name by [`with_build_name`](Self::with_build_name) works it out from its
-    /// asset addresses.
+    /// page rendered by the router reads the name the router worked out; a context built without
+    /// one works it out from its asset addresses.
     #[cfg(feature = "ssr")]
     #[must_use]
     pub fn build_name(&self) -> BuildName {
@@ -556,6 +556,37 @@ mod tests {
         let taken = ctx.take_refusal().expect("a refusal was recorded");
         assert_eq!(taken.get().http_status_code(), 401);
         assert!(ctx.take_refusal().is_none());
+    }
+
+    #[cfg(feature = "ssr")]
+    fn versioned_assets() -> Arc<AssetAddresses> {
+        let mut assets = AssetAddresses::default();
+        assets.insert(
+            "/_f/app.css",
+            fundamental_core::asset::AssetVersion::parse(
+                "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA",
+            )
+            .expect("a valid version"),
+        );
+        Arc::new(assets)
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_given_build_name_wins_over_the_asset_addresses() {
+        let ctx = context()
+            .with_asset_addresses(versioned_assets())
+            .with_build_name(BuildName::UNVERSIONED);
+        assert_ne!(BuildName::of(&versioned_assets()), BuildName::UNVERSIONED);
+        assert_eq!(ctx.build_name(), BuildName::UNVERSIONED);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn a_context_given_no_build_name_works_it_out_from_its_asset_addresses() {
+        let ctx = context().with_asset_addresses(versioned_assets());
+        assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+        assert_eq!(context().build_name(), BuildName::UNVERSIONED);
     }
 
     #[cfg(feature = "ssr")]

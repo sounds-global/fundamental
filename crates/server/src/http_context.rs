@@ -742,6 +742,38 @@ mod tests {
         assert_eq!(dutch.href_to(&page), "/nl/waarom?refused=ACCT_004");
     }
 
+    fn versioned_assets() -> Arc<AssetAddresses> {
+        let mut assets = AssetAddresses::default();
+        assets.insert(
+            "/_f/app.css",
+            fundamental_core::asset::AssetVersion::parse(
+                "q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA",
+            )
+            .expect("a valid version"),
+        );
+        Arc::new(assets)
+    }
+
+    #[test]
+    fn a_request_reads_the_name_its_router_worked_out() {
+        let named = Arc::new(NamedAssets::new(versioned_assets()));
+        let routers = named.build_name();
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_named_assets(Arc::clone(&named));
+        assert_ne!(routers, BuildName::UNVERSIONED);
+        assert_eq!(ctx.build_name(), routers);
+    }
+
+    #[test]
+    fn a_context_works_the_build_name_out_from_its_asset_addresses() {
+        let ctx: HttpContext<()> =
+            HttpContext::new((), "req-1").with_asset_addresses(versioned_assets());
+        assert_eq!(ctx.build_name(), BuildName::of(ctx.asset_addresses()));
+        assert_eq!(ctx.build_name(), BuildName::of(&versioned_assets()));
+        let bare: HttpContext<()> = HttpContext::new((), "req-1");
+        assert_eq!(bare.build_name(), BuildName::UNVERSIONED);
+    }
+
     #[test]
     fn redirecting_records_no_location_header_of_its_own() {
         let ctx: HttpContext<()> = HttpContext::new((), "req-1");
