@@ -9,29 +9,31 @@ use fundamental_navigator_fixture::{
 };
 use fundamental_test_browser::Page;
 
-/// Something on the page that scrolls: the script that names it, and the script that reads how
-/// far down it is scrolled, in whole pixels.
+/// Something on the page that scrolls, by the script that names it.
 struct Scroller {
     target: &'static str,
-    top: &'static str,
+}
+
+impl Scroller {
+    /// The script that reads how far down it is scrolled, in whole pixels: the window's
+    /// `scrollY`, an element's `scrollTop`.
+    fn offset_script(&self) -> String {
+        let target = self.target;
+        format!("Math.round(({target}).scrollY ?? ({target}).scrollTop)")
+    }
 }
 
 /// The window, which scrolls on `/long` and `/longer`.
-const WINDOW: Scroller = Scroller {
-    target: "window",
-    top: "Math.round(window.scrollY)",
-};
+const WINDOW: Scroller = Scroller { target: "window" };
 
 /// The content pane of the fixed shell, which scrolls on `/pane/one` and `/pane/two`.
 const PANE: Scroller = Scroller {
     target: "document.querySelector('.pane')",
-    top: "Math.round(document.querySelector('.pane').scrollTop)",
 };
 
 /// The sidebar of the fixed shell, which scrolls on its own.
 const SIDEBAR: Scroller = Scroller {
     target: "document.querySelector('.pane-sidebar')",
-    top: "Math.round(document.querySelector('.pane-sidebar').scrollTop)",
 };
 
 /// How many frames showing a page are looked at once it is shown: more than a smooth scroll
@@ -39,20 +41,22 @@ const SIDEBAR: Scroller = Scroller {
 const FRAMES: usize = 20;
 
 /// How far down `scroller` is scrolled.
-async fn top(page: &Page, scroller: &Scroller) -> i64 {
-    page.eval(scroller.top).await.expect("the scroll offset")
+async fn offset(page: &Page, scroller: &Scroller) -> i64 {
+    page.eval(&scroller.offset_script())
+        .await
+        .expect("the scroll offset")
 }
 
-/// Scrolls `scroller` to `offset` at once, as a person's wheel does.
-async fn scroll(page: &Page, scroller: &Scroller, offset: i64) {
+/// Scrolls `scroller` to the offset `to` at once, as a person's wheel does.
+async fn scroll(page: &Page, scroller: &Scroller, to: i64) {
     let _: bool = page
         .eval(&format!(
-            "(() => {{ {}.scrollTo({{ top: {offset}, behavior: 'instant' }}); return true; }})()",
+            "(() => {{ {}.scrollTo({{ top: {to}, behavior: 'instant' }}); return true; }})()",
             scroller.target
         ))
         .await
         .expect("the page scrolls");
-    assert_eq!(top(page, scroller).await, offset, "scrolled to {offset}");
+    assert_eq!(offset(page, scroller).await, to, "scrolled to {to}");
 }
 
 /// Scrolls down to the link at the end of the page, at once, as a person does before following
@@ -65,9 +69,9 @@ async fn scroll_to_the_link(page: &Page, scroller: &Scroller) -> i64 {
         )
         .await
         .expect("the page scrolls to its link");
-    let offset = top(page, scroller).await;
-    assert!(offset > 0, "the page is scrolled down to its link");
-    offset
+    let down = offset(page, scroller).await;
+    assert!(down > 0, "the page is scrolled down to its link");
+    down
 }
 
 /// Opens the fixed shell's page at `path`, and checks that its window cannot scroll.
@@ -99,7 +103,7 @@ async fn watch_frames(page: &Page, scroller: &Scroller) {
                window.__frames.push([document.querySelector('h1')?.textContent ?? '', {}]); \
                requestAnimationFrame(draw); }}; \
              requestAnimationFrame(draw); return true; }})()",
-            scroller.top
+            scroller.offset_script()
         ))
         .await
         .expect("the frames are watched");
@@ -226,12 +230,12 @@ async fn the_sidebar_keeps_its_own_scroll_offset() {
         scroll(page, &SIDEBAR, 120).await;
         scroll_to_the_link(page, &PANE).await;
         follow(page, "#onward", "Pane two").await;
-        assert_eq!(top(page, &SIDEBAR).await, 120, "after a link");
+        assert_eq!(offset(page, &SIDEBAR).await, 120, "after a link");
         scroll(page, &PANE, 400).await;
         step(page, "back", "Pane one").await;
-        assert_eq!(top(page, &SIDEBAR).await, 120, "after Back");
+        assert_eq!(offset(page, &SIDEBAR).await, 120, "after Back");
         step(page, "forward", "Pane two").await;
-        assert_eq!(top(page, &SIDEBAR).await, 120, "after Forward");
+        assert_eq!(offset(page, &SIDEBAR).await, 120, "after Forward");
         assert_no_console_error(page);
     })
     .await;

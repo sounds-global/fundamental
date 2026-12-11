@@ -47,8 +47,8 @@ const APART: &str = "<!DOCTYPE html><html lang=\"en\"><head><title>Apart</title>
 
 /// `router` with every route of the fixture app: its generated pages and, beside them, each
 /// route a page's island or form asks the server for, what a probe island reads, the stylesheets
-/// the described pages and the scrolling pages link, and the two answers a navigation ends in a full page load for,
-/// `/plain` and `/apart`.
+/// the described pages and the scrolling pages link, and the two answers a navigation ends in a
+/// full page load for, `/plain` and `/apart`.
 ///
 /// A form's route is added here, as one more `.route(…)` on the router, and nowhere else.
 ///

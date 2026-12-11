@@ -157,9 +157,16 @@
   }
 
   // Remembers where the window and the scrolling elements around the slots are, for the entry
-  // `key` that is being left. An entry without a key is not remembered.
-  function remember(key) {
-    if (key === null) return;
+  // `key` that is being left by the `CAUSE` `cause`. An entry without a key is not remembered,
+  // which is logged: Back or Forward to it later puts its page at the top.
+  function remember(key, cause) {
+    if (key === null) {
+      console.info(
+        "fundamental: the entry being left has no key; its scroll positions are not remembered.",
+        { url: location.href, cause },
+      );
+      return;
+    }
     positions.set(key, {
       window: [window.scrollX, window.scrollY],
       elements: scrollers().map(([steps, element]) => [steps, element.scrollLeft, element.scrollTop]),
@@ -168,11 +175,18 @@
 
   // Puts the page just shown at its place, at once: Back and Forward put the window and each
   // scrolling element around the slots where the person left the entry; a new page, and an
-  // entry with nothing remembered, starts at the top of each. `instant` overrides the smooth
-  // scrolling a page's CSS may ask for.
+  // entry with nothing remembered, starts at the top of each. Positions live only in the tab's
+  // memory, so after a reload Back and Forward find none; that is logged. `instant` overrides
+  // the smooth scrolling a page's CSS may ask for.
   function place(cause) {
     const left =
       cause === CAUSE.HISTORY && entryOnScreen !== null ? positions.get(entryOnScreen) : undefined;
+    if (cause === CAUSE.HISTORY && left === undefined) {
+      console.info(
+        "fundamental: no scroll positions are remembered for this entry; its page starts at the top.",
+        { url: location.href, entry: entryOnScreen, cause },
+      );
+    }
     for (const [steps, element] of scrollers()) {
       const at = left?.elements.find(([held]) => held === steps);
       element.scrollTo({ left: at ? at[1] : 0, top: at ? at[2] : 0, behavior: "instant" });
@@ -426,9 +440,10 @@
       fallBack(url, cause, "the new page shares no slot with the page on screen", {});
       return;
     }
-    // The entry being left: the current one for a link, the one whose content is on screen for
-    // Back and Forward, which have already made another entry the current one.
-    remember(cause === CAUSE.LINK ? keyEntry() : entryOnScreen);
+    // The entry being left is the one whose content is on screen: Back and Forward have already
+    // made another entry the current one, and so has a Back still on its way when a link is
+    // followed.
+    remember(entryOnScreen, cause);
     const arrived = swap(onPage[shared], inAnswer[shared]);
     if (!arrived) {
       fallBack(url, cause, "the deepest shared slot has no closing comment", {
