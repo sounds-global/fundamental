@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- The authorization engine answers many questions in one read scope. `Questions` (in
+  `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
+  order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
+  and carries no caveat context. `Engine::check_many_in` answers them inside an open read scope:
+  one answer per question in the order asked, a duplicate answered each time, all judged at the
+  scope's one `now`, never from the set index. A sub-question several questions share is decided
+  once, keyed by its subject, so a decision for one subject is never reused for another. Each
+  question is held to the `EvalLimits` as if asked alone, so a set never fails on a bound where
+  each question alone passes. Any error fails the whole call with no answers. A set of more than
+  `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
+  (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
 - The navigator changes only the content when a person clicks a link to another page of the
   app. It fetches the page's navigation render, compares the slot keys of the page on screen
   and of the answer, outermost first, and replaces what lies below the deepest slot both share:
