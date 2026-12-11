@@ -31,9 +31,42 @@ impl MountedItem {
         self.kind
     }
 
-    /// The path a mount list names it by.
+    /// The item by its path in its domain: `domain_acme::CreateInvoice`,
+    /// `domain_acme::slices::Mine`.
     pub(crate) fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The line that imports the item into an app's library before its mount list names it, for
+    /// an item listed by its bare name: an action, `use domain_acme::CreateInvoice;`. `None` for
+    /// an item its list names by its path.
+    ///
+    /// A web app's `mount_actions!` writes the client stubs in a generated `actions` module and
+    /// reaches each action from there, where a crate name is not found but an import of the
+    /// crate root is; the bare name also puts the stub at `actions::<name>`.
+    pub(crate) fn import(&self) -> Option<String> {
+        match self.kind {
+            MountKind::Action => Some(format!("use {};", self.path)),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
+                None
+            }
+        }
+    }
+
+    /// What the app's mount list names the item by: an action by its bare name, imported by
+    /// [`Self::import`]; any other item by its path.
+    pub(crate) fn entry(&self) -> &str {
+        match self.kind {
+            MountKind::Action => self.name(),
+            MountKind::Slice | MountKind::Projection | MountKind::Event | MountKind::Namespace => {
+                &self.path
+            }
+        }
+    }
+
+    /// The item's bare name, the last segment of its path: `CreateInvoice`.
+    pub(crate) fn name(&self) -> &str {
+        self.path.rsplit("::").next().unwrap_or(&self.path)
     }
 }
 
@@ -74,5 +107,27 @@ mod tests {
             "Document",
         );
         assert_eq!(item.path(), "domain_shop::authz::Document");
+    }
+
+    #[test]
+    fn an_action_is_imported_and_listed_by_its_bare_name() {
+        let item = MountedItem::new(
+            MountKind::Action,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(item.import().as_deref(), Some("use domain_shop::Mine;"));
+        assert_eq!(item.entry(), "Mine");
+    }
+
+    #[test]
+    fn a_slice_has_no_import_and_is_listed_by_its_path() {
+        let item = MountedItem::new(
+            MountKind::Slice,
+            &DomainCrate::scaffolded_as("shop"),
+            "Mine",
+        );
+        assert_eq!(item.import(), None);
+        assert_eq!(item.entry(), "domain_shop::slices::Mine");
     }
 }

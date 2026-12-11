@@ -444,7 +444,7 @@ fn a_generated_actions_mount_hint_names_the_domain_by_its_package() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::Greet }"),
+        stdout.contains("use domain_acme::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -556,7 +556,7 @@ fn a_generated_actions_mount_hint_names_the_single_domain_crate() {
 
     let stdout = generated_stdout(&root, &["action", "greet"]);
     assert!(
-        stdout.contains("mount_actions! { domain::Greet }"),
+        stdout.contains("use domain::Greet;") && stdout.contains("mount_actions! { Greet }"),
         "{stdout}"
     );
 }
@@ -1713,8 +1713,78 @@ fn an_action_generated_for_an_app_is_added_to_its_action_mount_list() {
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice }\n"),
         "{lib}"
+    );
+}
+
+/// A web project `acme` whose app `main` serves actions from `fun new`.
+fn web_project() -> (TempDir, PathBuf) {
+    new_project("acme", &["--surfaces", "web", "--yes"])
+}
+
+#[test]
+fn an_action_generated_for_a_web_app_is_imported_and_listed_by_its_bare_name() {
+    let (_tmp, root) = web_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice }\n")
+            && !lib.contains("domain_acme::CreateInvoice }"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_second_action_joins_the_first_with_its_own_import() {
+    let (_tmp, root) = web_project();
+
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    generated_stdout(&root, &["action", "send_invoice", "--app", "main"]);
+
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.contains("\nuse domain_acme::CreateInvoice;\nuse domain_acme::SendInvoice;\n")
+            && lib.contains("fundamental::mount_actions! { CreateInvoice, SendInvoice }\n"),
+        "{lib}"
+    );
+}
+
+/// A web app serving a generated action compiles for the server and for the browser.
+#[test]
+fn an_action_wired_into_a_web_app_builds() {
+    let (_tmp, root) = web_project();
+    generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
+    point_at_local_repo(&root);
+
+    let server = cargo_in_generated(&root, &["check", "-p", "main"]);
+    assert!(
+        server.status.success(),
+        "the web app serving the generated action must compile for the server:\n{}",
+        String::from_utf8_lossy(&server.stderr)
+    );
+    let browser = cargo_in_generated(
+        &root,
+        &[
+            "check",
+            "-p",
+            "main",
+            "--lib",
+            "--no-default-features",
+            "--features",
+            "hydrate",
+            "--target",
+            "wasm32-unknown-unknown",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&browser.stderr);
+    assert!(
+        browser.status.success() && !stderr.contains("unused import"),
+        "the web app serving the generated action must compile for the browser:\n{stderr}"
     );
 }
 
@@ -1769,9 +1839,9 @@ fn an_action_wired_into_an_app_is_not_left_to_paste() {
     let stdout = generated_stdout(&root, &["action", "create_invoice", "--app", "main"]);
 
     assert!(
-        stdout.contains(
-            "added domain_acme::CreateInvoice to `mount_actions!` in apps/main/src/lib.rs"
-        ) && !stdout.contains("serve it"),
+        stdout.contains("added `use domain_acme::CreateInvoice;` to apps/main/src/lib.rs")
+            && stdout.contains("added CreateInvoice to `mount_actions!` in apps/main/src/lib.rs")
+            && !stdout.contains("serve it"),
         "{stdout}"
     );
 }
@@ -1785,7 +1855,8 @@ fn an_unattended_action_without_an_app_edits_no_app_and_prints_the_mount_line() 
 
     assert_eq!(read(&root.join("apps/main/src/lib.rs")), before);
     assert!(
-        stdout.contains("mount_actions! { domain_acme::CreateInvoice }"),
+        stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1804,7 +1875,8 @@ fn an_action_generated_for_several_apps_is_added_to_each() {
     for app in ["main", "admin"] {
         let lib = read(&root.join(format!("apps/{app}/src/lib.rs")));
         assert!(
-            lib.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }\n"),
+            lib.contains("\nuse domain_acme::CreateInvoice;\n")
+                && lib.contains("fundamental::mount_actions! { CreateInvoice }\n"),
             "{app}: {lib}"
         );
     }
@@ -1855,7 +1927,8 @@ fn a_restructured_mount_list_is_left_unchanged_with_the_line_printed_and_a_warni
     assert!(
         stdout.contains("warning:")
             && stdout.contains("the list does not close on the line it opens")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1869,7 +1942,8 @@ fn a_missing_mount_list_is_left_missing_with_the_line_printed_and_a_warning() {
     assert!(
         stdout.contains("warning:")
             && stdout.contains("it declares no such list")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1923,7 +1997,8 @@ fn an_action_for_an_app_with_no_surface_that_serves_it_warns_and_prints_the_line
     assert!(
         stdout.contains("warning:")
             && stdout.contains("no surface that serves the new action")
-            && stdout.contains("fundamental::mount_actions! { domain_acme::CreateInvoice }"),
+            && stdout.contains("use domain_acme::CreateInvoice;")
+            && stdout.contains("fundamental::mount_actions! { CreateInvoice }"),
         "{stdout}"
     );
 }
@@ -1952,7 +2027,8 @@ fn an_action_is_wired_into_an_app_of_an_older_project_by_the_single_domain_crate
 
     let lib = read(&root.join("apps/main/src/lib.rs"));
     assert!(
-        lib.contains("fundamental::mount_actions! { domain::Greet }\n"),
+        lib.contains("\nuse domain::Greet;\n")
+            && lib.contains("fundamental::mount_actions! { Greet }\n"),
         "{lib}"
     );
 }
