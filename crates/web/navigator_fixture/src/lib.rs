@@ -94,7 +94,8 @@
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
 //! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/until_live.rs`,
-//! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/stand_in_record.rs`,
+//! `src/reading/`, `src/probe.rs`, `src/mark.rs`, `src/marked.rs`, `src/mark_the_window.rs`,
+//! `src/the_window_stayed.rs`, `src/stand_in_record.rs`,
 //! `src/assert_no_console_error.rs`, `src/scroller.rs`, `src/offset.rs`, `src/scroll.rs`,
 //! `src/scroll_to_the_link.rs`,
 //! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
@@ -123,7 +124,9 @@
 //!   it took, and [`assert_no_document_since`] that point; and [`literal`] for a string in a
 //!   script it runs. It takes the history Back or Forward with [`step`], which waits the same
 //!   way. It marks a node with [`mark`](mark()) and checks with [`marked`](marked()) that it is
-//!   still the same node, and reads what the stand-in recorded with
+//!   still the same node; it marks the window with [`mark_the_window`](mark_the_window()) and
+//!   checks with [`the_window_stayed`](the_window_stayed()) that a navigation swapped the
+//!   content rather than loading the page whole. It reads what the stand-in recorded with
 //!   [`stand_in_record`](stand_in_record()). It watches the page with [`said`], [`reads`],
 //!   [`until_said`] and [`until_read`]. It reads and sets how far down the window
 //!   ([`WINDOW`]), the pane ([`PANE`]) or the pane's sidebar ([`SIDEBAR`]) is scrolled with
@@ -153,6 +156,7 @@ mod islands;
 mod let_go;
 mod long_page;
 mod mark;
+mod mark_the_window;
 mod marked;
 mod offset;
 mod open;
@@ -167,6 +171,7 @@ mod scroller;
 mod sessions;
 mod stand_in;
 mod stand_in_record;
+mod the_window_stayed;
 mod unbuilt;
 mod until_live;
 mod watch_frames;
@@ -184,6 +189,7 @@ pub use islands::Islands;
 pub use let_go::LET_GO;
 pub(crate) use long_page::long_page;
 pub use mark::mark;
+pub use mark_the_window::mark_the_window;
 pub use marked::marked;
 pub use offset::offset;
 pub use open::open;
@@ -199,6 +205,7 @@ pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
 pub use sessions::{READER, SESSION_COOKIE};
 pub use stand_in_record::stand_in_record;
+pub use the_window_stayed::the_window_stayed;
 pub use until_live::until_live;
 pub use watch_frames::watch_frames;
 

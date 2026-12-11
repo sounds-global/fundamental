@@ -5,34 +5,15 @@
 use std::time::Duration;
 
 use fundamental_navigator_fixture::{
-    Fixture, READER, SESSION_COOKIE, UNTIL_SHOWN, assert_no_console_error, follow, in_development,
-    in_the_browser, literal, mark, marked, open, shows,
+    Fixture, READER, SESSION_COOKIE, UNTIL_SHOWN, assert_no_console_error,
+    assert_no_document_since, follow, in_development, in_the_browser, literal, mark,
+    mark_the_window, marked, open, requests_since, shows, the_window_stayed,
 };
 use fundamental_test_browser::{ConsoleLine, Page, ResourceType, SeenRequest};
 use serde_json::json;
 
 /// How often a test looks again at the requests the page made.
 const POLL: Duration = Duration::from_millis(50);
-
-/// Puts a mark on the window, which a full page load does not carry over.
-async fn mark_the_window(page: &Page) {
-    let _: bool = page
-        .eval("(() => { window.__stayed = true; return true; })()")
-        .await
-        .expect("the window is marked");
-}
-
-/// Whether the window is the one [`mark_the_window`] marked.
-async fn the_window_stayed(page: &Page) -> bool {
-    page.eval("window.__stayed === true")
-        .await
-        .expect("the window is read")
-}
-
-/// The requests the page made after its first `before`.
-fn since(page: &Page, before: usize) -> Vec<SeenRequest> {
-    page.requests().into_iter().skip(before).collect()
-}
 
 /// Whether `request` is a document request for an address that ends with `path`.
 fn loads_the_document(request: &SeenRequest, path: &str) -> bool {
@@ -46,14 +27,14 @@ fn loads_the_document(request: &SeenRequest, path: &str) -> bool {
 /// When no such request is made within [`UNTIL_SHOWN`].
 async fn until_a_document_request(page: &Page, before: usize, path: &str) {
     let deadline = tokio::time::Instant::now() + UNTIL_SHOWN;
-    while !since(page, before)
+    while !requests_since(page, before)
         .iter()
         .any(|request| loads_the_document(request, path))
     {
         assert!(
             tokio::time::Instant::now() < deadline,
             "no document request for {path}: {:?}",
-            since(page, before)
+            requests_since(page, before)
         );
         tokio::time::sleep(POLL).await;
     }
@@ -82,7 +63,7 @@ async fn a_full_load_after(
 ) {
     loaded_whole_after(page, fixture, async |before| {
         follow(page, selector, heading).await;
-        let requests = since(page, before);
+        let requests = requests_since(page, before);
         assert!(
             requests
                 .iter()
@@ -247,13 +228,7 @@ async fn a_redirect_within_the_app_is_followed_to_its_final_address() {
             .await
             .expect("the address");
         assert_eq!(address, "/second?from=moved");
-        let requests = since(page, before);
-        assert!(
-            !requests
-                .iter()
-                .any(|request| request.resource == ResourceType::Document),
-            "{requests:?}"
-        );
+        assert_no_document_since(page, before);
         assert_no_console_error(page);
     })
     .await;
