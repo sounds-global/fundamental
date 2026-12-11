@@ -46,9 +46,9 @@
 //! # Adding to it
 //!
 //! A later test that needs more of an app adds it here, and changes nothing in the harness
-//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/assert_no_console_error.rs`,
-//! `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`, `src/unbuilt.rs` and
-//! `src/stand_in.rs`):
+//! (`src/fixture.rs`, `src/in_the_browser.rs`, `src/open.rs`, `src/follow.rs`, `src/probe.rs`,
+//! `src/assert_no_console_error.rs`, `src/islands.rs`, `src/bundle.rs`, `src/real_bundle.rs`,
+//! `src/unbuilt.rs` and `src/stand_in.rs`):
 //!
 //! - **A page**: a file under `pages/` with a `pub fn page() -> impl IntoView`, at the address
 //!   its path names (`pages/teams/[team]/index.rs` is `/teams/{team}`). It wears every
@@ -66,6 +66,8 @@
 //!   for the real bundle, with what a person does and sees, naming
 //!   `fundamental_test_browser::Page` for its page. It opens a page with [`open`], which waits
 //!   until its islands are live, and checks a clean console with [`assert_no_console_error`].
+//!   It goes to another page with [`follow`], and watches the page with [`said`], [`reads`],
+//!   [`until_said`] and [`until_read`].
 //!   Either bounds it by [`BUDGET`] and ends its
 //!   server and its browser context whether it passes or not. Its binary is named in
 //!   `.config/nextest.toml` in six places, beside `a_fixture_page_comes_to_life`, so no default
@@ -82,9 +84,11 @@ mod assert_no_console_error;
 mod bundle;
 mod components;
 mod fixture;
+mod follow;
 mod in_the_browser;
 mod islands;
 mod open;
+mod probe;
 mod real_bundle;
 mod routes;
 mod stand_in;
@@ -92,6 +96,7 @@ mod unbuilt;
 
 pub use assert_no_console_error::assert_no_console_error;
 pub use fixture::Fixture;
+pub use follow::{follow, literal};
 pub(crate) use fundamental_navigator_fixture_islands::{
     Controls, FailingIsland, PROBE_PATH, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter,
     UnbundledRecordName,
@@ -99,6 +104,7 @@ pub(crate) use fundamental_navigator_fixture_islands::{
 pub use in_the_browser::{BUDGET, in_the_browser, in_the_browser_with};
 pub use islands::Islands;
 pub use open::open;
+pub use probe::{reads, said, until_read, until_said};
 
 /// The routes generated from `pages/`.
 mod pages {

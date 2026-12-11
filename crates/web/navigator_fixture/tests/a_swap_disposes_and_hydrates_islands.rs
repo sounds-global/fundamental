@@ -8,38 +8,17 @@
 use std::time::Duration;
 
 use fundamental_navigator_fixture::{
-    Fixture, Islands, assert_no_console_error, in_the_browser, in_the_browser_with, open,
+    Fixture, Islands, assert_no_console_error, follow, in_the_browser, in_the_browser_with,
+    literal, open, reads, said, until_read, until_said,
 };
 use fundamental_test_browser::Page;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
-/// How long a navigation has to show its page, and its islands to come to life.
+/// How long a navigation's islands have to come to life, and an island to show its data.
 const UNTIL_SHOWN: Duration = Duration::from_secs(15);
 
 /// How long a reactive change has to show what it does, or that it does nothing.
 const SETTLE: Duration = Duration::from_millis(750);
-
-/// How long to wait for something the page is about to say or do.
-const SOON: Duration = Duration::from_secs(5);
-
-/// `text` as a script's string literal.
-fn literal(text: &str) -> String {
-    serde_json::to_string(text).expect("a string as JSON")
-}
-
-/// Clicks the link `selector` and waits until the page's heading reads `heading`.
-async fn follow(page: &Page, selector: &str, heading: &str) {
-    page.click(selector).await.expect("the link is clicked");
-    page.wait_for(
-        &format!(
-            "document.querySelector('h1')?.textContent === {}",
-            literal(heading)
-        ),
-        UNTIL_SHOWN,
-    )
-    .await
-    .expect("the new page is shown");
-}
 
 /// What the stand-in recorded so far, in order.
 async fn steps(page: &Page) -> Vec<String> {
@@ -159,48 +138,6 @@ async fn an_island_that_fails_to_start_is_reported_and_the_others_still_start() 
         assert!(errors[0].text.contains("FailingIsland"), "{console:?}");
     })
     .await;
-}
-
-/// How many times the page logged exactly `line`.
-fn said(page: &Page, line: &str) -> usize {
-    page.console()
-        .iter()
-        .filter(|logged| logged.text == line)
-        .count()
-}
-
-/// How many times the probe `island` read its address.
-fn reads(page: &Page, island: &str) -> usize {
-    let address = format!("/probe?island={island}");
-    page.requests()
-        .iter()
-        .filter(|request| request.url.ends_with(&address))
-        .count()
-}
-
-/// Waits until `holds`, failing with `what` when it does not within [`SOON`].
-async fn until(page: &Page, what: &str, holds: impl Fn() -> bool) {
-    let deadline = Instant::now() + SOON;
-    while !holds() {
-        assert!(
-            Instant::now() < deadline,
-            "{what} did not happen; the console: {:?}",
-            page.console()
-        );
-        sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// Waits until the page has logged `line` exactly `times` times.
-async fn until_said(page: &Page, line: &str, times: usize) {
-    let what = format!("`{line}` logged {times} times");
-    until(page, &what, || said(page, line) == times).await;
-}
-
-/// Waits until the probe `island` has read its address exactly `times` times.
-async fn until_read(page: &Page, island: &str, times: usize) {
-    let what = format!("{island} read {times} times");
-    until(page, &what, || reads(page, island) == times).await;
 }
 
 /// The probes of the disposal page, which leave it with a navigation to `/saving`.
