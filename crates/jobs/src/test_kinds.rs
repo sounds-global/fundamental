@@ -1,3 +1,5 @@
+//! `kind_problems`, which reads the `kinds` problems out of a refused declaration.
+
 use fundamental_core::Error as _;
 
 use crate::JobError;

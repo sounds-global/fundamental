@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use fundamental_core::validate::ValidationErrors;
 use tracing::instrument;
@@ -14,6 +15,7 @@ use crate::{JobError, JobHandler, JobKind, JobMounts, JobScope};
 pub(crate) struct ServedSets {
     sets: Vec<Arc<dyn KindSet>>,
     kinds: Vec<&'static str>,
+    intervals: Vec<Option<Duration>>,
 }
 
 impl ServedSets {
@@ -52,7 +54,15 @@ impl ServedSets {
             .iter()
             .flat_map(|set| set.kinds().iter().copied())
             .collect();
-        Self { sets, kinds }
+        let intervals = sets
+            .iter()
+            .flat_map(|set| set.intervals().iter().copied())
+            .collect();
+        Self {
+            sets,
+            kinds,
+            intervals,
+        }
     }
 
     /// These sets also serving `K`'s kinds through `handler`.
@@ -97,6 +107,7 @@ impl ServedSets {
     fn add_set(mut self, set: Arc<dyn KindSet>) -> Result<Self, JobError> {
         validate_unserved(set.kinds(), &self.kinds)?;
         self.kinds.extend_from_slice(set.kinds());
+        self.intervals.extend_from_slice(set.intervals());
         self.sets.push(set);
         Ok(self)
     }
@@ -104,6 +115,19 @@ impl ServedSets {
     /// The stored value of every kind served, set by set in the order the sets were added.
     pub(crate) fn kinds(&self) -> &[&'static str] {
         &self.kinds
+    }
+
+    /// The interval every kind served declares, in the order of [`Self::kinds`]: `None` for a
+    /// kind that fires once per subject.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "arming and firing by hand read it in a later change"
+        )
+    )]
+    pub(crate) fn intervals(&self) -> &[Option<Duration>] {
+        &self.intervals
     }
 
     /// The scope that claims the kinds served, and the finished list of sets that fire them.
@@ -133,8 +157,6 @@ fn validate_unserved(declared: &[&'static str], served: &[&'static str]) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use fundamental_core::AnyError;
     use fundamental_core::Error as _;
     use fundamental_macros::Variant;
@@ -188,17 +210,22 @@ mod tests {
     }
 
     /// A set that declares `kinds`; no test here fires it.
-    struct Declared(&'static [&'static str]);
+    struct Declared(&'static [&'static str], Vec<Option<Duration>>);
 
     impl Declared {
+        /// `kinds`, every one of them one-shot.
         fn of(kinds: &'static [&'static str]) -> Self {
-            Self(kinds)
+            Self(kinds, vec![None; kinds.len()])
         }
     }
 
     impl KindSet for Declared {
         fn kinds(&self) -> &[&'static str] {
             self.0
+        }
+
+        fn intervals(&self) -> &[Option<Duration>] {
+            &self.1
         }
 
         fn fire<'a>(
@@ -274,6 +301,94 @@ mod tests {
         );
         let (_scope, sets) = served.into_scope_and_sets();
         assert_eq!(sets.len(), 3);
+    }
+
+    /// A kind that repeats every minute, and a one-shot kind beside it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+    enum Cadence {
+        #[variant(value = "cadence.once")]
+        Once,
+        #[variant(value = "cadence.tick")]
+        Tick,
+    }
+
+    impl JobKind for Cadence {
+        fn every(&self) -> Option<Duration> {
+            match self {
+                Self::Once => None,
+                Self::Tick => Some(Duration::from_secs(60)),
+            }
+        }
+    }
+
+    /// A mounted job repeating every quarter hour.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+    enum Sweep {
+        #[variant(value = "sweep")]
+        Sweep,
+    }
+
+    impl JobKind for Sweep {
+        fn every(&self) -> Option<Duration> {
+            Some(Duration::from_secs(900))
+        }
+    }
+
+    impl JobFunction for Sweep {
+        type State = ();
+
+        const NAME: &'static str = "sweep";
+
+        async fn fire(_ctx: JobContext<'_, ()>, _job: &FiringJob<Self>) -> Result<Fire, AnyError> {
+            Ok(Fire::Done)
+        }
+    }
+
+    #[test]
+    fn every_kind_served_answers_whether_it_repeats_in_the_order_added() {
+        let served = enum_sets()
+            .add_kinds::<Cadence, Handler>(Arc::new(Handler))
+            .expect("accepted")
+            .add_mounts(JobMounts::new(()).mount::<Sweep>())
+            .expect("accepted");
+
+        let minute = Some(Duration::from_secs(60));
+        let quarter_hour = Some(Duration::from_secs(900));
+        assert_eq!(
+            served.kinds(),
+            [
+                "hold.lapse",
+                "invoice.reminder",
+                "cadence.once",
+                "cadence.tick",
+                "sweep"
+            ]
+        );
+        assert_eq!(served.intervals(), [None, None, None, minute, quarter_hour]);
+    }
+
+    #[test]
+    fn a_set_the_list_starts_from_keeps_its_intervals() {
+        let served = ServedSets::from_served(vec![
+            Arc::new(Declared(&["tick"], vec![Some(Duration::from_secs(1))])),
+            Arc::new(Declared::of(&["lapse_hold"])),
+        ]);
+
+        assert_eq!(served.intervals(), [Some(Duration::from_secs(1)), None]);
+    }
+
+    #[test]
+    fn the_interval_a_kind_is_served_at_is_the_one_it_declares() {
+        // No settings, environment or stored row takes part: a kind set is built from the
+        // declarations of its kinds alone.
+        let set = HandlerSet::<Cadence, Handler>::new(Arc::new(Handler));
+        let declared: Vec<_> = <Cadence as fundamental_core::Variant>::OPTIONS
+            .iter()
+            .map(JobKind::every)
+            .collect();
+
+        assert_eq!(set.intervals(), declared);
+        assert_eq!(declared, [None, Some(Duration::from_secs(60))]);
     }
 
     /// A kind that repeats faster than once a second, which nothing may serve.
