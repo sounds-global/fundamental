@@ -27,7 +27,7 @@ env:
 # A pull request that changes only Markdown outside the build still gets its required check, by
 # the same name: the job runs, skips its steps and succeeds. It is not skipped as a whole, since a
 # skipped matrix job is named with `${{ matrix.os }}` unexpanded. See
-# practices/github-actions/required-checks.md.
+# github-actions/required-checks in the shared practice notes (docs/agents/stack.md).
 jobs:
   # The decision is changes.yml's, shared with ci.yml.
   changes:
