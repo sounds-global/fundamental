@@ -187,10 +187,10 @@ pub(crate) use routes::SCROLL_STYLESHEET_PATH;
 pub use scroll::scroll;
 pub use scroll_to_the_link::scroll_to_the_link;
 pub use scroller::{PANE, SIDEBAR, Scroller, WINDOW};
+pub use sessions::{READER, SESSION_COOKIE};
 pub use stand_in_record::stand_in_record;
 pub use until_live::until_live;
 pub use watch_frames::watch_frames;
-pub use sessions::{READER, SESSION_COOKIE};
 
 /// The state the fixture's pages are served over: none. The generated page tree names it, as it
 /// does in an app whose pages have a policy, a loader or a gate.
