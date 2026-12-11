@@ -4,6 +4,7 @@ use std::time::Duration;
 use fundamental_core::validate::ValidationErrors;
 use tracing::instrument;
 
+use crate::arm_repeating::RepeatingKind;
 use crate::job_kind::{refuse_no_kind, validate_kinds};
 use crate::job_mounts::Mounted;
 use crate::kind_set::{HandlerSet, KindSet};
@@ -127,13 +128,13 @@ impl ServedSets {
     ///
     /// An interval a kind declares outside the bounds is left out: construction refuses it before
     /// any list is built.
-    pub(crate) fn repeating(&self) -> Vec<(&'static str, JobInterval)> {
+    pub(crate) fn repeating(&self) -> Vec<RepeatingKind> {
         self.kinds
             .iter()
             .zip(self.intervals())
             .filter_map(|(kind, every)| {
                 let interval = JobInterval::declared((*every)?).ok()?;
-                Some((*kind, interval))
+                Some(RepeatingKind { kind, interval })
             })
             .collect()
     }
@@ -386,7 +387,7 @@ mod tests {
         let repeating: Vec<_> = served
             .repeating()
             .into_iter()
-            .map(|(kind, interval)| (kind, interval.as_secs()))
+            .map(|job| (job.kind, job.interval.as_secs()))
             .collect();
 
         assert_eq!(repeating, [("cadence.tick", 60), ("sweep", 900)]);

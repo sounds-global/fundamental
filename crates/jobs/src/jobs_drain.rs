@@ -21,11 +21,11 @@ use tracing::field::Empty;
 use tracing::{Span, debug, info, instrument, warn};
 use uuid::Uuid;
 
-use crate::arm_repeating::arm_repeating;
+use crate::arm_repeating::{RepeatingKind, arm_repeating};
 use crate::served_sets::ServedSets;
 use crate::{
-    FireOutcome, JobBucket, JobError, JobHandler, JobInterval, JobKind, JobMounts, JobRelay,
-    JobScope, JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
+    FireOutcome, JobBucket, JobError, JobHandler, JobKind, JobMounts, JobRelay, JobScope,
+    JobsSettings, ManualJobs, MountedJobs, ScheduledJob,
 };
 
 /// How many held rows one bucket's inventory reads before it reports a count as a floor.
@@ -38,7 +38,7 @@ pub struct JobsDrain<K, H> {
     relay: JobRelay<K, H>,
     scope: JobScope,
     /// Every repeating kind served, with its interval.
-    repeating: Vec<(&'static str, JobInterval)>,
+    repeating: Vec<RepeatingKind>,
     settings: JobsSettings,
     first_bucket: u8,
 }

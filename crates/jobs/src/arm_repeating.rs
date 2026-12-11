@@ -7,7 +7,7 @@ use fundamental_db::{
     RepositoryTransactionQuery,
 };
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
-use tracing::{debug, info};
+use tracing::{debug, info, instrument};
 
 use crate::schedule_jobs::{due_assignments, key};
 use crate::supported_years::OUTSIDE_SUPPORTED_YEARS;
@@ -15,7 +15,16 @@ use crate::{JobError, JobInterval, ScheduledJob};
 
 /// How many times arming one job starts over after another writer changed it under it, before it
 /// answers [`JobError::Contended`].
-const ARM_ATTEMPTS: usize = 3;
+const ARM_ATTEMPTS: usize = 8;
+
+/// A repeating kind a drain serves, with the interval it repeats at.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RepeatingKind {
+    /// The kind's stored name, which is also the subject of its one row.
+    pub(crate) kind: &'static str,
+    /// How often the kind is due.
+    pub(crate) interval: JobInterval,
+}
 
 /// What arming one repeating job found and did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,26 +62,29 @@ enum Armed {
 /// [`JobError::Contended`] when other writers keep changing a job; a store error otherwise.
 pub(crate) async fn arm_repeating(
     pool: &SqlPool,
-    repeating: &[(&'static str, JobInterval)],
+    repeating: &[RepeatingKind],
 ) -> Result<(), JobError> {
-    for &(kind, interval) in repeating {
-        let armed = arm_kind(pool, kind, interval).await?;
-        report(kind, interval, armed);
+    for &job in repeating {
+        let armed = arm_kind(pool, job).await?;
+        report(job, armed);
     }
     Ok(())
 }
 
 /// Arms the job `kind` in a transaction of its own, starting over when a concurrent writer won.
-async fn arm_kind(
-    pool: &SqlPool,
-    kind: &'static str,
-    interval: JobInterval,
-) -> Result<Armed, JobError> {
+#[instrument(
+    name = "jobs.arm_repeating.kind",
+    skip(pool),
+    fields(kind = job.kind, interval_secs = job.interval.as_secs()),
+    err(Debug)
+)]
+async fn arm_kind(pool: &SqlPool, job: RepeatingKind) -> Result<Armed, JobError> {
+    let kind = job.kind;
     let mut attempt = 1;
     loop {
         let armed = pool
             .transaction(IsolationLevel::Serializable, async |tx| {
-                arm_in(tx, kind, interval).await
+                arm_in(tx, job).await
             })
             .await
             .map_err(JobError::about);
@@ -87,11 +99,13 @@ async fn arm_kind(
 }
 
 /// Arms `kind` inside `tx`.
-async fn arm_in(
-    tx: &mut SqlTransaction,
-    kind: &'static str,
-    interval: JobInterval,
-) -> Result<Armed, JobError> {
+#[instrument(
+    name = "jobs.arm_repeating.in",
+    skip(tx),
+    fields(kind = job.kind, interval_secs = job.interval.as_secs())
+)]
+async fn arm_in(tx: &mut SqlTransaction, job: RepeatingKind) -> Result<Armed, JobError> {
+    let RepeatingKind { kind, interval } = job;
     let now = ClusterTime::read_in(tx)
         .await
         .map_err(|cause| JobError::ClockUnavailable { cause })?
@@ -143,8 +157,12 @@ async fn arm_in(
 }
 
 /// Logs what arming `kind` did: a change at info, a row left as it was at debug.
-#[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-fn report(kind: &'static str, interval: JobInterval, armed: Armed) {
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "each tracing macro expands to level-check branches the lint counts; the match is four plain log calls"
+)]
+fn report(job: RepeatingKind, armed: Armed) {
+    let RepeatingKind { kind, interval } = job;
     let secs = interval.as_secs();
     match armed {
         Armed::Created { due } => {
