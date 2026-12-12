@@ -9,73 +9,6 @@ The first public release.
 
 ### Added
 
-- A `POST` form goes through the navigator and shows its result without a page refresh. The form
-  is sent once, with the fields and the pressed button's name and value as the browser would send
-  them (a `formmethod` on the button is honoured). When the action redirects after saving, the
-  page it redirects to is shown at its address as a new history entry, so a reload loads that
-  page and sends no form again. When the action answers with the form and its errors, they are
-  shown in place of the entry, at the action's address, with the fields as the server rendered
-  them, whatever the status, as long as the answer is a navigation render. A `POST` is never sent
-  a second time: an answer that was redirected and cannot be applied is a full page load of the
-  address it ended on, and any other answer that cannot be applied reloads the page on screen and
-  names its status in one console warning, in every build. A multipart or plain-text form, a form
-  with a `target`, and a form sent before the islands are live stay the browser's. The navigator
-  does not log the fields and keeps no copy of them after the request. The navigation events name
-  the cause `form`, and with scripting off the same forms end in the same state.
-- The navigator fetches a link's page ahead. When the pointer rests on a link it would take for a
-  moment, or the link is touched or focused, its navigation render is fetched and kept in the
-  tab's memory for about ten seconds; the next click on that link shows it with no new request.
-  A fetched page is used once, and this works for signed-in pages, which the old
-  `<link rel=prefetch>` could not serve. Fetching ahead is bounded: one request for an address, at
-  most three at once, none when the browser asks to save data, and none for a link the navigator
-  would not take or one to another origin. A pointer that only passes over a link asks for
-  nothing, and an answer the navigator could not trust is dropped without a trace, so the click
-  asks as if nothing had been fetched. It changes nothing on screen, in the history or in the
-  navigation state, and writes nothing to any storage.
-- A `GET` form goes through the navigator as a link does. A search or filter form sends its
-  fields, as the browser encodes them, as the query string of its action (or of the pressed
-  button's `formaction`), and the page at that address is shown without a page refresh, adding
-  one history entry. The button the person pressed counts: its name and value are in the query
-  string, the other buttons' are not. The browser keeps a submit event a handler already
-  cancelled, a form with a `target` other than `_self`, an action on another origin or with a
-  scheme other than `http` or `https`, a form that is neither `GET` nor `POST` (`method="dialog"`,
-  which closes its dialog), a form with a field only the browser can send (an image button, a
-  `dirname`), and its own validation: a form with an invalid field sends nothing.
-  The navigation events name the cause `form`. With scripting off the same form ends on the same
-  page and the same address. Nothing has to be written for it.
-- A change of the query string alone (a filter, a sort) updates the page in place. When the two
-  pages have the same slot keys, the navigator swaps nothing: the whole page, content and shell,
-  is patched to the answer's, so the scroll offset, focus and the text being typed stay, and a
-  control the person typed in is never given the answer's value. An island with the same
-  component and props keeps its state; one with other props is replaced. When the element that
-  had focus is not in the new page, focus goes to what replaced it or to its nearest neighbour.
-  The navigation adds one history entry, and Back undoes it, also in place. A click on a link to
-  the address already shown refreshes the page in place and replaces its entry instead of adding
-  one. The navigation's end event names the outcome `patch`. The rule an app follows: another
-  path is a new page, another query string is the same page.
-- An island can navigate from code: `fundamental_web::navigate(address, HistoryEntry::Push)`
-  adds a history entry and `HistoryEntry::Replace` replaces the current one, so an app never
-  needs `location.assign` (after a mutation, from a keyboard shortcut, from a list of commands).
-  The navigator shows an address of the app as it shows a link's, without a document request, and
-  its navigation events name the cause `code`. The address passes the checks of a link: only
-  `http` and `https` are followed, so a `javascript:` or any other scheme is refused and reported
-  in the browser console, and an address on another origin is handed to the browser as a normal
-  navigation and never fetched by the navigator. Where the navigator is not running the call ends
-  in a full page load of the address. On the server the function compiles and does nothing.
-- A page can tell that a navigation is under way and how it ended, as it can tell how its
-  hydration is going. `data-navigation` on `<html>` reads `pending` from the moment a navigation
-  starts until its answer is applied or handed to a full page load, and `idle` otherwise. The
-  document gets a bubbling `fundamental:navigation` event when a navigation starts and one when
-  it ends. Its `detail` holds `state` (what the attribute reads once the event is sent),
-  `destination` (the address asked for, always on the app's own origin) and `cause` (`link`,
-  `form` or `history`), and, on the event that ends it, `outcome`: `swap` when its answer was
-  applied, `load` when it was handed to a full page load, or `superseded` when a newer navigation (or
-  Back to the page on screen) dropped it. A superseded navigation ends with its own event and the
-  state stays `pending` for the newer one. The event carries nothing from the answer. The
-  navigator shows nothing itself: the page on screen stays in place and usable until the answer
-  is applied, and an app builds its own loading state, skeletons and page-view counting on the
-  attribute and the event. A navigation that fails in a way the navigator did not foresee is
-  logged with `console.error` and loaded whole, so the state never stays `pending`.
 - The `fundamental_authz` crate documentation shows how to draw a page from a
   many-question check. An example that compiles and runs declares a few relations and guards a
   page and an action, each with its own `authorize(...)`. The page's handler asks every question
@@ -85,69 +18,6 @@ The first public release.
   point, one zookie, the answers in the order asked), the 256-question limit, that an error
   fails the whole call, and how to pin freshness with a write's zookie through
   `at_least_as_fresh`.
-- Links to a section work after a navigation. A link to a `#fragment` of another page opens that
-  page with the element of that id at the top of its scroll container (the window, or a content
-  pane inside a fixed shell), by the browser's own scrolling, so the page's `scroll-padding-top`
-  keeps it clear of a sticky header and the page's `scroll-behavior` and the person's
-  reduced-motion setting decide the motion; the navigator sets none. A fragment that names no
-  element opens the page at the top. A fragment is only looked up as an id, never read as a
-  selector or put into the page as markup. A link to a section of the page on screen makes no
-  request: the browser scrolls and the address shows the fragment, and Back and Forward between
-  the two entries put the page back where the person left each. Back to a page opened at a
-  section returns to where the person had scrolled, not to the section.
-- Focus moves to the new page after a navigation swaps the content, by a link or by Back and
-  Forward, so a keyboard user's next Tab starts in the new content and not in the sidebar, and
-  a screen reader reads the new page's heading. Focus goes to the element of the new content
-  with `autofocus`; otherwise to its first `h1`, given `tabindex="-1"` so it takes focus
-  without becoming a Tab stop; otherwise to the element that holds the content. The page does
-  not scroll for it. The navigator adds no live region and no other element to announce the
-  page: give every page one `h1` at the start of its content.
-- Scroll follows the history as on a page load. The navigator takes scroll restoration over
-  from the browser: a page reached by a link starts at the top, of the window and of each
-  element around the slots that scrolls on its own (a content pane inside a fixed shell), and
-  Back and Forward bring the window and those elements back to where the person left the entry.
-  A sidebar beside the content keeps its own scroll offset. The positions are put in place in
-  the same step as the content, so the page is never seen at the top first, and at once, even
-  where the page's CSS asks for smooth scrolling. They are remembered by the entry's opaque
-  key, as numbers only.
-- A reload loses nothing. A page that is reloaded, or reached again with Back after a visit to
-  another site, opens where the person had scrolled to, in the window and in a content pane. The
-  navigator keeps the positions in the tab's `sessionStorage` when an entry is left and when the
-  page is hidden: the entries' opaque keys and numbers only, for the latest 50 entries. They
-  belong to the tab's history entries, so a second tab on the same address starts at the top.
-  Where the browser refuses the tab's storage, Back and Forward still restore within the page's
-  life, and the console says once that positions will not survive a reload.
-- The navigator never mixes two pages that do not belong together. An answer that names another
-  build of the app than the page on screen (the `fundamental-build` meta every document
-  carries), that is in another language or text direction (`lang`, `dir` of `<html>`), or whose
-  head differs from the page's in a stylesheet or in a script that can run (an inline `<style>`
-  or script counts by its text), ends in a full page
-  load of the address, before anything of the page on screen is changed. A page or an answer
-  that names no build is not compared by build. A stylesheet is known
-  by its address without its `v` query value, so a page whose stylesheets the development live
-  reload swapped in place is still swapped to a page served with the same ones; structured data
-  and the other page values of the head are no script and no stylesheet. A click while
-  `data-hydration` on `<html>` reads `pending` or `failed` is the browser's own page load: the
-  navigator does not take it. In development each of these writes one console line that names
-  its reason.
-- The navigator hands every answer it cannot trust to a full page load of the address the
-  person clicked, so nobody ever sees half an app. A request that fails (the browser is offline,
-  the server is gone), a `401`, any server error, an answer without the navigation render's
-  response header and one that is not HTML each end in a full page load: an expired session
-  brings the gate as a whole document, and a server error the error page. The navigator asks only
-  the app's own origin (`mode: same-origin`), so a redirect to another origin fails its request
-  and the browser then follows the address clicked itself; a redirect within the app is followed
-  and its final address is the one shown. It reads an answer's address, status and headers
-  before its body, and asks for `text/html`. A not-found page, and any other client error that
-  is a navigation render, stays inside the shell: it is swapped in under the root layout and the
-  address is the one clicked. In development each hand-over writes one console line naming its
-  reason, with the address and the answer's status or type, never its content. Outside
-  development an answer the server sent and the navigator does not trust (a `401`, a server
-  error, no navigation render, not HTML) writes none; a request or a read that fails, an answer
-  that ended on another origin, and an answer that fits no slot of the page on screen still
-  write their warning. A page knows it is
-  in development when its router serves the development live reload (`Router::live_reload`):
-  the navigator's script tag then carries `data-fundamental-development`.
 - The authorization engine answers many questions in one read scope. `Questions` (in
   `fundamental_authz::authorizer`) holds one or more `object#relation@subject` questions in the
   order asked, built raw with `new` / `and` or typed with `can` / `and_can` as a single check is,
@@ -159,14 +29,6 @@ The first public release.
   each question alone passes. Any error fails the whole call with no answers. A set of more than
   `Questions::LIMIT` (256) questions is refused with `AuthzError::TooManyQuestions`
   (`AUTHZ_031`) before any tuple is read. The answers draw a page; they never replace a guard.
-- The head follows the page after a navigation: the description, the canonical link, the
-  alternate links, the social tags (Open Graph on `property`, the other named `<meta>` tags) and
-  the structured data are the new page's, matched by key, so sharing, bookmarking and the tab
-  show the page the person sees. A value only the old page had is removed, one only the new page
-  has is added, and a value in both keeps its node. Every other node of the head (the character
-  set, the viewport, stylesheets, the island bootstrap and the navigator's own script) is left
-  as it is. Values are written as attributes and text, never parsed as markup, and structured
-  data arrives as a data block, which never runs.
 - **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
   its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
   return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie
@@ -190,32 +52,6 @@ The first public release.
   not compile, and `Questions::can_each` / `and_can_each` give the same typed form for building
   a set by hand. It works on every `Authorizer` and on `Arc<dyn DynAuthorizer>`. The answers draw
   a page; every action keeps its `authorize(...)` guard.
-- The navigator changes only the content when a person clicks a link to another page of the
-  app. It fetches the page's navigation render, compares the slot keys of the page on screen
-  and of the answer, outermost first, and replaces what lies below the deepest slot both share:
-  the shell keeps its nodes, the address bar shows the new address as a new history entry, the
-  tab's title is the new page's. The islands that leave are disposed while their nodes are
-  still in the page: their `on_cleanup` runs, their effects stop and their queries make no
-  further request. The islands that arrive are brought to life once their nodes are in the
-  page, parents before their children, each loading its own data; one that throws is logged by
-  its component id and the others still start. The shell's islands are neither disposed nor
-  brought to life again. A click with
-  a modifier key or another button, one a handler already cancelled, and a link to another
-  origin, another scheme, another `target` than `_self`, with `download` or with
-  `rel="external"` stay the browser's. An answer that is not a navigation render, one that ended
-  on another origin, and a page that shares no slot with the one on screen end in a full page
-  load of the address. The navigator fetches only from the app's origin, puts the answer in as
-  parsed nodes and never runs a script in it. Back and Forward to an entry whose content is not
-  on screen show its page the same way, by the entry's address, without a document request and
-  without adding an entry; an entry a page's own script pushed is shown by its address too, and
-  one whose answer is not a navigation render is reloaded in place. Each history entry the
-  navigator creates or first sees carries an opaque key, `fundamental:entry`, in its state,
-  beside what a page's script stored there; an entry whose state a script set to something other
-  than a plain object keeps that value and goes without a key, with a console warning. A newer
-  navigation supersedes an older one: two quick clicks end on the last link, its request
-  aborted and its answer never applied however late it arrives, and Back pressed while a page
-  is loading ends on the page before. An aborted request is no failure: it loads no document
-  and logs no error.
 - `fundamental_bench::workloads::navigation`: a navigation render as a benchmark workload, a page
   in two nested layouts whose list a non-blocking resource loads, answered to a request carrying
   the navigation request header with the resource awaited and the document sent whole. It is
@@ -224,35 +60,6 @@ The first public release.
   `NavigationRender::render` return a `Result`: a runtime that cannot start, or a page that
   cannot be rendered or read, is `BenchError::Workload` (`BENCH_015`, status 500), naming the
   step that failed and keeping its cause as the error's source.
-- The navigator patches the shell in place. After a navigation the part of the page it keeps,
-  everything outside the deepest slot both pages share, is brought in line with the new page
-  node by node: what a layout renders from the page on the server (the active link, a
-  breadcrumb, a count, a sub-menu for one section) shows the new page's values, a node that is
-  in both pages stays the same node with its scroll offset and focus, items are added and
-  removed where the lists differ, and only what differs is written. The attributes of `<html>`
-  and `<body>` follow the new page, except `data-hydration` and `data-navigation`, which keep
-  the client's values. The patch writes only what the app's navigation render holds and never
-  adds a script.
-- The patch keeps or replaces a shell island by its component and its props. One with the same
-  component and props is the same live instance after a navigation, with its signals, wherever
-  the new page renders it among its siblings, and the children the layout passes into it are
-  patched like any other server-rendered content. One the new page gives other props, or
-  another component at its place, is disposed, its clean-up runs, and the new page's island is
-  brought to life in its place with fresh state, loading its own data, so a shell island never
-  shows props from another page. A known limit: a kept island that hides or shows some of the
-  children passed into it itself, so that it holds another number of them than the new page
-  renders, keeps the children it holds, as no part can be told for which; the navigator says so
-  in the console at info level.
-- `PageContext::route_template` names the template of the route that answered the page
-  (`"/teams/{team}"`), for a layout that marks its active link or names the page's section.
-- A form post the navigator sends is answered as the browser's own form post. An urlencoded
-  `POST` that carries the navigation request header (`NAVIGATE_HEADER`) and that the browser marks
-  as a same-origin `fetch` (`Sec-Fetch-Mode: cors` or `same-origin`, `Sec-Fetch-Site:
-  same-origin`) counts as a person's navigation (`Audience::Navigation`): without a session it is
-  sent to sign in, and a refused input gets the error page, with the same status and the same
-  redirect address a browser form post gets. A post without the header, a post from another site
-  and a post without fetch metadata are answered as before, and the cross-site write guard decides
-  exactly as before.
 - Every page response, a refusal included, names the navigation request header
   (`NAVIGATE_HEADER`, now also exported by `fundamental_server`) in `Vary`, so a cache never
   hands a navigation render to a page load or a streamed page to the navigator. A navigation
@@ -339,16 +146,8 @@ The first public release.
   which is not freed until the next full page load. The bootstrap's text changed, and with it
   the content security policy hash that admits it; the policy is otherwise the same. An app's
   island bundle exports the owner from `fundamental_web` by itself, so it writes nothing.
-- Every app serves the navigator script at `/_fundamental/navigator.js`, linked by version
-  and cached like the island bundle, and every document loads it as a module from the end of its
-  head: a page with an island bundle, a page without one, and an app's own document, which is not
-  changed. A router holds it once it has a page: a page route, or a not-found, gate or error
-  page. The page tree generated from `pages/` registers each of its pages as a page route
-  (`Route::streaming_page`), so a generated app serves the script too. The script is not
-  inline, so the content security policy is unchanged. For now it only declares
-  `data-navigation="idle"` on `<html>`. `NAVIGATOR_PATH` names its address.
 - Every document names the app's build once, in its head: `<meta name="fundamental-build"
-  content="…">` (`BUILD_META`), put in with the navigator script, so an app's own document gets
+  content="…">` (`BUILD_META`), put in at the end of the head, so an app's own document gets
   it without being changed. A navigation render carries the same name in the
   `Fundamental-Build` header (`BUILD_HEADER`). `BuildName::of` derives the name from the
   versions of the router's assets, which asset addresses already make public: a 16-character
@@ -1442,13 +1241,6 @@ The first public release.
   fetches it. It names the program and keeps the `io::Error` as its cause, so a missing binary
   is told apart from a stylesheet `tailwindcss` refused without reading the text. `fun build`
   forwards it as `BUILD_042` with that cause.
-
-### Deprecated
-
-- `fundamental_web::prefetch_links` is deprecated and does nothing: it adds no listener and no
-  `<link rel=prefetch>`. The navigator fetches a link's page ahead by itself, so remove the call
-  from the app's start-up code. The function keeps its signature, so an app that still calls it
-  compiles and gets a deprecation warning.
 
 ### Changed
 

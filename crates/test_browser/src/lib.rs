@@ -10,7 +10,6 @@ mod connection;
 mod console_line;
 mod image_format;
 mod page;
-mod resource_type;
 mod seen_request;
 mod test_browser_error;
 
@@ -20,6 +19,5 @@ pub use cdp_event::CdpEvent;
 pub use console_line::ConsoleLine;
 pub use image_format::ImageFormat;
 pub use page::Page;
-pub use resource_type::ResourceType;
 pub use seen_request::SeenRequest;
 pub use test_browser_error::TestBrowserError;
