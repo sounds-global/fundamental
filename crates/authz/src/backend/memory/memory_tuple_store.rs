@@ -23,7 +23,9 @@ use crate::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
 /// grants and revokes through the usual API, and gets the decisions production would give in
 /// milliseconds, with no container. It reads, writes and deletes as
 /// [`SqlTupleStore`](crate::backend::sql::SqlTupleStore) does, holding each tuple as a row of the SQL store's own tuple model in the
-/// database the test passes in, so the tuples can sit beside the app's own rows.
+/// database the test passes in, so the tuples can sit beside the app's own rows. A test writes a
+/// row and its tuple in one transaction of that database with
+/// [`write_tuples`](crate::backend::write_tuples); this store reads them once it commits.
 ///
 /// It forgets everything when the database's last clone is dropped, so it is never a
 /// production store: turn its `sql-memory` feature on under `[dev-dependencies]` only. Its
