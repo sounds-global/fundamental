@@ -3,10 +3,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fundamental_core::model::SqlDb;
-use fundamental_db::{
-    IsolationLevel, QueryBuilder, QueryExecutor, Repository, Transaction, Transactional,
-};
-use fundamental_sql_memory::MemoryDatabase;
+use fundamental_db::{IsolationLevel, QueryBuilder, QueryExecutor, Repository};
+use fundamental_sql::Repositories as _;
+use fundamental_sql_memory::{MemoryDatabase, MemoryTransaction};
 use tracing::{Span, debug, instrument, warn};
 
 use super::memory_read_scope::MemoryReadScope;
@@ -17,6 +16,9 @@ use crate::tuple::{
     ClockScope, DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef, TupleStore, WallTime,
 };
 use crate::zookie::{BackendTag, Consistency, HybridClock, HybridTs};
+
+/// How many times a delete whose commit was refused is run again: the SQL pool's default.
+const DELETE_RETRIES: u32 = 3;
 
 /// A relation-tuple store held in a [`MemoryDatabase`], for an app's tests.
 ///
@@ -87,6 +89,35 @@ impl MemoryTupleStore {
             warn!("the store's clock lock was poisoned; reading the instant it holds");
             poisoned.into_inner()
         })
+    }
+
+    /// Runs `work` in a transaction, and again whole while it fails with a retryable error, up
+    /// to [`DELETE_RETRIES`] times, as the SQL store's pool does.
+    ///
+    /// # Errors
+    ///
+    /// The error of `work` or of the commit; a retryable one once the retries are spent.
+    async fn retried<T>(
+        &self,
+        work: impl AsyncFnOnce(&mut MemoryTransaction) -> Result<T, AuthzError> + Clone,
+    ) -> Result<T, AuthzError> {
+        let mut attempt = 1;
+        loop {
+            match self
+                .db
+                .transaction(IsolationLevel::Serializable, work.clone())
+                .await
+            {
+                // Asked of the cause: `AuthzError` does not forward `is_retryable`.
+                Err(AuthzError::Storage(error))
+                    if error.is_retryable() && attempt <= DELETE_RETRIES =>
+                {
+                    debug!(attempt, %error, "running the transaction again");
+                    attempt += 1;
+                }
+                outcome => return outcome,
+            }
+        }
     }
 
     /// A copy of every tuple as it stands now, for one evaluation to read.
@@ -214,23 +245,85 @@ impl TupleStore for MemoryTupleStore {
 
     /// Deletes each tuple by its identity in one transaction, so no evaluation sees half a
     /// revocation; one already gone is not an error.
+    ///
+    /// A delete refused because tuples were written meanwhile is run again, three times at
+    /// most; then the retryable error is returned.
     #[instrument(skip(self, tuples), fields(tuples = tuples.len(), removed))]
     async fn delete(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
-        // A commit refused because the tuples were written meanwhile is run again, as the SQL
-        // store's pool does.
-        let removed = loop {
-            let mut tx = self.db.begin(IsolationLevel::Serializable).await?;
-            let removed = delete_tuples(&mut tx, tuples).await?;
-            match tx.commit().await {
-                Err(error) if error.is_retryable() => debug!(%error, "deleting again"),
-                committed => {
-                    committed?;
-                    break removed;
-                }
-            }
-        };
+        let removed = self
+            .retried(async |tx| delete_tuples(tx, tuples).await)
+            .await?;
         Span::current().record("removed", removed);
         debug!(removed, "deleted the tuples by identity");
         Ok(HybridClock::now())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::tuple::CanonicalId;
+
+    fn owner(user: &str) -> RelationTuple {
+        let namespace = |name| NamespaceName::new(name).expect("a valid namespace");
+        let id = |value: &str| CanonicalId::new(value).expect("a valid id");
+        RelationTuple::new(
+            ObjectRef::new(namespace("document"), id("readme")),
+            RelationName::new("owner").expect("a valid relation"),
+            SubjectRef::leaf(namespace("user"), id(user)),
+        )
+    }
+
+    /// Deletes `owner("bob")` while another writer gets in before each of the first `conflicts`
+    /// commits, returning the outcome, the attempts made and the tuples left.
+    async fn delete_beside_writes(conflicts: u32) -> (Result<usize, AuthzError>, u32, Vec<String>) {
+        let store = MemoryTupleStore::new(MemoryDatabase::new());
+        store.write(&[owner("bob")]).await.expect("grant");
+        let attempts = AtomicU32::new(0);
+
+        let removed = store
+            .retried(async |tx| {
+                let removed = delete_tuples(tx, &[owner("bob")]).await?;
+                let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+                if attempt < conflicts {
+                    store.write(&[owner(&format!("other{attempt}"))]).await?;
+                }
+                Ok(removed)
+            })
+            .await;
+
+        let left = store
+            .db
+            .repository::<RelationTupleRow>()
+            .execute(&QueryBuilder::<RelationTupleRow, SqlDb>::new())
+            .await
+            .expect("read");
+        let left = tuple_reads::tuples_of(left).expect("tuples");
+        let left = left.iter().map(|tuple| tuple.subject.to_string()).collect();
+        (removed, attempts.into_inner(), left)
+    }
+
+    #[tokio::test]
+    async fn a_delete_refused_by_a_concurrent_write_is_run_again() {
+        let (removed, attempts, left) = delete_beside_writes(1).await;
+
+        assert_eq!(removed.expect("deleted on the second attempt"), 1);
+        assert_eq!(attempts, 2);
+        assert_eq!(left, ["user:other0"]);
+    }
+
+    #[tokio::test]
+    async fn a_delete_refused_every_time_gives_up_with_the_retryable_error() {
+        let (removed, attempts, left) = delete_beside_writes(u32::MAX).await;
+
+        let error = removed.expect_err("every commit is refused");
+        assert!(
+            matches!(&error, AuthzError::Storage(cause) if cause.is_retryable()),
+            "{error}"
+        );
+        assert_eq!(attempts, DELETE_RETRIES + 1);
+        assert!(left.contains(&"user:bob".to_owned()), "{left:?}");
     }
 }
