@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `fundamental_sql_memory::MemoryTransaction`: `MemoryDatabase` is `Transactional<SqlDb>`, so
+  an app's fast tests write through a transaction. Its `insert`, `update`, `upsert`,
+  `insert_if_absent`, `find`, `exists` and `delete` hold rows as `MemoryRepository` does and see
+  the transaction's own writes; `commit` makes them every clone's in one step, `rollback` or a
+  drop discards them. A commit is refused, retryably, when a model it used was written outside
+  it since. Savepoints are refused.
 - The `fundamental_web` crate documentation says how a page reads its data, in a "Page data"
   section with an example that compiles: a mounted query action's `actions::use_<name>()` hook
   given to `<Query>`, `.blocking()` for the page's own data, the plain hook for secondary data,
