@@ -10,7 +10,7 @@ use fundamental_db::{
     RepositoryTransactionSoftDelete, Transaction, TransactionScope,
 };
 use fundamental_sql::sqlx::{Encode, Postgres, Type};
-use tracing::{Span, instrument};
+use tracing::{Span, field::Empty, instrument};
 
 use crate::memory_database::{Row, Snapshot};
 use crate::{Held, MemoryDatabase, MemoryRepository};
@@ -168,7 +168,7 @@ impl<M: Held> RepositoryTransactionQuery<M, SqlDb> for MemoryTransaction
 where
     M::Id: Send + Sync,
 {
-    #[instrument(level = "debug", skip(self, query), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, rows = tracing::field::Empty), err(Debug))]
+    #[instrument(level = "debug", skip(self, query), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, rows = Empty), err(Debug))]
     async fn query_where<State>(
         &mut self,
         query: &QueryBuilder<M, SqlDb, State>,
@@ -181,7 +181,7 @@ where
         Ok(rows)
     }
 
-    #[instrument(level = "debug", skip(self, query), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, affected = tracing::field::Empty), err(Debug))]
+    #[instrument(level = "debug", skip(self, query), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, affected = Empty), err(Debug))]
     async fn delete_where<State>(
         &mut self,
         query: &QueryBuilder<M, SqlDb, State>,
@@ -216,7 +216,7 @@ impl<M: Held> RepositoryTransactionAggregate<M, SqlDb> for MemoryTransaction
 where
     M::Id: Send + Sync,
 {
-    #[instrument(level = "debug", skip(self), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, count = tracing::field::Empty), err(Debug))]
+    #[instrument(level = "debug", skip(self), fields(op = "tx", table = M::TABLE, model = M::TYPE_NAME, count = Empty), err(Debug))]
     async fn count(&mut self) -> DatabaseResult<u64> {
         // Not `repository.count`: a query that pins no key is refused for most models.
         let count = self.repository::<M>().live_count();

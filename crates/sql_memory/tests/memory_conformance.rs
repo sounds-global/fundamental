@@ -6,6 +6,7 @@ use fundamental_core::Error as _;
 use fundamental_db::{DatabaseError, RepositorySoftDelete as _};
 use fundamental_sql_memory::MemoryDatabase;
 use support::{Draft, Entry, Note, Piece, Slugged};
+use uuid::Uuid;
 
 #[tokio::test]
 async fn a_row_inserted_is_found_by_its_id() {
@@ -154,7 +155,7 @@ async fn an_update_by_filter_is_refused_for_rows_held_whole() {
 )]
 struct Ranked {
     #[model(id)]
-    id: uuid::Uuid,
+    id: Uuid,
     title: String,
     rank: i64,
 }
@@ -175,7 +176,7 @@ async fn a_unique_index_it_cannot_read_refuses_the_model_at_its_first_write() {
     use fundamental_db::Repository as _;
     let ranked = MemoryDatabase::new().repository::<Ranked>();
     let row = Ranked {
-        id: uuid::Uuid::new_v4(),
+        id: Uuid::new_v4(),
         title: "a".to_owned(),
         rank: 1,
     };
@@ -259,7 +260,7 @@ async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted()
         notes.clone(),
     )
     .await;
-    let id = uuid::Uuid::new_v4();
+    let id = Uuid::new_v4();
     let outside = [
         notes.soft_delete(&id).await.expect_err("refused outside"),
         notes.restore(&id).await.expect_err("refused outside"),
