@@ -258,6 +258,10 @@
 //! be an app's store in production: every grant and revocation would be gone at the next
 //! restart. `OfflineTupleStore` is not the test store either: it holds the on-device mirror.
 //!
+//! The examples below name each crate directly. An app reaches them through the umbrella, as
+//! `fundamental::authz`, `fundamental::sql_memory`, `fundamental::sql`, `fundamental::db` and so
+//! on, and the derives as `fundamental::Namespace` and `fundamental::Model`.
+//!
 //! ## Decisions, guards and the approved table
 //!
 //! The test builds the app's state over the memory store with the `authorizer(store)` function
@@ -408,6 +412,7 @@
 //! tuple store holds its tuples in, so "both or neither" is a fast test:
 //!
 //! ```rust
+//! use std::slice::from_ref;
 //! use std::sync::Arc;
 //!
 //! use fundamental_authz::AuthzError;
@@ -415,9 +420,10 @@
 //! use fundamental_authz::backend::{MemoryTupleStore, write_tuples};
 //! use fundamental_authz::schema::{NamespaceExt, Relation, RelationName, SchemaIr};
 //! use fundamental_authz::tuple::RelationTuple;
-//! use fundamental_core::AnyError;
+//! use fundamental_core::{AnyError, Error as _};
 //! use fundamental_db::{
-//!     IsolationLevel, KeyedRepository as _, RepositoryTransaction as _,
+//!     ConstraintKind, DatabaseError, IsolationLevel, KeyedRepository as _,
+//!     RepositoryTransaction as _,
 //! };
 //! use fundamental_macros::{Model, Namespace};
 //! use fundamental_sql::{Repositories, RepositoriesTransaction as _};
@@ -453,7 +459,7 @@
 //!     );
 //!     rows.transaction(IsolationLevel::Serializable, async |tx| {
 //!         // The tuple first: a row the database refuses must take it back.
-//!         write_tuples(tx, std::slice::from_ref(&tuple)).await?;
+//!         write_tuples(tx, from_ref(&tuple)).await?;
 //!         tx.rows::<DocumentRow>().insert(document).await?;
 //!         Ok(())
 //!     })
@@ -486,7 +492,18 @@
 //!
 //!     // Neither: the id is taken, so the transaction rolls back after the tuple was written.
 //!     plan.title = "Mallory's plan".to_owned();
-//!     assert!(create(&database, &plan, "mallory").await.is_err());
+//!     let refused = create(&database, &plan, "mallory").await.expect_err("the id is taken");
+//!     assert!(
+//!         matches!(
+//!             &refused,
+//!             AuthzError::Storage(DatabaseError::ConstraintViolation {
+//!                 kind: ConstraintKind::Unique,
+//!                 ..
+//!             })
+//!         ),
+//!         "{refused:?}"
+//!     );
+//!     assert_eq!(refused.error_code(), "DB_003");
 //!     assert_eq!(title().await?.as_deref(), Some("Plan"));
 //!     assert!(!authz.can(User::subject("mallory"), Document::Owner, "plan").await?);
 //!     Ok(())
@@ -510,7 +527,7 @@
 //! use fundamental_authz::backend::MemoryTupleStore;
 //! use fundamental_authz::schema::{
 //!     CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, Namespace, NamespaceExt,
-//!     RelationName, SchemaIr,
+//!     Relation, RelationName, SchemaIr,
 //! };
 //! use fundamental_authz::tuple::{Caveat, CaveatContext, RelationTuple, WallTime};
 //! use fundamental_core::AnyError;
@@ -554,7 +571,7 @@
 //!         Arc::new(NativeEngine::new(store.clone(), Arc::new(schema()?)));
 //!     let tuple = RelationTuple::new(
 //!         Folder::object("reports")?,
-//!         RelationName::new("reviewer")?,
+//!         RelationName::new(Folder::Reviewer.relation_name())?,
 //!         User::subject("erin")?,
 //!     )
 //!     .with_caveat(Caveat::new(
