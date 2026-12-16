@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use fundamental_core::model::SqlDb;
 use fundamental_db::{
-    DatabaseError, DatabaseResult, FilterValue, TransactionOptions, Transactional,
+    DatabaseError, DatabaseResult, FilterValue, IsolationLevel, Transaction as _,
+    TransactionOptions, Transactional,
 };
 use parking_lot::Mutex;
 
@@ -190,5 +191,19 @@ impl fundamental_sql::Repositories for MemoryDatabase {
 
     fn repository<M: fundamental_sql::Stored>(&self) -> MemoryRepository<M> {
         Self::repository(self)
+    }
+
+    type Transaction = MemoryTransaction;
+
+    async fn transaction<F, T, E>(&self, level: IsolationLevel, f: F) -> Result<T, E>
+    where
+        F: AsyncFnOnce(&mut MemoryTransaction) -> Result<T, E> + Clone,
+        E: From<DatabaseError> + fundamental_core::Error,
+    {
+        let mut tx = self.begin(level).await?;
+        // An `Err` drops the transaction uncommitted, which discards its writes.
+        let value = f(&mut tx).await?;
+        tx.commit().await?;
+        Ok(value)
     }
 }

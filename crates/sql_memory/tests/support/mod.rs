@@ -4,10 +4,12 @@ use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
 use fundamental_db::{
-    Filter, KeyedRepository, OrderBy, QueryBuilder, QueryExecutor, Repository, RepositorySoftDelete,
+    DatabaseError, DatabaseResult, Filter, IsolationLevel, KeyedRepository,
+    KeyedRepositoryTransaction as _, OrderBy, QueryBuilder, QueryExecutor, Repository,
+    RepositorySoftDelete, RepositoryTransaction as _,
 };
 use fundamental_macros::{Model, Variant};
-use fundamental_sql::{Repositories, ViolatedConstraint};
+use fundamental_sql::{Repositories, RepositoriesTransaction as _, ViolatedConstraint};
 use uuid::Uuid;
 
 /// A row keyed by one column, with a column of each kind a filter compares.
@@ -602,6 +604,56 @@ pub async fn a_database_hands_out_each_models_repository(database: impl Reposito
     let entries = again.repository::<Entry>();
     let theirs = entries.query().pin_key(entry.organisation);
     assert_eq!(entries.execute(&theirs).await.expect("execute"), [entry]);
+}
+
+/// A domain function written once over either database: a note and an entry in one transaction,
+/// stopped by an error after `fail_after` of the two writes.
+async fn file<R: Repositories>(
+    database: &R,
+    note: &Note,
+    entry: &Entry,
+    fail_after: Option<u8>,
+) -> DatabaseResult<()> {
+    database
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.rows::<Note>().insert(note).await?;
+            assert!(tx.keyed_rows::<Note>().exists(&note.id).await?);
+            if fail_after == Some(1) {
+                return Err(DatabaseError::query("stopped after one write"));
+            }
+            tx.rows::<Entry>().insert(entry).await?;
+            if fail_after == Some(2) {
+                return Err(DatabaseError::query("stopped after two writes"));
+            }
+            Ok(())
+        })
+        .await
+}
+
+pub async fn a_transaction_writes_two_models_or_neither(database: impl Repositories) {
+    let note = Note::new("a", 1);
+    let entry = Entry {
+        organisation: Uuid::new_v4(),
+        id: Uuid::new_v4(),
+        title: "entry".to_owned(),
+    };
+    let notes = database.repository::<Note>();
+    let entries = database.repository::<Entry>();
+    let theirs = entries.query().pin_key(entry.organisation);
+    for (fail_after, stopped) in [
+        (1, "stopped after one write"),
+        (2, "stopped after two writes"),
+    ] {
+        let error = file(&database, &note, &entry, Some(fail_after))
+            .await
+            .expect_err("the closure's error");
+        assert_eq!(error.to_string(), DatabaseError::query(stopped).to_string());
+        assert_eq!(notes.execute(&notes.query()).await.expect("notes"), []);
+        assert_eq!(entries.execute(&theirs).await.expect("entries"), []);
+    }
+    file(&database, &note, &entry, None).await.expect("commit");
+    assert_eq!(notes.execute(&notes.query()).await.expect("notes"), [note]);
+    assert_eq!(entries.execute(&theirs).await.expect("entries"), [entry]);
 }
 
 pub async fn a_unique_index_refuses_a_second_row_of_its_columns(slugs: impl Slugs) {

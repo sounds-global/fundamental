@@ -190,6 +190,11 @@ async fn a_database_hands_out_each_models_repository() {
 }
 
 #[tokio::test]
+async fn a_transaction_writes_two_models_or_neither() {
+    support::a_transaction_writes_two_models_or_neither(MemoryDatabase::new()).await;
+}
+
+#[tokio::test]
 async fn a_unique_index_refuses_a_second_row_of_its_columns() {
     support::a_unique_index_refuses_a_second_row_of_its_columns(
         MemoryDatabase::new().repository::<Slugged>(),

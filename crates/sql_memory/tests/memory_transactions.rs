@@ -1,11 +1,14 @@
 //! A memory transaction keeps its writes its own until it commits.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use fundamental_core::Error as _;
 use fundamental_db::{
     DatabaseError, IsolationLevel, KeyedRepository as _, KeyedRepositoryTransaction,
     Repository as _, RepositoryTransaction as _, Transaction as _, TransactionOptions,
     TransactionScope as _, Transactional as _,
 };
+use fundamental_sql::{Repositories, RepositoriesTransaction as _};
 use fundamental_sql_memory::{MemoryDatabase, MemoryTransaction};
 use uuid::Uuid;
 
@@ -164,6 +167,27 @@ async fn a_commit_is_refused_when_its_rows_were_written_outside_it() {
     assert!(refused.is_retryable());
     assert_eq!(held(&database, mine.id).await, None);
     assert_eq!(held(&database, theirs.id).await, Some(theirs));
+}
+
+#[tokio::test]
+async fn a_closure_whose_commit_is_refused_runs_once() {
+    let database = MemoryDatabase::new();
+    let mine = note("mine");
+    let theirs = note("theirs");
+    let runs = AtomicUsize::new(0);
+    let refused: DatabaseError =
+        Repositories::transaction(&database, IsolationLevel::Serializable, async |tx| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            tx.rows::<Note>().insert(&mine).await?;
+            database.repository::<Note>().insert(&theirs).await?;
+            Ok(())
+        })
+        .await
+        .expect_err("a conflicting commit");
+    assert!(refused.is_retryable());
+    assert_eq!(refused.error_code(), "DB_005");
+    assert_eq!(runs.load(Ordering::Relaxed), 1);
+    assert_eq!(held(&database, mine.id).await, None);
 }
 
 #[tokio::test]

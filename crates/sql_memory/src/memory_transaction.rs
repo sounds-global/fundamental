@@ -8,6 +8,7 @@ use fundamental_db::{
     Repository as _, RepositoryTransaction, Transaction, TransactionScope,
 };
 use fundamental_sql::sqlx::{Encode, Postgres, Type};
+use fundamental_sql::{RepositoriesTransaction, Stored};
 
 use crate::memory_database::{Row, Snapshot};
 use crate::{Held, MemoryDatabase, MemoryRepository};
@@ -71,6 +72,20 @@ impl std::fmt::Debug for MemoryTransaction {
             .field("tables", &self.read.len())
             .field("read_only", &self.read_only)
             .finish_non_exhaustive()
+    }
+}
+
+impl RepositoriesTransaction for MemoryTransaction {
+    fn rows<M: Stored>(&mut self) -> &mut impl RepositoryTransaction<M, SqlDb, Id = M::Id> {
+        self
+    }
+
+    fn keyed_rows<M>(&mut self) -> &mut impl KeyedRepositoryTransaction<M, SqlDb, Id = M::Id>
+    where
+        M: Stored,
+        M::Id: for<'q> Encode<'q, Postgres> + Type<Postgres>,
+    {
+        self
     }
 }
 
