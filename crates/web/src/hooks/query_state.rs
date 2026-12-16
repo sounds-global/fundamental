@@ -2,6 +2,10 @@ use fundamental_core::AnyError;
 
 /// The observable lifecycle of a query created by [`use_query!`](crate::use_query) or
 /// [`use_query_prefetch!`](crate::use_query_prefetch).
+///
+/// [`Query`](crate::Query) renders each state; a page gives it a generated
+/// `actions::use_<name>()` hook. See [Page data](crate#page-data).
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub enum QueryState<T> {
     /// The query has not produced a value yet.

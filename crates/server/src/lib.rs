@@ -149,7 +149,7 @@ pub use locale_policy::LocalePolicy;
 pub use locale_source::LocaleSource;
 pub use method::Method;
 pub use middleware::{Middleware, MiddlewareResult};
-pub use navigator::{NAVIGATE_HEADER, NAVIGATOR_PATH};
+pub use navigator::NAVIGATE_HEADER;
 pub use next::Next;
 pub use observed_origin::ObservedOrigin;
 pub use path_params::PathParams;

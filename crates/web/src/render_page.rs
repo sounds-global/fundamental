@@ -36,7 +36,22 @@ where
     F: FnOnce() -> V,
     V: RenderHtml + 'static,
 {
-    let page_context = page_context(ctx);
+    let params = ctx
+        .params()
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let page_context = PageContext::new(params, ctx.request_id())
+        .with_query(ctx.query_raw())
+        .with_principal(ctx.principal_opt().cloned())
+        .with_locale(ctx.locale().cloned())
+        .with_preferences(ctx.preferences().to_vec())
+        .with_address(entity_address(ctx))
+        .with_asset_addresses(Arc::clone(ctx.asset_addresses()))
+        .with_build_name(ctx.build_name())
+        .with_live_reload(ctx.serves_live_reload())
+        .with_document(ctx.extension::<Arc<crate::Document>>().cloned())
+        .with_shown_error(ctx.shown_error());
     let state = (!options.without_state).then(|| ctx.state().clone());
     let title = options.title;
 
@@ -60,60 +75,26 @@ where
     let body = in_language(ctx.locale(), render);
 
     // The page's sinks are wasm-clean, not the server's; hand them over while the request is in scope.
-    answer_what_the_page_set(ctx, &page_context);
-
-    RenderedPage::new(page_context, body)
-}
-
-/// The page's [`PageContext`] for the request `ctx`: what a page reads of its request, whether it
-/// is rendered whole or streamed.
-pub(crate) fn page_context<S>(ctx: &HttpContext<S>) -> PageContext
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let params = ctx
-        .params()
-        .iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    PageContext::new(params, ctx.request_id())
-        .with_path(ctx.path())
-        .with_query(ctx.query_raw())
-        .with_route_template(ctx.route_template().map(str::to_owned))
-        .with_principal(ctx.principal_opt().cloned())
-        .with_locale(ctx.locale().cloned())
-        .with_preferences(ctx.preferences().to_vec())
-        .with_address(entity_address(ctx))
-        .with_asset_addresses(Arc::clone(ctx.asset_addresses()))
-        .with_build_name(ctx.build_name())
-        .with_live_reload(ctx.serves_live_reload())
-        .with_document(ctx.extension::<Arc<crate::Document>>().cloned())
-        .with_shown_error(ctx.shown_error())
-}
-
-/// Puts the status and headers the page set on the response, naming its address on success.
-pub(crate) fn answer_what_the_page_set<S>(ctx: &HttpContext<S>, page: &PageContext)
-where
-    S: Clone + Send + Sync + 'static,
-{
-    let status = page.take_response_status();
+    let status = page_context.take_response_status();
     if let Some(status) = status {
         ctx.set_response_status(status);
     }
-    for (name, value) in page.take_response_headers() {
+    for (name, value) in page_context.take_response_headers() {
         ctx.set_response_header(name, value);
     }
     let undisclosed =
         ctx.segments().is_declared() && !ctx.segments().disclosable(ctx.authorized_objects());
     if status.is_none_or(|status| (200..300).contains(&status)) && !undisclosed {
-        name_the_address(page);
+        name_the_address(&page_context);
     }
+
+    RenderedPage::new(page_context, body)
 }
 
 /// The address the page names itself by: the entity's canonical path once authorization affirmed it.
 ///
 /// Until then, and on a refusal, the address names nothing, so no canonical URL leaks.
-fn entity_address<S>(ctx: &HttpContext<S>) -> Option<RequestAddress> {
+pub(super) fn entity_address<S>(ctx: &HttpContext<S>) -> Option<RequestAddress> {
     let address = ctx.address()?.clone();
     let refused = ctx.shown_error().is_some()
         || ctx
@@ -140,7 +121,7 @@ fn entity_address<S>(ctx: &HttpContext<S>) -> Option<RequestAddress> {
 }
 
 /// Writes the page's canonical URL and `hreflang` alternates into its head unless it wrote its own; skipped outside `2xx`.
-fn name_the_address(page: &PageContext) {
+pub(super) fn name_the_address(page: &PageContext) {
     let Some(address) = page.address() else {
         return;
     };
@@ -217,28 +198,6 @@ mod tests {
         assert!(html.contains("42"), "rendered: {html}");
     }
 
-    /// The route template the page reads while `ctx` renders, or `none`.
-    fn template_read_by_the_page(ctx: &HttpContext<AppState>) -> String {
-        render_page(ctx, || {
-            let page = use_context::<PageContext>().expect("page context");
-            let template = page.route_template().unwrap_or("none").to_owned();
-            view! { <p>{template}</p> }
-        })
-        .body()
-        .to_owned()
-    }
-
-    #[test]
-    fn a_page_reads_the_template_of_its_route() {
-        let routed = context().with_route_template("/teams/{team}".into());
-        assert_eq!(template_read_by_the_page(&routed), "<p>/teams/{team}</p>");
-    }
-
-    #[test]
-    fn a_page_no_route_answered_reads_no_template() {
-        assert_eq!(template_read_by_the_page(&context()), "<p>none</p>");
-    }
-
     #[island]
     fn Counter(start: i32) -> impl IntoView {
         let (count, set) = signal(start);
@@ -280,12 +239,6 @@ mod tests {
             rendered.body().contains("next=%2Fclients&amp;page=2"),
             "rendered: {rendered:?}"
         );
-    }
-
-    #[test]
-    fn the_requests_path_reaches_the_page() {
-        let ctx = context().with_path("/people/ada");
-        assert_eq!(page_context(&ctx).path(), "/people/ada");
     }
 
     #[test]

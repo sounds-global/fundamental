@@ -75,10 +75,10 @@ mod tests {
     use fundamental_core::secrets::SecretString;
     use fundamental_server::{CredentialSource, HttpContext, Route, ServerListener, auth};
     use leptos::prelude::*;
-    use reqwest::{Client, Response, get};
+    use reqwest::{Client, Response};
     use serde_json::Value;
 
-    use crate::{Document, default_document, render_page, render_to_html};
+    use crate::render_to_html;
 
     #[derive(Clone)]
     struct State {
@@ -166,104 +166,6 @@ mod tests {
             None,
             "HSTS is configured, not assumed"
         );
-        listener.stop().await.expect("stops cleanly");
-    }
-
-    fn document_router(document: Document) -> Router<State> {
-        let router = Router::new()
-            .route(Route::html("/", |ctx: HttpContext<State>| async move {
-                Ok(render_page(&ctx, || view! { <main>"home"</main> })
-                    .into_document(default_document))
-            }))
-            .expect("unique route");
-        document.install(router).expect("installs")
-    }
-
-    async fn page_and_script(router: Router<State>) -> (String, Response, WebListener) {
-        let listener = start(router, None).await;
-        let base = format!("http://{}", listener.local_addr());
-        let html = get(format!("{base}/"))
-            .await
-            .expect("page")
-            .text()
-            .await
-            .expect("text body");
-        let marker = "<script type=\"module\" src=\"";
-        assert_eq!(html.matches(marker).count(), 1, "{html}");
-        let start = html.find(marker).expect("the tag") + marker.len();
-        let src = &html[start..start + html[start..].find('"').expect("closed")];
-        assert!(src.starts_with("/_fundamental/navigator.js"), "{src}");
-        let script = get(format!("{base}{src}")).await.expect("script");
-        (html, script, listener)
-    }
-
-    #[tokio::test]
-    async fn a_page_without_an_island_bundle_loads_the_navigator() {
-        let (html, script, listener) = page_and_script(document_router(Document::new())).await;
-        assert!(html.find("<script").expect("a script") < html.find("</head>").expect("a head"));
-        assert_eq!(script.status(), 200);
-        assert_eq!(
-            header(&script, "content-type"),
-            Some("text/javascript; charset=utf-8"),
-        );
-        assert_eq!(
-            header(&script, "x-content-type-options"),
-            Some("nosniff"),
-            "the script is not sniffable"
-        );
-        listener.stop().await.expect("stops cleanly");
-    }
-
-    #[tokio::test]
-    async fn a_page_with_an_island_bundle_loads_the_navigator_once_and_keeps_its_policy() {
-        let (html, script, listener) = page_and_script(document_router(
-            Document::new().bundle("/_fundamental/app.js"),
-        ))
-        .await;
-        assert!(
-            html.contains("data-wasm=\"/_fundamental/app_bg.wasm\""),
-            "{html}"
-        );
-        let csp = header(&script, "content-security-policy").expect("a csp");
-        let hash = hydration_script_csp_hash().expect("well formed").source();
-        assert!(
-            csp.contains(&format!("script-src 'self' 'wasm-unsafe-eval' {hash}")),
-            "the policy is the strict default, unchanged by the navigator: {csp}"
-        );
-        listener.stop().await.expect("stops cleanly");
-    }
-
-    #[tokio::test]
-    async fn the_navigator_is_served_without_a_session_to_get_and_head_only() {
-        let (_, _, listener) = page_and_script(document_router(Document::new())).await;
-        let url = format!("http://{}/_fundamental/navigator.js", listener.local_addr());
-        let client = Client::new();
-        assert_eq!(client.head(&url).send().await.expect("head").status(), 200);
-        let write = client
-            .post(&url)
-            .header("origin", format!("http://{}", listener.local_addr()))
-            .send()
-            .await
-            .expect("post");
-        assert_ne!(write.status(), 200);
-        listener.stop().await.expect("stops cleanly");
-    }
-
-    #[tokio::test]
-    async fn the_served_navigator_reads_the_headers_and_slot_comments_the_server_writes() {
-        let (_, script, listener) = page_and_script(document_router(Document::new())).await;
-        let script = script.text().await.expect("the script's text");
-        for literal in [
-            fundamental_server::NAVIGATE_HEADER,
-            crate::NAVIGATION_RENDER_HEADER,
-            crate::slot::SLOT_OPENING,
-            crate::slot::SLOT_CLOSING,
-        ] {
-            assert!(
-                script.contains(&format!("\"{literal}\"")),
-                "the navigator has no string literal {literal:?}"
-            );
-        }
         listener.stop().await.expect("stops cleanly");
     }
 

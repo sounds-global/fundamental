@@ -866,8 +866,12 @@ pub fn respond(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// - `METHOD` — `GET`, `POST`, `PUT`, `PATCH` or `DELETE` (any case).
 /// - `content_type = "…"` — return the `String` output verbatim under that media type.
 /// - `bytes` — with `content_type`, return a `Vec<u8>` body raw.
-/// - `reactive`, `reactive(query)`, `reactive(mutation)` — the role of its `use_*` handle;
-///   `GET` defaults to query, other methods to mutation.
+/// - `reactive`, `reactive(query)`, `reactive(mutation)` — the role of the
+///   `actions::use_<name>()` hook [`mount_actions!`](macro@mount_actions) generates for it;
+///   `GET` defaults to query, other methods to mutation. A query's hook goes to `<Query>` and is
+///   how a page reads its data (`.blocking()` for the page's own data); a mutation's goes to
+///   `<Mutation>`. See "Page data" in the `fundamental_web` crate documentation, which also
+///   says when a page loader is the exception.
 /// - any other name after the path — a [`middleware`](macro@middleware), run in order.
 ///
 /// A handler may be generic over its state, bounded by what it reads; the state is then its
@@ -957,6 +961,10 @@ pub fn slice(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Mount a surface's actions: `register_actions(router)` and `describe_actions()` off wasm,
 /// and in a web crate a `pub mod actions` with a stub per action.
+///
+/// Beside each stub, `actions::use_<name>()` is the action's hook for `<Query>` or
+/// `<Mutation>`, the way a page reads and writes its data; see "Page data" in the
+/// `fundamental_web` crate documentation.
 ///
 /// An action not listed has no stub. Every listed action shares the router's state type.
 ///

@@ -7,6 +7,10 @@ use fundamental_server::HttpContext;
 ///
 /// The data type must compile to `wasm32`; the `impl` belongs behind the app's `ssr` feature.
 ///
+/// Like a [`Loader`](crate::Loader), it is the exception: a page reads its data through a query
+/// hook given to [`Query`](crate::Query) unless one of the reasons in
+/// [Page data](crate#page-data) holds.
+///
 /// ```
 /// use fundamental_core::AnyError;
 /// use fundamental_server::HttpContext;

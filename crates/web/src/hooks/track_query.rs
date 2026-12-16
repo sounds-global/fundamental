@@ -4,6 +4,8 @@ use leptos::prelude::*;
 use std::future::Future;
 
 /// Marks a request pending or refreshing, then stores its eventual result.
+///
+/// Part of what the generated query hooks are built on; see [Page data](crate#page-data).
 #[doc(hidden)]
 pub async fn track_query<T>(
     state: RwSignal<QueryState<T>>,
