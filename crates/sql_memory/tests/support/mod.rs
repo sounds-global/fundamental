@@ -1,5 +1,7 @@
 //! The conformance suite, run on the memory repositories and on YugabyteDB's.
 
+pub mod transactions;
+
 use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use fundamental_core::Error as _;
 use fundamental_core::i18n::{Checked, Languages, Localized};
@@ -182,12 +184,13 @@ impl<R> Slugs for R where
 {
 }
 
-/// Whether `written` was refused as a second row of the unique index `index`.
+/// Asserts `written` was refused as a second row of the unique index `index`, and hands the error back.
 #[track_caller]
-pub fn refused_by<T: std::fmt::Debug>(written: fundamental_db::DatabaseResult<T>, index: &str) {
+pub fn refused_by<T: std::fmt::Debug>(written: DatabaseResult<T>, index: &str) -> DatabaseError {
     let error = written.expect_err(index);
     let violated = ViolatedConstraint::of(&error).expect("a violated constraint");
     assert!(violated.is_unique(index), "{index}: {violated:?}");
+    error
 }
 
 pub trait Notes: KeyedRepository<Note, SqlDb, Id = Uuid> + QueryExecutor<Note, SqlDb> {}
