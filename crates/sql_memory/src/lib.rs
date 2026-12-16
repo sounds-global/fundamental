@@ -2,7 +2,8 @@
 //! YugabyteDB does, for an app's tests in milliseconds.
 //!
 //! [`MemoryDatabase`] opens a [`MemoryTransaction`]: its writes stay its own until it commits, and
-//! are gone when it rolls back or is dropped.
+//! are gone when it rolls back or is dropped. Every isolation level behaves as `SERIALIZABLE`, and
+//! a commit over rows written outside the transaction is refused as a retryable conflict.
 //!
 //! Not supported: `SqlModelQuery`, `update_where`, savepoints, `Secret` columns and `read_by` row
 //! security. A transaction refuses `update_where`, savepoints and `Secret` columns with the same
