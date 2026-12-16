@@ -9,6 +9,18 @@ The first public release.
 
 ### Added
 
+- The `fundamental_web` crate documentation says how a page reads its data, in a "Page data"
+  section with an example that compiles: a mounted query action's `actions::use_<name>()` hook
+  given to `<Query>`, `.blocking()` for the page's own data, the plain hook for secondary data,
+  `.local()` for data only the browser reads, and a mutation's hook given to `<Mutation>` for a
+  write. It lists when a `loader.rs` is the exception: data that must not be a public endpoint,
+  data that depends on an object the page's policy granted, a layout's model, what only
+  `LoadCx` reads (the page's own URL query, a parameter a policy declared public), and a static
+  page. `Loader`, `LoadCx`, `PageData`, `PageRoute::loaded`, `ActionHook`, `Query`, the
+  generated hooks and the `#[action]` `reactive` option point to it. The building blocks the
+  generated hooks are made of (`use_query!`, `use_query_prefetch!`, `use_mutation`,
+  `use_mutation_local`, `MutationFunction`, `QueryResource`, `QueryState`) are hidden from the
+  documentation and say to use the hooks; they are still exported under the same names.
 - The `fundamental_authz` crate documentation shows how to draw a page from a
   many-question check. An example that compiles and runs declares a few relations and guards a
   page and an action, each with its own `authorize(...)`. The page's handler asks every question
