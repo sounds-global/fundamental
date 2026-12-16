@@ -1,6 +1,11 @@
 /// Creates a server-capable resource whose value is serialized for hydration.
 ///
 /// `@blocking` builds it with `Resource::new_blocking`, holding the page until it resolves.
+///
+/// The building block behind the generated query hooks. A page does not call it: it gives a
+/// mounted action's generated `actions::use_<name>()` hook to [`Query`](crate::Query), with
+/// `.blocking()` for the page's own data. See [Page data](crate#page-data).
+#[doc(hidden)]
 #[macro_export]
 macro_rules! use_query_prefetch {
     (@build $constructor:ident, $source:expr, $fetcher:expr) => {{
