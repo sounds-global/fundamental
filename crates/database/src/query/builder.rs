@@ -106,6 +106,20 @@ where
     M: BoundTo<D>,
     D: Database,
 {
+    /// The same query marked as addressed, for the reads across every leading key in
+    /// [`QueryExecutor`](super::QueryExecutor); crate-private, so no write can be given one.
+    pub(crate) fn addressing_every_leading_key(&self) -> QueryBuilder<M, D, HasLeadingKey> {
+        QueryBuilder {
+            filters: self.filters.clone(),
+            order_by: self.order_by.clone(),
+            pagination: self.pagination,
+            select: self.select.clone(),
+            _model: PhantomData,
+            _database: PhantomData,
+            _state: PhantomData,
+        }
+    }
+
     /// Creates a new query builder.
     ///
     /// Not generic over the state, so the pinned state cannot be minted through a turbofish.

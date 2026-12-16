@@ -138,6 +138,12 @@ async fn a_row_is_one_organisations_by_its_leading_key() {
 }
 
 #[tokio::test]
+async fn a_read_across_leading_keys_sees_every_organisations_rows() {
+    let (_schema, entries) = on_ysql::<Entry>().await;
+    support::a_read_across_leading_keys_sees_every_organisations_rows(entries).await;
+}
+
+#[tokio::test]
 async fn a_row_reads_back_with_every_value_it_was_written_with() {
     let (_schema, pieces) = on_ysql::<Piece>().await;
     support::a_row_reads_back_with_every_value_it_was_written_with(pieces).await;
