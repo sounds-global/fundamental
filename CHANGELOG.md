@@ -9,6 +9,10 @@ The first public release.
 
 ### Added
 
+- `QueryExecutor::execute_across_leading_keys`, `execute_one_across_leading_keys` and
+  `count_across_leading_keys` read a composite-key model over every leading key, such as every
+  tenant's rows for staff or a background job. A tenant's own read still pins its key with
+  `QueryBuilder::pin_key`, and no update or delete can run unpinned.
 - The `fundamental_authz` documentation shows how to test permissions in memory: the app's
   authorizer over `MemoryTupleStore`, a guarded action, an approved role table, a row and its
   tuple in one transaction, a time window, and what stays with a real database, including that

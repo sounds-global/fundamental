@@ -501,6 +501,42 @@ pub async fn a_delete_by_filter_removes_the_rows_it_keeps(notes: impl Notes) {
     assert_eq!(titles(&notes, notes.query()).await, ["d"]);
 }
 
+pub async fn a_read_across_leading_keys_sees_every_organisations_rows(entries: impl Entries) {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    for (organisation, title) in [(first, "a"), (second, "b"), (second, "c")] {
+        entries
+            .insert(&Entry {
+                organisation,
+                id: Uuid::new_v4(),
+                title: title.to_owned(),
+            })
+            .await
+            .expect("insert");
+    }
+    let by_title = QueryBuilder::new().order_by(OrderBy::asc("title"));
+    let found = entries
+        .execute_across_leading_keys(&by_title)
+        .await
+        .expect("read");
+    let titles: Vec<&str> = found.iter().map(|entry| entry.title.as_str()).collect();
+    assert_eq!(titles, ["a", "b", "c"]);
+
+    let not_a = by_title.filter(Filter::ne("title", "a"));
+    assert_eq!(
+        entries
+            .count_across_leading_keys(&not_a)
+            .await
+            .expect("count"),
+        2
+    );
+    let one = entries
+        .execute_one_across_leading_keys(&not_a)
+        .await
+        .expect("read")
+        .expect("a row");
+    assert_eq!((one.organisation, one.title.as_str()), (second, "b"));
+}
+
 pub trait ModelTx<M: BoundTo<SqlDb> + Send + Sync>:
     Transaction<SqlDb>
     + KeyedRepositoryTransaction<M, SqlDb, Id = Uuid>
