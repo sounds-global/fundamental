@@ -5,6 +5,10 @@ use fundamental_core::AnyError;
 use leptos::prelude::*;
 
 /// Renders a query resource's pending, refreshing, failed, or successful state.
+///
+/// `resource` is a mounted query action's generated `actions::use_<name>()` hook (an
+/// [`ActionHook`](super::ActionHook)), `.blocking()` when it is the page's own data: the way a
+/// page reads its data. See [Page data](crate#page-data).
 #[component]
 pub fn Query<S, C, V>(resource: S, children: C) -> impl IntoView
 where
