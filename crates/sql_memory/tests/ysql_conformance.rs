@@ -2,7 +2,9 @@
 
 mod support;
 
+use fundamental_core::Error as _;
 use fundamental_core::model::{SqlDb, SqlModel};
+use fundamental_db::DatabaseError;
 use fundamental_db::migration::{ModelSchema, render};
 use fundamental_sql::{FromRow, SqlRepository, ToRow};
 use fundamental_test_containers::sql::SqlSchema;
@@ -202,11 +204,17 @@ async fn a_transaction_soft_deletes_restores_and_purges() {
 #[tokio::test]
 async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted() {
     let (schema, notes) = on_ysql::<Note>().await;
-    support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(
+    let refused = support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(
         schema.pool().clone(),
         notes,
     )
     .await;
+    // YugabyteDB refuses the column the table does not have.
+    for refused in refused {
+        assert!(matches!(refused, DatabaseError::Other(_)), "{refused:?}");
+        assert_eq!(refused.error_code(), "SQL_001");
+        assert_eq!(refused.http_status_code(), 500);
+    }
 }
 
 #[tokio::test]

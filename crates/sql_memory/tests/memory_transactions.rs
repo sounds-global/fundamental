@@ -4,7 +4,8 @@ use fundamental_core::Error as _;
 use fundamental_core::secrets::{Secret, SecretString};
 use fundamental_db::{
     DatabaseError, Filter, IsolationLevel, KeyedRepository as _, KeyedRepositoryTransaction,
-    Repository as _, RepositoryTransaction as _, RepositoryTransactionQuery as _, Transaction as _,
+    QueryBuilder, Repository as _, RepositorySoftDelete as _, RepositoryTransaction as _,
+    RepositoryTransactionQuery as _, RepositoryTransactionSoftDelete, Transaction as _,
     TransactionOptions, TransactionScope as _, Transactional as _,
 };
 use fundamental_sql_memory::{MemoryDatabase, MemoryTransaction};
@@ -24,6 +25,30 @@ fn note(title: &str) -> Note {
         id: Uuid::new_v4(),
         title: title.to_owned(),
     }
+}
+
+/// A soft-deleted row.
+#[derive(Clone, Debug, PartialEq, fundamental_macros::Model)]
+#[model(sql, table = "memory_tx_drafts", soft_delete)]
+struct Draft {
+    #[model(id)]
+    id: Uuid,
+}
+
+fn assert_refused_as_a_query(refused: &DatabaseError) {
+    assert!(
+        matches!(refused, DatabaseError::Query { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(refused.error_code(), "DB_002");
+    assert_eq!(refused.http_status_code(), 500);
+}
+
+async fn read_only(database: &MemoryDatabase) -> MemoryTransaction {
+    database
+        .begin_with(TransactionOptions::new(IsolationLevel::Serializable).read_only())
+        .await
+        .expect("begin")
 }
 
 async fn begun(database: &MemoryDatabase) -> MemoryTransaction {
@@ -170,12 +195,45 @@ async fn a_commit_is_refused_when_its_rows_were_written_outside_it() {
 #[tokio::test]
 async fn a_read_only_transaction_refuses_a_write() {
     let database = MemoryDatabase::new();
-    let mut tx = database
-        .begin_with(TransactionOptions::new(IsolationLevel::Serializable).read_only())
-        .await
-        .expect("begin");
+    let mut tx = read_only(&database).await;
     let refused = tx.insert(&note("no")).await.expect_err("read-only");
-    assert_eq!(refused.error_code(), "DB_002");
+    assert_refused_as_a_query(&refused);
+}
+
+#[tokio::test]
+async fn a_read_only_transaction_refuses_to_delete_restore_or_purge() {
+    let database = MemoryDatabase::new();
+    let drafts = database.repository::<Draft>();
+    let live = drafts
+        .insert(&Draft { id: Uuid::new_v4() })
+        .await
+        .expect("insert");
+    let gone = drafts
+        .insert(&Draft { id: Uuid::new_v4() })
+        .await
+        .expect("insert");
+    assert!(drafts.soft_delete(&gone.id).await.expect("soft delete"));
+    let mut tx = read_only(&database).await;
+    let all = QueryBuilder::<Draft, _>::new();
+    for refused in [
+        tx.delete_where(&all).await.map(drop),
+        RepositoryTransactionSoftDelete::<Draft, _>::soft_delete(&mut tx, &live.id)
+            .await
+            .map(drop),
+        RepositoryTransactionSoftDelete::<Draft, _>::restore(&mut tx, &gone.id)
+            .await
+            .map(drop),
+        RepositoryTransactionSoftDelete::<Draft, _>::purge(&mut tx, &live.id)
+            .await
+            .map(drop),
+    ] {
+        assert_refused_as_a_query(&refused.expect_err("read-only"));
+    }
+    tx.commit().await.expect("commit");
+    assert_eq!(drafts.find(&live.id).await.expect("find"), Some(live));
+    assert_eq!(drafts.find(&gone.id).await.expect("find"), None);
+    let kept = drafts.find_with_deleted(&gone.id).await.expect("find");
+    assert_eq!(kept, Some(gone));
 }
 
 #[tokio::test]
@@ -206,7 +264,7 @@ async fn an_update_by_filter_is_refused_as_it_is_outside_a_transaction() {
         .update_where(&query, &updates)
         .await
         .expect_err("refused inside");
-    assert_eq!(inside.error_code(), "DB_002");
+    assert_refused_as_a_query(&inside);
     assert_eq!(inside.to_string(), outside.to_string());
     tx.commit().await.expect("commit");
     assert_eq!(held(&database, row.id).await, Some(row));

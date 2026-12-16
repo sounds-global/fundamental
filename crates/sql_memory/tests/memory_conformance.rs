@@ -2,6 +2,8 @@
 
 mod support;
 
+use fundamental_core::Error as _;
+use fundamental_db::{DatabaseError, RepositorySoftDelete as _};
 use fundamental_sql_memory::MemoryDatabase;
 use support::{Draft, Entry, Note, Piece, Slugged};
 
@@ -252,8 +254,22 @@ async fn a_transaction_soft_deletes_restores_and_purges() {
 async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted() {
     let database = MemoryDatabase::new();
     let notes = database.repository::<Note>();
-    support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(database, notes)
-        .await;
+    let inside = support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(
+        database,
+        notes.clone(),
+    )
+    .await;
+    let id = uuid::Uuid::new_v4();
+    let outside = [
+        notes.soft_delete(&id).await.expect_err("refused outside"),
+        notes.restore(&id).await.expect_err("refused outside"),
+    ];
+    for (inside, outside) in inside.iter().zip(&outside) {
+        assert!(matches!(inside, DatabaseError::Query { .. }), "{inside:?}");
+        assert_eq!(inside.error_code(), "DB_002");
+        assert_eq!(inside.http_status_code(), 500);
+        assert_eq!(inside.to_string(), outside.to_string());
+    }
 }
 
 #[tokio::test]

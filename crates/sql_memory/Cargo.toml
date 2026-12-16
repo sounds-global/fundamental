@@ -23,6 +23,7 @@ chrono.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 fundamental_macros.workspace = true

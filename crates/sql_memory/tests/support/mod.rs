@@ -4,8 +4,8 @@ use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
 use fundamental_db::{
-    Filter, IsolationLevel, KeyedRepository, KeyedRepositoryTransaction, OrderBy, QueryBuilder,
-    QueryExecutor, Repository, RepositorySoftDelete, RepositoryTransaction,
+    DatabaseError, Filter, IsolationLevel, KeyedRepository, KeyedRepositoryTransaction, OrderBy,
+    QueryBuilder, QueryExecutor, Repository, RepositorySoftDelete, RepositoryTransaction,
     RepositoryTransactionAggregate, RepositoryTransactionQuery, RepositoryTransactionSoftDelete,
     Transaction, Transactional,
 };
@@ -497,39 +497,23 @@ pub async fn a_delete_by_filter_removes_the_rows_it_keeps(notes: impl Notes) {
     assert_eq!(titles(&notes, notes.query()).await, ["d"]);
 }
 
-pub trait NotesTx:
+pub trait ModelTx<M: BoundTo<SqlDb> + Send + Sync>:
     Transaction<SqlDb>
-    + KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>
-    + RepositoryTransactionQuery<Note, SqlDb>
-    + RepositoryTransactionAggregate<Note, SqlDb>
-    + RepositoryTransactionSoftDelete<Note, SqlDb>
+    + KeyedRepositoryTransaction<M, SqlDb, Id = Uuid>
+    + RepositoryTransactionQuery<M, SqlDb>
+    + RepositoryTransactionAggregate<M, SqlDb>
+    + RepositoryTransactionSoftDelete<M, SqlDb>
 {
 }
 
-impl<T> NotesTx for T where
+impl<M, T> ModelTx<M> for T
+where
+    M: BoundTo<SqlDb> + Send + Sync,
     T: Transaction<SqlDb>
-        + KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>
-        + RepositoryTransactionQuery<Note, SqlDb>
-        + RepositoryTransactionAggregate<Note, SqlDb>
-        + RepositoryTransactionSoftDelete<Note, SqlDb>
-{
-}
-
-pub trait DraftsTx:
-    Transaction<SqlDb>
-    + KeyedRepositoryTransaction<Draft, SqlDb, Id = Uuid>
-    + RepositoryTransactionSoftDelete<Draft, SqlDb>
-    + RepositoryTransactionQuery<Draft, SqlDb>
-    + RepositoryTransactionAggregate<Draft, SqlDb>
-{
-}
-
-impl<T> DraftsTx for T where
-    T: Transaction<SqlDb>
-        + KeyedRepositoryTransaction<Draft, SqlDb, Id = Uuid>
-        + RepositoryTransactionSoftDelete<Draft, SqlDb>
-        + RepositoryTransactionQuery<Draft, SqlDb>
-        + RepositoryTransactionAggregate<Draft, SqlDb>
+        + KeyedRepositoryTransaction<M, SqlDb, Id = Uuid>
+        + RepositoryTransactionQuery<M, SqlDb>
+        + RepositoryTransactionAggregate<M, SqlDb>
+        + RepositoryTransactionSoftDelete<M, SqlDb>,
 {
 }
 
@@ -540,7 +524,7 @@ async fn begun<D: Transactional<SqlDb>>(database: &D) -> D::Transaction {
         .expect("begin")
 }
 
-async fn titles_in(tx: &mut impl NotesTx, query: QueryBuilder<Note, SqlDb>) -> Vec<String> {
+async fn titles_in(tx: &mut impl ModelTx<Note>, query: QueryBuilder<Note, SqlDb>) -> Vec<String> {
     let found = tx.query_where(&query).await.expect("query");
     found.into_iter().map(|note| note.title).collect()
 }
@@ -557,7 +541,7 @@ pub async fn a_transaction_queries_committed_rows_and_its_own_writes<D>(
     database: D,
     notes: impl Notes,
 ) where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     holding(&notes, four()).await;
     let mut tx = begun(&database).await;
@@ -567,7 +551,7 @@ pub async fn a_transaction_queries_committed_rows_and_its_own_writes<D>(
     tx.rollback().await.expect("rollback");
 }
 
-async fn reads_its_own_five(tx: &mut impl NotesTx) {
+async fn reads_its_own_five(tx: &mut impl ModelTx<Note>) {
     let cases = [
         (by_title(), &["a", "b", "c", "d", "e"][..]),
         (ranked_two(), &["a", "c", "e"]),
@@ -588,7 +572,7 @@ async fn reads_its_own_five(tx: &mut impl NotesTx) {
 
 async fn reads_only_the_committed_four<D>(database: &D)
 where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     let mut other = begun(database).await;
     assert_eq!(
@@ -603,7 +587,7 @@ pub async fn a_transaction_deletes_by_filter_for_itself_until_it_commits<D>(
     database: D,
     notes: impl Notes,
 ) where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     holding(&notes, four()).await;
     let tx = deleted_the_twos(&database, &notes).await;
@@ -617,7 +601,7 @@ pub async fn a_transaction_deletes_by_filter_for_itself_until_it_commits<D>(
 /// A transaction that deleted the rows ranked two, which only it no longer reads.
 async fn deleted_the_twos<D>(database: &D, notes: &impl Notes) -> D::Transaction
 where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     let mut tx = begun(database).await;
     assert_eq!(tx.delete_where(&ranked_two()).await.expect("delete"), 2);
@@ -628,7 +612,7 @@ where
 
 pub async fn a_transaction_soft_deletes_restores_and_purges<D>(database: D, drafts: impl Drafts)
 where
-    D: Transactional<SqlDb, Transaction: DraftsTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Draft>>,
 {
     let [draft] = holding(&drafts, [Draft::new("draft")]).await;
 
@@ -650,7 +634,7 @@ where
 
 async fn purge_committed<D>(database: &D, drafts: &impl Drafts, draft: &Draft)
 where
-    D: Transactional<SqlDb, Transaction: DraftsTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Draft>>,
 {
     let mut tx = begun(database).await;
     purged_in(&mut tx, draft).await;
@@ -664,7 +648,7 @@ async fn reads(drafts: &impl Drafts, draft: &Draft, expected: Option<&Draft>) {
     assert_eq!(found.as_ref(), expected);
 }
 
-async fn soft_deleted_in(tx: &mut impl DraftsTx, draft: &Draft) {
+async fn soft_deleted_in(tx: &mut impl ModelTx<Draft>, draft: &Draft) {
     let said = [
         tx.soft_delete(&draft.id).await.expect("soft delete"),
         tx.soft_delete(&draft.id).await.expect("soft delete"),
@@ -678,27 +662,30 @@ async fn soft_deleted_in(tx: &mut impl DraftsTx, draft: &Draft) {
     assert_eq!(found.as_ref(), Some(draft));
 }
 
-async fn restored_in(tx: &mut impl DraftsTx, draft: &Draft) {
+async fn restored_in(tx: &mut impl ModelTx<Draft>, draft: &Draft) {
     assert!(tx.restore(&draft.id).await.expect("restore"));
     let found = tx.find(&draft.id).await.expect("find");
     assert_eq!(found.as_ref(), Some(draft));
 }
 
-async fn purged_in(tx: &mut impl DraftsTx, draft: &Draft) {
+async fn purged_in(tx: &mut impl ModelTx<Draft>, draft: &Draft) {
     assert!(tx.purge(&draft.id).await.expect("purge"));
     let found = tx.find_with_deleted(&draft.id).await.expect("find");
     assert_eq!(found, None);
 }
 
 /// `find_with_deleted` and `purge` are refused by neither database: they read and delete the row.
+///
+/// Returns what `soft_delete` and `restore` were refused with, which each database words its own way.
 pub async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted<D>(
     database: D,
     notes: impl Notes,
-) where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+) -> [DatabaseError; 2]
+where
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     let [note] = holding(&notes, [Note::new("a", 1)]).await;
-    refuses_soft_delete_and_restore(&database, note.id).await;
+    let refused = refuses_soft_delete_and_restore(&database, note.id).await;
 
     let mut tx = begun(&database).await;
     let found = tx.find_with_deleted(&note.id).await.expect("find");
@@ -706,19 +693,21 @@ pub async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_delet
     assert!(tx.purge(&note.id).await.expect("purge"));
     tx.commit().await.expect("commit");
     assert_eq!(notes.find(&note.id).await.expect("find"), None);
+    refused
 }
 
 /// Each refusal in its own transaction: a failed statement ends YugabyteDB's.
-async fn refuses_soft_delete_and_restore<D>(database: &D, id: Uuid)
+async fn refuses_soft_delete_and_restore<D>(database: &D, id: Uuid) -> [DatabaseError; 2]
 where
-    D: Transactional<SqlDb, Transaction: NotesTx>,
+    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
 {
     let mut tx = begun(database).await;
-    assert!(tx.soft_delete(&id).await.is_err());
+    let soft_delete = tx.soft_delete(&id).await.expect_err("soft delete");
     tx.rollback().await.expect("rollback");
     let mut tx = begun(database).await;
-    assert!(tx.restore(&id).await.is_err());
+    let restore = tx.restore(&id).await.expect_err("restore");
     tx.rollback().await.expect("rollback");
+    [soft_delete, restore]
 }
 
 pub async fn a_row_is_one_organisations_by_its_leading_key(entries: impl Entries) {
