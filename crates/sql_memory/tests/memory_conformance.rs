@@ -363,14 +363,8 @@ async fn a_read_only_transaction_refuses_to_delete_restore_or_purge() {
     };
     let database = MemoryDatabase::new();
     let drafts = database.repository::<Draft>();
-    let live = drafts
-        .insert(&Draft::new("live"))
-        .await
-        .expect("insert");
-    let gone = drafts
-        .insert(&Draft::new("gone"))
-        .await
-        .expect("insert");
+    let live = drafts.insert(&Draft::new("live")).await.expect("insert");
+    let gone = drafts.insert(&Draft::new("gone")).await.expect("insert");
     assert!(drafts.soft_delete(&gone.id).await.expect("soft delete"));
     let mut tx = database
         .begin_with(TransactionOptions::new(IsolationLevel::Serializable).read_only())
