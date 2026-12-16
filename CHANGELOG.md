@@ -9,6 +9,9 @@ The first public release.
 
 ### Added
 
+- The `fundamental_authz` documentation shows how to test permissions in memory: the app's
+  authorizer over `MemoryTupleStore`, a guarded action, an approved role table, a row and its
+  tuple in one transaction, a time window, and what stays with a real database.
 - `fundamental_authz::backend::write_tuples` and `delete_tuples` write and delete relation
   tuples inside any transaction of `fundamental_sql::Repositories`, so a function written once
   commits a row and its tuple together on a pool and on a `MemoryDatabase`, or neither. On a
