@@ -33,6 +33,9 @@ pub(crate) struct Document {
     pub title: String,
 }
 
+/// The reason of the error the domain functions force.
+const FORCED: &str = "the caller's work failed";
+
 /// Where the forced error of [`share`] strikes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fail {
@@ -65,7 +68,7 @@ pub(crate) fn authorizer<S: TupleStore + 'static>(store: S) -> Arc<dyn DynAuthor
     Arc::new(NativeEngine::new(store, Arc::new(schema)))
 }
 
-fn document() -> Document {
+pub(crate) fn document() -> Document {
     Document {
         id: Uuid::new_v4(),
         title: "plan".to_owned(),
@@ -100,6 +103,13 @@ pub(crate) async fn grants(authz: &Arc<dyn DynAuthorizer>, tuple: &RelationTuple
         .allowed
 }
 
+fn assert_forced<T: std::fmt::Debug>(outcome: Result<T, AuthzError>, fail: Fail) {
+    assert!(
+        matches!(&outcome, Err(AuthzError::SchemaSetup(why)) if why == FORCED),
+        "{fail:?}: {outcome:?}"
+    );
+}
+
 async fn held<R: Repositories>(rows: &R, document: &Document) -> bool {
     let documents = rows.repository::<Document>();
     let all = documents
@@ -120,12 +130,12 @@ async fn share<R: Repositories>(
     rows.transaction(IsolationLevel::Serializable, async |tx| {
         tx.rows::<Document>().insert(document).await?;
         if fail == Fail::BetweenTheWrites {
-            return Err(AuthzError::SchemaSetup("the caller's work failed".into()));
+            return Err(AuthzError::SchemaSetup(FORCED.into()));
         }
         write_tuples(tx, slice::from_ref(&tuple)).await?;
         assert!(!grants(authz, &tuple).await, "granted before the commit");
         if fail == Fail::AfterTheWrites {
-            return Err(AuthzError::SchemaSetup("the caller's work failed".into()));
+            return Err(AuthzError::SchemaSetup(FORCED.into()));
         }
         Ok(())
     })
@@ -147,7 +157,7 @@ async fn unshare<R: Repositories>(
             assert!(grants(authz, &tuple).await, "revoked before the commit");
         }
         if fail == Fail::AfterTheWrites {
-            return Err(AuthzError::SchemaSetup("the caller's work failed".into()));
+            return Err(AuthzError::SchemaSetup(FORCED.into()));
         }
         Ok(removed)
     })
@@ -172,9 +182,7 @@ pub(crate) async fn an_error_leaves_neither_the_row_nor_the_tuple<R: Repositorie
 ) {
     for fail in [Fail::BetweenTheWrites, Fail::AfterTheWrites] {
         let document = document();
-        share(rows, authz, &document, fail)
-            .await
-            .expect_err("the closure's error comes back");
+        assert_forced(share(rows, authz, &document, fail).await, fail);
         assert!(!held(rows, &document).await, "{fail:?} left the row");
         assert!(
             !grants(authz, &owned(&document)).await,
@@ -192,9 +200,8 @@ pub(crate) async fn a_revocation_takes_effect_only_once_committed<R: Repositorie
         .await
         .expect("commits");
 
-    unshare(rows, authz, &document, Fail::AfterTheWrites)
-        .await
-        .expect_err("the closure's error comes back");
+    let fail = Fail::AfterTheWrites;
+    assert_forced(unshare(rows, authz, &document, fail).await, fail);
     assert!(held(rows, &document).await);
     assert!(
         grants(authz, &owned(&document)).await,

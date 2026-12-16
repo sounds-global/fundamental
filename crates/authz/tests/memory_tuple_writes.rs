@@ -7,12 +7,12 @@ mod tuple_write_cases;
 use std::slice;
 use std::sync::Arc;
 
+use fundamental_authz::AuthzError;
 use fundamental_authz::authorizer::DynAuthorizer;
-use fundamental_authz::backend::{MemoryTupleStore, write_tuples};
-use fundamental_db::{IsolationLevel, Transaction as _, Transactional as _};
+use fundamental_authz::backend::{MemoryTupleStore, delete_tuples, write_tuples};
+use fundamental_db::{IsolationLevel, Transaction as _, TransactionOptions, Transactional as _};
 use fundamental_sql_memory::MemoryDatabase;
-use tuple_write_cases::{Document, authorizer, grants, owned};
-use uuid::Uuid;
+use tuple_write_cases::{authorizer, document, grants, owned};
 
 /// A memory database and the authorizer whose tuples live in it.
 fn fresh() -> (MemoryDatabase, Arc<dyn DynAuthorizer>) {
@@ -42,10 +42,7 @@ async fn a_revocation_takes_effect_only_once_committed() {
 #[tokio::test]
 async fn a_dropped_or_rolled_back_transaction_grants_nothing() {
     let (database, authz) = fresh();
-    let tuple = owned(&Document {
-        id: Uuid::new_v4(),
-        title: "plan".to_owned(),
-    });
+    let tuple = owned(&document());
 
     for roll_back in [false, true] {
         let mut tx = database
@@ -62,4 +59,38 @@ async fn a_dropped_or_rolled_back_transaction_grants_nothing() {
         }
         assert!(!grants(&authz, &tuple).await, "roll_back: {roll_back}");
     }
+}
+
+#[tokio::test]
+async fn a_write_storage_refuses_is_a_storage_error() {
+    let (database, _authz) = fresh();
+    let tuple = owned(&document());
+    let mut tx = database
+        .begin_with(TransactionOptions::new(IsolationLevel::Serializable).read_only())
+        .await
+        .expect("begin");
+
+    let written = write_tuples(&mut tx, slice::from_ref(&tuple)).await;
+    assert!(
+        matches!(written, Err(AuthzError::Storage(_))),
+        "{written:?}"
+    );
+    let removed = delete_tuples(&mut tx, slice::from_ref(&tuple)).await;
+    assert!(
+        matches!(removed, Err(AuthzError::Storage(_))),
+        "{removed:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_tuples_is_nothing_to_write_or_remove() {
+    let (database, _authz) = fresh();
+    let mut tx = database
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+
+    write_tuples(&mut tx, &[]).await.expect("writes nothing");
+    let removed = delete_tuples(&mut tx, &[]).await.expect("removes nothing");
+    assert_eq!(removed, 0);
 }

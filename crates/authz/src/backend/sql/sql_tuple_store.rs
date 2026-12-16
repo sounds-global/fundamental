@@ -9,11 +9,12 @@ use fundamental_sql::migration::TableCatalog;
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::{debug, instrument, warn};
 
+use super::delete_tuples::delete_tuples;
 use super::relation_tuple_row::RelationTupleRow;
 use super::sql_read_scope::SqlReadScope;
 use super::tuple_reads;
 use super::tuple_table_problems::tuple_table_problems;
-use super::tuple_writes::{delete_tuples, write_tuples};
+use super::write_tuples::write_tuples;
 use crate::engine::Witness;
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
