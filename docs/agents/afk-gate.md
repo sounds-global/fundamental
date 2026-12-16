@@ -17,13 +17,15 @@ for each touched crate and each direct dependent.
 cargo fmt --all -- --check
 cargo clippy <crates> --all-targets -- -D warnings
 cargo nextest run <crates>
+cargo test --doc <crates>
+cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
 ```
 
-When the ticket changed no crate (documentation only), the clippy and nextest commands are
-skipped.
+When the ticket changed no crate (documentation only), only the format check runs.
 
-The workspace-wide clippy and the doctests are left to the parent-completion gate and to CI,
-which runs both on every pull request.
+CI is off for now, so nothing else checks a pull request: the workspace-wide clippy, tests and
+docs are the parent-completion gate's. The browser builds, the native surfaces and the benchmark
+are checked again when CI is turned back on.
 
 ## Parent-completion gate
 
@@ -36,6 +38,7 @@ cargo nextest run --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p fundamental_cli
 cargo test --doc --workspace --all-features
+cargo run --locked --quiet -p fundamental_cli --bin fun -- messages check --ci
 ```
 
 The second `cargo doc` is there because the first, run at the root, documents only the umbrella
@@ -59,17 +62,11 @@ worktree and run of the repository keeps the dependencies built: only the crates
 build again. A run that starts while it holds more than `AFK_CACHE_CAP_GB` wipes it first, and
 the next build starts cold.
 
-`AFK_CI_COVERS` names the gate sections CI already runs in full. For such a section afk takes
-CI's verdict on the commit (every check run on it passed) instead of running the section
-locally, and runs it locally when CI has no verdict on the commit or a check run failed. CI's
-`lint`, `test` and `docs` jobs run every command of the parent-completion gate.
-
 ```bash
 CARGO_BUILD_JOBS=4
 AFK_CACHE_DIR=$AFK_REPO_HOME/target
 AFK_CACHE_CAP_GB=150
 CARGO_TARGET_DIR=$AFK_CACHE_DIR
-AFK_CI_COVERS="Parent-completion gate"
 ```
 
 ## Inner loop
