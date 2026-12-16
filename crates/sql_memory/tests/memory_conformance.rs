@@ -3,6 +3,7 @@
 mod support;
 
 use fundamental_core::Error as _;
+use fundamental_core::secrets::{Secret, SecretString};
 use fundamental_db::{DatabaseError, RepositorySoftDelete as _};
 use fundamental_sql_memory::{MemoryDatabase, MemoryRepository};
 use support::{Draft, Entry, Note, Piece, Slugged, transactions};
@@ -450,12 +451,11 @@ struct Account {
     #[model(id)]
     id: Uuid,
     #[model(encrypted = "pii")]
-    token: fundamental_core::secrets::SecretString,
+    token: SecretString,
 }
 
 #[tokio::test]
 async fn a_secret_column_is_refused_inside_a_transaction() {
-    use fundamental_core::secrets::Secret;
     use fundamental_db::{IsolationLevel, RepositoryTransaction as _, Transactional as _};
     let account = Account {
         id: Uuid::new_v4(),
