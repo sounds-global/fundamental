@@ -94,6 +94,9 @@ impl MemoryTupleStore {
     /// Runs `work` in a transaction, and again whole while it fails with a retryable error, up
     /// to [`DELETE_RETRIES`] times, as the SQL store's pool does.
     ///
+    /// Its own loop, not `Backoff::retry`: an in-process conflict has no server to back off
+    /// from, and `AuthzError` does not forward the `is_retryable` that helper asks of an error.
+    ///
     /// # Errors
     ///
     /// The error of `work` or of the commit; a retryable one once the retries are spent.

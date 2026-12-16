@@ -134,7 +134,7 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
     ///
     /// [`AuthzError::DepthExceeded`] if an earlier question decided `key` by a walk that goes
     /// past the depth bound from `depth`.
-    #[instrument(level = "debug", skip(self, key))]
+    #[instrument(level = "debug", skip(self, key), fields(object = ?key.0, relation = ?key.1, subject = ?key.2))]
     pub(super) fn memoized(
         &self,
         key: &CheckKey,
