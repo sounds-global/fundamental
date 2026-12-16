@@ -2,11 +2,28 @@
 
 mod support;
 
+use fundamental_core::Error as _;
 use fundamental_core::model::{SqlDb, SqlModel};
+use fundamental_db::DatabaseError;
 use fundamental_db::migration::{ModelSchema, render};
-use fundamental_sql::{FromRow, SqlRepository, ToRow};
+use fundamental_sql::{FromRow, SqlPool, SqlRepository, ToRow};
 use fundamental_test_containers::sql::SqlSchema;
-use support::{Draft, Entry, Note, Piece, Slugged};
+use support::{Draft, Entry, Note, Piece, Slugged, transactions};
+
+/// A schema holding the notes, its pool to open transactions on, and their repository.
+async fn noted() -> (SqlSchema, SqlPool, SqlRepository<Note>) {
+    let (schema, notes) = on_ysql::<Note>().await;
+    let pool = schema.pool().clone();
+    (schema, pool, notes)
+}
+
+/// A YugabyteDB refusal reaches the caller as the adapter's own error, erased.
+#[track_caller]
+fn refused_as(refused: &DatabaseError, code: &str, status: u16) {
+    assert!(matches!(refused, DatabaseError::Other(_)), "{refused:?}");
+    assert_eq!(refused.error_code(), code, "{refused:?}");
+    assert_eq!(refused.http_status_code(), status, "{refused:?}");
+}
 
 /// A schema holding `M`'s tables as the generated migrations make them, and `M`'s repository on it.
 async fn on_ysql<M>() -> (SqlSchema, SqlRepository<M>)
@@ -180,4 +197,64 @@ async fn a_moment_reads_back_to_the_microsecond_it_is_kept_at() {
 async fn a_checked_translation_reads_back_as_written() {
     let (_schema, pieces) = on_ysql::<Piece>().await;
     support::a_checked_translation_reads_back_as_written(pieces).await;
+}
+
+#[tokio::test]
+async fn a_committed_write_is_seen_outside() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::a_committed_write_is_seen_outside(pool, notes).await;
+}
+
+#[tokio::test]
+async fn a_rolled_back_write_leaves_no_row() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::a_rolled_back_write_leaves_no_row(pool, notes).await;
+}
+
+#[tokio::test]
+async fn a_transaction_dropped_uncommitted_leaves_no_row() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::a_transaction_dropped_uncommitted_leaves_no_row(pool, notes).await;
+}
+
+#[tokio::test]
+async fn a_transaction_reads_its_own_writes_and_no_one_else_does_until_it_commits() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::a_transaction_reads_its_own_writes_and_no_one_else_does_until_it_commits(
+        pool, notes,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_update_an_upsert_and_a_delete_commit_together() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::an_update_an_upsert_and_a_delete_commit_together(pool, notes).await;
+}
+
+#[tokio::test]
+async fn a_second_row_of_one_key_is_refused_inside_a_transaction() {
+    let (_schema, pool, _) = noted().await;
+    let refused = transactions::a_second_row_of_one_key_is_refused_inside_a_transaction(pool).await;
+    refused_as(&refused, "SQL_005", 400);
+}
+
+#[tokio::test]
+async fn an_insert_if_absent_leaves_a_held_key_untouched() {
+    let (_schema, pool, notes) = noted().await;
+    transactions::an_insert_if_absent_leaves_a_held_key_untouched(pool, notes).await;
+}
+
+#[tokio::test]
+async fn a_read_only_transaction_refuses_a_write() {
+    let (_schema, pool, _) = noted().await;
+    let refused = transactions::a_read_only_transaction_refuses_a_write(pool).await;
+    refused_as(&refused, "SQL_001", 500);
+}
+
+#[tokio::test]
+async fn a_savepoint_never_opened_is_refused() {
+    let (_schema, pool, _) = noted().await;
+    let refused = transactions::a_savepoint_never_opened_is_refused(pool).await;
+    refused_as(&refused, "SQL_001", 500);
 }
