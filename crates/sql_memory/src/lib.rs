@@ -6,7 +6,8 @@
 //! a commit over rows written outside the transaction is refused as a retryable conflict.
 //!
 //! Not supported: `SqlModelQuery`, `update_where`, savepoints, `Secret` columns and `read_by` row
-//! security.
+//! security. A transaction refuses `update_where`, savepoints and `Secret` columns with the same
+//! typed errors.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
