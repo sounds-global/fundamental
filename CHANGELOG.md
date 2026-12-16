@@ -9,6 +9,10 @@ The first public release.
 
 ### Added
 
+- `fundamental_sql_memory::MemoryTransaction` queries: `query_where`, `count`, `count_where`,
+  `delete_where`, `soft_delete`, `restore`, `find_with_deleted` and `purge` answer as
+  `MemoryRepository` does and see the transaction's own writes. `update_where` is refused with
+  the error it has outside a transaction.
 - **Breaking**: `fundamental_sql::Repositories` runs a transaction:
   `transaction(level, async |tx| ...)` commits on `Ok` and rolls back on `Err`, and `tx` hands
   out each model's row operations through `rows::<M>()`, or `keyed_rows::<M>()` to find and

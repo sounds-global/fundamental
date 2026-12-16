@@ -66,6 +66,14 @@ impl<M> Held for M where
 }
 
 impl<M: Held> MemoryRepository<M> {
+    /// The number of rows that are not soft-deleted.
+    pub(crate) fn live_count(&self) -> u64 {
+        let live = self
+            .database
+            .with_rows(|rows: &mut Vec<Row<M>>| rows.iter().filter(|row| !row.deleted()).count());
+        u64::try_from(live).unwrap_or(u64::MAX)
+    }
+
     /// Runs `work` over the rows and the index of the row whose key is `id`, deleted softly or not.
     fn by_id<Id, R>(
         &self,
