@@ -19,7 +19,7 @@ use crate::http_context::HttpContext;
 use crate::if_none_match::if_none_match;
 use crate::live_reload::{LIVE_PATH, LIVE_SCRIPT, LIVE_SCRIPT_PATH, LiveReload, LiveReloadMounted};
 use crate::middleware::{ErasedMiddleware, Middleware};
-use crate::navigator::{NAVIGATE_HEADER, NAVIGATOR_PATH, NAVIGATOR_SCRIPT};
+use crate::navigator::NAVIGATE_HEADER;
 use crate::route::Route;
 use crate::route_pattern::RoutePattern;
 use crate::segment_ledger::SegmentLedger;
@@ -117,7 +117,6 @@ where
     /// router's middleware.
     #[must_use]
     pub fn error_page(mut self, route: Route<S>) -> Self {
-        self.hold_navigator();
         self.error_page = Some(ErrorPage {
             route,
             request_for: ServerRequest::for_error_page,
@@ -167,9 +166,6 @@ where
                 path: route.pattern().raw().to_owned(),
                 existing: existing.pattern().raw().to_owned(),
             });
-        }
-        if route.is_page() {
-            self.hold_navigator();
         }
         // The most specific template wins whatever the registration order; equal ranks keep it.
         let key = route.pattern().specificity();
@@ -447,7 +443,6 @@ where
     /// [`RequestAddress::alternates`](fundamental_core::address::RequestAddress::alternates).
     #[must_use]
     pub fn not_found(mut self, route: Route<S>) -> Self {
-        self.hold_navigator();
         self.not_found = Some(route);
         self
     }
@@ -455,7 +450,6 @@ where
     /// Registers the page that answers a person's navigation refused with `401` or `403`.
     #[must_use]
     pub fn gate_page(mut self, route: Route<S>) -> Self {
-        self.hold_navigator();
         self.gate = Some(route);
         self
     }
@@ -824,21 +818,6 @@ where
     #[must_use]
     pub fn build_name(&self) -> BuildName {
         self.named_assets.build_name()
-    }
-
-    /// Holds the navigator script, which every document a router's pages render loads.
-    ///
-    /// Called for every page a router gets: a routed page, its not-found, gate and error pages.
-    fn hold_navigator(&mut self) {
-        if !self.assets.contains_key(NAVIGATOR_PATH) {
-            self.hold_asset(
-                NAVIGATOR_PATH.to_owned(),
-                StaticAsset::typed(
-                    NAVIGATOR_SCRIPT.as_bytes().to_vec(),
-                    "text/javascript; charset=utf-8",
-                ),
-            );
-        }
     }
 
     /// Holds `asset` at `key`, linked by its version unless a document is served there.
@@ -1527,7 +1506,6 @@ where
             .with_named_assets(Arc::clone(&self.named_assets))
             .with_extensions(self.extensions.clone())
             .with_peer(parts.peer)
-            .with_path(parts.path)
             .with_query(parts.query)
             .with_headers(parts.headers)
             .with_route_template(route.pattern().template())
@@ -2481,99 +2459,6 @@ mod tests {
         assert_eq!(script.status(), 200);
         assert!(script.content_type().contains("javascript"));
         assert!(String::from_utf8_lossy(script.body()).contains("EventSource"));
-    }
-
-    #[tokio::test]
-    async fn a_router_with_a_page_serves_the_navigator_by_version() {
-        let router = Router::<State>::new()
-            .route(Route::html("/", |_: HttpContext<State>| async {
-                Ok("home".to_owned())
-            }))
-            .expect("unique route");
-        let version = version_of(&router, NAVIGATOR_PATH);
-        let script = router
-            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
-            .await;
-        assert_eq!(script.status(), 200);
-        assert_eq!(script.content_type(), "text/javascript; charset=utf-8");
-        assert_eq!(header(&script, "cache-control"), [IMMUTABLE]);
-        assert!(String::from_utf8_lossy(script.body()).contains("data-navigation"));
-        assert!(Router::<State>::new().asset_addresses().is_empty());
-    }
-
-    #[tokio::test]
-    async fn the_navigator_is_served_to_a_get_and_to_no_write() {
-        let router = Router::<State>::new()
-            .route(Route::html("/", |_: HttpContext<State>| async {
-                Ok("home".to_owned())
-            }))
-            .expect("unique route");
-        let version = version_of(&router, NAVIGATOR_PATH);
-        let script = router
-            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
-            .await;
-        assert_eq!(script.status(), 200);
-        for method in [Method::Post, Method::Put, Method::Delete] {
-            let write = router.dispatch(request(method, NAVIGATOR_PATH)).await;
-            assert_ne!(
-                write.status(),
-                200,
-                "{method} must not be served the script"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_second_page_does_not_register_the_navigator_again() {
-        let router = Router::<State>::new()
-            .route(Route::html("/", |_: HttpContext<State>| async {
-                Ok("home".to_owned())
-            }))
-            .expect("unique route");
-        let first = version_of(&router, NAVIGATOR_PATH);
-        let router = router
-            .route(Route::html("/about", |_: HttpContext<State>| async {
-                Ok("about".to_owned())
-            }))
-            .expect("unique route");
-        assert_eq!(version_of(&router, NAVIGATOR_PATH), first);
-        let script = router
-            .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={first}")))
-            .await;
-        assert_eq!(script.status(), 200);
-    }
-
-    #[tokio::test]
-    async fn a_router_with_only_a_write_serves_no_navigator() {
-        let router = Router::<State>::new()
-            .route(Route::post("/save", |_: HttpContext<State>, _: ()| async {
-                Ok("saved".to_owned())
-            }))
-            .expect("unique route");
-        let script = router.dispatch(request(Method::Get, NAVIGATOR_PATH)).await;
-        assert_eq!(script.status(), 404);
-    }
-
-    /// A page that renders nothing, for a router's not-found, gate or error page.
-    fn blank_page() -> Route<State> {
-        Route::html("__page", |_: HttpContext<State>| async {
-            Ok(String::new())
-        })
-    }
-
-    #[tokio::test]
-    async fn a_router_whose_only_page_is_a_not_found_gate_or_error_page_serves_the_navigator() {
-        for router in [
-            Router::<State>::new().not_found(blank_page()),
-            Router::<State>::new().gate_page(blank_page()),
-            Router::<State>::new().error_page(blank_page()),
-        ] {
-            let version = version_of(&router, NAVIGATOR_PATH);
-            let script = router
-                .dispatch(request(Method::Get, NAVIGATOR_PATH).with_query(format!("v={version}")))
-                .await;
-            assert_eq!(script.status(), 200);
-        }
     }
 
     #[tokio::test]
@@ -4458,19 +4343,6 @@ mod tests {
             .filter(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
             .collect()
-    }
-
-    #[tokio::test]
-    async fn a_handler_reads_the_path_the_request_was_made_at() {
-        let response = Router::<State>::new()
-            .route(Route::html(
-                "/where",
-                |ctx: HttpContext<State>| async move { Ok(format!("path={}", ctx.path())) },
-            ))
-            .expect("unique route")
-            .dispatch(request(Method::Get, "/where"))
-            .await;
-        assert_eq!(String::from_utf8_lossy(response.body()), "path=/where");
     }
 
     #[tokio::test]

@@ -3,6 +3,10 @@ use leptos::prelude::*;
 use std::ops::Deref;
 
 /// A Leptos resource together with Fundamental's query lifecycle state; derefs to the resource.
+///
+/// What [`Query`](crate::Query) builds from a generated `actions::use_<name>()` hook; a page
+/// gives it the hook, not one of these. See [Page data](crate#page-data).
+#[doc(hidden)]
 pub struct QueryResource<R, T> {
     resource: R,
     state: RwSignal<QueryState<T>>,

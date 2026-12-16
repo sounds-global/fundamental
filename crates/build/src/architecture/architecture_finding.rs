@@ -13,7 +13,7 @@ pub enum ArchitectureFinding {
     /// A view decides at compile time what it is.
     #[error(
         code = "BUILD_027",
-        message = "{at}: `{what}` in a view. A view compiles the same for the server and the browser; server-only work belongs in the page's `loader.rs`",
+        message = "{at}: `{what}` in a view. A view compiles the same for the server and the browser; server-only work belongs in an action the view reads through its `actions::use_<name>()` hook, or in the page's `loader.rs` (see Page data in the `fundamental_web` docs)",
         status = 500
     )]
     CfgInView {
@@ -26,7 +26,7 @@ pub enum ArchitectureFinding {
     /// A view waits on something.
     #[error(
         code = "BUILD_028",
-        message = "{at}: `{what}` in a view. A view lays out the model it is given; loading belongs in the page's `loader.rs`",
+        message = "{at}: `{what}` in a view. A view does not wait: read data through a query action's `actions::use_<name>()` hook in `<Query>`, or from the page's `loader.rs` when it must not be a public endpoint (see Page data in the `fundamental_web` docs)",
         status = 500
     )]
     AsyncInView {
@@ -39,7 +39,7 @@ pub enum ArchitectureFinding {
     /// A view names a dependency explicitly forbidden for its app crate.
     #[error(
         code = "BUILD_029",
-        message = "{at}: view names forbidden dependency `{krate}`. Reach it from the page's `loader.rs` and hand the view its result",
+        message = "{at}: view names forbidden dependency `{krate}`. Reach it from an action the view reads through its `actions::use_<name>()` hook, or from the page's `loader.rs`, and hand the view its result (see Page data in the `fundamental_web` docs)",
         status = 500
     )]
     AdapterInView {

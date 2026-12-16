@@ -49,7 +49,6 @@ pub(crate) struct RequestParts<S> {
     pub(crate) preferences: Vec<(&'static str, &'static str)>,
     pub(crate) address: Option<RequestAddress>,
     pub(crate) peer: Option<Peer>,
-    pub(crate) path: String,
     pub(crate) query: String,
     pub(crate) headers: RequestHeaders,
     pub(crate) shown_error: Option<ShownError>,
@@ -201,9 +200,7 @@ impl<S> ServerRequest<S> {
         self
     }
 
-    /// The request an error page renders with: a `GET` of the same path, language, preferences, origin and id, and the
-    /// navigation request header when the request has it, so a form the navigator sent is answered
-    /// with a navigation render; nothing else.
+    /// The request an error page renders with: a `GET` of the same path, language, preferences, origin and id, nothing else.
     pub(crate) fn for_error_page(&self) -> Self
     where
         S: Clone,
@@ -221,12 +218,7 @@ impl<S> ServerRequest<S> {
             locale: self.locale.clone(),
             preferences: self.preferences.clone(),
             address: None,
-            headers: self
-                .headers
-                .get(crate::NAVIGATE_HEADER)
-                .map(|value| (crate::NAVIGATE_HEADER.to_owned(), value.to_owned()))
-                .into_iter()
-                .collect(),
+            headers: RequestHeaders::new(),
             peer: None,
             authority: self.authority.clone(),
             shown_error: None,
@@ -283,59 +275,9 @@ impl<S> ServerRequest<S> {
             preferences: self.preferences,
             address: self.address,
             peer: self.peer,
-            path: self.path,
             query: self.query,
             headers: self.headers,
             shown_error: self.shown_error,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::NAVIGATE_HEADER;
-
-    fn error_page_of(headers: RequestHeaders) -> ServerRequest<()> {
-        ServerRequest::new(Method::Post, "/orders", ())
-            .with_body(b"field=value".to_vec())
-            .with_headers(headers)
-            .for_error_page()
-    }
-
-    #[test]
-    fn an_error_page_keeps_the_navigation_header_of_the_request() {
-        let headers: RequestHeaders = [(NAVIGATE_HEADER.to_owned(), "1".to_owned())]
-            .into_iter()
-            .collect();
-
-        let page = error_page_of(headers);
-
-        assert_eq!(page.headers().get(NAVIGATE_HEADER), Some("1"));
-    }
-
-    #[test]
-    fn an_error_page_of_a_request_without_the_navigation_header_has_none() {
-        let headers: RequestHeaders = [("Accept".to_owned(), "text/html".to_owned())]
-            .into_iter()
-            .collect();
-
-        let page = error_page_of(headers);
-
-        assert_eq!(page.headers().get(NAVIGATE_HEADER), None);
-        assert_eq!(
-            page.headers().get("Accept"),
-            None,
-            "no other header is forwarded"
-        );
-    }
-
-    #[test]
-    fn an_error_page_is_a_get_of_the_same_path_without_the_body() {
-        let page = error_page_of(RequestHeaders::new());
-
-        assert!(matches!(page.method(), Method::Get));
-        assert_eq!(page.path(), "/orders");
-        assert!(page.into_parts().body.is_empty());
     }
 }
