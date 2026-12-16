@@ -21,15 +21,25 @@ use crate::tuple::{ReadScope, WallTime};
 /// One context can answer several questions in turn (see
 /// [`next_question`](Self::next_question)): the read budget is each question's own, and a
 /// sub-question one question decided is shared with the questions after it only when that
-/// question met no cycle, since a decision cut short by a cycle belongs to its path.
+/// question met no cycle, since a decision cut short by a cycle belongs to its path. A shared
+/// decision keeps the sub-questions its walk asked, so a later question is held to the depth
+/// bound as if it had walked them itself.
 pub(super) struct EvalContext<'s, K: ReadScope, J: Justification = ()> {
     limits: EvalLimits,
     scope: &'s K,
     reads_used: AtomicUsize,
     now: i64,
     memo: Mutex<HashMap<CheckKey, Option<J>>>,
-    settled: HashMap<CheckKey, Option<J>>,
+    asked: Mutex<HashMap<CheckKey, Vec<CheckKey>>>,
+    settled: HashMap<CheckKey, Settled<J>>,
     cycle_cut: AtomicBool,
+}
+
+/// A decision shared between questions: the answer, and the sub-questions its walk asked, each
+/// one level deeper, in the order they were answered.
+struct Settled<J> {
+    decision: Option<J>,
+    asked: Vec<CheckKey>,
 }
 
 impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
@@ -46,6 +56,7 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
             reads_used: AtomicUsize::new(0),
             now,
             memo: Mutex::new(HashMap::new()),
+            asked: Mutex::new(HashMap::new()),
             settled: HashMap::new(),
             cycle_cut: AtomicBool::new(false),
         })
@@ -59,8 +70,15 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
     /// dropped, and the next question decides them again for itself.
     pub(super) fn next_question(&mut self) -> usize {
         let decided = take(self.memo.get_mut().expect("eval memo mutex poisoned"));
+        let mut asked = take(self.asked.get_mut().expect("eval memo mutex poisoned"));
         if !take(self.cycle_cut.get_mut()) {
-            self.settled.extend(decided);
+            for (key, decision) in decided {
+                let asked = asked.remove(&key).unwrap_or_default();
+                // One taken from `settled` asked nothing this time: keep what it first asked.
+                self.settled
+                    .entry(key)
+                    .or_insert(Settled { decision, asked });
+            }
         }
         take(self.reads_used.get_mut())
     }
@@ -104,16 +122,62 @@ impl<'s, K: ReadScope, J: Justification> EvalContext<'s, K, J> {
         self.reads_used.load(Ordering::Relaxed)
     }
 
-    /// A memoized decision for `key`: `Some(None)` a denial, `Some(Some(j))` an allow.
-    pub(super) fn memoized(&self, key: &CheckKey) -> Option<Option<J>> {
-        if let Some(decision) = self.settled.get(key) {
-            return Some(decision.clone());
+    /// A memoized decision for `key`, asked at `depth`: `Some(None)` a denial, `Some(Some(j))`
+    /// an allow.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthzError::DepthExceeded`] if an earlier question decided `key` by a walk that goes
+    /// past the depth bound from `depth`.
+    pub(super) fn memoized(
+        &self,
+        key: &CheckKey,
+        depth: usize,
+    ) -> Result<Option<Option<J>>, AuthzError> {
+        let mut memo = self.memo.lock().expect("eval memo mutex poisoned");
+        if !memo.contains_key(key) && self.settled.contains_key(key) {
+            self.replay(&mut memo, key, depth)?;
         }
-        self.memo
-            .lock()
-            .expect("eval memo mutex poisoned")
-            .get(key)
-            .cloned()
+        Ok(memo.get(key).cloned())
+    }
+
+    /// Takes a settled decision into this question's memo by walking again, without a read,
+    /// what its walk asked: each sub-question meets the depth bound where this question would
+    /// have met it, and is memoized where this question would have memoized it.
+    fn replay(
+        &self,
+        memo: &mut HashMap<CheckKey, Option<J>>,
+        key: &CheckKey,
+        depth: usize,
+    ) -> Result<(), AuthzError> {
+        if depth > self.limits.max_depth {
+            return Err(AuthzError::DepthExceeded {
+                depth: self.limits.max_depth,
+            });
+        }
+        if memo.contains_key(key) {
+            return Ok(());
+        }
+        let Some(settled) = self.settled.get(key) else {
+            return Ok(());
+        };
+        memo.insert(key.clone(), settled.decision.clone());
+        for sub in &settled.asked {
+            self.replay(memo, sub, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// Records that the walk of `parent` asked `key` and had its answer.
+    pub(super) fn record_asked(&self, parent: Option<&CheckKey>, key: CheckKey) {
+        if let Some(parent) = parent {
+            self.asked
+                .lock()
+                .expect("eval memo mutex poisoned")
+                .entry(parent.clone())
+                .or_default()
+                .push(key);
+        }
     }
 
     pub(super) fn memoize(&self, key: CheckKey, decision: Option<J>) {

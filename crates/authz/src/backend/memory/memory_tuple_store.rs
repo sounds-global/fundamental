@@ -3,13 +3,14 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fundamental_core::model::SqlDb;
-use fundamental_db::{KeyedRepository, QueryBuilder, QueryExecutor, Repository};
+use fundamental_db::{
+    IsolationLevel, QueryBuilder, QueryExecutor, Repository, Transaction, Transactional,
+};
 use fundamental_sql_memory::MemoryDatabase;
 use tracing::{Span, debug, instrument, warn};
 
 use super::memory_read_scope::MemoryReadScope;
-use crate::backend::sql::RelationTupleRow;
-use crate::backend::sql::tuple_reads;
+use crate::backend::sql::{RelationTupleRow, delete_tuples, tuple_reads};
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
 use crate::tuple::{
@@ -211,16 +212,23 @@ impl TupleStore for MemoryTupleStore {
         Ok(HybridClock::now())
     }
 
-    /// Deletes each tuple by its identity; one already gone is not an error.
+    /// Deletes each tuple by its identity in one transaction, so no evaluation sees half a
+    /// revocation; one already gone is not an error.
     #[instrument(skip(self, tuples), fields(tuples = tuples.len(), removed))]
     async fn delete(&self, tuples: &[RelationTuple]) -> Result<HybridTs, AuthzError> {
-        let repo = self.db.repository::<RelationTupleRow>();
-        let mut removed = 0_usize;
-        for tuple in tuples {
-            if repo.delete(&tuple.key().as_str().to_owned()).await? {
-                removed += 1;
+        // A commit refused because the tuples were written meanwhile is run again, as the SQL
+        // store's pool does.
+        let removed = loop {
+            let mut tx = self.db.begin(IsolationLevel::Serializable).await?;
+            let removed = delete_tuples(&mut tx, tuples).await?;
+            match tx.commit().await {
+                Err(error) if error.is_retryable() => debug!(%error, "deleting again"),
+                committed => {
+                    committed?;
+                    break removed;
+                }
             }
-        }
+        };
         Span::current().record("removed", removed);
         debug!(removed, "deleted the tuples by identity");
         Ok(HybridClock::now())

@@ -272,6 +272,45 @@ async fn a_delete_records_how_many_of_its_tuples_it_removed() {
     assert!(logs_contain("removed=1"));
 }
 
+/// How many owners `object` has, as one evaluation beginning now sees them.
+async fn owners(store: &MemoryTupleStore, object: &ObjectRef) -> usize {
+    store
+        .evaluate(Consistency::default(), |scope| {
+            Box::pin(async move {
+                let owners = store
+                    .read_all(&scope, object, &rel("owner"), usize::MAX)
+                    .await?;
+                Ok(owners.len())
+            })
+        })
+        .await
+        .expect("read")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_evaluation_beside_a_delete_sees_all_of_it_or_none() {
+    let store = fresh().await;
+    let readme = object("document", "readme");
+    let owner = |name: &str| tuple(readme.clone(), "owner", user(name));
+    let granted = [owner("first"), owner("last")];
+    store.write(&granted).await.expect("grant");
+
+    // Tuples never granted, between the two that are, keep the delete busy while we evaluate.
+    let mut revoked = vec![granted[0].clone()];
+    revoked.extend((0..20_000).map(|n| owner(&format!("never{n}"))));
+    revoked.push(granted[1].clone());
+    let revoker = store.clone();
+    let revoke = tokio::spawn(async move { revoker.delete(&revoked).await });
+    loop {
+        let held = owners(&store, &readme).await;
+        assert!(held == 2 || held == 0, "half a revocation: {held} owner");
+        if held == 0 {
+            break;
+        }
+    }
+    revoke.await.expect("joined").expect("revoke");
+}
+
 #[tokio::test]
 async fn two_stores_over_one_database_hold_the_same_tuples() {
     let db = MemoryDatabase::new();
