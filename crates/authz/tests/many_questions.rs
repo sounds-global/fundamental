@@ -682,7 +682,49 @@ async fn the_answers_equal_asking_each_question_alone() {
     }
 }
 
+/// The sequential walk under a tight depth bound, where asking together must fail exactly when
+/// asking alone does, whatever was asked before.
+#[tokio::test]
+async fn a_depth_bound_fails_together_exactly_when_it_fails_alone() {
+    for seed in 1..=200_u64 {
+        let mut mix = Mix(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let tuples = generated_tuples(&mut mix);
+        let questions = generated_questions(&mut mix);
+        for max_depth in 0..=5 {
+            let limits = EvalLimits {
+                max_depth,
+                parallel_fanout: false,
+                ..EvalLimits::default()
+            };
+            let e = engine_limited(RecordingStore::new(), &tuples, limits).await;
+            assert_eq!(
+                format!("{:?}", answers(&e, &questions).await),
+                format!("{:?}", one_by_one(&e, &questions).await),
+                "seed {seed}, max_depth {max_depth}: {tuples:?} asked {questions:?}"
+            );
+        }
+    }
+}
+
 // ── Shared sub-questions and bounds ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_sub_answer_from_an_earlier_question_keeps_the_depth_it_needs() {
+    let shallow = EvalLimits {
+        max_depth: 1,
+        ..EvalLimits::default()
+    };
+    let e = engine_limited(RecordingStore::new(), &[], shallow).await;
+    // `editor` alone reaches depth 1; `viewer` asks `editor` at depth 1, so it reaches depth 2.
+    let editor = (obj("document", "readme"), "editor", user("eve"));
+    let viewer = (obj("document", "readme"), "viewer", user("eve"));
+    for questions in [[editor.clone(), viewer.clone()], [viewer, editor]] {
+        assert!(matches!(
+            answers(&e, &ask(&questions)).await,
+            Err(AuthzError::DepthExceeded { depth: 1 })
+        ));
+    }
+}
 
 #[tokio::test]
 async fn a_shared_sub_question_is_read_once_per_call() {

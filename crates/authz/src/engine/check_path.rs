@@ -37,6 +37,11 @@ impl CheckPath {
         false
     }
 
+    /// The nearest ancestor: the sub-question whose walk this branch belongs to.
+    pub(super) fn last(&self) -> Option<&CheckKey> {
+        self.0.as_deref().map(|frame| &frame.key)
+    }
+
     #[must_use]
     pub(super) fn push(&self, key: CheckKey) -> Self {
         Self(Some(Arc::new(Frame {

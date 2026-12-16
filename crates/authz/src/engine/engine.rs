@@ -348,7 +348,8 @@ impl<S: TupleStore> Engine<S> {
                 });
             }
             let key = (object.clone(), relation.clone(), walk.subject.clone());
-            if let Some(decision) = walk.ctx.memoized(&key) {
+            if let Some(decision) = walk.ctx.memoized(&key, depth)? {
+                walk.ctx.record_asked(path.last(), key);
                 return Ok(decision);
             }
             // A relation already on this branch's path is a cycle: deny this branch, and do not memoize,
@@ -361,6 +362,7 @@ impl<S: TupleStore> Engine<S> {
             let decision = self
                 .eval_relation(object, relation, depth, child_path, walk)
                 .await?;
+            walk.ctx.record_asked(path.last(), key.clone());
             walk.ctx.memoize(key, decision.clone());
             Ok(decision)
         })

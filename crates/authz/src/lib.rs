@@ -597,10 +597,14 @@
 //!
 //! ## What memory does not cover
 //!
-//! The memory database runs one serial transaction and does not simulate a database under load.
-//! These stay with tests against a real database:
+//! The memory database does not simulate a database under load. Its transactions run side by
+//! side, and a commit is refused, as a retryable `DatabaseError::Transaction`, when rows of a
+//! model the transaction used were written outside it meanwhile. `Repositories::transaction`
+//! runs its closure once in memory and does not retry it, so a test that writes beside an open
+//! transaction gets that error. These stay with tests against a real database:
 //!
-//! - **Conflicts and retries.** `Repositories::transaction` runs its closure once in memory.
+//! - **Conflicts and retries.** Memory refuses by whole table, so it can refuse two writes that
+//!   a database would both commit, and only a pool runs the closure again.
 //! - **Lock waits.** No statement waits on another transaction's row.
 //! - **Savepoints.** They are refused with a typed error.
 //! - **Decisions inside a transaction.** `check_in`, `check_in_locked` and `expand_in`
