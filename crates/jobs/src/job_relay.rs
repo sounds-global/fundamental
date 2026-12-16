@@ -10,20 +10,21 @@ use fundamental_db::{
 };
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
-use tracing::{Span, info, instrument};
+use tracing::{Span, info, instrument, warn};
 
 use crate::kind_set::{HandlerSet, KindSet};
 use crate::schedule_jobs::{due_assignments, in_range, key};
 use crate::supported_years::OUTSIDE_SUPPORTED_YEARS;
 use crate::{
-    Fire, FireOutcome, FiringJob, JobError, JobHandler, JobId, JobKind, JobSubject, JobsSettings,
-    ScheduledJob,
+    Fire, FireOutcome, FiringJob, JobError, JobHandler, JobId, JobInterval, JobKind, JobSubject,
+    JobsSettings, ScheduledJob,
 };
 
 /// Fires one claimed job: the [`Relay`] a job table is drained through.
 ///
 /// The fired mark is written only while the row still carries this claim's lease and has not
-/// fired, so a job's effect commits exactly once.
+/// fired, so a job's effect commits exactly once. A repeating job that answers done is set due at
+/// its next occurrence in the same transaction, instead of keeping the mark.
 pub struct JobRelay<K, H> {
     pool: SqlPool,
     sets: Arc<[Arc<dyn KindSet>]>,
@@ -72,7 +73,7 @@ where
     /// [`JobError::PostponeRefused`] when it postponed to an instant it may not, each having rolled
     /// its writes back; [`JobError::VerdictNotRecorded`] when its verdict could not be written; a
     /// store error otherwise.
-    #[instrument(name = "jobs.fire", skip(self, job), fields(job_id = %job.job_id(), kind = %job.kind, bucket = job.bucket, due_at = %job.due_at, attempt = job.attempts + 1, lateness_ms = Empty, outcome = Empty, not_before = Empty, next_attempt_at = Empty))]
+    #[instrument(name = "jobs.fire", skip(self, job), fields(job_id = %job.job_id(), kind = %job.kind, bucket = job.bucket, due_at = %job.due_at, attempt = job.attempts + 1, lateness_ms = Empty, outcome = Empty, not_before = Empty, next_attempt_at = Empty, next_due = Empty))]
     pub async fn fire(&self, job: &ScheduledJob) -> Result<FireOutcome, JobError> {
         let set = self
             .sets
@@ -212,7 +213,15 @@ async fn record_verdict<K: JobKind>(
     defer: Duration,
 ) -> Result<FireOutcome, JobError> {
     let (outcome, assignments) = match verdict {
-        Fire::Done => return Ok(FireOutcome::Fired),
+        Fire::Done => {
+            let Some(next) = next_occurrence(kind, marked)? else {
+                return Ok(FireOutcome::Fired);
+            };
+            Span::current().record("next_due", display(next));
+            let mut assignments = vec![(ScheduledJob::FIRED_AT.to_owned(), FilterValue::Null)];
+            assignments.extend(due_assignments(next));
+            (FireOutcome::Repeated, assignments)
+        }
         Fire::NotBefore(at) => {
             let at = postponed_to(kind, at, marked.at)?;
             Span::current().record("not_before", display(at));
@@ -258,6 +267,29 @@ async fn record_verdict<K: JobKind>(
         });
     }
     Ok(outcome)
+}
+
+/// The next occurrence of `kind` after the fire's instant, or `None` for a kind that does not
+/// repeat.
+fn next_occurrence<K: JobKind>(kind: K, marked: Marked) -> Result<Option<DateTime<Utc>>, JobError> {
+    let Some(every) = kind.every() else {
+        return Ok(None);
+    };
+    let not_recorded = |reason| JobError::VerdictNotRecorded {
+        job_id: marked.job_id.to_string(),
+        reason,
+    };
+    JobInterval::declared(every)
+        .map_err(|cause| {
+            warn!(job_id = %marked.job_id, error = ?cause, "a repeating kind's interval is not valid");
+            not_recorded("the kind's interval is not valid")
+        })?
+        .next_occurrence(marked.at)
+        .map(Some)
+        .map_err(|cause| {
+            warn!(job_id = %marked.job_id, error = ?cause, "a repeating job's next occurrence is out of range");
+            not_recorded(OUTSIDE_SUPPORTED_YEARS)
+        })
 }
 
 /// `at` as a postponed due time: in range, strictly after `now`, and rounded up to the
