@@ -177,6 +177,39 @@ async fn a_moment_reads_back_to_the_microsecond_it_is_kept_at() {
 }
 
 #[tokio::test]
+async fn a_transaction_queries_committed_rows_and_its_own_writes() {
+    let (schema, notes) = on_ysql::<Note>().await;
+    support::a_transaction_queries_committed_rows_and_its_own_writes(schema.pool().clone(), notes)
+        .await;
+}
+
+#[tokio::test]
+async fn a_transaction_deletes_by_filter_for_itself_until_it_commits() {
+    let (schema, notes) = on_ysql::<Note>().await;
+    support::a_transaction_deletes_by_filter_for_itself_until_it_commits(
+        schema.pool().clone(),
+        notes,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_transaction_soft_deletes_restores_and_purges() {
+    let (schema, drafts) = on_ysql::<Draft>().await;
+    support::a_transaction_soft_deletes_restores_and_purges(schema.pool().clone(), drafts).await;
+}
+
+#[tokio::test]
+async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted() {
+    let (schema, notes) = on_ysql::<Note>().await;
+    support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(
+        schema.pool().clone(),
+        notes,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_checked_translation_reads_back_as_written() {
     let (_schema, pieces) = on_ysql::<Piece>().await;
     support::a_checked_translation_reads_back_as_written(pieces).await;

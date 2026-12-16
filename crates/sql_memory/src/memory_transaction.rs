@@ -2,10 +2,12 @@ use std::any::TypeId;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use fundamental_core::model::SqlDb;
+use fundamental_core::model::{LeadingKeyAddressed, Satisfied, SqlDb};
 use fundamental_db::{
-    DatabaseError, DatabaseResult, KeyedRepository as _, KeyedRepositoryTransaction,
-    Repository as _, RepositoryTransaction, Transaction, TransactionScope,
+    DatabaseError, DatabaseResult, FilterValue, KeyedRepository as _, KeyedRepositoryTransaction,
+    QueryBuilder, QueryExecutor as _, Repository as _, RepositorySoftDelete as _,
+    RepositoryTransaction, RepositoryTransactionAggregate, RepositoryTransactionQuery,
+    RepositoryTransactionSoftDelete, Transaction, TransactionScope,
 };
 use fundamental_sql::sqlx::{Encode, Postgres, Type};
 
@@ -16,7 +18,8 @@ use crate::{Held, MemoryDatabase, MemoryRepository};
 ///
 /// Its writes are its own until [`commit`](Transaction::commit) makes them every clone's in one
 /// step; [`rollback`](Transaction::rollback), or dropping it uncommitted, discards them. Reads
-/// inside it see its own writes. A row is written and read as [`MemoryRepository`] does.
+/// inside it see its own writes. A row is written, read and queried as [`MemoryRepository`] does,
+/// and what that refuses is refused here with the same error.
 ///
 /// Every level is kept as `SERIALIZABLE`: a model's rows are read at the transaction's first use
 /// of that model, and the commit is refused, retryably, when a model it used was written outside
@@ -157,6 +160,92 @@ where
 
     async fn delete(&mut self, id: &Self::Id) -> DatabaseResult<bool> {
         self.writing::<M>()?.delete(id).await
+    }
+}
+
+impl<M: Held> RepositoryTransactionQuery<M, SqlDb> for MemoryTransaction
+where
+    M::Id: Send + Sync,
+{
+    async fn query_where<State>(
+        &mut self,
+        query: &QueryBuilder<M, SqlDb, State>,
+    ) -> DatabaseResult<Vec<M>>
+    where
+        LeadingKeyAddressed<M, SqlDb, State>: Satisfied,
+    {
+        self.repository::<M>().execute(query).await
+    }
+
+    async fn delete_where<State>(
+        &mut self,
+        query: &QueryBuilder<M, SqlDb, State>,
+    ) -> DatabaseResult<u64>
+    where
+        LeadingKeyAddressed<M, SqlDb, State>: Satisfied,
+    {
+        self.writing::<M>()?.delete_where(query).await
+    }
+
+    /// Refused, as [`MemoryRepository`] refuses it.
+    async fn update_where<State>(
+        &mut self,
+        query: &QueryBuilder<M, SqlDb, State>,
+        updates: &[(String, FilterValue)],
+    ) -> DatabaseResult<u64>
+    where
+        LeadingKeyAddressed<M, SqlDb, State>: Satisfied,
+    {
+        // The outer repository: a refusal reads no table, so it cannot make the commit conflict.
+        self.database
+            .repository::<M>()
+            .update_where(query, updates)
+            .await
+    }
+}
+
+impl<M: Held> RepositoryTransactionAggregate<M, SqlDb> for MemoryTransaction
+where
+    M::Id: Send + Sync,
+{
+    async fn count(&mut self) -> DatabaseResult<u64> {
+        // Not `repository.count`: a query that pins no key is refused for most models.
+        self.repository::<M>();
+        let live = self
+            .staged
+            .with_rows(|rows: &mut Vec<Row<M>>| rows.iter().filter(|row| !row.deleted()).count());
+        Ok(u64::try_from(live).unwrap_or(u64::MAX))
+    }
+
+    async fn count_where<State>(
+        &mut self,
+        query: &QueryBuilder<M, SqlDb, State>,
+    ) -> DatabaseResult<u64>
+    where
+        LeadingKeyAddressed<M, SqlDb, State>: Satisfied,
+    {
+        self.repository::<M>().count(query).await
+    }
+}
+
+impl<M: Held> RepositoryTransactionSoftDelete<M, SqlDb> for MemoryTransaction
+where
+    M::Id: Send + Sync + for<'q> Encode<'q, Postgres> + Type<Postgres>,
+{
+    async fn soft_delete(&mut self, id: &Self::Id) -> DatabaseResult<bool> {
+        self.writing::<M>()?.soft_delete(id).await
+    }
+
+    async fn restore(&mut self, id: &Self::Id) -> DatabaseResult<bool> {
+        self.writing::<M>()?.restore(id).await
+    }
+
+    async fn find_with_deleted(&mut self, id: &Self::Id) -> DatabaseResult<Option<M>> {
+        self.repository::<M>().find_with_deleted(id).await
+    }
+
+    async fn purge(&mut self, id: &Self::Id) -> DatabaseResult<bool> {
+        self.writing::<M>()?.purge(id).await
     }
 }
 

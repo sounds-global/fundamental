@@ -9,6 +9,10 @@ The first public release.
 
 ### Added
 
+- `fundamental_sql_memory::MemoryTransaction` queries: `query_where`, `count`, `count_where`,
+  `delete_where`, `soft_delete`, `restore`, `find_with_deleted` and `purge` answer as
+  `MemoryRepository` does and see the transaction's own writes. `update_where` is refused with
+  the error it has outside a transaction.
 - `fundamental_sql_memory::MemoryTransaction`: `MemoryDatabase` is `Transactional<SqlDb>`, so
   an app's fast tests write through a transaction. Its `insert`, `update`, `upsert`,
   `insert_if_absent`, `find`, `exists` and `delete` hold rows as `MemoryRepository` does and see

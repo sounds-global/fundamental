@@ -228,6 +228,35 @@ async fn a_moment_reads_back_to_the_microsecond_it_is_kept_at() {
 }
 
 #[tokio::test]
+async fn a_transaction_queries_committed_rows_and_its_own_writes() {
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    support::a_transaction_queries_committed_rows_and_its_own_writes(database, notes).await;
+}
+
+#[tokio::test]
+async fn a_transaction_deletes_by_filter_for_itself_until_it_commits() {
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    support::a_transaction_deletes_by_filter_for_itself_until_it_commits(database, notes).await;
+}
+
+#[tokio::test]
+async fn a_transaction_soft_deletes_restores_and_purges() {
+    let database = MemoryDatabase::new();
+    let drafts = database.repository::<Draft>();
+    support::a_transaction_soft_deletes_restores_and_purges(database, drafts).await;
+}
+
+#[tokio::test]
+async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted() {
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    support::a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_deleted(database, notes)
+        .await;
+}
+
+#[tokio::test]
 async fn a_checked_translation_reads_back_as_written() {
     support::a_checked_translation_reads_back_as_written(
         MemoryDatabase::new().repository::<Piece>(),

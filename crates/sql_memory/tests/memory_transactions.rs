@@ -1,10 +1,11 @@
 //! A memory transaction keeps its writes its own until it commits.
 
 use fundamental_core::Error as _;
+use fundamental_core::secrets::{Secret, SecretString};
 use fundamental_db::{
-    DatabaseError, IsolationLevel, KeyedRepository as _, KeyedRepositoryTransaction,
-    Repository as _, RepositoryTransaction as _, Transaction as _, TransactionOptions,
-    TransactionScope as _, Transactional as _,
+    DatabaseError, Filter, IsolationLevel, KeyedRepository as _, KeyedRepositoryTransaction,
+    Repository as _, RepositoryTransaction as _, RepositoryTransactionQuery as _, Transaction as _,
+    TransactionOptions, TransactionScope as _, Transactional as _,
 };
 use fundamental_sql_memory::{MemoryDatabase, MemoryTransaction};
 use uuid::Uuid;
@@ -181,6 +182,54 @@ async fn a_read_only_transaction_refuses_a_write() {
 async fn a_savepoint_is_refused() {
     let database = MemoryDatabase::new();
     let mut tx = begun(&database).await;
-    let refused = tx.savepoint("before").await.expect_err("no savepoints");
-    assert_eq!(refused.error_code(), "DB_002");
+    for refused in [
+        tx.savepoint("before").await,
+        tx.rollback_to_savepoint("before").await,
+        tx.release_savepoint("before").await,
+    ] {
+        assert_eq!(refused.expect_err("no savepoints").error_code(), "DB_002");
+    }
+}
+
+#[tokio::test]
+async fn an_update_by_filter_is_refused_as_it_is_outside_a_transaction() {
+    let database = MemoryDatabase::new();
+    let notes = database.repository::<Note>();
+    let row = notes.insert(&note("kept")).await.expect("insert");
+    let query = notes.query().filter(Filter::eq("id", row.id));
+    let updates = [("title".to_owned(), "changed".into())];
+    let outside = fundamental_db::QueryExecutor::update_where(&notes, &query, &updates)
+        .await
+        .expect_err("refused outside");
+    let mut tx = begun(&database).await;
+    let inside = tx
+        .update_where(&query, &updates)
+        .await
+        .expect_err("refused inside");
+    assert_eq!(inside.error_code(), "DB_002");
+    assert_eq!(inside.to_string(), outside.to_string());
+    tx.commit().await.expect("commit");
+    assert_eq!(held(&database, row.id).await, Some(row));
+}
+
+/// A row with a column encrypted at rest.
+#[derive(Clone, Debug, fundamental_macros::Model)]
+#[model(sql, table = "memory_tx_accounts")]
+struct Account {
+    #[model(id)]
+    id: Uuid,
+    #[model(encrypted = "pii")]
+    token: SecretString,
+}
+
+#[tokio::test]
+async fn a_secret_column_is_refused_inside_a_transaction() {
+    let database = MemoryDatabase::new();
+    let account = Account {
+        id: Uuid::new_v4(),
+        token: Secret::new("sk-test".to_owned()),
+    };
+    let mut tx = begun(&database).await;
+    let refused = tx.insert(&account).await.expect_err("no secrets");
+    assert!(matches!(refused, DatabaseError::Configuration { .. }));
 }
