@@ -19,9 +19,10 @@ async fn noted() -> (SqlSchema, SqlPool, SqlRepository<Note>) {
 
 /// A YugabyteDB refusal reaches the caller as the adapter's own error, erased.
 #[track_caller]
-fn refused_as(refused: &DatabaseError, code: &str) {
+fn refused_as(refused: &DatabaseError, code: &str, status: u16) {
     assert!(matches!(refused, DatabaseError::Other(_)), "{refused:?}");
     assert_eq!(refused.error_code(), code, "{refused:?}");
+    assert_eq!(refused.http_status_code(), status, "{refused:?}");
 }
 
 /// A schema holding `M`'s tables as the generated migrations make them, and `M`'s repository on it.
@@ -235,7 +236,7 @@ async fn an_update_an_upsert_and_a_delete_commit_together() {
 async fn a_second_row_of_one_key_is_refused_inside_a_transaction() {
     let (_schema, pool, _) = noted().await;
     let refused = transactions::a_second_row_of_one_key_is_refused_inside_a_transaction(pool).await;
-    refused_as(&refused, "SQL_005");
+    refused_as(&refused, "SQL_005", 400);
 }
 
 #[tokio::test]
@@ -248,12 +249,12 @@ async fn an_insert_if_absent_leaves_a_held_key_untouched() {
 async fn a_read_only_transaction_refuses_a_write() {
     let (_schema, pool, _) = noted().await;
     let refused = transactions::a_read_only_transaction_refuses_a_write(pool).await;
-    refused_as(&refused, "SQL_001");
+    refused_as(&refused, "SQL_001", 500);
 }
 
 #[tokio::test]
 async fn a_savepoint_never_opened_is_refused() {
     let (_schema, pool, _) = noted().await;
     let refused = transactions::a_savepoint_never_opened_is_refused(pool).await;
-    refused_as(&refused, "SQL_001");
+    refused_as(&refused, "SQL_001", 500);
 }

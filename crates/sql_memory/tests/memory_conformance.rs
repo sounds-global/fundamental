@@ -4,14 +4,11 @@ mod support;
 
 use fundamental_core::Error as _;
 use fundamental_db::DatabaseError;
-use fundamental_sql_memory::MemoryDatabase;
+use fundamental_sql_memory::{MemoryDatabase, MemoryRepository};
 use support::{Draft, Entry, Note, Piece, Slugged, transactions};
 
 /// An empty database, and its notes to read outside a transaction.
-fn noted() -> (
-    MemoryDatabase,
-    fundamental_sql_memory::MemoryRepository<Note>,
-) {
+fn noted() -> (MemoryDatabase, MemoryRepository<Note>) {
     let database = MemoryDatabase::new();
     let notes = database.repository();
     (database, notes)
@@ -288,6 +285,7 @@ async fn a_second_row_of_one_key_is_refused_inside_a_transaction() {
     .await;
     assert!(matches!(refused, DatabaseError::ConstraintViolation { .. }));
     assert_eq!(refused.error_code(), "DB_003");
+    assert_eq!(refused.http_status_code(), 409);
 }
 
 #[tokio::test]
@@ -302,6 +300,7 @@ async fn a_read_only_transaction_refuses_a_write() {
         transactions::a_read_only_transaction_refuses_a_write(MemoryDatabase::new()).await;
     assert!(matches!(refused, DatabaseError::Query { .. }));
     assert_eq!(refused.error_code(), "DB_002");
+    assert_eq!(refused.http_status_code(), 500);
 }
 
 #[tokio::test]
@@ -309,6 +308,7 @@ async fn a_savepoint_never_opened_is_refused() {
     let refused = transactions::a_savepoint_never_opened_is_refused(MemoryDatabase::new()).await;
     assert!(matches!(refused, DatabaseError::Query { .. }));
     assert_eq!(refused.error_code(), "DB_002");
+    assert_eq!(refused.http_status_code(), 500);
 }
 
 /// Memory only: YugabyteDB keeps savepoints, the memory database refuses to open one.
@@ -322,6 +322,7 @@ async fn a_savepoint_is_not_opened() {
     let refused = tx.savepoint("before").await.expect_err("no savepoints");
     assert!(matches!(refused, DatabaseError::Query { .. }));
     assert_eq!(refused.error_code(), "DB_002");
+    assert_eq!(refused.http_status_code(), 500);
 }
 
 /// Memory only: it refuses a commit over any row of a model written outside the transaction,

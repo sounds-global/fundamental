@@ -7,10 +7,9 @@ use fundamental_db::{
     DatabaseError, IsolationLevel, KeyedRepositoryTransaction, RepositoryTransaction as _,
     Transaction as _, TransactionOptions, TransactionScope as _, Transactional,
 };
-use fundamental_sql::ViolatedConstraint;
 use uuid::Uuid;
 
-use super::{Note, Notes, holding};
+use super::{Note, Notes, holding, refused_by};
 
 /// A database that opens transactions writing [`Note`]s.
 pub trait Transactions:
@@ -30,6 +29,7 @@ async fn begun<D: Transactions>(database: &D) -> D::Transaction {
         .expect("begin")
 }
 
+/// A committed row is read outside its transaction.
 pub async fn a_committed_write_is_seen_outside(database: impl Transactions, notes: impl Notes) {
     let note = Note::new("kept", 1);
     let mut tx = begun(&database).await;
@@ -38,6 +38,7 @@ pub async fn a_committed_write_is_seen_outside(database: impl Transactions, note
     assert_eq!(notes.find(&note.id).await.expect("find"), Some(note));
 }
 
+/// A rollback discards the insert.
 pub async fn a_rolled_back_write_leaves_no_row(database: impl Transactions, notes: impl Notes) {
     let note = Note::new("gone", 1);
     let mut tx = begun(&database).await;
@@ -46,6 +47,7 @@ pub async fn a_rolled_back_write_leaves_no_row(database: impl Transactions, note
     assert_eq!(notes.find(&note.id).await.expect("find"), None);
 }
 
+/// Dropping a transaction discards its writes.
 pub async fn a_transaction_dropped_uncommitted_leaves_no_row(
     database: impl Transactions,
     notes: impl Notes,
@@ -58,6 +60,7 @@ pub async fn a_transaction_dropped_uncommitted_leaves_no_row(
     assert_eq!(notes.find(&note.id).await.expect("find"), None);
 }
 
+/// An uncommitted row is visible only to its transaction.
 pub async fn a_transaction_reads_its_own_writes_and_no_one_else_does_until_it_commits(
     database: impl Transactions,
     notes: impl Notes,
@@ -72,6 +75,7 @@ pub async fn a_transaction_reads_its_own_writes_and_no_one_else_does_until_it_co
     assert_eq!(notes.find(&note.id).await.expect("find"), Some(note));
 }
 
+/// Three kinds of write become visible at once, on commit.
 pub async fn an_update_an_upsert_and_a_delete_commit_together(
     database: impl Transactions,
     notes: impl Notes,
@@ -111,18 +115,17 @@ async fn held(notes: &impl Notes, id: Uuid) -> Option<Note> {
     notes.find(&id).await.expect("find")
 }
 
+/// Inserting a held key again is refused as its primary key.
 pub async fn a_second_row_of_one_key_is_refused_inside_a_transaction(
     database: impl Transactions,
 ) -> DatabaseError {
     let note = Note::new("first", 1);
     let mut tx = begun(&database).await;
     tx.insert(&note).await.expect("insert");
-    let refused = tx.insert(&note).await.expect_err("the key is taken");
-    let violated = ViolatedConstraint::of(&refused).expect("a violated constraint");
-    assert!(violated.is_unique("conformance_notes_pkey"), "{violated:?}");
-    refused
+    refused_by(tx.insert(&note).await, "conformance_notes_pkey")
 }
 
+/// A conditional insert skips a held key and writes a free one.
 pub async fn an_insert_if_absent_leaves_a_held_key_untouched(
     database: impl Transactions,
     notes: impl Notes,
@@ -144,6 +147,7 @@ pub async fn an_insert_if_absent_leaves_a_held_key_untouched(
     assert_eq!(notes.find(&fresh.id).await.expect("find"), Some(fresh));
 }
 
+/// Hands back the refusal of an insert in a read-only transaction.
 pub async fn a_read_only_transaction_refuses_a_write(database: impl Transactions) -> DatabaseError {
     let mut tx = database
         .begin_with(TransactionOptions::new(IsolationLevel::Serializable).read_only())
@@ -152,6 +156,7 @@ pub async fn a_read_only_transaction_refuses_a_write(database: impl Transactions
     tx.insert(&Note::new("no", 1)).await.expect_err("read-only")
 }
 
+/// Hands back the refusal of a rollback to an unknown savepoint.
 pub async fn a_savepoint_never_opened_is_refused(database: impl Transactions) -> DatabaseError {
     let mut tx = begun(&database).await;
     tx.rollback_to_savepoint("never_opened")
