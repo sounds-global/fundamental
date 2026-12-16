@@ -35,4 +35,4 @@ pub use offline::OfflineTupleStore;
 pub(crate) use sql::SqlTransactionView;
 // `SqlReadScope` is `SqlTupleStore`'s `TupleStore::Scope`, so callers must be able to name it.
 #[cfg(feature = "sql")]
-pub use sql::{SQL_TUPLE_MIGRATIONS, SqlReadScope, SqlTupleStore};
+pub use sql::{SQL_TUPLE_MIGRATIONS, SqlReadScope, SqlTupleStore, delete_tuples, write_tuples};

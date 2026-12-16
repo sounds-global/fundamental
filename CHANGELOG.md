@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `fundamental_authz::backend::write_tuples` and `delete_tuples` write and delete relation
+  tuples inside any transaction of `fundamental_sql::Repositories`, so a function written once
+  commits a row and its tuple together on a pool and on a `MemoryDatabase`, or neither. On a
+  memory database `MemoryTupleStore` reads them once the transaction commits. On a
+  `SqlTransaction` they do what `SqlTupleStore::write_in` and `delete_in` do, which are
+  unchanged.
 - `fundamental_sql_memory::MemoryTransaction` queries: `query_where`, `count`, `count_where`,
   `delete_where`, `soft_delete`, `restore`, `find_with_deleted` and `purge` answer as
   `MemoryRepository` does and see the transaction's own writes. `update_where` is refused with

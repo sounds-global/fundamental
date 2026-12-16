@@ -2,9 +2,8 @@
 
 use fundamental_core::model::{SqlDb, SqlModel};
 use fundamental_db::{
-    DatabaseError, IsolationLevel, KeyedRepositoryTransaction, QueryBuilder, Repository,
-    RepositoryTransaction, RepositoryTransactionQuery, Transaction, TransactionOptions,
-    Transactional,
+    DatabaseError, IsolationLevel, QueryBuilder, Repository, RepositoryTransactionQuery,
+    Transaction, TransactionOptions, Transactional,
 };
 use fundamental_sql::migration::TableCatalog;
 use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
@@ -14,15 +13,13 @@ use super::relation_tuple_row::RelationTupleRow;
 use super::sql_read_scope::SqlReadScope;
 use super::tuple_reads;
 use super::tuple_table_problems::tuple_table_problems;
+use super::tuple_writes::{delete_tuples, write_tuples};
 use crate::engine::Witness;
 use crate::error::AuthzError;
 use crate::schema::{NamespaceName, RelationName};
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::tuple::{
-    DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef, TupleKey, TupleStore,
-};
+use crate::tuple::{DirectEdge, ObjectRef, RelationTuple, ScopedEval, SubjectRef, TupleStore};
 use crate::zookie::{BackendTag, Consistency, HybridTs};
 
 /// The model's own table, so the boot check judges the table the repository writes.
@@ -126,11 +123,7 @@ impl SqlTupleStore {
         tx: &mut SqlTransaction,
         tuples: &[RelationTuple],
     ) -> Result<(), AuthzError> {
-        for tuple in in_key_order(tuples) {
-            // The same conversion as `write`, so the tuple key cannot differ inside a transaction.
-            tx.upsert(&RelationTupleRow::from_tuple(tuple)?).await?;
-        }
-        Ok(())
+        write_tuples(tx, tuples).await
     }
 
     /// Removes tuples inside a caller's transaction, so a resource and the authority
@@ -155,18 +148,7 @@ impl SqlTupleStore {
         tx: &mut SqlTransaction,
         tuples: &[RelationTuple],
     ) -> Result<usize, AuthzError> {
-        let mut removed = 0_usize;
-        for tuple in in_key_order(tuples) {
-            // The tuple's own key, as `write_in` derives it, so a revocation undoes the same row.
-            if KeyedRepositoryTransaction::<RelationTupleRow, SqlDb>::delete(
-                tx,
-                &tuple.key().as_str().to_string(),
-            )
-            .await?
-            {
-                removed += 1;
-            }
-        }
+        let removed = delete_tuples(tx, tuples).await?;
         tracing::Span::current().record("removed", removed);
         Ok(removed)
     }
@@ -388,58 +370,9 @@ impl TupleStore for SqlTupleStore {
     }
 }
 
-/// `tuples` in ascending [`TupleKey`] order, each key once and as given last.
-///
-/// The one order every tuple lock is taken in, so no two can deadlock.
-fn in_key_order(tuples: &[RelationTuple]) -> impl Iterator<Item = &RelationTuple> {
-    tuples
-        .iter()
-        .map(|tuple| (tuple.key(), tuple))
-        .collect::<BTreeMap<TupleKey, &RelationTuple>>()
-        .into_values()
-}
-
 /// Whether a storage failure is the server asking for the read to be taken again.
 ///
 /// A restart request, not a decision; matched on the framework's classification.
 fn is_restart(error: &DatabaseError) -> bool {
     error.is_retryable()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::schema::CaveatName;
-    use crate::tuple::{CanonicalId, Caveat, CaveatContext};
-
-    fn tuple(object: &str) -> RelationTuple {
-        let ns = |n: &str| NamespaceName::new(n).expect("valid namespace");
-        let id = |i: &str| CanonicalId::new(i).expect("valid id");
-        RelationTuple::new(
-            ObjectRef::new(ns("team"), id(object)),
-            RelationName::new("member").expect("valid relation"),
-            SubjectRef::leaf(ns("user"), id("alice")),
-        )
-    }
-
-    #[test]
-    fn writes_and_revocations_take_their_locks_in_key_order() {
-        let given = [tuple("c"), tuple("a"), tuple("b")];
-        let keys: Vec<TupleKey> = in_key_order(&given).map(RelationTuple::key).collect();
-        let mut sorted = keys.clone();
-        sorted.sort();
-        assert_eq!(keys, sorted);
-        assert_eq!(keys.len(), 3);
-    }
-
-    #[test]
-    fn a_tuple_given_twice_is_taken_once_as_given_last() {
-        let caveated = tuple("a").with_caveat(Caveat::new(
-            CaveatName::new("on_duty").expect("valid caveat"),
-            CaveatContext::new(),
-        ));
-        let given = [tuple("a"), caveated.clone()];
-        let taken: Vec<&RelationTuple> = in_key_order(&given).collect();
-        assert_eq!(taken, vec![&caveated]);
-    }
 }

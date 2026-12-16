@@ -9,6 +9,7 @@
 )]
 
 mod support;
+mod tuple_write_cases;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -144,6 +145,22 @@ async fn a_read_that_fails_in_storage_is_an_error_not_an_absence() {
 }
 
 // ── Transactional writes: a resource and its authorization are one commit ───────
+
+/// The function the memory database runs, over a pool: the same outcomes.
+#[tokio::test]
+async fn a_row_and_its_tuple_are_one_commit_on_a_pool_as_in_memory() {
+    let (store, pool, _database) = fresh_store_and_pool().await;
+    pool.execute_ddl(
+        "CREATE TABLE tuple_write_documents (id uuid PRIMARY KEY, title text NOT NULL)",
+    )
+    .await
+    .expect("the documents table");
+    let authz = tuple_write_cases::authorizer(store);
+
+    tuple_write_cases::a_row_and_its_tuple_commit_together(&pool, &authz).await;
+    tuple_write_cases::an_error_leaves_neither_the_row_nor_the_tuple(&pool, &authz).await;
+    tuple_write_cases::a_revocation_takes_effect_only_once_committed(&pool, &authz).await;
+}
 
 /// A resource row and its tuple are written in one transaction.
 #[tokio::test]
