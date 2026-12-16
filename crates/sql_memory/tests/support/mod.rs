@@ -1,5 +1,7 @@
 //! The conformance suite, run on the memory repositories and on YugabyteDB's.
 
+pub mod transactions;
+
 use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
