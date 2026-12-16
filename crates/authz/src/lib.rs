@@ -239,6 +239,355 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! # Testing permissions in memory
+//!
+//! An app's permission tests run its real authorizer, over its real schema, on
+//! `MemoryTupleStore`: a tuple store held in a `MemoryDatabase`, with no container and no SQLite.
+//! It reads, writes and deletes as `SqlTupleStore` does. A stub that answers from a list of
+//! strings evaluates none of the declared relations, so it cannot prove them.
+//!
+//! The store is behind the `sql-memory` feature. Turn it on under `[dev-dependencies]` only:
+//!
+//! ```toml
+//! [dev-dependencies]
+//! fundamental = { workspace = true, features = ["sql-memory"] }
+//! ```
+//!
+//! The store forgets everything when its database is dropped, so it is for tests. It must never
+//! be an app's store in production: every grant and revocation would be gone at the next
+//! restart. `OfflineTupleStore` is not the test store either: it holds the on-device mirror.
+//!
+//! ## Decisions, guards and the approved table
+//!
+//! The test builds the app's state over the memory store with the `authorizer(store)` function
+//! that `fun add authz` writes into `src/authz.rs`, grants through the usual API and asks. Each
+//! `async fn` below that checks something is a `#[tokio::test]` in an app:
+//!
+//! ```rust
+//! use std::sync::Arc;
+//!
+//! use fundamental_auth::{AuthenticatedPrincipal, UserId};
+//! use fundamental_authz::authorizer::{
+//!     AuthorizerExt, DynAuthorizer, HasAuthorizer, NativeEngine,
+//! };
+//! use fundamental_authz::backend::MemoryTupleStore;
+//! use fundamental_authz::middleware::authorize;
+//! use fundamental_authz::schema::{NamespaceExt, Relation, SchemaIr};
+//! use fundamental_authz::tuple::TupleStore;
+//! use fundamental_core::AnyError;
+//! use fundamental_macros::Namespace;
+//! use fundamental_server::{HttpContext, PathParams, Route};
+//! use fundamental_sql_memory::MemoryDatabase;
+//!
+//! #[derive(Namespace)]
+//! enum User {}
+//!
+//! /// Three roles, and the permissions derived from them.
+//! #[derive(Namespace, Clone, Copy, Debug, PartialEq)]
+//! enum Team {
+//!     #[relation(direct(User))]
+//!     Owner,
+//!     #[relation(union(Owner, direct(User)))]
+//!     Editor,
+//!     #[relation(union(Editor, direct(User)))]
+//!     Member,
+//!     #[relation(Member)]
+//!     Read,
+//!     #[relation(Editor)]
+//!     Write,
+//!     #[relation(Owner)]
+//!     Delete,
+//! }
+//!
+//! // `src/authz.rs`, as `fun add authz` writes it (the schema list shortened).
+//! fn authorizer<S: TupleStore + 'static>(store: S) -> Arc<dyn DynAuthorizer> {
+//!     let schema = SchemaIr::builder()
+//!         .namespace::<User>()
+//!         .namespace::<Team>()
+//!         .build()
+//!         .expect("the authorization schema compiles");
+//!     Arc::new(NativeEngine::new(store, Arc::new(schema)))
+//! }
+//!
+//! #[derive(Clone)]
+//! struct AppState {
+//!     authz: Arc<dyn DynAuthorizer>,
+//! }
+//!
+//! impl HasAuthorizer for AppState {
+//!     fn authorizer(&self) -> &dyn DynAuthorizer {
+//!         self.authz.as_ref()
+//!     }
+//! }
+//!
+//! /// The guarded action under test.
+//! fn delete_team() -> Route<AppState> {
+//!     Route::post("/teams/{id}/delete", |_ctx: HttpContext<AppState>, _input: ()| async move {
+//!         Ok::<_, AnyError>(())
+//!     })
+//!     .middleware(authorize(Team::Delete))
+//! }
+//!
+//! /// A request for the team `design`, by `user` or signed out.
+//! fn request(state: &AppState, user: Option<&str>) -> HttpContext<AppState> {
+//!     let principal = user.map(|user| AuthenticatedPrincipal {
+//!         user_id: UserId::new(user),
+//!         device_id: None,
+//!         scopes: Vec::new(),
+//!         expires_at: 0,
+//!     });
+//!     HttpContext::new(state.clone(), "req-1")
+//!         .with_params(PathParams::from_iter([("id".to_string(), "design".to_string())]))
+//!         .with_principal(principal)
+//! }
+//!
+//! fn state() -> AppState {
+//!     AppState {
+//!         authz: authorizer(MemoryTupleStore::new(MemoryDatabase::new())),
+//!     }
+//! }
+//!
+//! async fn only_an_owner_deletes_a_team() -> Result<(), AnyError> {
+//!     let state = state();
+//!     state.authz.grant(User::subject("olivia"), Team::Owner, "design").await?;
+//!     state.authz.grant(User::subject("max"), Team::Member, "design").await?;
+//!     assert!(state.authz.can(User::subject("olivia"), Team::Delete, "design").await?);
+//!
+//!     // 200 for the holder.
+//!     let allowed = delete_team()
+//!         .dispatch(request(&state, Some("olivia")), Vec::new())
+//!         .await;
+//!     assert!(allowed.is_ok());
+//!     // 401 signed out, 403 without the relation.
+//!     for (user, status) in [(None, 401), (Some("max"), 403)] {
+//!         let refused = delete_team()
+//!             .dispatch(request(&state, user), Vec::new())
+//!             .await
+//!             .expect_err("refused");
+//!         assert_eq!(refused.get().http_status_code(), status, "{user:?}");
+//!     }
+//!     Ok(())
+//! }
+//!
+//! /// Every role against every permission: the declared relations match the approved table,
+//! /// both in what they allow and in what they refuse.
+//! async fn roles_match_the_approved_table() -> Result<(), AnyError> {
+//!     use Team::{Delete, Editor, Member, Owner, Read, Write};
+//!     let approved = [
+//!         (Member, Read),
+//!         (Editor, Read),
+//!         (Editor, Write),
+//!         (Owner, Read),
+//!         (Owner, Write),
+//!         (Owner, Delete),
+//!     ];
+//!     let authz = state().authz;
+//!     for role in [Member, Editor, Owner] {
+//!         // One person per role, named after it.
+//!         let who = User::subject(role.relation_name())?;
+//!         authz.grant(who.clone(), role, "design").await?;
+//!         for permission in [Read, Write, Delete] {
+//!             let may = authz.can(who.clone(), permission, "design").await?;
+//!             assert_eq!(may, approved.contains(&(role, permission)), "{role:?} {permission:?}");
+//!         }
+//!     }
+//!     Ok(())
+//! }
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), AnyError> {
+//! #     only_an_owner_deletes_a_team().await?;
+//! #     roles_match_the_approved_table().await
+//! # }
+//! ```
+//!
+//! ## A row and its tuple in one transaction
+//!
+//! A domain function generic over `Repositories` writes a row and its tuple together with
+//! `write_tuples`. It runs on a pool in production and, unchanged, on the memory database the
+//! tuple store holds its tuples in, so "both or neither" is a fast test:
+//!
+//! ```rust
+//! use std::sync::Arc;
+//!
+//! use fundamental_authz::AuthzError;
+//! use fundamental_authz::authorizer::{AuthorizerExt, DynAuthorizer, NativeEngine};
+//! use fundamental_authz::backend::{MemoryTupleStore, write_tuples};
+//! use fundamental_authz::schema::{NamespaceExt, Relation, RelationName, SchemaIr};
+//! use fundamental_authz::tuple::RelationTuple;
+//! use fundamental_core::AnyError;
+//! use fundamental_db::{
+//!     IsolationLevel, KeyedRepository as _, RepositoryTransaction as _,
+//! };
+//! use fundamental_macros::{Model, Namespace};
+//! use fundamental_sql::{Repositories, RepositoriesTransaction as _};
+//! use fundamental_sql_memory::MemoryDatabase;
+//!
+//! #[derive(Namespace)]
+//! enum User {}
+//!
+//! #[derive(Namespace)]
+//! enum Document {
+//!     #[relation(direct(User))]
+//!     Owner,
+//! }
+//!
+//! #[derive(Clone, Model)]
+//! #[model(sql, table = "documents")]
+//! struct DocumentRow {
+//!     #[model(id)]
+//!     id: String,
+//!     title: String,
+//! }
+//!
+//! /// The row and its owner's tuple: both are written, or neither is.
+//! async fn create<R: Repositories>(
+//!     rows: &R,
+//!     document: &DocumentRow,
+//!     owner: &str,
+//! ) -> Result<(), AuthzError> {
+//!     let tuple = RelationTuple::new(
+//!         Document::object(document.id.as_str())?,
+//!         RelationName::new(Document::Owner.relation_name())?,
+//!         User::subject(owner)?,
+//!     );
+//!     rows.transaction(IsolationLevel::Serializable, async |tx| {
+//!         // The tuple first: a row the database refuses must take it back.
+//!         write_tuples(tx, std::slice::from_ref(&tuple)).await?;
+//!         tx.rows::<DocumentRow>().insert(document).await?;
+//!         Ok(())
+//!     })
+//!     .await
+//! }
+//!
+//! async fn a_document_and_its_owner_are_written_together() -> Result<(), AnyError> {
+//!     let database = MemoryDatabase::new();
+//!     let schema = SchemaIr::builder()
+//!         .namespace::<User>()
+//!         .namespace::<Document>()
+//!         .build()?;
+//!     let authz: Arc<dyn DynAuthorizer> = Arc::new(NativeEngine::new(
+//!         MemoryTupleStore::new(database.clone()),
+//!         Arc::new(schema),
+//!     ));
+//!     let mut plan = DocumentRow {
+//!         id: "plan".to_owned(),
+//!         title: "Plan".to_owned(),
+//!     };
+//!     let title = async || -> Result<_, AnyError> {
+//!         let row = database.repository::<DocumentRow>().find(&"plan".to_owned()).await?;
+//!         Ok(row.map(|row| row.title))
+//!     };
+//!
+//!     // Both.
+//!     create(&database, &plan, "alice").await?;
+//!     assert_eq!(title().await?.as_deref(), Some("Plan"));
+//!     assert!(authz.can(User::subject("alice"), Document::Owner, "plan").await?);
+//!
+//!     // Neither: the id is taken, so the transaction rolls back after the tuple was written.
+//!     plan.title = "Mallory's plan".to_owned();
+//!     assert!(create(&database, &plan, "mallory").await.is_err());
+//!     assert_eq!(title().await?.as_deref(), Some("Plan"));
+//!     assert!(!authz.can(User::subject("mallory"), Document::Owner, "plan").await?);
+//!     Ok(())
+//! }
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), AnyError> {
+//! #     a_document_and_its_owner_are_written_together().await
+//! # }
+//! ```
+//!
+//! ## A time window
+//!
+//! A relation with a time window is tested at its edges by setting the store's clock with
+//! `set_now`, without waiting. Keep a clone of the store to move it with:
+//!
+//! ```rust
+//! use std::collections::BTreeMap;
+//! use std::sync::Arc;
+//!
+//! use fundamental_authz::authorizer::{AuthorizerExt, DynAuthorizer, NativeEngine};
+//! use fundamental_authz::backend::MemoryTupleStore;
+//! use fundamental_authz::schema::{
+//!     CaveatIr, CaveatName, CaveatOperand, CaveatValue, CompareOp, Namespace, NamespaceExt,
+//!     RelationName, SchemaIr,
+//! };
+//! use fundamental_authz::tuple::{Caveat, CaveatContext, RelationTuple, WallTime};
+//! use fundamental_core::AnyError;
+//! use fundamental_macros::Namespace;
+//! use fundamental_sql_memory::MemoryDatabase;
+//!
+//! #[derive(Namespace)]
+//! enum User {}
+//!
+//! #[derive(Namespace)]
+//! enum Folder {
+//!     #[relation(direct(User))]
+//!     Reviewer,
+//! }
+//!
+//! /// `from <= now < until`, declared where the app assembles its schema.
+//! fn schema() -> Result<SchemaIr, AnyError> {
+//!     let compare = |op, bound: &str| CaveatIr::Compare {
+//!         left: CaveatOperand::Param("now".into()),
+//!         op,
+//!         right: CaveatOperand::Param(bound.into()),
+//!     };
+//!     let window = CaveatIr::And(vec![
+//!         compare(CompareOp::Gte, "from"),
+//!         compare(CompareOp::Lt, "until"),
+//!     ]);
+//!     let folder = Folder::ir()
+//!         .with_caveats(BTreeMap::from([(CaveatName::new("in_window")?, window)]));
+//!     Ok(SchemaIr::builder()
+//!         .namespace::<User>()
+//!         .namespace_ir(folder)
+//!         .build()?)
+//! }
+//!
+//! async fn a_reviewer_reviews_only_inside_the_window() -> Result<(), AnyError> {
+//!     const FROM: u64 = 1_790_845_200; // 2026-10-01T09:00:00Z
+//!     const UNTIL: u64 = FROM + 8 * 3600;
+//!
+//!     let store = MemoryTupleStore::new(MemoryDatabase::new());
+//!     let authz: Arc<dyn DynAuthorizer> =
+//!         Arc::new(NativeEngine::new(store.clone(), Arc::new(schema()?)));
+//!     let tuple = RelationTuple::new(
+//!         Folder::object("reports")?,
+//!         RelationName::new("reviewer")?,
+//!         User::subject("erin")?,
+//!     )
+//!     .with_caveat(Caveat::new(
+//!         CaveatName::new("in_window")?,
+//!         CaveatContext::new()
+//!             .with("from", CaveatValue::Timestamp(FROM.cast_signed()))
+//!             .with("until", CaveatValue::Timestamp(UNTIL.cast_signed())),
+//!     ));
+//!     authz.write(&[tuple]).await?;
+//!
+//!     for (now, admits) in [(FROM - 1, false), (FROM, true), (UNTIL - 1, true), (UNTIL, false)] {
+//!         store.set_now(WallTime::from_unix_seconds(now));
+//!         let may = authz.can(User::subject("erin"), Folder::Reviewer, "reports").await?;
+//!         assert_eq!(may, admits, "at {now}");
+//!     }
+//!     Ok(())
+//! }
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), AnyError> {
+//! #     a_reviewer_reviews_only_inside_the_window().await
+//! # }
+//! ```
+//!
+//! ## What memory does not cover
+//!
+//! The memory database runs one serial transaction and does not simulate a database under load.
+//! These stay with tests against a real database:
+//!
+//! - **Conflicts and retries.** `Repositories::transaction` runs its closure once in memory.
+//! - **Lock waits.** No statement waits on another transaction's row.
+//! - **Savepoints.** They are refused with a typed error.
+//! - **Decisions inside a transaction.** `check_in`, `check_in_locked` and `expand_in`
+//!   (`TransactionalAuthorizer`) exist for the SQL store alone.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
