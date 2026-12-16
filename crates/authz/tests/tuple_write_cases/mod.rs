@@ -4,6 +4,7 @@
 //! The cases are written once: the memory test binary runs them over a memory database, the SQL
 //! tuple-store binary over a pool. Each asks the authorizer what the writes granted.
 
+use std::fmt::Debug;
 use std::slice;
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ pub(crate) async fn grants(authz: &Arc<dyn DynAuthorizer>, tuple: &RelationTuple
         .allowed
 }
 
-fn assert_forced<T: std::fmt::Debug>(outcome: Result<T, AuthzError>, fail: Fail) {
+fn assert_forced<T: Debug>(outcome: Result<T, AuthzError>, fail: Fail) {
     assert!(
         matches!(&outcome, Err(AuthzError::SchemaSetup(why)) if why == FORCED),
         "{fail:?}: {outcome:?}"
