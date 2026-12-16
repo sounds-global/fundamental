@@ -9,6 +9,12 @@ use super::page_refusal::PageRefusal;
 use super::requirement::Requirement;
 
 /// A function that loads a page's model on the server, with up to four [`Granted`] arguments.
+///
+/// Prefer a query hook: a mounted query action's `actions::use_<name>()` given to
+/// [`Query`](crate::Query), with `.blocking()` when it is the page's own data. Write a loader
+/// only when the data must not be a public endpoint, depends on an object the page's policy
+/// granted, is a layout's model (`frame`), needs what only [`LoadCx`] reads, or belongs to a
+/// static page no write or island reads again. See [Page data](crate#page-data).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a page loader",
     note = "a loader is `async fn load(cx: LoadCx<PageState>, ..) -> Result<Model, PageRefusal>`, taking up to four `Authorized<N, R>` arguments after the context, each with a named relation"
