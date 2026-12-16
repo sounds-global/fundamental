@@ -1,5 +1,4 @@
 use fundamental_core::escape;
-use fundamental_server::NAVIGATOR_PATH;
 use tracing::warn;
 
 use crate::in_language::in_language;
@@ -35,14 +34,12 @@ impl RenderedPage {
     /// Wraps the body in `shell`, inside the language the page rendered in.
     ///
     /// The end of the shell's `<head>`, whatever the shell is, gets the build's name (a `<meta>`
-    /// named [`BUILD_META`](crate::BUILD_META)) and the navigator script, so a document of the
-    /// app's own carries both without being changed. On a router that serves the development
-    /// live reload, the script is marked as in development, where the navigator says in the
-    /// console why it hands a navigation to a full page load.
+    /// named [`BUILD_META`](crate::BUILD_META)), so a document of the app's own carries it
+    /// without being changed.
     #[must_use]
     pub fn into_document(self, shell: impl FnOnce(&PageContext, &str) -> String) -> String {
         let document = in_language(self.context.locale(), || shell(&self.context, &self.body));
-        load_navigator(&self.context, document)
+        name_the_build(&self.context, document)
     }
 
     /// Consumes this and returns the body alone.
@@ -52,45 +49,29 @@ impl RenderedPage {
     }
 }
 
-/// `document` with the build's name and the navigator script, a module, at the end of its head.
+/// `document` with the build's name at the end of its head.
 ///
-/// The head's closing tag is found whatever its case. A document with no head has nowhere to load
-/// a script from: it is left as it is, and the miss is logged.
-fn load_navigator(context: &PageContext, mut document: String) -> String {
+/// The head's closing tag is found whatever its case. A document with no head is left as it is,
+/// and the miss is logged.
+fn name_the_build(context: &PageContext, mut document: String) -> String {
     // ASCII lowercasing keeps every byte offset, so the match indexes `document` itself.
     let Some(at) = document.to_ascii_lowercase().find("</head>") else {
         warn!(
             request_id = context.request_id(),
             locale = ?context.locale(),
-            "the navigator script was not loaded: the document has no head"
+            "the build was not named: the document has no head"
         );
         return document;
     };
-    let markup = navigator_markup(
-        context.build_name().as_str(),
-        &context.asset_url(NAVIGATOR_PATH).to_string(),
-        context.live_reload(),
-    );
-    document.insert_str(at, &markup);
+    document.insert_str(at, &build_markup(context.build_name().as_str()));
     document
 }
 
-/// The attribute that marks the navigator's script on a page served in development, where the
-/// navigator says in the console why it hands a navigation to a full page load.
-const DEVELOPMENT_ATTRIBUTE: &str = "data-fundamental-development";
-
-/// The head markup that names the build and loads the navigator from `navigator_url`, each value
-/// escaped for its attribute; in `development`, the script carries [`DEVELOPMENT_ATTRIBUTE`].
-fn navigator_markup(build_name: &str, navigator_url: &str, development: bool) -> String {
-    let development = if development {
-        format!(" {DEVELOPMENT_ATTRIBUTE}")
-    } else {
-        String::new()
-    };
+/// The head markup that names the build, escaped for its attribute.
+fn build_markup(build_name: &str) -> String {
     format!(
-        "<meta name=\"{BUILD_META}\" content=\"{}\"><script type=\"module\" src=\"{}\"{development}></script>",
-        escape(build_name),
-        escape(navigator_url)
+        "<meta name=\"{BUILD_META}\" content=\"{}\">",
+        escape(build_name)
     )
 }
 
@@ -104,14 +85,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_document_loads_the_navigator_without_being_changed() {
+    fn a_document_names_the_build_without_being_changed() {
         let page = RenderedPage::new(PageContext::new(Vec::new(), "req"), String::new());
         let html = page.into_document(|_, _| {
             "<html><head><title>x</title></head><body></body></html>".to_owned()
         });
         assert_eq!(
             html,
-            "<html><head><title>x</title><meta name=\"fundamental-build\" content=\"unversioned\"><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></head><body></body></html>"
+            "<html><head><title>x</title><meta name=\"fundamental-build\" content=\"unversioned\"></head><body></body></html>"
         );
     }
 
@@ -140,52 +121,22 @@ mod tests {
     }
 
     #[test]
-    fn a_head_value_cannot_break_out_of_its_attribute() {
-        let markup = navigator_markup(
-            "\"><script>alert(1)</script>",
-            "/n.js\"><script>alert(2)</script>",
-            false,
-        );
-        assert!(!markup.contains("<script>"), "{markup}");
-        assert_eq!(markup.matches("<script").count(), 1, "{markup}");
+    fn a_build_name_cannot_break_out_of_its_attribute() {
+        let markup = build_markup("\"><script>alert(1)</script>");
+        assert!(!markup.contains("<script"), "{markup}");
         assert!(
             markup.contains("content=\"&quot;&gt;&lt;script&gt;"),
             "{markup}"
         );
-        assert!(
-            markup.contains("src=\"/n.js&quot;&gt;&lt;script&gt;"),
-            "{markup}"
-        );
     }
 
     #[test]
-    fn a_page_in_development_marks_the_navigator_and_one_outside_it_does_not() {
-        let head = |live_reload: bool| {
-            let context = PageContext::new(Vec::new(), "req").with_live_reload(live_reload);
-            RenderedPage::new(context, String::new())
-                .into_document(|_, _| "<html><head></head><body></body></html>".to_owned())
-        };
-        assert!(
-            head(true).contains(
-                "<script type=\"module\" src=\"/_fundamental/navigator.js\" data-fundamental-development></script>"
-            ),
-            "{}",
-            head(true)
-        );
-        assert!(
-            !head(false).contains("data-fundamental-development"),
-            "{}",
-            head(false)
-        );
-    }
-
-    #[test]
-    fn a_head_closed_in_capitals_still_loads_the_navigator() {
+    fn a_head_closed_in_capitals_still_names_the_build() {
         let page = RenderedPage::new(PageContext::new(Vec::new(), "req"), String::new());
         let html = page.into_document(|_, _| "<HTML><HEAD></HEAD><BODY></BODY></HTML>".to_owned());
         assert_eq!(
             html,
-            "<HTML><HEAD><meta name=\"fundamental-build\" content=\"unversioned\"><script type=\"module\" src=\"/_fundamental/navigator.js\"></script></HEAD><BODY></BODY></HTML>"
+            "<HTML><HEAD><meta name=\"fundamental-build\" content=\"unversioned\"></HEAD><BODY></BODY></HTML>"
         );
     }
 

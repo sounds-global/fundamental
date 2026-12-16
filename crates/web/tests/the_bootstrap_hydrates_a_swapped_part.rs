@@ -10,7 +10,7 @@ fn the_bootstrap_hydrates_the_islands_within_a_part() {
         bootstrap.contains(
             "window.__hydrateWithin = async (root) => {\n        await firstWalkOver;\n        \
              if (!firstHydrationEnded) refuseAfterFailure();\n        \
-             return traverse(root, mod, reportSwappedIn);\n      };"
+             return traverse(root, mod);\n      };"
         ),
         "no walk for a swapped part: {bootstrap}"
     );

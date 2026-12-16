@@ -6,7 +6,6 @@
 
 #![forbid(unsafe_code)]
 
-mod commands;
 mod controls;
 mod failing_island;
 mod name_resource;
@@ -17,7 +16,6 @@ mod record_name;
 mod records;
 mod run_probe;
 mod shell_counter;
-mod shell_section;
 mod ticks;
 // Compiled for the server only: the real bundle, the one wasm build, does not carry it. It is
 // gated on the target, not on `hydrate`, so a native build with every feature on still has it
@@ -25,7 +23,6 @@ mod ticks;
 #[cfg(not(target_arch = "wasm32"))]
 mod unbundled_record_name;
 
-pub use commands::Commands;
 pub use controls::Controls;
 pub use failing_island::FailingIsland;
 pub use page_counter::PageCounter;
@@ -35,7 +32,6 @@ pub use record_name::RecordName;
 pub use records::RECORDS;
 pub use run_probe::PROBE_PATH;
 pub use shell_counter::ShellCounter;
-pub use shell_section::ShellSection;
 pub use ticks::Ticks;
 #[cfg(not(target_arch = "wasm32"))]
 pub use unbundled_record_name::UnbundledRecordName;

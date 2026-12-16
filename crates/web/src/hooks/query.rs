@@ -1,4 +1,10 @@
-/// Creates a browser-only resource that tracks reactive source changes.
+/// Creates a browser-only resource that tracks reactive source changes: the building block behind
+/// a generated hook's `.local()`.
+///
+/// Not the way to read page data. A page gives a mounted action's generated
+/// `actions::use_<name>()` hook to [`Query`](crate::Query): it runs on the server and hydrates,
+/// which this resource never does. See [Page data](crate#page-data).
+#[doc(hidden)]
 #[macro_export]
 macro_rules! use_query {
     ($fetcher:expr $(,)?) => {{

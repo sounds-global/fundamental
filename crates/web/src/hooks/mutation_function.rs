@@ -1,6 +1,10 @@
 use std::future::Future;
 
 /// A function accepted by a mutation hook, with either no arguments or one input.
+///
+/// Part of the building blocks behind the generated `actions::use_<name>()` hooks; a page gives
+/// those hooks to [`Mutation`](crate::Mutation). See [Page data](crate#page-data).
+#[doc(hidden)]
 pub trait MutationFunction<Args> {
     /// The value passed to `.dispatch`; `()` for a zero-argument function.
     type Input;

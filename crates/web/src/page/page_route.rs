@@ -120,6 +120,9 @@ impl<G: GuardState> PageRoute<G> {
 
     /// The route serving a page whose model and layout frames `loads` loads before `view` renders.
     ///
+    /// Loaders are the exception for page data; most pages are served by [`view`](Self::view)
+    /// and read their data through query hooks. See [Page data](crate#page-data).
+    ///
     /// # Errors
     /// [`PagePolicyError::LoaderOutranksGuards`] (`FW_PAGE_001`) when a loader takes an
     /// object at a relation no guard of the route grants.

@@ -9,7 +9,7 @@ use futures::FutureExt;
 use tokio::time::timeout;
 use tracing::{error, instrument, warn};
 
-use crate::fixture::{Fixture, Served};
+use crate::fixture::Fixture;
 use crate::islands::Islands;
 
 /// How long one browser test may take, from its first step to its last.
@@ -36,28 +36,12 @@ pub async fn in_the_browser(test: impl AsyncFnOnce(&Page, &Fixture)) {
 /// # Panics
 /// When the real bundle cannot be built, when the browser cannot be reached, when `test`
 /// panics, and when it overruns [`BUDGET`].
-pub async fn in_the_browser_with(islands: Islands, test: impl AsyncFnOnce(&Page, &Fixture)) {
-    run(islands, Served::OutsideDevelopment, test).await;
-}
-
-/// Runs `test` as [`in_the_browser`] does, against a fixture served with the stand-in bundle as
-/// an app in development is served: its files read from disk and the development live reload
-/// mounted, so every page knows it is in development.
-///
-/// # Panics
-/// As [`in_the_browser`].
-pub async fn in_development(test: impl AsyncFnOnce(&Page, &Fixture)) {
-    run(Islands::StandIn, Served::InDevelopment, test).await;
-}
-
-/// Runs `test` against a fixture served with `islands`, in development or outside it as
-/// `served` says, within [`BUDGET`], and ends its page and its server however it ends.
 #[instrument(skip(test), fields(budget = ?BUDGET))]
-async fn run(islands: Islands, served: Served, test: impl AsyncFnOnce(&Page, &Fixture)) {
+pub async fn in_the_browser_with(islands: Islands, test: impl AsyncFnOnce(&Page, &Fixture)) {
     let bundle = islands.ready().await;
     let browser = Browser::connect().await.expect("the test browser");
     let page = browser.page().await.expect("a page of its own");
-    let fixture = match Fixture::serve(bundle, served).await {
+    let fixture = match Fixture::serve(bundle).await {
         Ok(fixture) => fixture,
         Err(error) => {
             if let Err(closing) = page.close().await {

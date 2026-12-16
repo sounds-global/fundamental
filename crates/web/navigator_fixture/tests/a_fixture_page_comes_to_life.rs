@@ -40,12 +40,6 @@ async fn the_first_page_loads_without_an_error_or_a_failed_request() {
         open_the_first_page(page, fixture).await;
         assert_no_console_error(page);
         let requests = page.requests();
-        assert!(
-            requests
-                .iter()
-                .any(|request| request.url.contains("/_fundamental/navigator.js")),
-            "{requests:?}"
-        );
         assert!(!requests.iter().any(SeenRequest::failed), "{requests:?}");
     })
     .await;

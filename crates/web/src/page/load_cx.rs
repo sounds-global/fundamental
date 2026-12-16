@@ -15,6 +15,12 @@ use super::public_params::PublicParams;
 use super::public_segment::PublicSegment;
 
 /// The request as a page loader sees it, with no access to the raw path parameters.
+///
+/// A [`Loader`](crate::Loader) is the exception for page data; prefer a query hook given to
+/// [`Query`](crate::Query). Reading the page's own URL query ([`query`](Self::query)) or a
+/// parameter a policy declared public ([`public_param`](Self::public_param),
+/// [`public_segment`](Self::public_segment)) is one reason to write a loader. See
+/// [Page data](crate#page-data).
 pub struct LoadCx<S> {
     ctx: HttpContext<S>,
     public: Arc<PublicParams>,

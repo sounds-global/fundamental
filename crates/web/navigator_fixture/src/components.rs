@@ -11,9 +11,7 @@ use fundamental::web::prelude::*;
 use hydration_context::SsrSharedContext;
 use tracing::debug;
 
-use crate::{
-    Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter, ShellSection,
-};
+use crate::{Controls, FailingIsland, PageCounter, Probe, ProbeFrame, RecordName, ShellCounter};
 
 /// The name of each island and the component id the server writes for it, which the
 /// island bootstrap asks the bundle for.
@@ -37,10 +35,6 @@ pub(crate) fn components() -> Vec<(&'static str, String)> {
         (
             "ProbeFrame",
             component(|| view! { <ProbeFrame name=String::new()>""</ProbeFrame> }),
-        ),
-        (
-            "ShellSection",
-            component(|| view! { <ShellSection section=String::new() /> }),
         ),
     ]
 }
@@ -105,8 +99,7 @@ mod tests {
                 "FailingIsland",
                 "Controls",
                 "Probe",
-                "ProbeFrame",
-                "ShellSection"
+                "ProbeFrame"
             ]
         );
         let ids: HashSet<&str> = components.iter().map(|(_, id)| id.as_str()).collect();

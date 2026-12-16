@@ -199,6 +199,10 @@ fn render_actions(
                 #marker_path::__fundamental_client::<#web::WebActionTransport>();
 
             /// Creates this action's typed handle for `<Query>` or `<Mutation>`.
+            ///
+            /// A query reads page data: `.blocking()` when it is the page's own data, plain when
+            /// it is secondary, `.local()` when only the browser reads it. See "Page data" in the
+            /// `fundamental_web` crate documentation.
             pub fn #hook<__FundamentalOperation>() -> #web::ActionHook<
                 #marker_path,
                 __FundamentalOperation,

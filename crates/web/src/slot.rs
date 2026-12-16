@@ -12,14 +12,6 @@ use tracing::{instrument, warn};
 
 use crate::page_context::PageContext;
 
-/// What a slot's opening comment holds before its key: `<!--slot:KEY-->`. The navigator reads
-/// the same text.
-pub(crate) const SLOT_OPENING: &str = "slot:";
-
-/// What a slot's closing comment holds before its key: `<!--/slot:KEY-->`. The navigator reads
-/// the same text.
-pub(crate) const SLOT_CLOSING: &str = "/slot:";
-
 /// Wraps `children` in a slot: an opening and a closing HTML comment that carry a key.
 ///
 /// No element is added, so the element tree and every selector see what they saw before.
@@ -56,9 +48,9 @@ where
 {
     let key = slot_key(identity, prefix);
     (
-        Comment(format!("{SLOT_OPENING}{key}")),
+        Comment(format!("slot:{key}")),
         children,
-        Comment(format!("{SLOT_CLOSING}{key}")),
+        Comment(format!("/slot:{key}")),
     )
 }
 
@@ -171,7 +163,7 @@ mod tests {
         html.split("<!--")
             .skip(1)
             .filter_map(|rest| rest.split_once("-->").map(|(inner, _)| inner))
-            .filter(|inner| inner.contains(SLOT_OPENING))
+            .filter(|inner| inner.contains("slot:"))
             .collect()
     }
 
@@ -188,15 +180,11 @@ mod tests {
         let html = rendered(&at("acme"), "layout", "/teams/[team]");
         let marks = comments(&html);
         assert_eq!(marks.len(), 2, "{html}");
-        let key = marks[0]
-            .strip_prefix(SLOT_OPENING)
-            .expect("opening comment");
-        assert_eq!(marks[1], format!("{SLOT_CLOSING}{key}"));
+        let key = marks[0].strip_prefix("slot:").expect("opening comment");
+        assert_eq!(marks[1], format!("/slot:{key}"));
         assert_eq!(
             html,
-            format!(
-                "<!--{SLOT_OPENING}{key}--><main><p>content</p></main><!--{SLOT_CLOSING}{key}-->"
-            )
+            format!("<!--slot:{key}--><main><p>content</p></main><!--/slot:{key}-->")
         );
     }
 
@@ -295,11 +283,10 @@ mod tests {
         .to_owned();
         let marks = comments(&html);
         assert_eq!(marks.len(), 4, "{html}");
-        assert!(marks[0].starts_with(SLOT_OPENING) && marks[1].starts_with(SLOT_OPENING));
-        assert!(marks[2].starts_with(SLOT_CLOSING) && marks[3].starts_with(SLOT_CLOSING));
-        let (open, close) = (SLOT_OPENING.len(), SLOT_CLOSING.len());
-        assert_eq!(&marks[0][open..], &marks[3][close..]);
-        assert_eq!(&marks[1][open..], &marks[2][close..]);
+        assert!(marks[0].starts_with("slot:") && marks[1].starts_with("slot:"));
+        assert!(marks[2].starts_with("/slot:") && marks[3].starts_with("/slot:"));
+        assert_eq!(&marks[0][5..], &marks[3][6..]);
+        assert_eq!(&marks[1][5..], &marks[2][6..]);
         assert!(html.contains("<p>page</p>"), "{html}");
     }
 
@@ -319,10 +306,9 @@ mod tests {
         .body()
         .to_owned();
         let inner = wrapped
-            .strip_prefix("<!--")
-            .and_then(|rest| rest.strip_prefix(SLOT_OPENING))
+            .strip_prefix("<!--slot:")
             .and_then(|rest| rest.split_once("-->"))
-            .and_then(|(_, rest)| rest.rsplit_once(&format!("<!--{SLOT_CLOSING}")))
+            .and_then(|(_, rest)| rest.rsplit_once("<!--/slot:"))
             .map(|(inner, _)| inner);
         assert_eq!(inner, Some(bare.as_str()));
     }

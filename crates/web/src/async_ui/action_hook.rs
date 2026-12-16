@@ -3,6 +3,11 @@ use core::marker::PhantomData;
 use fundamental_core::action::ActionPath;
 
 /// A generated action hook consumed by [`Query`](super::Query) or [`Mutation`](super::Mutation).
+///
+/// `mount_actions!` generates one per mounted action, `actions::use_<name>()`. It is how a page
+/// reads its data: [`blocking`](Self::blocking) for the page's own data, the plain hook for
+/// secondary data, [`local`](Self::local) for data only the browser reads. See
+/// [Page data](crate#page-data), which also says when a loader is the exception.
 pub struct ActionHook<M, O, S = NoQuerySource, P = DeclaredPath> {
     pub(super) source: S,
     pub(super) path: P,
