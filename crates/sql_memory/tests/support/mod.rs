@@ -1,6 +1,7 @@
 //! The conformance suite, run on the memory repositories and on YugabyteDB's.
 
 use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use fundamental_core::Error as _;
 use fundamental_core::i18n::{Checked, Languages, Localized};
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel as _};
 use fundamental_db::{
@@ -630,6 +631,12 @@ async fn file<R: Repositories>(
         .await
 }
 
+fn assert_stopped(error: &DatabaseError, stopped: &str) {
+    assert!(matches!(error, DatabaseError::Query { .. }), "{error:?}");
+    assert_eq!(error.error_code(), "DB_002");
+    assert_eq!(error.to_string(), DatabaseError::query(stopped).to_string());
+}
+
 pub async fn a_transaction_writes_two_models_or_neither(database: impl Repositories) {
     let note = Note::new("a", 1);
     let entry = Entry {
@@ -647,7 +654,7 @@ pub async fn a_transaction_writes_two_models_or_neither(database: impl Repositor
         let error = file(&database, &note, &entry, Some(fail_after))
             .await
             .expect_err("the closure's error");
-        assert_eq!(error.to_string(), DatabaseError::query(stopped).to_string());
+        assert_stopped(&error, stopped);
         assert_eq!(notes.execute(&notes.query()).await.expect("notes"), []);
         assert_eq!(entries.execute(&theirs).await.expect("entries"), []);
     }

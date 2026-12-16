@@ -1,5 +1,5 @@
-use fundamental_core::Model;
 use fundamental_core::model::{BoundTo, SqlDb, SqlModel};
+use fundamental_core::{Error, Model};
 use fundamental_db::migration::ModelSchema;
 use fundamental_db::{DatabaseError, IsolationLevel, QueryExecutor, Repository};
 
@@ -79,7 +79,7 @@ pub trait Repositories: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<T, E>>
     where
         F: AsyncFnOnce(&mut Self::Transaction) -> Result<T, E> + Clone,
-        E: From<DatabaseError> + fundamental_core::Error;
+        E: From<DatabaseError> + Error;
 }
 
 /// A SQL model that reads and binds its columns and names its table, so a [`Repositories`] can hold it.
@@ -130,7 +130,7 @@ impl Repositories for SqlPool {
     ) -> impl Future<Output = Result<T, E>>
     where
         F: AsyncFnOnce(&mut SqlTransaction) -> Result<T, E> + Clone,
-        E: From<DatabaseError> + fundamental_core::Error,
+        E: From<DatabaseError> + Error,
     {
         Self::transaction(self, level, f)
     }

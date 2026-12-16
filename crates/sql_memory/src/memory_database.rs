@@ -2,12 +2,14 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use fundamental_core::Error;
 use fundamental_core::model::SqlDb;
 use fundamental_db::{
-    DatabaseError, DatabaseResult, FilterValue, IsolationLevel, Transaction as _,
-    TransactionOptions, Transactional,
+    DatabaseError, DatabaseResult, FilterValue, IsolationLevel, TransactionOptions, Transactional,
+    finalize_observed,
 };
 use parking_lot::Mutex;
+use tracing::{debug, instrument, warn};
 
 use chrono::{DateTime, Utc};
 
@@ -195,15 +197,20 @@ impl fundamental_sql::Repositories for MemoryDatabase {
 
     type Transaction = MemoryTransaction;
 
+    #[instrument(level = "debug", skip(self, f), fields(op = "transaction", isolation = %level.as_sql()))]
     async fn transaction<F, T, E>(&self, level: IsolationLevel, f: F) -> Result<T, E>
     where
         F: AsyncFnOnce(&mut MemoryTransaction) -> Result<T, E> + Clone,
-        E: From<DatabaseError> + fundamental_core::Error,
+        E: From<DatabaseError> + Error,
     {
         let mut tx = self.begin(level).await?;
-        // An `Err` drops the transaction uncommitted, which discards its writes.
-        let value = f(&mut tx).await?;
-        tx.commit().await?;
-        Ok(value)
+        let outcome = f(&mut tx).await.inspect_err(|error| {
+            debug!(code = error.error_code(), "closure failed; rolling back");
+        });
+        finalize_observed(tx, outcome, |error| {
+            warn!(code = error.error_code(), %error, "commit refused");
+            error
+        })
+        .await
     }
 }
