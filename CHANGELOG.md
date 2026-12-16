@@ -13,6 +13,12 @@ The first public release.
   `delete_where`, `soft_delete`, `restore`, `find_with_deleted` and `purge` answer as
   `MemoryRepository` does and see the transaction's own writes. `update_where` is refused with
   the error it has outside a transaction.
+- **Breaking**: `fundamental_sql::Repositories` runs a transaction:
+  `transaction(level, async |tx| ...)` commits on `Ok` and rolls back on `Err`, and `tx` hands
+  out each model's row operations through `rows::<M>()`, or `keyed_rows::<M>()` to find and
+  delete by id (`fundamental_sql::RepositoriesTransaction`). On a `SqlPool` it is
+  `SqlPool::transaction`, retries included; on a `MemoryDatabase` the closure runs once. A
+  hand-written `Repositories` must add the `Transaction` type and the `transaction` method.
 - `fundamental_sql_memory::MemoryTransaction`: `MemoryDatabase` is `Transactional<SqlDb>`, so
   an app's fast tests write through a transaction. Its `insert`, `update`, `upsert`,
   `insert_if_absent`, `find`, `exists` and `delete` hold rows as `MemoryRepository` does and see

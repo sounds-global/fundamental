@@ -164,6 +164,20 @@ async fn a_database_hands_out_each_models_repository() {
 }
 
 #[tokio::test]
+async fn a_transaction_writes_two_models_or_neither() {
+    let (schema, _) = on_ysql::<Note>().await;
+    let entries = <Entry as ModelSchema<SqlDb>>::table_schema();
+    for statement in render::create_all(&entries) {
+        schema
+            .pool()
+            .execute_ddl(&statement)
+            .await
+            .expect("the table exists");
+    }
+    support::a_transaction_writes_two_models_or_neither(schema.pool().clone()).await;
+}
+
+#[tokio::test]
 async fn a_unique_index_refuses_a_second_row_of_its_columns() {
     let (_schema, slugs) = on_ysql::<Slugged>().await;
     support::a_unique_index_refuses_a_second_row_of_its_columns(slugs).await;

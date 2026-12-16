@@ -211,6 +211,11 @@ async fn a_database_hands_out_each_models_repository() {
 }
 
 #[tokio::test]
+async fn a_transaction_writes_two_models_or_neither() {
+    support::a_transaction_writes_two_models_or_neither(MemoryDatabase::new()).await;
+}
+
+#[tokio::test]
 async fn a_unique_index_refuses_a_second_row_of_its_columns() {
     support::a_unique_index_refuses_a_second_row_of_its_columns(
         MemoryDatabase::new().repository::<Slugged>(),
@@ -467,6 +472,34 @@ async fn a_secret_column_is_refused_inside_a_transaction() {
         .expect("begin");
     let refused = tx.insert(&account).await.expect_err("no secrets");
     assert!(matches!(refused, DatabaseError::Configuration { .. }));
+}
+
+/// Memory only: a commit YugabyteDB would take is refused here, and nothing runs the closure again.
+#[tokio::test]
+async fn a_closure_whose_commit_is_refused_runs_once() {
+    use fundamental_db::{
+        IsolationLevel, KeyedRepository as _, Repository as _, RepositoryTransaction as _,
+    };
+    use fundamental_sql::{Repositories, RepositoriesTransaction as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (database, notes) = noted();
+    let mine = Note::new("mine", 1);
+    let theirs = Note::new("theirs", 2);
+    let runs = AtomicUsize::new(0);
+    let refused: DatabaseError =
+        Repositories::transaction(&database, IsolationLevel::Serializable, async |tx| {
+            runs.fetch_add(1, Ordering::Relaxed);
+            tx.rows::<Note>().insert(&mine).await?;
+            notes.insert(&theirs).await?;
+            Ok(())
+        })
+        .await
+        .expect_err("a conflicting commit");
+    assert!(refused.is_retryable());
+    assert_eq!(refused.error_code(), "DB_005");
+    assert_eq!(runs.load(Ordering::Relaxed), 1);
+    assert_eq!(notes.find(&mine.id).await.expect("find"), None);
 }
 
 /// Memory only: it refuses a commit over any row of a model written outside the transaction,
