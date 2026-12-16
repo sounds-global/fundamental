@@ -4,7 +4,6 @@
 # and the reason (the first path that needs a build, or the empty change) goes to stderr.
 # The case below is the whole list of what the build reads: a new Markdown file the build
 # includes (an `include_str!` of a `.md` outside these folders) is added to it.
-# See github-actions/required-checks in the shared practice notes (docs/agents/stack.md).
 set -u
 
 needs_build() {
