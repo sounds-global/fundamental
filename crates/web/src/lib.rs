@@ -18,6 +18,112 @@
 //! // `Farewell` is not mounted, so the `actions` module has no `farewell` stub:
 //! let _unmounted = actions::farewell;
 //! ```
+//!
+//! # Page data
+//!
+//! A page reads its data through a query hook. Declare an action that is a query (a `GET`
+//! action is one; `reactive(query)` makes any method one), list it in `mount_actions!`, and give
+//! the generated `actions::use_<name>()` to [`Query`]. The same code serves both sides:
+//!
+//! - On the server the query dispatches the action in process, through its middleware and with
+//!   no HTTP round trip, and its value is serialized into the page.
+//! - In the browser the query hydrates from that value instead of fetching again. It reads again
+//!   when its [`source`](ActionHook::source) changes and, under an [`AsyncDefaults`], after every
+//!   write a [`Mutation`] makes that went through.
+//!
+//! How a page uses a hook depends on what the data is to it:
+//!
+//! - **The page's own data**, what it is about and what names it: add
+//!   [`.blocking()`](ActionHook::blocking). The response waits for it, so the page's head can come
+//!   from it ([`PageContext::set_title`] inside the `<Query>`), and a failure answers the whole
+//!   page as a loader's [`PageRefusal`] does: the gate for a `401`, the not-found page for any
+//!   other client status, the error page for a server status.
+//! - **Secondary data** (a count, a sidebar, comments): the plain hook. It does not hold the
+//!   response; `<Query>` shows its pending view until the value is there.
+//! - **Data only the browser should read**: [`.local()`](ActionHook::local). The server never
+//!   runs it, so it cannot be `.blocking()`.
+//! - **A write**: an action that is a mutation (`POST`, `PUT`, `PATCH` or `DELETE`, or
+//!   `reactive(mutation)`) answering an [`Outcome`](fundamental_core::action::Outcome). Give its
+//!   `actions::use_<name>()` to [`Mutation`], whose children get a [`MutationScope`] to
+//!   [`submit`](MutationScope::submit) with.
+//!
+//! An action whose path has captures is called at a filled path with
+//! [`.at(..)`](ActionHook::at).
+//!
+//! ```
+//! use fundamental_core::AnyError;
+//! use fundamental_core::action::Outcome;
+//! use fundamental_macros::{action, mount_actions};
+//! use fundamental_web::prelude::*;
+//! use fundamental_web::{HttpContext, PageContext};
+//!
+//! #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+//! struct CommentPage {
+//!     number: u32,
+//! }
+//!
+//! // The page's own data.
+//! #[action(GET, "/api/project")]
+//! async fn project(_ctx: HttpContext<()>) -> Result<String, AnyError> {
+//!     Ok("Apollo".to_owned())
+//! }
+//!
+//! // Secondary data, read again when its input changes.
+//! #[action(GET, "/api/comments")]
+//! async fn comments(_ctx: HttpContext<()>, page: CommentPage) -> Result<Vec<String>, AnyError> {
+//!     Ok(vec![format!("comment on page {}", page.number)])
+//! }
+//!
+//! // A write: under an `<AsyncDefaults>`, every query reads again once it goes through.
+//! #[action(POST, "/api/project/name")]
+//! async fn rename(_ctx: HttpContext<()>, name: String) -> Result<Outcome<String>, AnyError> {
+//!     Ok(Outcome::changed(name))
+//! }
+//!
+//! mount_actions! { Project, Comments, Rename }
+//!
+//! #[component]
+//! fn ProjectPage() -> impl IntoView {
+//!     let project = actions::use_project().blocking();
+//!     let number = RwSignal::new(1);
+//!     let comments = actions::use_comments().source(move || CommentPage { number: number.get() });
+//!     let rename = actions::use_rename();
+//!     view! {
+//!         <Query resource=project let:name>
+//!             {expect_context::<PageContext>().set_title(name.clone())}
+//!             <h1>{name}</h1>
+//!         </Query>
+//!         <Query resource=comments let:list>
+//!             <ul>{list.into_iter().map(|comment| view! { <li>{comment}</li> }).collect_view()}</ul>
+//!         </Query>
+//!         <button on:click=move |_| number.update(|n| *n += 1)>"More"</button>
+//!         <Mutation mutation=rename let:scope>
+//!             <button on:click=move |_| scope.submit("Artemis".to_owned())>"Rename"</button>
+//!         </Mutation>
+//!     }
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! ## When a loader instead
+//!
+//! A `loader.rs` beside a page holds a [`Loader`]: a server function, given a [`LoadCx`], that
+//! loads the page's model before its view renders. Prefer a query hook, and write a loader only
+//! when one of these holds:
+//!
+//! 1. **The data must not be a public endpoint.** A query hook calls a mounted action, an HTTP
+//!    route the browser calls too; a loader runs only on the server, inside the page's request.
+//! 2. **The data depends on an object the page's policy granted.** A loader takes it as an
+//!    `Authorized<N, R>` argument ([`Granted`]), which only a guard of the page's route grants.
+//! 3. **A layout needs a model.** A `loader.rs` that exports `frame` loads it for the layout
+//!    beside it.
+//! 4. **It reads what only [`LoadCx`] offers**: the page's own URL query decoded and validated
+//!    ([`LoadCx::query`], answered as a `400` when it does not), or a route parameter a policy
+//!    declared public ([`LoadCx::public_param`], [`LoadCx::public_segment`]).
+//! 5. **The page is static**: its data never changes after a write and no island reads it, so
+//!    nothing in the browser would read it again.
+//!
+//! The same holds for [`PageData`], data a page loads on the server before its view.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![deny(rustdoc::broken_intra_doc_links)]
