@@ -24,6 +24,7 @@ fundamental_macros.workspace = true
 fundamental_sql = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
+fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
 chrono.workspace = true
 tracing.workspace = true
@@ -32,6 +33,8 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 [features]
 default = []
 sql = ["dep:fundamental_sql"]
+# Applies the SQL migrations to a memory database, for an app's tests.
+memory = ["sql", "dep:fundamental_sql_memory"]
 cql = ["dep:fundamental_cql"]
 offline = ["dep:fundamental_offline"]
 sync = ["dep:fundamental_sync", "offline"]
@@ -39,7 +42,7 @@ sync = ["dep:fundamental_sync", "offline"]
 test-support = ["fundamental_db/ephemeral", "fundamental_sql?/test-support", "fundamental_cql?/test-support"]
 
 [dev-dependencies]
-fundamental_db_migrator = { path = ".", features = ["sql", "cql", "offline", "sync", "test-support"] }
+fundamental_db_migrator = { path = ".", features = ["sql", "cql", "offline", "sync", "memory", "test-support"] }
 fundamental_macros.workspace = true
 tempfile.workspace = true
 fundamental_test_containers = { workspace = true, features = ["sql", "cql"] }

@@ -5,6 +5,9 @@
 //! are gone when it rolls back or is dropped. Every isolation level behaves as `SERIALIZABLE`, and
 //! a commit over rows written outside the transaction is refused as a retryable conflict.
 //!
+//! [`MemoryDatabase::apply_migrations`] keeps a record of applied migrations and the tables they
+//! leave, so an app's migration list is tested without an engine.
+//!
 //! Not supported: `SqlModelQuery`, `update_where`, savepoints, `Secret` columns and `read_by` row
 //! security. A transaction refuses `update_where`, savepoints and `Secret` columns with the same
 //! typed errors.
@@ -17,6 +20,7 @@ mod compare;
 mod kinds;
 mod matching;
 mod memory_database;
+mod memory_ledger;
 mod memory_repository;
 mod memory_transaction;
 mod reading;
