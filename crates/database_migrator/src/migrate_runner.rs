@@ -26,6 +26,8 @@ use fundamental_sql::migration::SqlIntrospector;
 use fundamental_sql::runner::SqlMigrator;
 #[cfg(feature = "sql")]
 use fundamental_sql::{SqlError, SqlPool};
+#[cfg(feature = "memory")]
+use fundamental_sql_memory::MemoryDatabase;
 
 use fundamental_db::DatabaseError;
 #[cfg(any(feature = "sql", feature = "cql"))]
@@ -219,6 +221,34 @@ impl MigrateRunner {
             .passing(self.retirements())
             .apply_all(pool, &pairs)
             .await
+            .map_err(crate::resolve::from_sql)?;
+        Span::current().record("applied", applied.len());
+        Ok(applied)
+    }
+
+    /// [`apply_sql`](Self::apply_sql) on a [`MemoryDatabase`], so an app tests its own set
+    /// list and migration directory with no engine: the same files in the same order, judged
+    /// by the same guard, each applied once. No SQL runs.
+    ///
+    /// # Errors
+    /// Returns a [`MigrationError`](fundamental_db::migration::MigrationError) if a migration
+    /// file cannot be read, the guard refuses one, or an applied one has changed; nothing is
+    /// applied then.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "one call; the span's error event expansion is counted"
+    )]
+    #[instrument(skip(self, database), fields(applied = Empty), err(Debug))]
+    #[cfg(feature = "memory")]
+    pub fn apply_memory(&self, database: &MemoryDatabase) -> MigrationResult<Vec<String>> {
+        self.judge_sql()?;
+        let files = self.pending_files(MigrationDatabase::SqlDb)?;
+        let pairs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let applied = database
+            .apply_migrations(&pairs)
             .map_err(crate::resolve::from_sql)?;
         Span::current().record("applied", applied.len());
         Ok(applied)

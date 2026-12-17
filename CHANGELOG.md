@@ -9,6 +9,13 @@ The first public release.
 
 ### Added
 
+- `MigrateRunner::apply_memory` applies an app's SQL migrations to a
+  `fundamental_sql_memory::MemoryDatabase`, so the set list a migration binary runs is tested
+  with no engine: the same files in the same order, judged by the same guard, each applied once,
+  and an edited applied one refused. `MemoryDatabase::applied_migrations` and `tables` say what
+  is there; no SQL runs. It comes with fundamental's `migrator` and `sql-memory` features
+  together (`fundamental_db_migrator`'s `memory`). `MemoryDatabase::apply_migrations` is the
+  record underneath.
 - `QueryExecutor::execute_across_leading_keys`, `execute_one_across_leading_keys` and
   `count_across_leading_keys` read a composite-key model over every leading key, such as every
   tenant's rows for staff or a background job. A tenant's own read still pins its key with

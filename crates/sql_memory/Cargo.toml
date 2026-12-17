@@ -26,6 +26,8 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fundamental_db_migrator = { workspace = true, features = ["memory"] }
+tempfile.workspace = true
 fundamental_macros.workspace = true
 fundamental_encryption.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
