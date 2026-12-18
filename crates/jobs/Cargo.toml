@@ -18,6 +18,9 @@ workspace = true
 [features]
 # Never enabled in a release build: its drain leaves jobs unfired.
 test-support = []
+# `ScheduleJobs` over a `MemoryTransaction`, for an app's tests: turn it on under
+# `[dev-dependencies]` only, since a memory database forgets everything when dropped.
+sql-memory = ["dep:fundamental_sql_memory"]
 
 [dependencies]
 fundamental_core = { workspace = true, features = ["chrono"] }
@@ -25,6 +28,7 @@ fundamental_macros.workspace = true
 fundamental_command.workspace = true
 fundamental_db.workspace = true
 fundamental_sql.workspace = true
+fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_encryption.workspace = true
 fundamental_runtime = { workspace = true, features = ["db"] }
 blake3 = { workspace = true }
@@ -36,7 +40,7 @@ tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-fundamental_jobs = { path = ".", features = ["test-support"] }
+fundamental_jobs = { path = ".", features = ["test-support", "sql-memory"] }
 fundamental_db_migrator = { workspace = true, features = ["sql", "test-support"] }
 fundamental_observability = { workspace = true, features = ["testing"] }
 fundamental_test_containers = { workspace = true, features = ["sql"] }

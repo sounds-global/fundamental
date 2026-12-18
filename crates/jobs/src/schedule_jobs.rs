@@ -225,7 +225,7 @@ impl ScheduleJobs for SqlTransaction {
 
 /// Refuses a repeating kind: its schedule is the jobs surface's, so application code can neither
 /// knock it off its grid nor stop it.
-fn refuse_repeating<K: JobKind>(kind: K) -> Result<(), JobError> {
+pub(crate) fn refuse_repeating<K: JobKind>(kind: K) -> Result<(), JobError> {
     if kind.every().is_some() {
         return Err(JobError::RepeatingKind {
             kind: kind.value().to_owned(),
@@ -259,6 +259,15 @@ async fn after_the_retention_floor<K: JobKind>(
         .await
         .map_err(|cause| JobError::ClockUnavailable { cause })?
         .to_utc();
+    past_the_retention_floor(now, kind, due)
+}
+
+/// Refuses a `due` older than the fired-job retention window before `now`.
+pub(crate) fn past_the_retention_floor<K: JobKind>(
+    now: DateTime<Utc>,
+    kind: K,
+    due: DateTime<Utc>,
+) -> Result<(), JobError> {
     if now
         .checked_sub_signed(JobsSettings::min_retention())
         .is_some_and(|floor| due < floor)
@@ -286,7 +295,7 @@ pub(crate) fn in_range<K: JobKind>(kind: K, due: DateTime<Utc>) -> Result<DateTi
     }
 }
 
-fn answered(outcome: Scheduled) -> Scheduled {
+pub(crate) fn answered(outcome: Scheduled) -> Scheduled {
     let name = match outcome {
         Scheduled::Created => "created",
         Scheduled::Moved { .. } => "moved",

@@ -1,25 +1,46 @@
+use std::sync::OnceLock;
+
 use chrono::{DateTime, Duration, NaiveDate, TimeZone as _, Utc};
 use fundamental_db::{DatabaseError, DatabaseResult, FilterValue};
+use fundamental_encryption::KeyManager;
 use fundamental_sql::sqlx::encode::IsNull;
 use fundamental_sql::sqlx::postgres::PgArgumentBuffer;
 use fundamental_sql::sqlx::{Encode, Postgres, Type, TypeInfo as _};
 use fundamental_sql::{BindValues, ToRow};
 
+use tracing::error;
+
 use crate::Held;
 
 /// The values of `model`'s columns, in [`ToRow::columns`] order.
+///
+/// An outbox model's rows are sealed as they are written; the memory database keeps the model
+/// itself and never reads the seal back, so one fixed local key serves every database.
 ///
 /// # Errors
 ///
 /// [`DatabaseError::Configuration`] for a model with a `Secret` column, or a value that cannot encode itself.
 pub(crate) fn cells_of<M: ToRow>(model: &M) -> DatabaseResult<Vec<FilterValue>> {
     let capture = model
-        .bind_to_encrypted(Capture::default(), None)
+        .bind_to_encrypted(Capture::default(), outbox_seal())
         .map_err(|error| DatabaseError::configuration(error.to_string()))?;
     match capture.refused {
         Some(refused) => Err(DatabaseError::configuration(refused)),
         None => Ok(capture.cells),
     }
+}
+
+/// The key outbox rows are sealed with in memory, or `None` when it cannot be built.
+fn outbox_seal() -> Option<&'static KeyManager> {
+    static SEAL: OnceLock<Option<KeyManager>> = OnceLock::new();
+    SEAL.get_or_init(|| {
+        KeyManager::builder()
+            .with_local_key(KeyManager::OUTBOX_SEAL_KEY, &[0x51; 32])
+            .build()
+            .inspect_err(|cause| error!(%cause, "the memory outbox seal key was not built"))
+            .ok()
+    })
+    .as_ref()
 }
 
 /// Where the column `name` stands among a row of `M`'s cells; a soft-deleted model's deletion column comes last.

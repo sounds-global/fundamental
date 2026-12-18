@@ -51,6 +51,8 @@ mod mounted_jobs;
 mod report_unserved_kinds;
 mod rescheduled;
 mod schedule_jobs;
+#[cfg(feature = "sql-memory")]
+mod schedule_jobs_in_memory;
 mod scheduled;
 mod scheduled_job;
 mod served_sets;

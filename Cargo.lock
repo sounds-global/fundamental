@@ -3265,6 +3265,7 @@ dependencies = [
  "fundamental_observability",
  "fundamental_runtime",
  "fundamental_sql",
+ "fundamental_sql_memory",
  "fundamental_test_containers",
  "futures",
  "serde",

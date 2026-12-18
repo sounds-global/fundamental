@@ -19,6 +19,7 @@ workspace = true
 fundamental_core.workspace = true
 fundamental_db.workspace = true
 fundamental_sql.workspace = true
+fundamental_encryption.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
@@ -29,7 +30,6 @@ tracing.workspace = true
 fundamental_db_migrator = { workspace = true, features = ["memory"] }
 tempfile.workspace = true
 fundamental_macros.workspace = true
-fundamental_encryption.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
 fundamental_test_containers = { workspace = true, features = ["sql"] }
