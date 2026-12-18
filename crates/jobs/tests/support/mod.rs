@@ -16,6 +16,8 @@ mod drain;
 #[warn(unused_imports)]
 mod effects;
 #[warn(unused_imports)]
+mod leasing;
+#[warn(unused_imports)]
 mod parking;
 #[warn(unused_imports)]
 mod recording;
@@ -35,6 +37,7 @@ mod stored_jobs;
 pub use deadlines::{Deadline, OldDeadline, Ticking};
 pub use drain::{drain, drain_until_idle, quick};
 pub use effects::{Effect, effects, effects_for};
+pub use leasing::{claim, past_the_lease};
 pub use parking::Parking;
 pub use recording::{HandlerRefused, Recording};
 pub use scheduling::{database_now, schedule, schedule_at, schedule_created_at, subject};

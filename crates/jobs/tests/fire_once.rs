@@ -7,37 +7,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use fundamental_core::model::SqlDb;
-use fundamental_db::{ConstraintKind, OutboxClaimer};
-use fundamental_jobs::{FireOutcome, JobBucket, JobRelay, JobScope, ScheduledJob};
+use fundamental_db::ConstraintKind;
+use fundamental_jobs::{FireOutcome, JobRelay};
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::{SqlError, SqlPool};
 use support::{
-    Deadline, Parking, Recording, database_now, drain, drain_until_idle, effects, effects_for, job,
-    quick, schedule_created_at, subject,
+    Deadline, Parking, Recording, claim, database_now, drain, drain_until_idle, effects,
+    effects_for, job, past_the_lease, quick, schedule_created_at, subject,
 };
 use tokio::sync::Notify;
 
 async fn schedule(pool: &SqlPool, name: &str, due: DateTime<Utc>) {
     schedule_created_at(pool, Deadline::HoldLapse, &subject(name), due).await;
-}
-
-/// Claims `name`'s job as a worker would, leasing it until `lease` past `now`.
-async fn claim(pool: &SqlPool, name: &str, now: DateTime<Utc>, lease: TimeDelta) -> ScheduledJob {
-    let scope = JobScope::of::<Deadline>().in_bucket(JobBucket::of(&subject(name)));
-    let claim = OutboxClaimer::<ScheduledJob, SqlDb>::claim(pool, &scope, 10, now, now + lease)
-        .await
-        .expect("a claim");
-    claim
-        .rows
-        .into_iter()
-        .find(|row| row.subject() == name)
-        .expect("the job is claimed")
-}
-
-/// Waits past a one-second lease by the database's clock.
-async fn past_the_lease() {
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
 }
 
 #[tokio::test]
@@ -86,7 +67,7 @@ async fn a_worker_killed_after_claim_leaves_the_job_to_another_replica() {
     // The worker holding the claim dies before relaying anything.
     let claimed_at = database_now(&pool).await;
     let lease = TimeDelta::seconds(10);
-    let _abandoned = claim(&pool, "hold/1", claimed_at, lease).await;
+    let _abandoned = claim::<Deadline>(&pool, "hold/1", claimed_at, lease).await;
     let other = drain(&pool, Recording::new());
     drain_until_idle(&other).await;
     assert!(
@@ -144,7 +125,7 @@ async fn a_paused_worker_whose_lease_lapsed_never_fires_again() {
     let (_schema, pool) = support::schema_with_jobs().await;
     let now = database_now(&pool).await;
     schedule(&pool, "hold/1", now - TimeDelta::seconds(1)).await;
-    let paused = claim(&pool, "hold/1", now, TimeDelta::seconds(1)).await;
+    let paused = claim::<Deadline>(&pool, "hold/1", now, TimeDelta::seconds(1)).await;
 
     past_the_lease().await;
     drain_until_idle(&drain(&pool, Recording::new())).await;
@@ -162,10 +143,10 @@ async fn a_paused_worker_is_superseded_by_the_claim_that_took_its_job() {
     let (_schema, pool) = support::schema_with_jobs().await;
     let now = database_now(&pool).await;
     schedule(&pool, "hold/1", now - TimeDelta::seconds(1)).await;
-    let paused = claim(&pool, "hold/1", now, TimeDelta::seconds(1)).await;
+    let paused = claim::<Deadline>(&pool, "hold/1", now, TimeDelta::seconds(1)).await;
 
     past_the_lease().await;
-    let _reclaimed = claim(
+    let _reclaimed = claim::<Deadline>(
         &pool,
         "hold/1",
         database_now(&pool).await,
@@ -189,7 +170,7 @@ async fn a_job_never_fires_before_its_due_time_by_the_database_clock() {
     schedule(&pool, "hold/1", due).await;
 
     // A replica whose clock runs two hours ahead claims the job early.
-    let early = claim(
+    let early = claim::<Deadline>(
         &pool,
         "hold/1",
         now + TimeDelta::hours(2),
