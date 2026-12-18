@@ -9,6 +9,9 @@ The first public release.
 
 ### Added
 
+- `DateTimeFormatter` writes Spanish: `DateTimeFormatter::new` returns a formatter for an `es`
+  locale, which writes dates as CLDR 48.2.1 does (`8 de octubre de 2026` for `DateStyle::Long`)
+  and relative phrases in CLDR's Spanish words (`anteayer`, `dentro de 3 días`, `hace 4 meses`).
 - The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
   as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what
   is not, the poll interval as the floor, the refusals and running one by hand, retiring one with

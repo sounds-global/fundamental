@@ -27,7 +27,8 @@ struct Plural {
     special: &'static [(PluralCategory, &'static str)],
 }
 
-/// A language whose numbers fall in `one` or `other`, as both `nl` and `en` do.
+/// A pattern for `one` and one for every other category. `en`, `nl` and `es` need no more: CLDR
+/// gives Spanish's `many` no relative pattern of its own, so it takes `other`'s.
 macro_rules! plural {
     ($one:literal, $other:literal) => {
         Plural {
@@ -45,7 +46,7 @@ const fn unit(named: &'static [(i8, &'static str)], future: Plural, past: Plural
     }
 }
 
-const TABLE: [RelativeWords; 2] = [
+const TABLE: [RelativeWords; 3] = [
     RelativeWords {
         language: "en",
         units: [
@@ -126,6 +127,59 @@ const TABLE: [RelativeWords; 2] = [
             ),
         ],
     },
+    RelativeWords {
+        language: "es",
+        units: [
+            unit(
+                &[(0, "este minuto")],
+                plural!("dentro de {0} minuto", "dentro de {0} minutos"),
+                plural!("hace {0} minuto", "hace {0} minutos"),
+            ),
+            unit(
+                &[(0, "esta hora")],
+                plural!("dentro de {0} hora", "dentro de {0} horas"),
+                plural!("hace {0} hora", "hace {0} horas"),
+            ),
+            unit(
+                &[
+                    (-2, "anteayer"),
+                    (-1, "ayer"),
+                    (0, "hoy"),
+                    (1, "mañana"),
+                    (2, "pasado mañana"),
+                ],
+                plural!("dentro de {0} día", "dentro de {0} días"),
+                plural!("hace {0} día", "hace {0} días"),
+            ),
+            unit(
+                &[
+                    (-1, "la semana pasada"),
+                    (0, "esta semana"),
+                    (1, "la próxima semana"),
+                ],
+                plural!("dentro de {0} semana", "dentro de {0} semanas"),
+                plural!("hace {0} semana", "hace {0} semanas"),
+            ),
+            unit(
+                &[
+                    (-1, "el mes pasado"),
+                    (0, "este mes"),
+                    (1, "el próximo mes"),
+                ],
+                plural!("dentro de {0} mes", "dentro de {0} meses"),
+                plural!("hace {0} mes", "hace {0} meses"),
+            ),
+            unit(
+                &[
+                    (-1, "el año pasado"),
+                    (0, "este año"),
+                    (1, "el próximo año"),
+                ],
+                plural!("dentro de {0} año", "dentro de {0} años"),
+                plural!("hace {0} año", "hace {0} años"),
+            ),
+        ],
+    },
 ];
 
 impl RelativeWords {
@@ -170,7 +224,7 @@ mod tests {
     /// The `icu_datetime_data` release carrying CLDR [`CLDR_VERSION`]: the lockfile test holds the pin.
     const ICU_DATA_VERSION: &str = "2.3.0";
 
-    /// CLDR 48.2.1's `dateFields` (long forms), from `cldr-json/cldr-dates-full/main/{en,nl}`.
+    /// CLDR 48.2.1's `dateFields` (long forms), from `cldr-json/cldr-dates-full/main/{en,nl,es}`.
     const CLDR_NAMED: &[(&str, RelativeUnit, i64, &str)] = &[
         ("en", RelativeUnit::Minute, 0, "this minute"),
         ("en", RelativeUnit::Hour, 0, "this hour"),
@@ -202,6 +256,22 @@ mod tests {
         ("nl", RelativeUnit::Year, -1, "vorig jaar"),
         ("nl", RelativeUnit::Year, 0, "dit jaar"),
         ("nl", RelativeUnit::Year, 1, "volgend jaar"),
+        ("es", RelativeUnit::Minute, 0, "este minuto"),
+        ("es", RelativeUnit::Hour, 0, "esta hora"),
+        ("es", RelativeUnit::Day, -2, "anteayer"),
+        ("es", RelativeUnit::Day, -1, "ayer"),
+        ("es", RelativeUnit::Day, 0, "hoy"),
+        ("es", RelativeUnit::Day, 1, "mañana"),
+        ("es", RelativeUnit::Day, 2, "pasado mañana"),
+        ("es", RelativeUnit::Week, -1, "la semana pasada"),
+        ("es", RelativeUnit::Week, 0, "esta semana"),
+        ("es", RelativeUnit::Week, 1, "la próxima semana"),
+        ("es", RelativeUnit::Month, -1, "el mes pasado"),
+        ("es", RelativeUnit::Month, 0, "este mes"),
+        ("es", RelativeUnit::Month, 1, "el próximo mes"),
+        ("es", RelativeUnit::Year, -1, "el año pasado"),
+        ("es", RelativeUnit::Year, 0, "este año"),
+        ("es", RelativeUnit::Year, 1, "el próximo año"),
     ];
 
     const CLDR_PATTERNS: &[(&str, RelativeUnit, bool, PluralCategory, &str)] = &[
@@ -541,6 +611,174 @@ mod tests {
             PluralCategory::Other,
             "{0} jaar geleden",
         ),
+        (
+            "es",
+            RelativeUnit::Minute,
+            true,
+            PluralCategory::One,
+            "dentro de {0} minuto",
+        ),
+        (
+            "es",
+            RelativeUnit::Minute,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} minutos",
+        ),
+        (
+            "es",
+            RelativeUnit::Minute,
+            false,
+            PluralCategory::One,
+            "hace {0} minuto",
+        ),
+        (
+            "es",
+            RelativeUnit::Minute,
+            false,
+            PluralCategory::Other,
+            "hace {0} minutos",
+        ),
+        (
+            "es",
+            RelativeUnit::Hour,
+            true,
+            PluralCategory::One,
+            "dentro de {0} hora",
+        ),
+        (
+            "es",
+            RelativeUnit::Hour,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} horas",
+        ),
+        (
+            "es",
+            RelativeUnit::Hour,
+            false,
+            PluralCategory::One,
+            "hace {0} hora",
+        ),
+        (
+            "es",
+            RelativeUnit::Hour,
+            false,
+            PluralCategory::Other,
+            "hace {0} horas",
+        ),
+        (
+            "es",
+            RelativeUnit::Day,
+            true,
+            PluralCategory::One,
+            "dentro de {0} día",
+        ),
+        (
+            "es",
+            RelativeUnit::Day,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} días",
+        ),
+        (
+            "es",
+            RelativeUnit::Day,
+            false,
+            PluralCategory::One,
+            "hace {0} día",
+        ),
+        (
+            "es",
+            RelativeUnit::Day,
+            false,
+            PluralCategory::Other,
+            "hace {0} días",
+        ),
+        (
+            "es",
+            RelativeUnit::Week,
+            true,
+            PluralCategory::One,
+            "dentro de {0} semana",
+        ),
+        (
+            "es",
+            RelativeUnit::Week,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} semanas",
+        ),
+        (
+            "es",
+            RelativeUnit::Week,
+            false,
+            PluralCategory::One,
+            "hace {0} semana",
+        ),
+        (
+            "es",
+            RelativeUnit::Week,
+            false,
+            PluralCategory::Other,
+            "hace {0} semanas",
+        ),
+        (
+            "es",
+            RelativeUnit::Month,
+            true,
+            PluralCategory::One,
+            "dentro de {0} mes",
+        ),
+        (
+            "es",
+            RelativeUnit::Month,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} meses",
+        ),
+        (
+            "es",
+            RelativeUnit::Month,
+            false,
+            PluralCategory::One,
+            "hace {0} mes",
+        ),
+        (
+            "es",
+            RelativeUnit::Month,
+            false,
+            PluralCategory::Other,
+            "hace {0} meses",
+        ),
+        (
+            "es",
+            RelativeUnit::Year,
+            true,
+            PluralCategory::One,
+            "dentro de {0} año",
+        ),
+        (
+            "es",
+            RelativeUnit::Year,
+            true,
+            PluralCategory::Other,
+            "dentro de {0} años",
+        ),
+        (
+            "es",
+            RelativeUnit::Year,
+            false,
+            PluralCategory::One,
+            "hace {0} año",
+        ),
+        (
+            "es",
+            RelativeUnit::Year,
+            false,
+            PluralCategory::Other,
+            "hace {0} años",
+        ),
     ];
 
     #[test]
@@ -558,7 +796,7 @@ mod tests {
     #[test]
     #[expect(clippy::excessive_nesting, reason = "readability baseline")]
     fn every_named_distance_is_cldrs_and_no_other_is_named() {
-        for language in ["en", "nl"] {
+        for language in ["en", "nl", "es"] {
             let words = RelativeWords::for_language(language).expect("carried");
             for unit in RelativeUnit::ALL {
                 for amount in -3..=3 {
@@ -582,7 +820,11 @@ mod tests {
         for words in &TABLE {
             for unit in RelativeUnit::ALL {
                 for future in [true, false] {
-                    for category in [PluralCategory::One, PluralCategory::Other] {
+                    for category in [
+                        PluralCategory::One,
+                        PluralCategory::Many,
+                        PluralCategory::Other,
+                    ] {
                         let pattern = words.pattern(unit, future, category);
                         assert_eq!(
                             pattern.matches("{0}").count(),
@@ -602,6 +844,11 @@ mod tests {
         assert_eq!(
             nl.pattern(RelativeUnit::Day, true, PluralCategory::Few),
             "over {0} dagen"
+        );
+        let es = RelativeWords::for_language("es").expect("es is carried");
+        assert_eq!(
+            es.pattern(RelativeUnit::Day, true, PluralCategory::Many),
+            "dentro de {0} días"
         );
     }
 

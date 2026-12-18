@@ -429,7 +429,7 @@ mod tests {
         utc(2026, 10, 8, 12, 5, 0)
     }
 
-    // Expected strings are CLDR 48.2.1's, for `nl` and `en-GB`.
+    // Expected strings are CLDR 48.2.1's, for `nl`, `en-GB` and `es-ES`.
 
     #[test]
     fn nl_nl_writes_every_date_style_as_cldr_does() {
@@ -457,6 +457,20 @@ mod tests {
         assert_eq!(en.date(thursday(), DateStyle::Short), "08/10/2026");
         assert_eq!(en.day(thursday(), DayStyle::Long), "Thursday 8 October");
         assert_eq!(en.day(thursday(), DayStyle::Medium), "Thu 8 Oct");
+    }
+
+    #[test]
+    fn es_es_writes_every_date_style_as_cldr_does() {
+        let es = formatter("es-ES");
+        assert_eq!(
+            es.date(thursday(), DateStyle::Full),
+            "jueves, 8 de octubre de 2026"
+        );
+        assert_eq!(es.date(thursday(), DateStyle::Long), "8 de octubre de 2026");
+        assert_eq!(es.date(thursday(), DateStyle::Medium), "8 oct 2026");
+        assert_eq!(es.date(thursday(), DateStyle::Short), "8/10/26");
+        assert_eq!(es.day(thursday(), DayStyle::Long), "jueves, 8 de octubre");
+        assert_eq!(es.day(thursday(), DayStyle::Medium), "jue, 8 oct");
     }
 
     #[test]
@@ -597,6 +611,23 @@ mod tests {
         assert_eq!(nl.relative(0, RelativeUnit::Year), "dit jaar");
         assert_eq!(nl.relative(10, RelativeUnit::Year), "over 10 jaar");
         assert_eq!(nl.relative(1_000, day), "over 1.000 dagen");
+    }
+
+    #[test]
+    fn relative_phrases_use_cldrs_words_and_plurals_in_es() {
+        let es = formatter("es-ES");
+        let day = RelativeUnit::Day;
+        assert_eq!(es.relative(-2, day), "anteayer");
+        assert_eq!(es.relative(-1, day), "ayer");
+        assert_eq!(es.relative(0, day), "hoy");
+        assert_eq!(es.relative(1, day), "mañana");
+        assert_eq!(es.relative(2, day), "pasado mañana");
+        assert_eq!(es.relative(3, day), "dentro de 3 días");
+        assert_eq!(es.relative(-1, RelativeUnit::Hour), "hace 1 hora");
+        assert_eq!(es.relative(1, RelativeUnit::Week), "la próxima semana");
+        assert_eq!(es.relative(-4, RelativeUnit::Month), "hace 4 meses");
+        // A million is Spanish's `many`, which has no pattern of its own.
+        assert_eq!(es.relative(1_000_000, day), "dentro de 1.000.000 días");
     }
 
     #[test]
