@@ -1,4 +1,4 @@
-error: `lapseHold` is not a job name: a stored name is [a-z][a-z0-9._-]{0,63}; name the job with `#[job(name = "…")]`
+error: the function's name `lapseHold` is not a valid job name: a stored name starts with a lowercase letter and holds at most 64 of `a-z`, `0-9`, `.`, `_` and `-`; give the job one with `name = "…"`
   --> tests/compile_fail/job_whose_function_name_cannot_be_stored.rs:12:10
    |
 12 | async fn lapseHold(

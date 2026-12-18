@@ -45,6 +45,46 @@ use crate::{Fire, FiringJob, JobContext, JobKind};
 /// );
 /// ```
 ///
+/// `every` makes the job a repeating one: a whole number and one unit, `s`, `m`, `h` or `d`, from
+/// one second to 366 days. The jobs surface arms it and fires it on its grid, so the app
+/// schedules nothing; scheduling, moving or cancelling its marker by hand is refused. It combines
+/// with `name` and `isolation`, in any order:
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use fundamental_core::AnyError;
+/// use fundamental_jobs::{Fire, FiringJob, JobContext, JobKind};
+/// use fundamental_macros::job;
+///
+/// struct App;
+///
+/// #[job(every = "1m", name = "billing.tick")]
+/// async fn billing_tick(
+///     _ctx: JobContext<'_, App>,
+///     _job: &FiringJob<BillingTick>,
+/// ) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+///
+/// assert_eq!(BillingTick.every(), Some(Duration::from_secs(60)));
+/// ```
+///
+/// An interval that is not in that spelling, or lies outside those bounds, does not compile:
+///
+/// ```compile_fail
+/// use fundamental_core::AnyError;
+/// use fundamental_jobs::{Fire, FiringJob, JobContext};
+/// use fundamental_macros::job;
+///
+/// struct App;
+///
+/// #[job(every = "0s")]
+/// async fn tick(_ctx: JobContext<'_, App>, _job: &FiringJob<Tick>) -> Result<Fire, AnyError> {
+///     Ok(Fire::Done)
+/// }
+/// ```
+///
 /// A function that is not `async fn(JobContext<'_, State>, &FiringJob<Marker>) ->
 /// Result<Fire, AnyError>` does not compile:
 ///

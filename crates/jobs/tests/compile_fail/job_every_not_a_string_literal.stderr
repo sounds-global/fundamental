@@ -1,0 +1,19 @@
+error: expected string literal
+  --> tests/compile_fail/job_every_not_a_string_literal.rs:11:15
+   |
+11 | #[job(every = MINUTE)]
+   |               ^^^^^^
+
+warning: unused import: `fundamental_core::AnyError`
+ --> tests/compile_fail/job_every_not_a_string_literal.rs:3:5
+  |
+3 | use fundamental_core::AnyError;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Fire`, `FiringJob`, and `JobContext`
+ --> tests/compile_fail/job_every_not_a_string_literal.rs:4:24
+  |
+4 | use fundamental_jobs::{Fire, FiringJob, JobContext};
+  |                        ^^^^  ^^^^^^^^^  ^^^^^^^^^^

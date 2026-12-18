@@ -21,8 +21,8 @@ use fundamental_macros::{job, mount_jobs};
 use fundamental_runtime::{OutboxDrain, Surface};
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Effect, HandlerRefused, Recording, Step, count_jobs, database_now, drain_until_idle,
-    effects, quick, schedule, schema_with_jobs, subject, unserved_errors,
+    Deadline, Effect, HandlerRefused, Recording, Step, Ticking, count_jobs, database_now,
+    drain_until_idle, effects, quick, schedule, schema_with_jobs, subject, unserved_errors,
 };
 use tokio::time::sleep;
 use tracing_test::traced_test;
@@ -124,6 +124,15 @@ async fn lapse_hold_again(
 async fn lapse_as_the_enum_does(
     ctx: JobContext<'_, App>,
     job: &FiringJob<LapseAsTheEnumDoes>,
+) -> Result<Fire, AnyError> {
+    record(ctx, job).await
+}
+
+/// Repeats every second, mounted by hand in the tests that fire it.
+#[job(name = "second.tick", every = "1s")]
+async fn second_tick(
+    ctx: JobContext<'_, App>,
+    job: &FiringJob<SecondTick>,
 ) -> Result<Fire, AnyError> {
     record(ctx, job).await
 }
@@ -391,6 +400,60 @@ async fn a_function_job_and_an_enum_job_fire_on_one_surface() {
         ["hold.lapse", "invoice.reminder", "lapse_hold"],
         "each style fired its own job once"
     );
+}
+
+#[tokio::test]
+async fn a_repeating_job_function_is_armed_and_fired_on_a_surface_beside_a_repeating_enum_kind() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let surface = JobsSurface::<Ticking, Recording>::new(
+        "jobs",
+        pool.clone(),
+        Recording::new(),
+        JobsSettings {
+            poll_interval_ms: 100,
+            ..quick()
+        },
+    )
+    .expect("a surface of enum-based kinds")
+    .serving_mounted(JobMounts::new(App::done()).mount::<SecondTick>())
+    .expect("the same surface, also firing the repeating function");
+    let guard = Box::new(surface).start().await.expect("started");
+
+    let mut kinds = Vec::new();
+    for _ in 0..80 {
+        kinds = effects(&pool).await.into_iter().map(|e| e.kind).collect();
+        if kinds.iter().any(|k| k == "second.tick") && kinds.iter().any(|k| k == "tick.two-seconds")
+        {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    let armed = row(&pool, SecondTick, &subject("second.tick")).await;
+    guard.stop().await.expect("a clean stop");
+
+    assert!(kinds.iter().any(|k| k == "second.tick"), "{kinds:?}");
+    assert!(kinds.iter().any(|k| k == "tick.two-seconds"), "{kinds:?}");
+    assert_eq!(
+        armed.expect("one row").fired_at(),
+        None,
+        "never a tombstone"
+    );
+}
+
+#[tokio::test]
+async fn scheduling_a_repeating_job_functions_marker_by_hand_is_refused() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let due = database_now(&pool).await;
+
+    let refused = pool
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.schedule(SecondTick, &subject("second.tick"), due).await
+        })
+        .await
+        .expect_err("refused");
+
+    assert_eq!(refused.error_code(), "JOBS_025");
+    assert_eq!(count_jobs(&pool).await, 0);
 }
 
 #[tokio::test]
