@@ -10,7 +10,7 @@ use crate::JobsContext;
 
 /// The `jobs:<name>` commands: `fun run jobs:<name> --subject <id>` fires the mounted job
 /// `<name>` about the record `<id>` once, in the command's own process, and prints what the
-/// attempt found.
+/// attempt found. A repeating job takes no `--subject`: `fun run jobs:<name>`.
 ///
 /// One command serves every mounted job, so an application writes no command per job. It lists
 /// this one entry in `commands_main!`, over a context that implements [`JobsContext`]:
@@ -40,12 +40,17 @@ use crate::JobsContext;
 /// it as `jobs:<name>`, and `fun run --list --verify` expects the binary to register `jobs:*`.
 ///
 /// A name that is not mounted is refused with the mounted names, a missing `--subject` is
-/// refused, and a job that fails exits non-zero with its error code. See
+/// refused for a one-shot job, and a job that fails exits non-zero with its error code. A
+/// repeating job is fired with no `--subject` (one is refused); it prints `repeated` and stays on
+/// its grid. See
 /// [`ManualJobs::fire`](crate::ManualJobs::fire).
 pub fn jobs_command<C: JobsContext + Sync>() -> Command<C> {
     Command::for_namespace(
         "jobs",
-        Some("Fire a mounted job once: `fun run jobs:<name> --subject <id>`"),
+        Some(
+            "Fire a mounted job once: `fun run jobs:<name> --subject <id>` (a repeating job takes no \
+             `--subject`)",
+        ),
         |ctx, name, args| Box::pin(fire(ctx, name, args)),
     )
 }
@@ -62,11 +67,7 @@ async fn fire<C: JobsContext + Sync>(
         .fire(&name, subject)
         .await
         .map_err(|error| CommandError::Other(AnyError::new(error)))?;
-    writeln!(
-        stdout().lock(),
-        "{name} {}: {}",
-        subject.unwrap_or_default(),
-        outcome.as_str()
-    )
-    .map_err(|error| CommandError::msg(format!("writing: {error}")))
+    let subject = subject.map(|id| format!(" {id}")).unwrap_or_default();
+    writeln!(stdout().lock(), "{name}{subject}: {}", outcome.as_str())
+        .map_err(|error| CommandError::msg(format!("writing: {error}")))
 }

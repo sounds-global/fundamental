@@ -273,6 +273,19 @@ pub enum JobError {
         kind: String,
     },
 
+    /// A repeating job was fired by hand with a subject. It has one row, about its own name, so
+    /// nothing was written.
+    #[error(
+        code = "JOBS_026",
+        message = "A repeating job takes no subject",
+        developer_message = "job `{name}` repeats and has no subject; fire it by hand without `--subject`",
+        status = 400
+    )]
+    RepeatingSubject {
+        /// Which job.
+        name: String,
+    },
+
     /// A store error, as it arrives: one raised by the caller's own transaction's begin or commit.
     #[error(transparent)]
     Store(#[from] DatabaseError),
@@ -427,6 +440,13 @@ mod tests {
                 },
                 "JOBS_025",
                 500,
+            ),
+            (
+                JobError::RepeatingSubject {
+                    name: "tick.minute".into(),
+                },
+                "JOBS_026",
+                400,
             ),
         ];
         for (error, code, status) in cases {

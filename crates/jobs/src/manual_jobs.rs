@@ -14,6 +14,7 @@ use fundamental_sql::{ClusterTime, SqlPool, SqlTransaction};
 use tracing::field::{Empty, display};
 use tracing::{Span, info, instrument, warn};
 
+use crate::arm_repeating::{RepeatingKind, arm_repeating};
 use crate::schedule_jobs::{due_assignments, key};
 use crate::served_sets::ServedSets;
 use crate::{
@@ -66,6 +67,7 @@ pub struct ManualJobs {
     relay: JobRelay<MountedJobs, MountedJobs>,
     scope: JobScope,
     settings: JobsSettings,
+    repeating: Vec<RepeatingKind>,
 }
 
 impl ManualJobs {
@@ -90,8 +92,10 @@ impl ManualJobs {
 
     /// The jobs of `sets`, to fire by hand under `settings`, which the caller has checked.
     pub(crate) fn serving(pool: SqlPool, sets: ServedSets, settings: JobsSettings) -> Self {
+        let repeating = sets.repeating();
         let (scope, sets) = sets.into_scope_and_sets();
         Self {
+            repeating,
             relay: JobRelay::serving(pool.clone(), sets, settings.defer()),
             pool,
             scope,
@@ -112,10 +116,15 @@ impl ManualJobs {
     /// fire again. A job that fails stays pending with its failure recorded, as it does on the
     /// surface, and a running surface retries it after its backoff.
     ///
+    /// A repeating job is fired with no subject, about its reserved one. A run that answers done
+    /// answers [`FireOutcome::Repeated`] and leaves the job due at the next occurrence after the
+    /// fire, so the schedule is intact.
+    ///
     /// # Errors
     ///
     /// Each is a [`JobError`]: [`JobError::NotMounted`] for a name that is not mounted, naming
-    /// the ones that are; [`JobError::SubjectRequired`] without a subject;
+    /// the ones that are; [`JobError::SubjectRequired`] without a subject for a one-shot job;
+    /// [`JobError::RepeatingSubject`] with a subject for a repeating one, before any write;
     /// [`JobError::InvalidSubject`] for one that is not a job subject;
     /// [`JobError::ClaimFailed`] when the claim itself failed and [`JobError::NotClaimed`] when
     /// it took nothing; and whatever [`JobRelay::fire`] answers, [`JobError::HandlerFailed`]
@@ -132,12 +141,13 @@ impl ManualJobs {
                 mounted: self.names().join(", "),
             });
         };
-        let Some(subject) = subject else {
-            return Err(JobError::SubjectRequired {
-                name: kind.to_owned(),
-            });
-        };
-        let subject = JobSubject::new(subject)?;
+        let repeating = self.repeating.iter().find(|job| job.kind == kind);
+        let subject = JobSubject::new(subject_of(kind, repeating.is_some(), subject)?)?;
+        if let Some(&job) = repeating {
+            // Makes the row exist, pending and on its grid, so it is only pulled forward below.
+            // Boxed: its futures would otherwise deepen this one past the compiler's layout limit.
+            Box::pin(arm_repeating(&self.pool, &[job])).await?;
+        }
         let job_id = JobId::of_names(kind, subject.as_str());
         let span = Span::current();
         span.record("job_id", display(job_id));
@@ -225,6 +235,25 @@ impl Armed {
             Self::PulledForward => "pulled_forward",
             Self::AlreadyFired => "already_fired",
         }
+    }
+}
+
+/// The subject `kind` is fired about: the one given for a one-shot job, the kind's own stored name
+/// for a repeating job, which takes none.
+fn subject_of<'a>(
+    kind: &'static str,
+    repeating: bool,
+    given: Option<&'a str>,
+) -> Result<&'a str, JobError> {
+    match (repeating, given) {
+        (true, None) => Ok(kind),
+        (true, Some(_)) => Err(JobError::RepeatingSubject {
+            name: kind.to_owned(),
+        }),
+        (false, Some(subject)) => Ok(subject),
+        (false, None) => Err(JobError::SubjectRequired {
+            name: kind.to_owned(),
+        }),
     }
 }
 
