@@ -243,6 +243,7 @@ pub(crate) fn pending(job_id: JobId) -> QueryBuilder<ScheduledJob, SqlDb, HasLea
 }
 
 /// A store error from the job table, named as the jobs surface's.
+#[cfg(feature = "sql-memory")]
 pub(crate) fn from_the_store(error: DatabaseError) -> JobError {
     JobError::from(error).about()
 }
