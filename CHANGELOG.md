@@ -9,6 +9,10 @@ The first public release.
 
 ### Added
 
+- The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
+  as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what
+  is not, the poll interval as the floor, the refusals and running one by hand, retiring one with
+  the one statement that removes its row, and when to use the periodic task instead.
 - `#[job(every = "1m")]` declares a repeating job as a function: the marker's one kind repeats at
   that interval, and a surface that mounts it arms and fires it on its grid. The spelling is a
   whole number and one unit, `s`, `m`, `h` or `d`, from one second to 366 days; any other, zero or
