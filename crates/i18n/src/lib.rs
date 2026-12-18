@@ -35,6 +35,7 @@ mod count_formatter;
 mod date_style;
 mod date_time_formatter;
 mod day_style;
+mod icu_data;
 mod money_formatter;
 mod money_style;
 mod relative_unit;

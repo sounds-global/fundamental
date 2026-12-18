@@ -22,14 +22,11 @@ use icu_experimental::relativetime::options::Numeric;
 use icu_experimental::relativetime::provider::DatetimeRelativeDayLongV1;
 use icu_experimental::relativetime::{RelativeTimeFormatter, RelativeTimeFormatterOptions};
 use icu_locale_core::Locale as IcuLocale;
-use icu_provider::{
-    DataIdentifierBorrowed, DataLocale, DataMarkerAttributes, DataProvider, DataRequest,
-    DataRequestMetadata,
-};
 use icu_time::zone::{TimeZoneInfo, UtcOffset, models::AtTime};
 use icu_time::{DateTime as IcuDateTime, Time, TimeZone as IcuTimeZone, ZonedDateTime};
 use tracing::warn;
 
+use crate::icu_data;
 use crate::{DateStyle, DayStyle, RelativeUnit, TimeStyle};
 
 type Pattern = FixedCalendarDateTimeFormatter<Gregorian, CompositeFieldSet>;
@@ -392,16 +389,9 @@ impl Shape {
     }
 }
 
-/// `locale` as ICU reads it, or its language alone when ICU does not understand the whole tag;
-/// `None` when ICU carries no date words for the language.
+/// `locale` as ICU reads it; `None` when ICU carries no date words for its language.
 fn icu_locale(locale: &Locale) -> Option<IcuLocale> {
-    let icu_locale = IcuLocale::try_from_str(&locale.to_string())
-        .or_else(|error| {
-            warn!(locale = %locale, %error, "locale not understood by ICU; using its language alone");
-            IcuLocale::try_from_str(locale.language())
-        })
-        .map_err(|error| warn!(locale = %locale, %error, "language not understood by ICU; writing in ISO 8601"))
-        .ok()?;
+    let icu_locale = icu_data::icu_locale(locale)?;
     if !has_date_words(&icu_locale) {
         warn!(locale = %locale, "ICU carries no date words for this language; writing its dates in ISO 8601");
         return None;
@@ -429,7 +419,7 @@ fn relative_formatter(
 /// Whether ICU's compiled data carries relative phrases for `locale`'s language itself, rather
 /// than falling back to the root locale's (`+3 d`).
 fn has_relative_words(locale: &IcuLocale) -> bool {
-    resolves_to_language::<DatetimeRelativeDayLongV1, _>(&RelativeData, locale, "")
+    icu_data::carries::<DatetimeRelativeDayLongV1, _>(&RelativeData, locale, "")
 }
 
 /// Whether ICU's compiled data names the months of `locale`'s language itself, rather than
@@ -438,37 +428,7 @@ fn has_relative_words(locale: &IcuLocale) -> bool {
 /// Months, not weekdays: ICU's data shares English's weekday names with the root locale, so
 /// only the months tell a language ICU carries from one it does not.
 fn has_date_words(locale: &IcuLocale) -> bool {
-    resolves_to_language::<DatetimeNamesMonthGregorianV1, _>(&DatetimeData, locale, "4")
-}
-
-/// Whether `provider` answers `marker` for `locale` from the language's own data, rather than
-/// from the root locale it falls back to when it has none.
-fn resolves_to_language<M, P>(provider: &P, locale: &IcuLocale, attributes: &'static str) -> bool
-where
-    M: icu_provider::DataMarker,
-    P: DataProvider<M>,
-{
-    if locale.id.language.is_unknown() {
-        return false;
-    }
-    let data_locale = DataLocale::from(locale);
-    let request = DataRequest {
-        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(
-            DataMarkerAttributes::from_str_or_panic(attributes),
-            &data_locale,
-        ),
-        metadata: {
-            let mut metadata = DataRequestMetadata::default();
-            metadata.silent = true;
-            metadata
-        },
-    };
-    provider.load(request).is_ok_and(|response| {
-        response
-            .metadata
-            .locale
-            .is_none_or(|resolved| !resolved.language.is_unknown())
-    })
+    icu_data::carries::<DatetimeNamesMonthGregorianV1, _>(&DatetimeData, locale, "4")
 }
 
 /// `shape` in ISO 8601: `2026-10-08`, `14:05:00+02:00`.

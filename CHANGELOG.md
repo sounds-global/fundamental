@@ -1350,6 +1350,13 @@ The first public release.
   `übermorgen` in `de`, `dentro de 3 días` in `es`, `après-demain` in `fr` instead of `P2D` and
   `P3D`. Phrases in `en` and `nl` read as before. The framework's own copy of CLDR's relative words for `en` and `nl` is
   gone.
+- `MoneyFormatter` takes the currency symbol, where it goes and how the sign is shown from CLDR
+  through ICU4X, for every locale ICU carries, and keeps the reader's region: `2.500,00 €` in
+  `de`, `2500,00 €` in `es-ES`, `€ 2.500,00` in `en-NL`. The digits are still the amount's own,
+  never rounded, so `€ 0,0025` keeps every digit. English writes the euro as CLDR does, tight
+  and with the sign in front (`€2,500`, `-€1.70`, was `€ 2,500` and `€ -1.70`); Dutch and the
+  dollar in both languages read as before. A locale ICU carries no currency data for still writes
+  `EUR 2500.00`.
 - The ICU4X crates move from 2.3 to 2.4, which carries Unicode 18 and CLDR 49.
   `fundamental_canonical`'s registry profile checks against Unicode 18.0
   (`UnicodeData::REGISTRY`): a code point assigned in Unicode 18 is no longer refused as
