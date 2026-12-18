@@ -200,6 +200,55 @@ mod tests {
     }
 
     #[test]
+    fn a_job_with_every_is_stored_under_the_name_it_has_without_it() {
+        let shop = shop(
+            "fundamental::mount_jobs! { Sweep, SweepNamed, NamedSweep, SweepIsolated, Plain }\n\
+             #[job(every = \"1m\")]\nasync fn sweep() {}\n\
+             #[job(every = \"90s\", name = \"sweep.named\")]\nasync fn sweep_named() {}\n\
+             #[job(name = \"named.sweep\", every = \"2h\")]\nasync fn named_sweep() {}\n\
+             #[job(every = \"1d\", isolation = Serializable)]\nasync fn sweep_isolated() {}\n\
+             #[job(isolation = Serializable)]\nasync fn plain() {}\n",
+            &[],
+        );
+        let names = lines(&mounted_by_www(&shop));
+        assert_eq!(
+            names,
+            [
+                "job named.sweep",
+                "job plain",
+                "job sweep",
+                "job sweep.named",
+                "job sweep_isolated"
+            ]
+        );
+        assert!(names.iter().all(|name| {
+            !["1m", "90s", "2h", "1d"]
+                .iter()
+                .any(|text| name.contains(text))
+        }));
+    }
+
+    #[test]
+    fn adding_or_removing_every_does_not_rename_a_job() {
+        let without = shop(
+            "fundamental::mount_jobs! { Sweep, Lapse }\n\
+             #[job]\nasync fn sweep() {}\n\
+             #[job(name = \"hold.lapse\")]\nasync fn lapse() {}\n",
+            &[],
+        );
+        let with = shop(
+            "fundamental::mount_jobs! { Sweep, Lapse }\n\
+             #[job(every = \"1m\")]\nasync fn sweep() {}\n\
+             #[job(every = \"1m\", name = \"hold.lapse\")]\nasync fn lapse() {}\n",
+            &[],
+        );
+        assert_eq!(
+            lines(&mounted_by_www(&without)),
+            lines(&mounted_by_www(&with))
+        );
+    }
+
+    #[test]
     fn a_declared_function_that_is_not_mounted_is_not_a_mounted_name() {
         let shop = shop(
             "fundamental::mount_jobs! { LapseHold }\n\
