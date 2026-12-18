@@ -72,6 +72,8 @@ pub struct Router<S> {
     error_page: Option<ErrorPage<S>>,
     /// The page that answers a navigation refused with `401` or `403`; never matched by path.
     gate: Option<Route<S>>,
+    /// Whether a request that matches no route is refused with its status and no body.
+    bare_refusals: bool,
     /// How a request path maps onto this surface's addresses.
     addresses: Option<Arc<AddressSpace>>,
     /// What every handler is handed beside its state.
@@ -99,6 +101,7 @@ impl<S> Default for Router<S> {
             not_found: None,
             error_page: None,
             gate: None,
+            bare_refusals: false,
             addresses: None,
             extensions: crate::extensions::Extensions::default(),
             segments: Vec::new(),
@@ -444,6 +447,19 @@ where
     #[must_use]
     pub fn not_found(mut self, route: Route<S>) -> Self {
         self.not_found = Some(route);
+        self
+    }
+
+    /// Answers a request that matches no route, or matches a path only for another method, with
+    /// its status alone: no body, no content type, no error code.
+    ///
+    /// For a surface that must give nothing away, such as a host that providers call: the JSON
+    /// envelope of a routing refusal names the framework's error code and the request's method.
+    /// A `405` keeps its `Allow` header. A [`not_found`](Self::not_found) page still answers a
+    /// navigation first. The refusal is still logged.
+    #[must_use]
+    pub fn bare_refusals(mut self) -> Self {
+        self.bare_refusals = true;
         self
     }
 
@@ -1644,7 +1660,10 @@ where
 
     /// Renders a routing refusal, stamping `Allow` on a `405` (RFC 9110 §15.5.6).
     fn routing_refusal(&self, error: &ServerError, path: &str) -> ServerResponse {
-        let response = ServerResponse::from_error(error);
+        let response = match self.bare_refusals {
+            true => ServerResponse::new(error.http_status_code(), Vec::new()).with_content_type(""),
+            false => ServerResponse::from_error(error),
+        };
         match error {
             ServerError::MethodNotAllowed { .. } => {
                 response.with_header("Allow", self.allowed_methods(path))
@@ -3736,6 +3755,34 @@ mod tests {
             .await;
         assert_eq!(response.status(), 405);
         assert!(response.body().starts_with(b"{"));
+    }
+
+    #[tokio::test]
+    async fn bare_refusals_answer_with_a_status_and_no_body() {
+        let router = Router::<State>::new()
+            .route(Route::html(
+                "/here",
+                |_ctx: HttpContext<State>| async move { Ok(String::new()) },
+            ))
+            .expect("unique route")
+            .bare_refusals();
+
+        for method in [
+            Method::Get,
+            Method::Post,
+            Method::Put,
+            Method::Patch,
+            Method::Delete,
+        ] {
+            let response = router.dispatch(request(method, "/nope")).await;
+            assert_eq!(response.status(), 404, "{method:?}");
+            assert!(response.body().is_empty(), "{method:?} gave a body");
+            assert_eq!(response.content_type(), "", "{method:?}");
+        }
+
+        let wrong_method = router.dispatch(request(Method::Delete, "/here")).await;
+        assert_eq!(wrong_method.status(), 405);
+        assert!(wrong_method.body().is_empty());
     }
 
     #[tokio::test]
