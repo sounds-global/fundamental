@@ -1247,6 +1247,10 @@ pub fn mount_projections(input: TokenStream) -> TokenStream {
 ///   function, since pending jobs are stored under it.
 /// - `isolation = …`: the `IsolationLevel` the fire transaction runs at, `RepeatableRead` when
 ///   absent.
+/// - `every = "…"`: makes the job repeat on a fixed grid at that interval, a whole number and
+///   one unit (`s`, `m`, `h` or `d`) from `"1s"` to `"366d"`, as in `"15m"`. Any other spelling,
+///   or a value that is not a string literal, fails to compile. The marker then reports the
+///   interval as `JobKind::every`; see the `JobFunction` examples.
 ///
 /// # Example
 /// ```

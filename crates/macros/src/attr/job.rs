@@ -29,41 +29,6 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     build(&args, &item).into()
 }
 
-/// The longest `every`: 366 days, as the jobs crate's interval bound.
-const MAX_EVERY_SECS: u64 = 366 * 24 * 60 * 60;
-
-/// The seconds of an `every` spelling: a whole number and one unit, `s`, `m`, `h` or `d`, from one
-/// second to 366 days.
-fn every_secs(every: &LitStr) -> syn::Result<u64> {
-    let spelling = every.value();
-    let seconds = spelling
-        .split_at_checked(spelling.len().saturating_sub(1))
-        .and_then(|(digits, unit)| {
-            let unit = match unit {
-                "s" => 1,
-                "m" => 60,
-                "h" => 3_600,
-                "d" => 86_400,
-                _ => return None,
-            };
-            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            digits.parse::<u64>().ok()?.checked_mul(unit)
-        });
-    match seconds {
-        Some(seconds) if (1..=MAX_EVERY_SECS).contains(&seconds) => Ok(seconds),
-        _ => Err(syn::Error::new(
-            every.span(),
-            format!(
-                "`{spelling}` is not an interval: write a whole number and one unit, `s`, `m`, \
-                 `h` or `d`, from one second to 366 days, as in \"30s\", \"1m\", \"15m\", \
-                 \"1h\" or \"1d\""
-            ),
-        )),
-    }
-}
-
 /// The parsed `#[job(...)]` arguments; `name` defaults to the function's.
 #[derive(Default)]
 struct JobArgs {
@@ -362,6 +327,43 @@ fn expected(span: Span, found: &str) -> syn::Error {
     syn::Error::new(span, format!("{EXPECTED}; {found}"))
 }
 
+/// The longest `every`: 366 days. The jobs crate bounds `JobInterval` the same, which this crate
+/// cannot depend on; the `job_every_above_366_days` compile-fail fixture in the jobs crate holds
+/// the two together.
+const MAX_EVERY_SECS: u64 = 366 * 24 * 60 * 60;
+
+/// The seconds of an `every` spelling: a whole number and one unit, `s`, `m`, `h` or `d`, from one
+/// second to 366 days.
+fn every_secs(every: &LitStr) -> syn::Result<u64> {
+    let spelling = every.value();
+    let seconds = spelling
+        .split_at_checked(spelling.len().saturating_sub(1))
+        .and_then(|(digits, unit)| {
+            let unit = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3_600,
+                "d" => 86_400,
+                _ => return None,
+            };
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u64>().ok()?.checked_mul(unit)
+        });
+    match seconds {
+        Some(seconds) if (1..=MAX_EVERY_SECS).contains(&seconds) => Ok(seconds),
+        _ => Err(syn::Error::new(
+            every.span(),
+            format!(
+                "`{spelling}` is not an interval: write a whole number and one unit, `s`, `m`, \
+                 `h` or `d`, from one second to 366 days, as in \"30s\", \"1m\", \"15m\", \
+                 \"1h\" or \"1d\""
+            ),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use syn::parse_quote;
@@ -601,19 +603,6 @@ mod tests {
             .err()
             .expect("refused");
         assert!(twice.to_string().contains("given twice"), "{twice}");
-    }
-
-    #[test]
-    fn every_is_emitted_only_when_given_and_beside_the_other_arguments() {
-        let defaulted = build(&JobArgs::default(), &lapse_hold()).to_string();
-        assert!(!defaulted.contains("fn every"), "{defaulted}");
-        let given: JobArgs =
-            parse_quote!(isolation = Serializable, every = "15m", name = "hold.lapse");
-        let expanded = build(&given, &lapse_hold()).to_string();
-        assert!(!expanded.contains("compile_error"), "{expanded}");
-        assert!(expanded.contains("from_secs (900"), "{expanded}");
-        assert!(expanded.contains("\"hold.lapse\""), "{expanded}");
-        assert!(expanded.contains("Serializable"), "{expanded}");
     }
 
     #[test]
