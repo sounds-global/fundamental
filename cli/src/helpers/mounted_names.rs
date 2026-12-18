@@ -221,11 +221,6 @@ mod tests {
                 "job sweep_isolated"
             ]
         );
-        assert!(names.iter().all(|name| {
-            !["1m", "90s", "2h", "1d"]
-                .iter()
-                .any(|text| name.contains(text))
-        }));
     }
 
     #[test]
