@@ -9,18 +9,16 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::Variant as _;
-use fundamental_core::model::SqlDb;
-use fundamental_db::OutboxClaimer;
 use fundamental_jobs::{
-    FireOutcome, JobBucket, JobHandler, JobInterval, JobKind, JobRelay, JobScope, JobsDrain,
-    JobsSettings, Scheduled, ScheduledJob,
+    FireOutcome, JobHandler, JobInterval, JobKind, JobRelay, JobsDrain, JobsSettings, Scheduled,
+    ScheduledJob,
 };
 use fundamental_macros::Variant;
 use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
-    Effect, Parking, Recording, Scripted, Step, Ticking, database_now, effects, job, quick,
-    schedule_at, subject,
+    Effect, Parking, Recording, Scripted, Step, Ticking, database_now, effects, job,
+    past_the_lease, quick, schedule_at, subject,
 };
 use tokio::sync::Notify;
 use tracing_test::traced_test;
@@ -218,22 +216,9 @@ async fn the_drain_counts_a_repeated_run_apart_from_a_one_shot_fire() {
     assert_eq!(effects(&pool).await.len(), 2);
 }
 
-/// Claims the repeating job's row as a worker would, leasing it until `lease` past `now`.
+/// Claims the repeating job's row as a worker would.
 async fn claim(pool: &SqlPool, now: DateTime<Utc>, lease: TimeDelta) -> ScheduledJob {
-    let scope = JobScope::of::<Ticking>().in_bucket(JobBucket::of(&subject(TICK.value())));
-    let claim = OutboxClaimer::<ScheduledJob, SqlDb>::claim(pool, &scope, 10, now, now + lease)
-        .await
-        .expect("a claim");
-    claim
-        .rows
-        .into_iter()
-        .find(|row| row.subject() == TICK.value())
-        .expect("the repeating job is claimed")
-}
-
-/// Waits past a one-second lease by the database's clock.
-async fn past_the_lease() {
-    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    support::claim::<Ticking>(pool, TICK.value(), now, lease).await
 }
 
 /// What a worker that lost the row to another must leave exactly as it found it.
