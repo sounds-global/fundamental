@@ -20,6 +20,9 @@ use crate::{
 ///
 /// At start it logs one error naming every kind it does not serve that has pending jobs, with
 /// how many each has, and starts all the same: another app may be the one serving that kind.
+///
+/// Each repeating kind it serves is armed before the first claim and again at every inventory, so
+/// a repeating job needs no call to schedule it.
 #[must_use = "a JobsSurface does nothing until handed to a Runtime"]
 pub struct JobsSurface<K, H> {
     name: &'static str,
@@ -162,6 +165,8 @@ where
                 JobsDrain::<K, H>::from_sets(pool.clone(), sets, settings)
                     .map_err(AnyError::new)?,
             );
+            // Armed before the first claim; a failure to arm refuses the start.
+            drain.arm_repeating().await.map_err(AnyError::new)?;
             let mut drain = OutboxSurface::new(
                 name,
                 drain,

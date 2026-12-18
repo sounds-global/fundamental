@@ -249,6 +249,9 @@ where
 
     #[instrument(name = "jobs.inventory", skip(self), fields(overdue = Empty), err(Debug))]
     async fn inventory_all(&self) -> Result<OutboxInventory, AnyError> {
+        // Heals a schedule an older replica moved late, or a row removed by hand; the failure is
+        // already logged by `arm_repeating`, and the inventory is still worth taking.
+        self.arm_repeating().await.ok();
         let policy = self.retry_policy();
         let mut set_aside: BTreeMap<SetAsideBucket, HeldCount> = BTreeMap::new();
         let mut beyond_policy = HeldCount::Exact(0);
