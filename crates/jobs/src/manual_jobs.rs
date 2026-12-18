@@ -1,5 +1,6 @@
 use std::fmt::{self, Formatter};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::model::SqlDb;
@@ -308,6 +309,10 @@ impl Relay<ScheduledJob> for Answering<'_> {
         };
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
         relayed
+    }
+
+    fn retry_cap(&self, row: &ScheduledJob) -> Option<Duration> {
+        self.relay.cap_for(row)
     }
 }
 

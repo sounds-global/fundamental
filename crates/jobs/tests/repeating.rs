@@ -18,7 +18,7 @@ use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
     Effect, Parking, Recording, Scripted, Step, Ticking, database_now, effects, job,
-    past_the_lease, quick, schedule_at, subject,
+    past_the_lease, quick, schedule_at, schedule_created_at, subject,
 };
 use tokio::sync::Notify;
 use tracing_test::traced_test;
@@ -45,22 +45,19 @@ fn next_grid(instant: DateTime<Utc>) -> DateTime<Utc> {
         .expect("in range")
 }
 
-/// The repeating kind's stored name as a one-shot kind: scheduling a repeating kind by hand is
-/// refused, and the row it names is the same one.
+/// The one-shot twin of the repeating kind: the same stored name, which application code can
+/// schedule, as the jobs surface does for the repeating kind itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
-enum Unarmed {
+enum TickTwin {
     #[variant(value = "tick.two-seconds")]
     Tick,
 }
 
-impl JobKind for Unarmed {}
+impl JobKind for TickTwin {}
 
 /// Puts the repeating row in the table, due at `due`.
 async fn arm(pool: &SqlPool, due: DateTime<Utc>) {
-    let scheduled = schedule_at(pool, Unarmed::Tick, &subject(TICK.value()), due)
-        .await
-        .expect("scheduled");
-    assert_eq!(scheduled, Scheduled::Created);
+    schedule_created_at(pool, TickTwin::Tick, &subject(TICK.value()), due).await;
 }
 
 async fn tick(pool: &SqlPool) -> ScheduledJob {
@@ -347,5 +344,141 @@ async fn a_worker_that_claimed_an_occurrence_before_it_was_re_armed_cannot_fire_
         state(&tick(&pool).await),
         left,
         "still armed for the next occurrence"
+    );
+}
+
+/// A drain whose backoff is a minute, thirty times the two-second interval.
+fn slow_backoff<H: JobHandler<Ticking>>(pool: &SqlPool, handler: Arc<H>) -> JobsDrain<Ticking, H> {
+    JobsDrain::new(
+        pool.clone(),
+        handler,
+        JobsSettings {
+            defer_secs: 2,
+            backoff_base_secs: 60,
+            backoff_max_secs: 60,
+            ..quick()
+        },
+    )
+    .expect("a drain")
+}
+
+/// Moves the row back in time by an hour, so its next attempt is due without waiting for it.
+async fn an_hour_later(pool: &SqlPool) {
+    pool.execute(
+        "UPDATE fundamental_jobs SET due_at = due_at - INTERVAL '1 hour', \
+         next_attempt_at = next_attempt_at - INTERVAL '1 hour'",
+    )
+    .await
+    .expect("the row moves back");
+}
+
+#[tokio::test]
+async fn a_failing_repeating_job_is_tried_again_within_one_interval_whatever_the_backoff() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    arm(&pool, database_now(&pool).await - TimeDelta::seconds(1)).await;
+    let flaky = slow_backoff(&pool, Recording::refusing(1));
+
+    let before = database_now(&pool).await;
+    flaky.drain(100).await.expect("a drain tick");
+    let after = database_now(&pool).await;
+
+    let failed = tick(&pool).await;
+    assert_eq!(failed.attempts(), 1);
+    assert!(
+        failed.next_attempt_at() >= before + TimeDelta::seconds(2),
+        "the attempt is not made sooner than one interval, a minute's backoff cut to it"
+    );
+    assert!(
+        failed.next_attempt_at() <= after + TimeDelta::seconds(2),
+        "the next attempt is at most one interval after the failed one, not a minute"
+    );
+    let recorded = failed.last_error().expect("the failure is recorded");
+    assert!(
+        recorded.contains("JOBS_011") && recorded.contains("TEST_JOB_001"),
+        "recorded by code: {recorded}"
+    );
+
+    let effects = until_asked(&pool, &flaky, 1).await;
+    assert_eq!(effects.len(), 1, "the retry fired the job once");
+    let row = tick(&pool).await;
+    assert_eq!(row.fired_at(), None);
+    assert_eq!(row.due_at(), next_grid(effects[0].fired_at));
+    assert_eq!(row.next_attempt_at(), row.due_at());
+    assert_eq!(row.attempts(), 0, "a success resets the attempts");
+    assert_eq!(row.last_error(), None);
+}
+
+#[tokio::test]
+async fn a_repeating_job_that_fails_every_time_is_tried_once_per_interval_over_several_intervals() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    arm(&pool, database_now(&pool).await - TimeDelta::seconds(1)).await;
+    let failing = slow_backoff(&pool, Recording::refusing(5));
+
+    for attempt in 1..=5 {
+        let before = database_now(&pool).await;
+        failing.drain(100).await.expect("a drain tick");
+        let after = database_now(&pool).await;
+
+        let row = tick(&pool).await;
+        assert_eq!(row.attempts(), attempt, "attempt {attempt} is counted");
+        assert!(row.last_error().is_some(), "attempt {attempt} is recorded");
+        assert!(
+            row.next_attempt_at() >= before + TimeDelta::seconds(2)
+                && row.next_attempt_at() <= after + TimeDelta::seconds(2),
+            "attempt {attempt} is retried one interval later, not a minute, even after {attempt} \
+             failures"
+        );
+        an_hour_later(&pool).await;
+    }
+    assert!(
+        effects(&pool).await.is_empty(),
+        "no refused attempt left an effect"
+    );
+}
+
+#[tokio::test]
+async fn a_backoff_shorter_than_the_interval_is_waited_as_for_any_job() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    arm(&pool, database_now(&pool).await - TimeDelta::seconds(1)).await;
+    // The suite's backoff is one second, half of the two-second interval.
+    let flaky = drain(&pool, Recording::refusing(1));
+
+    let before = database_now(&pool).await;
+    flaky.drain(100).await.expect("a drain tick");
+    let after = database_now(&pool).await;
+
+    let failed = tick(&pool).await;
+    assert_eq!(failed.attempts(), 1);
+    assert!(
+        failed.next_attempt_at() <= after + TimeDelta::seconds(1),
+        "the backoff is not stretched to the interval"
+    );
+    assert!(
+        failed.next_attempt_at() >= before + TimeDelta::milliseconds(750),
+        "the retry still waits its backoff"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_one_shot_job_waits_its_full_backoff() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let hold = subject("hold/1");
+    let due = database_now(&pool).await - TimeDelta::seconds(1);
+    let scheduled = schedule_at(&pool, Ticking::HoldLapse, &hold, due)
+        .await
+        .expect("scheduled");
+    assert_eq!(scheduled, Scheduled::Created);
+    let flaky = slow_backoff(&pool, Recording::refusing(1));
+
+    let before = database_now(&pool).await;
+    flaky.drain(100).await.expect("a drain tick");
+
+    let failed = job(&pool, Ticking::HoldLapse, &hold)
+        .await
+        .expect("the job");
+    assert_eq!(failed.attempts(), 1);
+    assert!(
+        failed.next_attempt_at() >= before + TimeDelta::seconds(45),
+        "a one-shot job's minute of backoff is not cut to the interval of another kind"
     );
 }
