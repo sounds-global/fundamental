@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- A jobs surface, in its enum and its mounted form, arms the repeating kinds it serves when it
+  starts, before its first claim, and again at every inventory: a repeating job needs no call to
+  `schedule`, no migration and no seed. The second arming heals a row an older replica re-armed on
+  a longer interval during a rolling deploy, and a row removed by hand. A surface whose kinds
+  declare an invalid interval is refused with `JobError::InvalidKinds`, as before it starts.
 - `Router::bare_refusals` answers a request that matches no route, or only another method's, with
   its status and no body, so a host that must give nothing away (a webhook host) does not return
   the JSON envelope that names the framework's error code. A `405` keeps its `Allow` header.
@@ -95,6 +100,12 @@ The first public release.
   `FireOutcome::Repeated`, which the drain counts apart (`repeated` in its log and span) and
   which the fire's span records as `next_due`. `FireOutcome` is not non-exhaustive: a `match` on
   it outside the crate adds the `Repeated` arm. One-shot jobs are unchanged.
+- A failing repeating job in `fundamental_jobs` is never made to wait longer than one interval of
+  its kind before it is tried again: the usual backoff applies, cut to the interval, so a long
+  backoff cannot silence a one-minute job for a day. The failure is recorded as for any job, its
+  attempts keep growing, and a success is due at the next grid instant with its attempts reset.
+  One-shot jobs keep their backoff. In `fundamental_db`, `Relay::retry_cap` (default `None`,
+  so every other relay is unchanged) and `RetryPolicy::retry_at_within` carry the cap.
 - **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
   its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
   return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie

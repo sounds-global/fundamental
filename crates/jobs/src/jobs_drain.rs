@@ -3,6 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use fundamental_core::AnyError;
@@ -249,6 +250,9 @@ where
 
     #[instrument(name = "jobs.inventory", skip(self), fields(overdue = Empty), err(Debug))]
     async fn inventory_all(&self) -> Result<OutboxInventory, AnyError> {
+        // Heals a schedule an older replica moved late, or a row removed by hand; the failure is
+        // already logged by `arm_repeating`, and the inventory is still worth taking.
+        self.arm_repeating().await.ok();
         let policy = self.retry_policy();
         let mut set_aside: BTreeMap<SetAsideBucket, HeldCount> = BTreeMap::new();
         let mut beyond_policy = HeldCount::Exact(0);
@@ -478,6 +482,10 @@ where
         let outcome = self.relay.fire(row).await.map_err(AnyError::new)?;
         self.verdicts.count(outcome);
         Ok(())
+    }
+
+    fn retry_cap(&self, row: &ScheduledJob) -> Option<Duration> {
+        self.relay.cap_for(row)
     }
 }
 

@@ -105,6 +105,22 @@ impl RetryPolicy {
         now + delta(self.delay_for(attempts, msg_id))
     }
 
+    /// [`retry_at`](Self::retry_at), but never later than `cap` past `now` when a `cap` is given.
+    ///
+    /// A backoff shorter than the cap is kept as it is, jitter included; a longer one is cut to
+    /// the cap. With no cap this is exactly [`retry_at`](Self::retry_at).
+    #[must_use]
+    pub fn retry_at_within(
+        &self,
+        attempts: i64,
+        msg_id: &str,
+        now: DateTime<Utc>,
+        cap: Option<Duration>,
+    ) -> DateTime<Utc> {
+        let delay = self.delay_for(attempts, msg_id);
+        now + delta(cap.map_or(delay, |cap| delay.min(cap)))
+    }
+
     /// The backoff delay for `attempts`, jittered for `msg_id`.
     #[must_use]
     pub fn delay_for(&self, attempts: i64, msg_id: &str) -> Duration {
@@ -299,6 +315,64 @@ mod tests {
     fn an_unrepresentable_horizon_is_none_rather_than_a_wrapped_span() {
         let recurring = policy().with_recurrence(Duration::MAX);
         assert_eq!(recurring.deferral_horizon(), None);
+    }
+
+    fn at() -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("valid timestamp")
+    }
+
+    #[test]
+    fn a_backoff_longer_than_the_cap_is_cut_to_the_cap() {
+        let cap = Duration::from_secs(10);
+        for attempts in [4, 5, 20, i64::MAX] {
+            assert_eq!(
+                policy().retry_at_within(attempts, "row-a", at(), Some(cap)),
+                at() + TimeDelta::seconds(10),
+                "attempt {attempts} waits one cap"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backoff_shorter_than_the_cap_waits_its_own_delay() {
+        let cap = Duration::from_secs(3600);
+        for attempts in [1, 2, 3, 20] {
+            assert_eq!(
+                policy().retry_at_within(attempts, "row-a", at(), Some(cap)),
+                policy().retry_at(attempts, "row-a", at()),
+                "attempt {attempts} is not capped"
+            );
+        }
+    }
+
+    #[test]
+    fn a_backoff_equal_to_the_cap_is_left_alone() {
+        let nominal = policy().delay_for(5, "row-a");
+        assert_eq!(
+            policy().retry_at_within(5, "row-a", at(), Some(nominal)),
+            policy().retry_at(5, "row-a", at())
+        );
+    }
+
+    #[test]
+    fn no_cap_leaves_the_retry_as_it_was() {
+        for attempts in [1, 3, 20, i64::MAX] {
+            assert_eq!(
+                policy().retry_at_within(attempts, "row-a", at(), None),
+                policy().retry_at(attempts, "row-a", at())
+            );
+        }
+    }
+
+    #[test]
+    fn a_capped_retry_is_never_sooner_than_the_backoff_allows() {
+        let cap = Duration::from_secs(10);
+        for attempts in [1, 2, 3, 4, 5] {
+            let capped = policy().retry_at_within(attempts, "row-a", at(), Some(cap));
+            let uncapped = policy().retry_at(attempts, "row-a", at());
+            assert_eq!(capped, uncapped.min(at() + TimeDelta::seconds(10)));
+            assert!(capped > at(), "never an immediate retry");
+        }
     }
 
     #[test]

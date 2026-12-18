@@ -7,14 +7,17 @@ mod support;
 use std::time::Duration;
 
 use chrono::TimeDelta;
-use fundamental_core::Error as _;
-use fundamental_jobs::{JobKind, JobsSettings, JobsSurface};
+use fundamental_core::{AnyError, Error as _, Variant as _};
+use fundamental_jobs::{
+    Fire, FiringJob, JobContext, JobFunction, JobKind, JobMounts, JobsSettings, JobsSurface,
+    ScheduledJob,
+};
 use fundamental_macros::Variant;
 use fundamental_runtime::Surface;
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Effect, OldDeadline, Recording, UNCOUNTED, effects, schedule, subject,
-    unserved_errors,
+    Deadline, Effect, OldDeadline, Recording, Ticking, UNCOUNTED, count_jobs, database_now,
+    effects, job, schedule, subject, unserved_errors,
 };
 use tracing_test::traced_test;
 
@@ -73,6 +76,226 @@ async fn a_surface_refuses_duplicate_kinds_and_bad_settings() {
 
     assert_eq!(kinds.error_code(), "JOBS_002");
     assert_eq!(settings.error_code(), "JOBS_010");
+}
+
+fn inventorying_soon() -> JobsSettings {
+    JobsSettings {
+        inventory_interval_secs: 5,
+        ..polling_often()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum Instant {
+    #[variant(value = "instant")]
+    Tick,
+}
+
+impl JobKind for Instant {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+}
+
+fn ticking(pool: &SqlPool, settings: JobsSettings) -> Box<JobsSurface<Ticking, Recording>> {
+    Box::new(
+        JobsSurface::<Ticking, Recording>::new("jobs", pool.clone(), Recording::new(), settings)
+            .expect("a surface"),
+    )
+}
+
+/// A mounted job repeating every two seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum Sweep {
+    #[variant(value = "mounted.sweep")]
+    Sweep,
+}
+
+impl JobKind for Sweep {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(2))
+    }
+}
+
+impl JobFunction for Sweep {
+    type State = ();
+
+    const NAME: &'static str = "mounted.sweep";
+
+    async fn fire(_ctx: JobContext<'_, ()>, _job: &FiringJob<Self>) -> Result<Fire, AnyError> {
+        Ok(Fire::Done)
+    }
+}
+
+async fn tick_row(pool: &SqlPool) -> Option<ScheduledJob> {
+    job(pool, Ticking::Tick, &subject(Ticking::Tick.value())).await
+}
+
+/// Waits until `done` holds of the tick's row, for at most `secs` seconds.
+async fn until_row(
+    pool: &SqlPool,
+    secs: u64,
+    done: impl Fn(Option<&ScheduledJob>) -> bool,
+) -> bool {
+    for _ in 0..secs * 10 {
+        if done(tick_row(pool).await.as_ref()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_started_surface_arms_a_repeating_kind_before_its_first_claim_and_fires_it() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+
+    let guard = ticking(&pool, polling_often())
+        .start()
+        .await
+        .expect("started");
+
+    let armed = tick_row(&pool).await.expect("armed by the time it started");
+    assert_eq!(armed.fired_at(), None);
+    assert!(
+        effects(&pool).await.is_empty(),
+        "nothing fired before the arming"
+    );
+    let fired = fired(&pool).await;
+    guard.stop().await.expect("a clean stop");
+    assert_eq!(
+        fired.len(),
+        1,
+        "the occurrence fired once, with no scheduling call"
+    );
+    assert_eq!(fired[0].kind, "tick.two-seconds");
+}
+
+#[tokio::test]
+async fn a_mounted_surface_arms_a_repeating_job_when_it_starts() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let surface = JobsSurface::mounting(
+        "jobs",
+        pool.clone(),
+        JobMounts::new(()).mount::<Sweep>(),
+        polling_often(),
+    )
+    .expect("a mounted surface");
+
+    let guard = Box::new(surface).start().await.expect("started");
+    let armed = job(&pool, Sweep::Sweep, &subject(Sweep::Sweep.value())).await;
+    guard.stop().await.expect("a clean stop");
+
+    assert!(armed.is_some(), "armed by the time it started");
+}
+
+#[traced_test]
+#[tokio::test]
+async fn a_running_surface_creates_a_removed_row_and_pulls_back_a_late_one() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let guard = ticking(&pool, inventorying_soon())
+        .start()
+        .await
+        .expect("started");
+
+    pool.execute("DELETE FROM fundamental_jobs")
+        .await
+        .expect("removed by hand");
+    let created = until_row(&pool, 15, |row| row.is_some()).await;
+
+    let later = database_now(&pool).await + TimeDelta::hours(1);
+    pool.execute(
+        "UPDATE fundamental_jobs SET due_at = now() + INTERVAL '2 hours', \
+         next_attempt_at = now() + INTERVAL '2 hours'",
+    )
+    .await
+    .expect("moved by hand");
+    let pulled = until_row(&pool, 15, |row| row.is_some_and(|row| row.due_at() < later)).await;
+    guard.stop().await.expect("a clean stop");
+
+    assert!(
+        created,
+        "the row is created again within an inventory interval"
+    );
+    assert!(
+        pulled,
+        "the late row is pulled back within an inventory interval"
+    );
+}
+
+#[tokio::test]
+async fn two_surfaces_starting_together_leave_one_row_and_fire_each_occurrence_once() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let first = ticking(&pool, polling_often());
+    let second = ticking(&pool, polling_often());
+
+    let (first, second) = tokio::join!(first.start(), second.start());
+    let (first, second) = (first.expect("started"), second.expect("started"));
+    let mut fired = Vec::new();
+    for _ in 0..100 {
+        fired = effects(&pool).await;
+        if fired.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    first.stop().await.expect("a clean stop");
+    second.stop().await.expect("a clean stop");
+
+    assert_eq!(count_jobs(&pool).await, 1);
+    assert!(fired.len() >= 2, "two occurrences fired");
+    let mut due: Vec<_> = fired.iter().map(|effect| effect.due_at).collect();
+    due.sort();
+    due.dedup();
+    assert_eq!(due.len(), fired.len(), "no occurrence fired twice");
+}
+
+#[tokio::test]
+async fn a_surface_refuses_a_kind_with_an_out_of_bounds_interval() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+
+    let refused = JobsSurface::<Instant, Recording>::new(
+        "jobs",
+        pool.clone(),
+        Recording::new(),
+        JobsSettings::default(),
+    )
+    .err()
+    .expect("refused");
+
+    assert_eq!(refused.error_code(), "JOBS_002");
+    assert_eq!(count_jobs(&pool).await, 0);
+}
+
+#[tokio::test]
+async fn a_surface_leaves_the_repeating_row_of_a_kind_it_does_not_serve_alone() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let guard = ticking(&pool, polling_often())
+        .start()
+        .await
+        .expect("started");
+    guard.stop().await.expect("a clean stop");
+    pool.execute(
+        "UPDATE fundamental_jobs SET due_at = now() + INTERVAL '2 hours', \
+         next_attempt_at = now() + INTERVAL '2 hours'",
+    )
+    .await
+    .expect("moved by hand");
+    let before = tick_row(&pool).await.expect("stored");
+    let surface = JobsSurface::<Deadline, Recording>::new(
+        "jobs",
+        pool.clone(),
+        Recording::new(),
+        inventorying_soon(),
+    )
+    .expect("a surface serving only deadlines");
+
+    let guard = Box::new(surface).start().await.expect("started");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    guard.stop().await.expect("a clean stop");
+
+    assert_eq!(tick_row(&pool).await, Some(before));
+    assert_eq!(count_jobs(&pool).await, 1);
 }
 
 #[tokio::test]
