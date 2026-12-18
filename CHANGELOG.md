@@ -9,6 +9,11 @@ The first public release.
 
 ### Added
 
+- A jobs surface, in its enum and its mounted form, arms the repeating kinds it serves when it
+  starts, before its first claim, and again at every inventory: a repeating job needs no call to
+  `schedule`, no migration and no seed. The second arming heals a row an older replica re-armed on
+  a longer interval during a rolling deploy, and a row removed by hand. A surface whose kinds
+  declare an invalid interval is refused with `JobError::InvalidKinds`, as before it starts.
 - `Router::bare_refusals` answers a request that matches no route, or only another method's, with
   its status and no body, so a host that must give nothing away (a webhook host) does not return
   the JSON envelope that names the framework's error code. A `405` keeps its `Allow` header.
