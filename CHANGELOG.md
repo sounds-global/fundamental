@@ -95,6 +95,12 @@ The first public release.
   `FireOutcome::Repeated`, which the drain counts apart (`repeated` in its log and span) and
   which the fire's span records as `next_due`. `FireOutcome` is not non-exhaustive: a `match` on
   it outside the crate adds the `Repeated` arm. One-shot jobs are unchanged.
+- A failing repeating job in `fundamental_jobs` is never made to wait longer than one interval of
+  its kind before it is tried again: the usual backoff applies, cut to the interval, so a long
+  backoff cannot silence a one-minute job for a day. The failure is recorded as for any job, its
+  attempts keep growing, and a success is due at the next grid instant with its attempts reset.
+  One-shot jobs keep their backoff. In `fundamental_db`, `Relay::retry_cap` (default `None`,
+  so every other relay is unchanged) and `RetryPolicy::retry_at_within` carry the cap.
 - **Breaking:** the authorizer answers many questions in one call. `Authorizer::check_many` and
   its object-safe twin `DynAuthorizer::check_many` take `Questions` and a `Consistency` and
   return a `CheckManyResponse`: one answer per question in the order asked, and the one zookie
