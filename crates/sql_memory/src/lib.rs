@@ -5,6 +5,10 @@
 //! are gone when it rolls back or is dropped. Every isolation level behaves as `SERIALIZABLE`, and
 //! a commit over rows written outside the transaction is refused as a retryable conflict.
 //!
+//! An outbox model's rows, such as the jobs', are held too: they are sealed under a fixed local
+//! key that is never read back. `fundamental_jobs`' `sql-memory` feature schedules jobs through a
+//! [`MemoryTransaction`].
+//!
 //! [`MemoryDatabase::apply_migrations`] keeps a record of applied migrations and the tables they
 //! leave, so an app's migration list is tested without an engine.
 //!

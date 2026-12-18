@@ -12,6 +12,13 @@ The first public release.
 - `Router::bare_refusals` answers a request that matches no route, or only another method's, with
   its status and no body, so a host that must give nothing away (a webhook host) does not return
   the JSON envelope that names the framework's error code. A `405` keeps its `Allow` header.
+- `ScheduleJobs` is implemented for `fundamental_sql_memory::MemoryTransaction` (`jobs`'
+  `sql-memory` feature, on with fundamental's `sql-memory`), so an app proves the jobs it
+  schedules, moves, cancels and holds with no engine: one row per kind and subject, the same pair
+  again leaves one, a rolled-back transaction leaves none. A memory database has no cluster
+  clock, so the process clock stands in for it, and `hold` takes no lock: a writer outside the
+  transaction is refused at its commit. A memory database now holds outbox rows, such as
+  the jobs', sealed under a fixed local key it never reads back.
 - `MigrateRunner::apply_memory` applies an app's SQL migrations to a
   `fundamental_sql_memory::MemoryDatabase`, so the set list a migration binary runs is tested
   with no engine: the same files in the same order, judged by the same guard, each applied once,
