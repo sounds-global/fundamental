@@ -247,16 +247,13 @@ mod tests {
 
     #[traced_test]
     #[test]
-    fn a_catalog_locale_without_relative_words_writes_its_own_dates_logged_once() {
-        let catalog = catalog("nl", speaking!("nl", "de"));
+    fn a_catalog_locale_icu_carries_no_words_for_writes_iso_logged_once() {
+        let catalog = catalog("nl", speaking!("nl", "tlh"));
         for _ in 0..3 {
-            let formatter = catalog.date_time_formatter(&locale("de"), Amsterdam);
-            assert!(formatter.is_localised());
-            assert_eq!(formatter.locale(), &locale("de"));
-            assert_eq!(
-                formatter.date(thursday(), DateStyle::Long),
-                "8. Oktober 2026"
-            );
+            let formatter = catalog.date_time_formatter(&locale("tlh"), Amsterdam);
+            assert!(!formatter.is_localised());
+            assert_eq!(formatter.locale(), &locale("tlh"));
+            assert_eq!(formatter.date(thursday(), DateStyle::Long), "2026-10-08");
             assert_eq!(formatter.relative(2, RelativeUnit::Day), "P2D");
         }
         logs_assert(|lines| match fallback_warnings(lines) {
@@ -267,22 +264,21 @@ mod tests {
 
     #[traced_test]
     #[test]
-    fn each_locale_without_relative_words_is_logged_once() {
+    fn a_catalog_locale_icu_carries_writes_dates_and_phrases_in_its_own_words() {
         let catalog = catalog("de", speaking!("de", "fr"));
-        for (requested, full) in [
-            ("de", "Donnerstag, 8. Oktober 2026"),
-            ("fr", "jeudi 8 octobre 2026"),
-            ("de-AT", "Donnerstag, 8. Oktober 2026"),
+        for (requested, full, after_tomorrow) in [
+            ("de", "Donnerstag, 8. Oktober 2026", "übermorgen"),
+            ("fr", "jeudi 8 octobre 2026", "après-demain"),
+            ("de-AT", "Donnerstag, 8. Oktober 2026", "übermorgen"),
         ] {
             let formatter = catalog.date_time_formatter(&locale(requested), Amsterdam);
-            assert!(formatter.is_localised());
+            assert!(formatter.has_relative_words());
             assert_eq!(formatter.date(thursday(), DateStyle::Full), full);
+            assert_eq!(formatter.relative(2, RelativeUnit::Day), after_tomorrow);
         }
         logs_assert(|lines| match fallback_warnings(lines) {
-            2 => Ok(()),
-            count => Err(format!(
-                "expected one warning for de, the source, and one for fr, saw {count}"
-            )),
+            0 => Ok(()),
+            count => Err(format!("expected no fallback warning, saw {count}")),
         });
     }
 

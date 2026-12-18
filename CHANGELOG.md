@@ -1345,6 +1345,11 @@ The first public release.
   ISO 8601. `DateTimeFormatter::has_relative_words` says which. `Catalog::date_time_formatter`
   no longer writes a page's dates in the source locale when its language has no relative
   words: it writes them in the page's language and warns once per locale.
+- `DateTimeFormatter::relative` writes its phrases with ICU4X's relative-time formatter
+  (`icu_experimental` 0.7.0, pinned exactly), so every language ICU carries has them:
+  `übermorgen` in `de`, `dentro de 3 días` in `es`, `après-demain` in `fr` instead of `P2D` and
+  `P3D`. Phrases in `en` and `nl` read as before. The framework's own copy of CLDR's relative words for `en` and `nl` is
+  gone.
 - The ICU4X crates move from 2.3 to 2.4, which carries Unicode 18 and CLDR 49.
   `fundamental_canonical`'s registry profile checks against Unicode 18.0
   (`UnicodeData::REGISTRY`): a code point assigned in Unicode 18 is no longer refused as
