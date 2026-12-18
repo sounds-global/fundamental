@@ -9,6 +9,9 @@ The first public release.
 
 ### Added
 
+- `Router::bare_refusals` answers a request that matches no route, or only another method's, with
+  its status and no body, so a host that must give nothing away (a webhook host) does not return
+  the JSON envelope that names the framework's error code. A `405` keeps its `Allow` header.
 - `MigrateRunner::apply_memory` applies an app's SQL migrations to a
   `fundamental_sql_memory::MemoryDatabase`, so the set list a migration binary runs is tested
   with no engine: the same files in the same order, judged by the same guard, each applied once,
