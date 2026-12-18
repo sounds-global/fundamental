@@ -10,7 +10,7 @@ use crate::JobsContext;
 
 /// The `jobs:<name>` commands: `fun run jobs:<name> --subject <id>` fires the mounted job
 /// `<name>` about the record `<id>` once, in the command's own process, and prints what the
-/// attempt found.
+/// attempt found. A repeating job takes no `--subject`: `fun run jobs:<name>`.
 ///
 /// One command serves every mounted job, so an application writes no command per job. It lists
 /// this one entry in `commands_main!`, over a context that implements [`JobsContext`]:
@@ -47,7 +47,10 @@ use crate::JobsContext;
 pub fn jobs_command<C: JobsContext + Sync>() -> Command<C> {
     Command::for_namespace(
         "jobs",
-        Some("Fire a mounted job once: `fun run jobs:<name> --subject <id>`"),
+        Some(
+            "Fire a mounted job once: `fun run jobs:<name> --subject <id>` (a repeating job takes no \
+             `--subject`)",
+        ),
         |ctx, name, args| Box::pin(fire(ctx, name, args)),
     )
 }
@@ -64,11 +67,7 @@ async fn fire<C: JobsContext + Sync>(
         .fire(&name, subject)
         .await
         .map_err(|error| CommandError::Other(AnyError::new(error)))?;
-    writeln!(
-        stdout().lock(),
-        "{name} {}: {}",
-        subject.unwrap_or_default(),
-        outcome.as_str()
-    )
-    .map_err(|error| CommandError::msg(format!("writing: {error}")))
+    let subject = subject.map(|id| format!(" {id}")).unwrap_or_default();
+    writeln!(stdout().lock(), "{name}{subject}: {}", outcome.as_str())
+        .map_err(|error| CommandError::msg(format!("writing: {error}")))
 }
