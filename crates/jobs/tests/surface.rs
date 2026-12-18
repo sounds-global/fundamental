@@ -7,8 +7,11 @@ mod support;
 use std::time::Duration;
 
 use chrono::TimeDelta;
-use fundamental_core::{Error as _, Variant as _};
-use fundamental_jobs::{JobKind, JobsSettings, JobsSurface, ScheduledJob};
+use fundamental_core::{AnyError, Error as _, Variant as _};
+use fundamental_jobs::{
+    Fire, FiringJob, JobContext, JobFunction, JobKind, JobMounts, JobsSettings, JobsSurface,
+    ScheduledJob,
+};
 use fundamental_macros::Variant;
 use fundamental_runtime::Surface;
 use fundamental_sql::SqlPool;
@@ -101,6 +104,29 @@ fn ticking(pool: &SqlPool, settings: JobsSettings) -> Box<JobsSurface<Ticking, R
     )
 }
 
+/// A mounted job repeating every two seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum Sweep {
+    #[variant(value = "mounted.sweep")]
+    Sweep,
+}
+
+impl JobKind for Sweep {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(2))
+    }
+}
+
+impl JobFunction for Sweep {
+    type State = ();
+
+    const NAME: &'static str = "mounted.sweep";
+
+    async fn fire(_ctx: JobContext<'_, ()>, _job: &FiringJob<Self>) -> Result<Fire, AnyError> {
+        Ok(Fire::Done)
+    }
+}
+
 async fn tick_row(pool: &SqlPool) -> Option<ScheduledJob> {
     job(pool, Ticking::Tick, &subject(Ticking::Tick.value())).await
 }
@@ -145,6 +171,25 @@ async fn a_started_surface_arms_a_repeating_kind_before_its_first_claim_and_fire
     assert_eq!(fired[0].kind, "tick.two-seconds");
 }
 
+#[tokio::test]
+async fn a_mounted_surface_arms_a_repeating_job_when_it_starts() {
+    let (_schema, pool) = support::schema_with_jobs().await;
+    let surface = JobsSurface::mounting(
+        "jobs",
+        pool.clone(),
+        JobMounts::new(()).mount::<Sweep>(),
+        polling_often(),
+    )
+    .expect("a mounted surface");
+
+    let guard = Box::new(surface).start().await.expect("started");
+    let armed = job(&pool, Sweep::Sweep, &subject(Sweep::Sweep.value())).await;
+    guard.stop().await.expect("a clean stop");
+
+    assert!(armed.is_some(), "armed by the time it started");
+}
+
+#[traced_test]
 #[tokio::test]
 async fn a_running_surface_creates_a_removed_row_and_pulls_back_a_late_one() {
     let (_schema, pool) = support::schema_with_jobs().await;
