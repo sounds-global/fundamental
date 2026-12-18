@@ -40,7 +40,9 @@ use crate::JobsContext;
 /// it as `jobs:<name>`, and `fun run --list --verify` expects the binary to register `jobs:*`.
 ///
 /// A name that is not mounted is refused with the mounted names, a missing `--subject` is
-/// refused, and a job that fails exits non-zero with its error code. See
+/// refused for a one-shot job, and a job that fails exits non-zero with its error code. A
+/// repeating job is fired with no `--subject` (one is refused); it prints `repeated` and stays on
+/// its grid. See
 /// [`ManualJobs::fire`](crate::ManualJobs::fire).
 pub fn jobs_command<C: JobsContext + Sync>() -> Command<C> {
     Command::for_namespace(

@@ -12,7 +12,8 @@
 //!
 //! A job is fired once by hand with `fun run jobs:<name> --subject <id>`: an application lists
 //! [`jobs_command`] in its `commands_main!`, over a context that implements [`JobsContext`] and
-//! holds the [`ManualJobs`] it fires.
+//! holds the [`ManualJobs`] it fires. A repeating job is fired the same way with no `--subject`;
+//! it answers [`FireOutcome::Repeated`] and stays on its grid.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

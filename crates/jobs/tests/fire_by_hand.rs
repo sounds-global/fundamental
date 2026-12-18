@@ -4,20 +4,22 @@
 mod support;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use chrono::TimeDelta;
 use fundamental_command::{CommandArgs, CommandRunner};
-use fundamental_core::{AnyError, Error as _};
+use fundamental_core::{AnyError, Error as _, Variant as _};
 use fundamental_db::{KeyedRepository, RepositoryTransaction};
 use fundamental_jobs::{
     Fire, FireOutcome, FiringJob, JobContext, JobError, JobId, JobKind, JobMounts, JobSubject,
-    JobsContext, JobsDrain, ManualJobs, ScheduledJob, jobs_command,
+    JobsContext, JobsDrain, ManualJobs, Scheduled, ScheduledJob, jobs_command,
 };
-use fundamental_macros::{job, mount_jobs};
+use fundamental_macros::{Variant, job, mount_jobs};
+use fundamental_runtime::OutboxDrain;
 use fundamental_sql::SqlPool;
 use support::{
-    Deadline, Effect, HandlerRefused, Recording, count_jobs, effects, quick, schedule,
-    schema_with_jobs, subject,
+    Deadline, Effect, HandlerRefused, Recording, Ticking, count_jobs, database_now, effects, quick,
+    schedule, schedule_at, schema_with_jobs, subject,
 };
 use tracing_test::traced_test;
 use uuid::Uuid;
@@ -399,4 +401,165 @@ async fn a_job_failing_by_hand_is_logged_in_the_framework_once_by_the_drain_with
             _ => Err(format!("{logged:#?}")),
         }
     });
+}
+
+/// A kind that repeats once a day, so only a run by hand makes it due in these tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum Daily {
+    #[variant(value = "daily.tick")]
+    Tick,
+}
+
+impl JobKind for Daily {
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(86_400))
+    }
+}
+
+const TICK: Ticking = Ticking::Tick;
+
+/// The same kind before it repeated: application code may still schedule it, which the repeating
+/// kind refuses, so it puts a row there far ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Variant)]
+enum OnceTick {
+    #[variant(value = "tick.two-seconds")]
+    Tick,
+}
+
+impl JobKind for OnceTick {}
+
+fn ticking(pool: &SqlPool, handler: std::sync::Arc<Recording>) -> JobsDrain<Ticking, Recording> {
+    JobsDrain::new(pool.clone(), handler, quick()).expect("a drain")
+}
+
+async fn tick_row(pool: &SqlPool) -> ScheduledJob {
+    support::job(pool, TICK, &subject(TICK.value()))
+        .await
+        .expect("the repeating job's row")
+}
+
+/// Asserts that the repeating row is pending, on the two-second grid after `before`.
+fn assert_on_grid(row: &ScheduledJob, before: chrono::DateTime<chrono::Utc>) {
+    assert_eq!(
+        row.fired_at(),
+        None,
+        "a repeating job carries no fired mark"
+    );
+    assert_eq!(row.attempts(), 0);
+    assert_eq!(row.last_error(), None);
+    assert!(row.due_at() > before, "due after the run");
+    assert_eq!(row.due_at().timestamp() % 2, 0, "on the grid");
+    assert_eq!(row.due_at().timestamp_subsec_nanos(), 0);
+}
+
+#[tokio::test]
+async fn a_repeating_job_is_fired_by_hand_with_no_subject_and_no_row() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let jobs = ticking(&pool, Recording::new()).by_hand();
+    let before = database_now(&pool).await;
+
+    let outcome = jobs.fire("tick.two-seconds", None).await;
+
+    assert_eq!(outcome.expect("fired"), FireOutcome::Repeated);
+    assert_eq!(effects(&pool).await.len(), 1, "the effect committed");
+    assert_on_grid(&tick_row(&pool).await, before);
+    assert_eq!(count_jobs(&pool).await, 1);
+}
+
+#[tokio::test]
+async fn a_repeating_job_pending_for_later_is_pulled_forward_and_left_on_its_grid() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let later = database_now(&pool).await + TimeDelta::hours(1);
+    let armed = schedule_at(&pool, OnceTick::Tick, &subject(TICK.value()), later)
+        .await
+        .expect("armed far ahead");
+    assert_eq!(armed, Scheduled::Created);
+    let jobs = ticking(&pool, Recording::new()).by_hand();
+    let before = database_now(&pool).await;
+
+    let outcome = jobs.fire("tick.two-seconds", None).await;
+
+    assert_eq!(outcome.expect("fired"), FireOutcome::Repeated);
+    assert_eq!(effects(&pool).await.len(), 1);
+    let row = tick_row(&pool).await;
+    assert_on_grid(&row, before);
+    assert!(
+        row.due_at() < later,
+        "the schedule is the grid, not the old due time"
+    );
+}
+
+#[tokio::test]
+async fn a_subject_given_for_a_repeating_job_is_refused_before_any_write() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let jobs = ticking(&pool, Recording::new()).by_hand();
+
+    let refused = jobs
+        .fire("tick.two-seconds", Some("anyone"))
+        .await
+        .expect_err("a repeating job has no subject");
+
+    assert!(
+        matches!(refused, JobError::RepeatingSubject { ref name } if name == "tick.two-seconds")
+    );
+    assert_eq!(refused.error_code(), "JOBS_026");
+    assert_eq!(count_jobs(&pool).await, 0, "the table is unchanged");
+    assert!(effects(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_one_shot_job_beside_a_repeating_one_still_needs_its_subject() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let jobs = ticking(&pool, Recording::new()).by_hand();
+
+    let refused = jobs.fire("hold.lapse", None).await.expect_err("no subject");
+
+    assert_eq!(refused.error_code(), "JOBS_017");
+    assert_eq!(count_jobs(&pool).await, 0);
+}
+
+#[tokio::test]
+async fn a_repeating_job_failing_by_hand_stays_pending_with_its_code_recorded() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let jobs = ticking(&pool, Recording::refusing(1)).by_hand();
+
+    let failed = jobs
+        .fire("tick.two-seconds", None)
+        .await
+        .expect_err("the job refused");
+
+    assert_eq!(failed.error_code(), "JOBS_011");
+    assert!(effects(&pool).await.is_empty());
+    let row = tick_row(&pool).await;
+    assert_eq!(row.fired_at(), None, "it stays pending");
+    assert_eq!(row.attempts(), 1, "with the failure counted");
+    let recorded = row.last_error().expect("and recorded");
+    assert!(recorded.contains("TEST_JOB_001"), "{recorded}");
+}
+
+#[tokio::test]
+async fn a_run_by_hand_while_a_drain_ticks_fires_the_occurrence_once() {
+    let (_schema, pool) = schema_with_jobs().await;
+    let drain = JobsDrain::<Daily, Recording>::new(pool.clone(), Recording::new(), quick())
+        .expect("a drain");
+    let jobs = drain.by_hand();
+    drain.arm_repeating().await.expect("armed");
+
+    let (ticked, by_hand) = tokio::join!(drain.drain(100), jobs.fire("daily.tick", None));
+
+    ticked.expect("a drain tick");
+    assert!(
+        by_hand.is_ok() || matches!(by_hand, Err(JobError::NotClaimed { .. })),
+        "{by_hand:?}"
+    );
+    assert_eq!(
+        effects(&pool).await.len(),
+        1,
+        "one effect for the occurrence"
+    );
+    let row = support::job(&pool, Daily::Tick, &subject("daily.tick"))
+        .await
+        .expect("the row");
+    assert_eq!(row.fired_at(), None);
+    assert_eq!(row.due_at().timestamp() % 86_400, 0, "on the grid");
 }

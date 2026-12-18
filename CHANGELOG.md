@@ -177,6 +177,13 @@ The first public release.
   row when many processes do it at once. Each change is logged at info with the job's name, the
   interval and the due times; a row left as it was is logged at debug. Nothing calls it yet; the
   surface will.
+- `ManualJobs::fire` (and so `fun run jobs:<name>`) runs a repeating job once, now, with no
+  `--subject`: it uses the job's reserved subject, creates the row due now or pulls it forward,
+  fires it through the drain's fire, and a run that answers done answers `FireOutcome::Repeated`
+  and leaves the row due at the next grid instant with no fired mark. A run that fails leaves the
+  row pending with the error's code recorded. A subject given for a repeating job is refused
+  before any write with the new `JobError::RepeatingSubject` (`JOBS_026`); a one-shot job still
+  needs its subject.
 - `fundamental_authz::backend::MemoryTupleStore`, a relation-tuple store held in a
   `MemoryDatabase`, so an app's tests build their real authorizer (`NativeEngine` over the app's
   schema) and get real decisions in milliseconds with no container. It implements every
