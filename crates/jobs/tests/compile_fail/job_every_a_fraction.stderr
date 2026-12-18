@@ -1,0 +1,5 @@
+error: `0.5s` is not an interval: write a whole number and one unit, `s`, `m`, `h` or `d`, from one second to 366 days, as in "30s", "1m", "15m", "1h" or "1d"
+ --> tests/compile_fail/job_every_a_fraction.rs:9:15
+  |
+9 | #[job(every = "0.5s")]
+  |               ^^^^^^

@@ -20,7 +20,8 @@ const EXPECTED: &str = "a `#[job]` function is `async fn name(ctx: JobContext<'_
                         job: &FiringJob<Name>) -> Result<Fire, AnyError>`, where `Name` is the \
                         function's name in PascalCase";
 
-/// Entry point for `#[job]`, `#[job(name = "…")]` and `#[job(isolation = …)]`.
+/// Entry point for `#[job]`, `#[job(name = "…")]`, `#[job(isolation = …)]` and
+/// `#[job(every = "…")]`.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as JobArgs);
     let item = parse_macro_input!(item as ItemFn);
@@ -33,6 +34,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 struct JobArgs {
     name: Option<LitStr>,
     isolation: Option<Ident>,
+    every: Option<LitStr>,
 }
 
 impl Parse for JobArgs {
@@ -45,11 +47,13 @@ impl Parse for JobArgs {
                 set_once(&mut args.name, &key, input)?;
             } else if key == "isolation" {
                 set_once(&mut args.isolation, &key, input)?;
+            } else if key == "every" {
+                set_once(&mut args.every, &key, input)?;
             } else {
                 return Err(syn::Error::new_spanned(
                     key,
-                    "`#[job]` takes `name = \"…\"` and `isolation = …`, as in \
-                     `#[job(name = \"hold.lapse\", isolation = Serializable)]`",
+                    "`#[job]` takes `name = \"…\"`, `isolation = …` and `every = \"…\"`, as in \
+                     `#[job(name = \"hold.lapse\", isolation = Serializable, every = \"1m\")]`",
                 ));
             }
             if !input.is_empty() {
@@ -79,13 +83,13 @@ fn set_once<T: Parse>(slot: &mut Option<T>, key: &Ident, input: ParseStream) -> 
 fn build(args: &JobArgs, item: &ItemFn) -> TokenStream2 {
     let handler = &item.sig.ident;
     let declared = declaration(args, item);
-    let name = match &declared {
-        Ok((_, name)) => name.clone(),
-        Err(_) => LitStr::new(&handler.to_string(), handler.span()),
+    let (name, every) = match &declared {
+        Ok((_, name, every)) => (name.clone(), *every),
+        Err(_) => (LitStr::new(&handler.to_string(), handler.span()), None),
     };
-    let marker = marker_arm(item, &name);
+    let marker = marker_arm(item, &name, every);
     let function = match declared {
-        Ok((state, name)) => function_arm(args, item, state, &name),
+        Ok((state, name, _)) => function_arm(args, item, state, &name),
         Err(refusal) => refusal.to_compile_error(),
     };
     quote! {
@@ -95,15 +99,19 @@ fn build(args: &JobArgs, item: &ItemFn) -> TokenStream2 {
     }
 }
 
-/// The state type and stored name a well-formed job function declares.
-fn declaration<'a>(args: &JobArgs, item: &'a ItemFn) -> syn::Result<(&'a Type, LitStr)> {
+/// The state type, stored name and interval in seconds a well-formed job function declares.
+fn declaration<'a>(
+    args: &JobArgs,
+    item: &'a ItemFn,
+) -> syn::Result<(&'a Type, LitStr, Option<u64>)> {
     let state = state_type(item)?;
     let name = StoredName(args.name.clone()).resolve(&item.sig.ident, StoredNameKind::Job)?;
-    Ok((state, name))
+    let every = args.every.as_ref().map(every_secs).transpose()?;
+    Ok((state, name, every))
 }
 
-/// The marker type, a job kind of the one kind `name`.
-fn marker_arm(item: &ItemFn, name: &LitStr) -> TokenStream2 {
+/// The marker type, a job kind of the one kind `name`, repeating every `every` seconds if given.
+fn marker_arm(item: &ItemFn, name: &LitStr, every: Option<u64>) -> TokenStream2 {
     let jobs = jobs_path();
     let vis = &item.vis;
     let marker = marker_ident(item);
@@ -111,6 +119,14 @@ fn marker_arm(item: &ItemFn, name: &LitStr) -> TokenStream2 {
         "The `{}` job — schedule it by this marker, and list it in `mount_jobs!` to fire it.",
         name.value()
     );
+
+    let repeats = every.map(|secs| {
+        quote! {
+            fn every(&self) -> ::core::option::Option<::core::time::Duration> {
+                ::core::option::Option::Some(::core::time::Duration::from_secs(#secs))
+            }
+        }
+    });
 
     quote! {
         #[doc = #doc]
@@ -131,7 +147,9 @@ fn marker_arm(item: &ItemFn, name: &LitStr) -> TokenStream2 {
             }
         }
 
-        impl #jobs::JobKind for #marker {}
+        impl #jobs::JobKind for #marker {
+            #repeats
+        }
     }
 }
 
@@ -309,6 +327,43 @@ fn expected(span: Span, found: &str) -> syn::Error {
     syn::Error::new(span, format!("{EXPECTED}; {found}"))
 }
 
+/// The longest `every`: 366 days. The jobs crate bounds `JobInterval` the same, which this crate
+/// cannot depend on; the `job_every_above_366_days` compile-fail fixture in the jobs crate holds
+/// the two together.
+const MAX_EVERY_SECS: u64 = 366 * 24 * 60 * 60;
+
+/// The seconds of an `every` spelling: a whole number and one unit, `s`, `m`, `h` or `d`, from one
+/// second to 366 days.
+fn every_secs(every: &LitStr) -> syn::Result<u64> {
+    let spelling = every.value();
+    let seconds = spelling
+        .split_at_checked(spelling.len().saturating_sub(1))
+        .and_then(|(digits, unit)| {
+            let unit = match unit {
+                "s" => 1,
+                "m" => 60,
+                "h" => 3_600,
+                "d" => 86_400,
+                _ => return None,
+            };
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u64>().ok()?.checked_mul(unit)
+        });
+    match seconds {
+        Some(seconds) if (1..=MAX_EVERY_SECS).contains(&seconds) => Ok(seconds),
+        _ => Err(syn::Error::new(
+            every.span(),
+            format!(
+                "`{spelling}` is not an interval: write a whole number and one unit, `s`, `m`, \
+                 `h` or `d`, from one second to 366 days, as in \"30s\", \"1m\", \"15m\", \
+                 \"1h\" or \"1d\""
+            ),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use syn::parse_quote;
@@ -373,7 +428,7 @@ mod tests {
         for name in ["Hold Lapse", "9lives", "hold/lapse", ""] {
             let args = JobArgs {
                 name: Some(LitStr::new(name, Span::call_site())),
-                isolation: None,
+                ..JobArgs::default()
             };
             let refused = refusal(&args, &lapse_hold());
             assert!(
@@ -540,7 +595,7 @@ mod tests {
 
     #[test]
     fn an_unknown_or_repeated_argument_is_refused() {
-        let unknown = syn::parse2::<JobArgs>(quote!(every = "1h"))
+        let unknown = syn::parse2::<JobArgs>(quote!(when = "1h"))
             .err()
             .expect("refused");
         assert!(unknown.to_string().contains("takes `name"), "{unknown}");
@@ -548,6 +603,63 @@ mod tests {
             .err()
             .expect("refused");
         assert!(twice.to_string().contains("given twice"), "{twice}");
+    }
+
+    #[test]
+    fn every_reads_a_whole_number_and_one_unit() {
+        for (spelling, secs) in [
+            ("30s", 30),
+            ("1m", 60),
+            ("15m", 900),
+            ("1h", 3_600),
+            ("1d", 86_400),
+            ("366d", 366 * 86_400),
+            ("3600s", 3_600),
+        ] {
+            assert_eq!(
+                every_secs(&LitStr::new(spelling, Span::call_site())).ok(),
+                Some(secs)
+            );
+        }
+    }
+
+    #[test]
+    fn every_refuses_what_is_not_a_whole_number_and_one_unit_in_bounds() {
+        for spelling in [
+            "",
+            "m",
+            "1",
+            "1w",
+            "1.5s",
+            "-1m",
+            "+1m",
+            " 1m",
+            "1 m",
+            "1M",
+            "0s",
+            "0d",
+            "367d",
+            "31622401s",
+            "99999999999999999999s",
+            "18446744073709551615d",
+            "١m",
+        ] {
+            let refused = every_secs(&LitStr::new(spelling, Span::call_site()))
+                .expect_err(spelling)
+                .to_string();
+            assert!(
+                refused.contains("\"30s\", \"1m\", \"15m\", \"1h\" or \"1d\""),
+                "{refused}"
+            );
+            assert!(refused.contains("366 days"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_bad_every_refuses_the_job_and_keeps_the_function() {
+        let bad: JobArgs = parse_quote!(every = "0s");
+        let refused = refusal(&bad, &lapse_hold());
+        assert!(refused.contains("`0s` is not an interval"), "{refused}");
     }
 
     #[test]

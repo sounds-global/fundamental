@@ -1,0 +1,5 @@
+error: expected string literal
+ --> tests/compile_fail/job_every_not_a_string_literal.rs:9:15
+  |
+9 | #[job(every = MINUTE)]
+  |               ^^^^^^

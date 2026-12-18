@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `#[job(every = "1m")]` declares a repeating job as a function: the marker's one kind repeats at
+  that interval, and a surface that mounts it arms and fires it on its grid. The spelling is a
+  whole number and one unit, `s`, `m`, `h` or `d`, from one second to 366 days; any other, zero or
+  a value out of those bounds fails to compile, with the accepted spellings in the message. `every`
+  combines with `name` and `isolation`; a `#[job]` without it does not repeat. Scheduling,
+  moving or cancelling its marker by hand is refused, as for any repeating kind.
 - A jobs surface, in its enum and its mounted form, arms the repeating kinds it serves when it
   starts, before its first claim, and again at every inventory: a repeating job needs no call to
   `schedule`, no migration and no seed. The second arming heals a row an older replica re-armed on
