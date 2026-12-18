@@ -2,6 +2,8 @@
 //! per (kind, subject), scheduling the same pair again leaves one, and a transaction that rolls
 //! back leaves none.
 
+use std::time::Duration;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use fundamental_core::Error as _;
 use fundamental_core::model::SqlDb;
@@ -33,8 +35,8 @@ enum Ticking {
 }
 
 impl JobKind for Ticking {
-    fn every(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(2))
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(2))
     }
 }
 
@@ -171,7 +173,9 @@ async fn a_due_time_older_than_the_retention_window_is_refused() {
 
     let outcome = schedule(&db, Deadline::HoldLapse, "hold/1", in_days(-365)).await;
 
-    assert!(matches!(outcome, Err(JobError::DueOutOfRange { .. })));
+    let refused = outcome.expect_err("refused");
+    assert!(matches!(refused, JobError::DueOutOfRange { .. }));
+    assert_eq!(refused.error_code(), "JOBS_003");
     assert_eq!(count(&db).await, 0);
 }
 
@@ -186,8 +190,33 @@ async fn a_repeating_kind_is_refused_before_anything_is_written() {
         })
         .await;
 
-    assert!(matches!(outcome, Err(JobError::RepeatingKind { .. })));
+    assert_repeating_refused(outcome.expect_err("refused"));
     assert_eq!(count(&db).await, 0);
+}
+
+#[tokio::test]
+async fn a_repeating_kind_is_neither_moved_nor_cancelled() {
+    let db = MemoryDatabase::new();
+    let subject = subject("tick/1");
+
+    let moved: Result<Rescheduled, JobError> = db
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.reschedule(Ticking::Tick, &subject, in_days(2)).await
+        })
+        .await;
+    let cancelled: Result<Cancelled, JobError> = db
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.cancel(Ticking::Tick, &subject).await
+        })
+        .await;
+
+    assert_repeating_refused(moved.expect_err("refused"));
+    assert_repeating_refused(cancelled.expect_err("refused"));
+}
+
+fn assert_repeating_refused(refused: JobError) {
+    assert!(matches!(refused, JobError::RepeatingKind { .. }));
+    assert_eq!(refused.error_code(), "JOBS_025");
 }
 
 #[tokio::test]
@@ -250,4 +279,21 @@ async fn a_held_job_says_whether_it_is_due() {
 
     assert!(matches!(pending, Held::Pending { .. }));
     assert!(matches!(absent, Held::NotPending { .. }));
+}
+
+#[tokio::test]
+async fn a_held_job_past_its_due_time_is_due() {
+    let db = MemoryDatabase::new();
+    let due = Utc::now() - TimeDelta::minutes(5);
+    created(&db, Deadline::HoldLapse, "hold/1", due).await;
+    let name = subject("hold/1");
+
+    let held = db
+        .transaction(IsolationLevel::Serializable, async |tx| {
+            tx.hold(Deadline::HoldLapse, &name).await
+        })
+        .await
+        .expect("held");
+
+    assert!(matches!(held, Held::Due { .. }));
 }

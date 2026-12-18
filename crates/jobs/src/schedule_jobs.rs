@@ -3,8 +3,8 @@ use std::future::Future;
 use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::model::{HasLeadingKey, SqlDb};
 use fundamental_db::{
-    Filter, FilterValue, KeyedRepositoryTransaction, QueryBuilder, RepositoryTransaction,
-    RepositoryTransactionQuery,
+    DatabaseError, Filter, FilterValue, KeyedRepositoryTransaction, QueryBuilder,
+    RepositoryTransaction, RepositoryTransactionQuery,
 };
 use fundamental_sql::{ClusterTime, SqlQuery, SqlTransaction};
 use tracing::{Span, debug, field::Empty, instrument};
@@ -73,6 +73,10 @@ pub trait ScheduleJobs {
     ///
     /// Call it before locking anything the handler locks, so a job falling due meanwhile waits for
     /// this transaction instead of deadlocking with it.
+    ///
+    /// Over a memory database (the `sql-memory` feature) nothing is locked: a writer outside the
+    /// transaction is refused at its commit instead. The process clock stands in for the
+    /// database's there, so [`JobError::ClockUnavailable`] never comes from it.
     ///
     /// # Errors
     ///
@@ -158,9 +162,8 @@ impl ScheduleJobs for SqlTransaction {
         refuse_repeating(kind)?;
         let due = in_range(kind, due)?;
         after_the_retention_floor(self, kind, due).await?;
-        let pending = key(JobId::of(kind, subject)).filter(Filter::is_null(ScheduledJob::FIRED_AT));
         let moved = self
-            .update_where(&pending, &due_assignments(due))
+            .update_where(&pending(JobId::of(kind, subject)), &due_assignments(due))
             .await
             .map_err(|error| JobError::from(error).about())?;
         let outcome = if moved == 1 {
@@ -179,9 +182,8 @@ impl ScheduleJobs for SqlTransaction {
         subject: &JobSubject,
     ) -> Result<Cancelled, JobError> {
         refuse_repeating(kind)?;
-        let pending = key(JobId::of(kind, subject)).filter(Filter::is_null(ScheduledJob::FIRED_AT));
         let removed = self
-            .delete_where(&pending)
+            .delete_where(&pending(JobId::of(kind, subject)))
             .await
             .map_err(|error| JobError::from(error).about())?;
         let outcome = if removed == 1 {
@@ -195,12 +197,8 @@ impl ScheduleJobs for SqlTransaction {
 
     #[instrument(name = "jobs.hold", skip(self, subject), fields(kind = kind.value(), job_id = %JobId::of(kind, subject), outcome = Empty), err(Debug))]
     async fn hold<K: JobKind>(&mut self, kind: K, subject: &JobSubject) -> Result<Held, JobError> {
-        let pending = SqlQuery::new(
-            key(JobId::of(kind, subject)).filter(Filter::is_null(ScheduledJob::FIRED_AT)),
-        )
-        .for_update();
         let held = self
-            .query_locked(&pending)
+            .query_locked(&SqlQuery::new(pending(JobId::of(kind, subject))).for_update())
             .await
             .map_err(|error| JobError::from(error).about())?;
         let at = ClusterTime::read_in(self)
@@ -237,6 +235,16 @@ pub(crate) fn refuse_repeating<K: JobKind>(kind: K) -> Result<(), JobError> {
 /// The job table's row for `job_id`, addressed by its whole key.
 pub(crate) fn key(job_id: JobId) -> QueryBuilder<ScheduledJob, SqlDb, HasLeadingKey> {
     QueryBuilder::new().pin_key(job_id.as_uuid())
+}
+
+/// The row for `job_id` while it has not fired: what a move, a cancel and a hold act on.
+pub(crate) fn pending(job_id: JobId) -> QueryBuilder<ScheduledJob, SqlDb, HasLeadingKey> {
+    key(job_id).filter(Filter::is_null(ScheduledJob::FIRED_AT))
+}
+
+/// A store error from the job table, named as the jobs surface's.
+pub(crate) fn from_the_store(error: DatabaseError) -> JobError {
+    JobError::from(error).about()
 }
 
 /// What makes a pending job wait for `due` afresh: attempted from scratch at its due time.

@@ -16,7 +16,8 @@ The first public release.
   `sql-memory` feature, on with fundamental's `sql-memory`), so an app proves the jobs it
   schedules, moves, cancels and holds with no engine: one row per kind and subject, the same pair
   again leaves one, a rolled-back transaction leaves none. A memory database has no cluster
-  clock, so the process clock stands in for it. A memory database now holds outbox rows, such as
+  clock, so the process clock stands in for it, and `hold` takes no lock: a writer outside the
+  transaction is refused at its commit. A memory database now holds outbox rows, such as
   the jobs', sealed under a fixed local key it never reads back.
 - `MigrateRunner::apply_memory` applies an app's SQL migrations to a
   `fundamental_sql_memory::MemoryDatabase`, so the set list a migration binary runs is tested
