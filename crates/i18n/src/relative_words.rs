@@ -165,12 +165,12 @@ mod tests {
     use super::*;
 
     /// The CLDR release [`TABLE`] is transcribed from.
-    const CLDR_VERSION: &str = "48.2.1";
+    const CLDR_VERSION: &str = "49.0.0";
 
     /// The `icu_datetime_data` release carrying CLDR [`CLDR_VERSION`]: the lockfile test holds the pin.
-    const ICU_DATA_VERSION: &str = "2.3.0";
+    const ICU_DATA_VERSION: &str = "2.4.1";
 
-    /// CLDR 48.2.1's `dateFields` (long forms), from `cldr-json/cldr-dates-full/main/{en,nl}`.
+    /// CLDR 49.0.0's `dateFields` (long forms), from `cldr-json/cldr-dates-full/main/{en,nl}`.
     const CLDR_NAMED: &[(&str, RelativeUnit, i64, &str)] = &[
         ("en", RelativeUnit::Minute, 0, "this minute"),
         ("en", RelativeUnit::Hour, 0, "this hour"),

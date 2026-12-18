@@ -1338,6 +1338,11 @@ The first public release.
 
 ### Changed
 
+- The ICU4X crates move from 2.3 to 2.4, which carries Unicode 18 and CLDR 49.
+  `fundamental_canonical`'s registry profile checks against Unicode 18.0
+  (`UnicodeData::REGISTRY`): a code point assigned in Unicode 18 is no longer refused as
+  unassigned, and nothing accepted before is refused now. Dates and numbers in `en` and `nl` read
+  as before.
 - Three dependencies move off versions with open RustSec advisories, so a project on
   `fundamental` passes `cargo deny check advisories` for them once its lock moves
   (`cargo update -p fundamental`): `fundamental_offline` takes rusqlite 0.41, whose

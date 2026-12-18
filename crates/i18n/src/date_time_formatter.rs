@@ -429,7 +429,7 @@ mod tests {
         utc(2026, 10, 8, 12, 5, 0)
     }
 
-    // Expected strings are CLDR 48.2.1's, for `nl` and `en-GB`.
+    // Expected strings are CLDR 49's, for `nl` and `en-GB`.
 
     #[test]
     fn nl_nl_writes_every_date_style_as_cldr_does() {
