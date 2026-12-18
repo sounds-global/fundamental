@@ -1338,6 +1338,13 @@ The first public release.
 
 ### Changed
 
+- **Breaking**: `DateTimeFormatter::new` returns a formatter for every locale, not an `Option`:
+  drop the `None` branch. A language ICU carries writes its dates and times in its own words
+  (`8. Oktober 2026`, `8 de octubre de 2026`), and only a phrase it has no relative words for
+  is written in ISO 8601 (`P3D`); a language ICU carries no words for writes everything in
+  ISO 8601. `DateTimeFormatter::has_relative_words` says which. `Catalog::date_time_formatter`
+  no longer writes a page's dates in the source locale when its language has no relative
+  words: it writes them in the page's language and warns once per locale.
 - The ICU4X crates move from 2.3 to 2.4, which carries Unicode 18 and CLDR 49.
   `fundamental_canonical`'s registry profile checks against Unicode 18.0
   (`UnicodeData::REGISTRY`): a code point assigned in Unicode 18 is no longer refused as

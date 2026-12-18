@@ -26,8 +26,8 @@ pub(crate) struct CatalogInner {
     pub(crate) own: Vec<&'static Catalogs>,
     /// Every language a page can render in.
     languages: HashSet<Locale>,
-    /// One flag per locale, set the first time dates in it fall back.
-    date_fallback_reported: HashMap<Locale, AtomicBool>,
+    /// One flag per locale, set the first time its relative phrases fall back to ISO 8601.
+    relative_fallback_reported: HashMap<Locale, AtomicBool>,
 }
 
 impl Catalog {
@@ -52,16 +52,29 @@ impl Catalog {
 
     /// A [`DateTimeFormatter`] for `requested` on `zone`'s wall clock, in the page's language.
     ///
-    /// Falls back to the source locale, then ISO 8601, with a `warn!` once per locale.
+    /// A language without relative words still writes its dates in its own words; its relative
+    /// phrases are written in ISO 8601, with a `warn!` once per locale.
     #[must_use]
     #[instrument(level = "trace", skip(self), fields(requested = %requested, zone = zone.name()))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
     pub fn date_time_formatter(&self, requested: &Locale, zone: Tz) -> DateTimeFormatter {
+        let (rendered, writes_in) = self.date_locale(requested);
+        let formatter = DateTimeFormatter::new(writes_in, zone);
+        debug!(requested = %requested, writes_in = %writes_in, zone = zone.name(), "negotiated date formatting locale");
+        if !formatter.has_relative_words() {
+            self.report_relative_fallback(rendered);
+        }
+        formatter
+    }
+
+    /// The catalog locale a page for `requested` renders in, and the locale its dates are written
+    /// in: the reader's own when it names a region of that language.
+    fn date_locale<'a>(&'a self, requested: &'a Locale) -> (&'a Locale, &'a Locale) {
         let source = self.source_locale();
-        let chain = negotiate_chain(requested, &[], source);
-        let rendered = chain
-            .iter()
+        let rendered = negotiate_chain(requested, &[], source)
+            .into_iter()
             .find(|locale| self.has_locale(locale))
+            .and_then(|locale| self.inner.languages.get(&locale))
             .unwrap_or(source);
         // A bare language names no region, so the catalog's region stands: `en` on `en-GB` reads British.
         let writes_in =
@@ -70,33 +83,17 @@ impl Catalog {
             } else {
                 rendered
             };
-        if let Some(formatter) = DateTimeFormatter::new(writes_in, zone) {
-            debug!(requested = %requested, writes_in = %writes_in, zone = zone.name(), "negotiated date formatting locale");
-            return formatter;
-        }
-        self.report_date_fallback(rendered, source);
-        if rendered != source {
-            if let Some(formatter) = DateTimeFormatter::new(source, zone) {
-                return formatter;
-            }
-            self.report_date_fallback(source, source);
-        }
-        DateTimeFormatter::iso(source, zone)
+        (rendered, writes_in)
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-    fn report_date_fallback(&self, locale: &Locale, source: &Locale) {
+    fn report_relative_fallback(&self, locale: &Locale) {
         let first = self
             .inner
-            .date_fallback_reported
+            .relative_fallback_reported
             .get(locale)
             .is_some_and(|reported| !reported.swap(true, Ordering::Relaxed));
         if first {
-            if locale == source {
-                warn!(locale = %locale, "the catalog's source locale has no date vocabulary; writing dates in ISO 8601");
-            } else {
-                warn!(locale = %locale, source = %source, "catalog locale has no date vocabulary; writing its dates in the source locale");
-            }
+            warn!(locale = %locale, "catalog locale has no relative-time words; writing its relative phrases in ISO 8601");
         }
     }
 }
@@ -152,7 +149,7 @@ impl CatalogBuilder {
             own = self.own.len(),
             "translation catalog built"
         );
-        let date_fallback_reported = languages
+        let relative_fallback_reported = languages
             .iter()
             .map(|locale| (locale.clone(), AtomicBool::new(false)))
             .collect();
@@ -162,7 +159,7 @@ impl CatalogBuilder {
                 messages,
                 own: self.own,
                 languages,
-                date_fallback_reported,
+                relative_fallback_reported,
             }),
         }
     }
@@ -175,7 +172,7 @@ mod tests {
     use tracing_test::traced_test;
 
     use super::*;
-    use crate::DateStyle;
+    use crate::{DateStyle, RelativeUnit};
 
     fn locale(tag: &str) -> Locale {
         tag.parse().expect("valid locale")
@@ -204,7 +201,7 @@ mod tests {
     fn fallback_warnings(lines: &[&str]) -> usize {
         lines
             .iter()
-            .filter(|line| line.contains("has no date vocabulary"))
+            .filter(|line| line.contains("has no relative-time words"))
             .count()
     }
 
@@ -250,16 +247,17 @@ mod tests {
 
     #[traced_test]
     #[test]
-    fn a_catalog_locale_without_date_vocabulary_falls_back_to_the_source_logged_once() {
+    fn a_catalog_locale_without_relative_words_writes_its_own_dates_logged_once() {
         let catalog = catalog("nl", speaking!("nl", "de"));
         for _ in 0..3 {
             let formatter = catalog.date_time_formatter(&locale("de"), Amsterdam);
             assert!(formatter.is_localised());
-            assert_eq!(formatter.locale(), &locale("nl"));
+            assert_eq!(formatter.locale(), &locale("de"));
             assert_eq!(
                 formatter.date(thursday(), DateStyle::Long),
-                "8 oktober 2026"
+                "8. Oktober 2026"
             );
+            assert_eq!(formatter.relative(2, RelativeUnit::Day), "P2D");
         }
         logs_assert(|lines| match fallback_warnings(lines) {
             1 => Ok(()),
@@ -269,12 +267,16 @@ mod tests {
 
     #[traced_test]
     #[test]
-    fn a_source_locale_without_date_vocabulary_writes_iso_logged_once() {
+    fn each_locale_without_relative_words_is_logged_once() {
         let catalog = catalog("de", speaking!("de", "fr"));
-        for requested in ["de", "fr", "de-AT"] {
+        for (requested, full) in [
+            ("de", "Donnerstag, 8. Oktober 2026"),
+            ("fr", "jeudi 8 octobre 2026"),
+            ("de-AT", "Donnerstag, 8. Oktober 2026"),
+        ] {
             let formatter = catalog.date_time_formatter(&locale(requested), Amsterdam);
-            assert!(!formatter.is_localised());
-            assert_eq!(formatter.date(thursday(), DateStyle::Full), "2026-10-08");
+            assert!(formatter.is_localised());
+            assert_eq!(formatter.date(thursday(), DateStyle::Full), full);
         }
         logs_assert(|lines| match fallback_warnings(lines) {
             2 => Ok(()),
@@ -287,11 +289,11 @@ mod tests {
     #[test]
     fn a_stream_of_unknown_languages_adds_no_state() {
         let catalog = catalog("en", speaking!("en"));
-        let before = catalog.inner.date_fallback_reported.len();
+        let before = catalog.inner.relative_fallback_reported.len();
         for tag in ["aa", "ab", "af", "ak", "am", "an", "ar", "as", "av", "ay"] {
             let formatter = catalog.date_time_formatter(&locale(tag), Amsterdam);
             assert_eq!(formatter.locale(), &locale("en"));
         }
-        assert_eq!(catalog.inner.date_fallback_reported.len(), before);
+        assert_eq!(catalog.inner.relative_fallback_reported.len(), before);
     }
 }
