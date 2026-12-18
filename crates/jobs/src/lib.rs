@@ -23,7 +23,7 @@
 //!
 //! As a function, with `every` on `#[job]`, listed in `mount_jobs!` like any other job:
 //!
-//! ```no_run
+//! ```rust
 //! use fundamental_core::AnyError;
 //! use fundamental_jobs::{Fire, FiringJob, JobContext, JobMounts, JobsSettings, JobsSurface};
 //! use fundamental_macros::{job, mount_jobs};
@@ -57,7 +57,7 @@
 //! As a variant of a [`JobKind`] enum, with [`JobKind::every`]. One enum may hold one-shot and
 //! repeating kinds together:
 //!
-//! ```no_run
+//! ```rust
 //! use std::sync::Arc;
 //! use std::time::Duration;
 //!
