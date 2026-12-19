@@ -3,8 +3,8 @@ use std::future::Future;
 use chrono::{DateTime, SubsecRound, Utc};
 use fundamental_core::model::{HasLeadingKey, SqlDb};
 use fundamental_db::{
-    DatabaseError, Filter, FilterValue, KeyedRepositoryTransaction, QueryBuilder,
-    RepositoryTransaction, RepositoryTransactionQuery,
+    Filter, FilterValue, KeyedRepositoryTransaction, QueryBuilder, RepositoryTransaction,
+    RepositoryTransactionQuery,
 };
 use fundamental_sql::{ClusterTime, SqlQuery, SqlTransaction};
 use tracing::{Span, debug, field::Empty, instrument};
@@ -244,7 +244,7 @@ pub(crate) fn pending(job_id: JobId) -> QueryBuilder<ScheduledJob, SqlDb, HasLea
 
 /// A store error from the job table, named as the jobs surface's.
 #[cfg(feature = "sql-memory")]
-pub(crate) fn from_the_store(error: DatabaseError) -> JobError {
+pub(crate) fn from_the_store(error: fundamental_db::DatabaseError) -> JobError {
     JobError::from(error).about()
 }
 
