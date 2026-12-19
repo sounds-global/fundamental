@@ -26,7 +26,7 @@ pub(crate) struct CatalogInner {
     pub(crate) own: Vec<&'static Catalogs>,
     /// Every language a page can render in.
     languages: HashSet<Locale>,
-    /// One flag per locale, set the first time its relative phrases fall back to ISO 8601.
+    /// One flag per locale, set the first time its relative phrases fall back to dates.
     relative_fallback_reported: HashMap<Locale, AtomicBool>,
 }
 
@@ -53,7 +53,8 @@ impl Catalog {
     /// A [`DateTimeFormatter`] for `requested` on `zone`'s wall clock, in the page's language.
     ///
     /// A language without relative words still writes its dates in its own words; its relative
-    /// phrases are written in ISO 8601, with a `warn!` once per locale.
+    /// phrases are written as dates (see [`DateTimeFormatter::relative_days`]), with a `warn!` once
+    /// per locale.
     #[must_use]
     #[instrument(level = "trace", skip(self), fields(requested = %requested, zone = zone.name()))]
     #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
@@ -93,7 +94,7 @@ impl Catalog {
             .get(locale)
             .is_some_and(|reported| !reported.swap(true, Ordering::Relaxed));
         if first {
-            warn!(locale = %locale, "catalog locale has no relative-time words; writing its relative phrases in ISO 8601");
+            warn!(locale = %locale, "catalog locale has no relative-time words; writing dates in place of its relative phrases");
         }
     }
 }
@@ -167,7 +168,7 @@ impl CatalogBuilder {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use chrono::{TimeDelta, TimeZone, Utc};
     use chrono_tz::Europe::Amsterdam;
     use tracing_test::traced_test;
 
@@ -255,6 +256,10 @@ mod tests {
             assert_eq!(formatter.locale(), &locale("tlh"));
             assert_eq!(formatter.date(thursday(), DateStyle::Long), "2026-10-08");
             assert_eq!(formatter.relative(2, RelativeUnit::Day), "P2D");
+            assert_eq!(
+                formatter.relative_days(thursday() + TimeDelta::days(2), thursday()),
+                "2026-10-10"
+            );
         }
         logs_assert(|lines| match fallback_warnings(lines) {
             1 => Ok(()),

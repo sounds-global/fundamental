@@ -38,7 +38,8 @@ const SLOTS: usize = 4 + 2 + 4 + 4 * 4;
 /// Writes dates, times and relative phrases for one locale, on one IANA time zone's wall clock.
 ///
 /// Each capability stands alone: a locale ICU knows writes its dates and times in its own words,
-/// and a phrase it has no relative words for is written in ISO 8601 (`P3D`) instead.
+/// and a phrase it has no relative words for is written as the date itself, in the locale's words
+/// when it has them (`8 oct 2026`), or in ISO 8601 (`2026-10-08`, or `P3D` without a date).
 ///
 /// ```
 /// use chrono::{TimeZone, Utc};
@@ -65,7 +66,7 @@ pub struct DateTimeFormatter {
 
 struct Vocabulary {
     icu_locale: IcuLocale,
-    /// `false` for a language ICU carries no relative words for: its phrases are written in ISO 8601.
+    /// `false` for a language ICU carries no relative words for: its phrases are written as dates.
     relative_words: bool,
     /// One ICU relative-time formatter per [`RelativeUnit`], built on first use.
     relative: [OnceLock<Option<RelativeTimeFormatter>>; RelativeUnit::COUNT],
@@ -206,10 +207,20 @@ impl DateTimeFormatter {
     /// How many calendar days `at` lies from `now` in the zone, in the locale's words:
     /// `vandaag`, `morgen`, `over 3 dagen`.
     ///
-    /// Counted in wall-clock dates, so a daylight-saving day is one day.
+    /// Counted in wall-clock dates, so a daylight-saving day is one day. A locale with no
+    /// relative words reads `at`'s date instead, as [`DateStyle::Medium`] writes it.
     #[must_use]
     pub fn relative_days(&self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-        self.relative(self.days_between(at, now), RelativeUnit::Day)
+        match self
+            .vocabulary
+            .as_ref()
+            .and_then(|vocabulary| vocabulary.relative(RelativeUnit::Day))
+        {
+            Some(formatter) => formatter
+                .format(Decimal::from(self.days_between(at, now)))
+                .to_string(),
+            None => self.date(at, DateStyle::Medium),
+        }
     }
 
     /// How many calendar days `at` lies from `now` on the zone's wall clock: `-1` for yesterday.
@@ -759,7 +770,29 @@ mod tests {
                 "14:05:00+02:00",
                 "{tag}"
             );
+            assert_eq!(
+                unknown.relative_days(utc(2026, 10, 10, 9, 0, 0), thursday()),
+                "2026-10-10",
+                "{tag}"
+            );
         }
+    }
+
+    #[test]
+    fn a_language_with_dates_but_no_relative_words_reads_the_date_in_its_own_words() {
+        let mut es = formatter("es-ES");
+        if let Some(vocabulary) = es.vocabulary.as_mut() {
+            vocabulary.relative_words = false;
+        }
+        assert!(!es.has_relative_words());
+        assert_eq!(
+            es.relative_days(utc(2026, 10, 10, 9, 0, 0), thursday()),
+            "10 oct 2026"
+        );
+        assert_eq!(
+            es.relative_days(utc(2026, 10, 5, 9, 0, 0), thursday()),
+            "5 oct 2026"
+        );
     }
 
     #[test]
