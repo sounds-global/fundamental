@@ -8,9 +8,9 @@ pub struct UnicodeData {
 }
 
 impl UnicodeData {
-    /// The data behind [`Profile::Registry`](crate::Profile): ICU4X 2.3.0 (ICU 78, Unicode 17.0).
+    /// The data behind [`Profile::Registry`](crate::Profile): ICU4X 2.4.0 (Unicode 18.0).
     pub const REGISTRY: Self = Self {
-        unicode: "17.0",
-        source: "icu4x 2.3.0 compiled data (ICU 78)",
+        unicode: "18.0",
+        source: "icu4x 2.4.0 compiled data",
     };
 }

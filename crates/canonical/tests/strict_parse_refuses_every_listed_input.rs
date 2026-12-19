@@ -215,7 +215,7 @@ fn the_registry_profile_refuses_what_the_verifier_accepts() {
     let error = validate_canonical(unassigned, &Limits::DOCUMENT, Profile::Registry)
         .expect_err("unassigned");
     assert_eq!(error.rule(), "unassigned");
-    assert_eq!(UnicodeData::REGISTRY.unicode, "17.0");
+    assert_eq!(UnicodeData::REGISTRY.unicode, "18.0");
 }
 
 #[test]

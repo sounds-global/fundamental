@@ -29,6 +29,6 @@ fn an_amount_with_no_reader_is_written_in_english() {
     assert_eq!(
         MoneyFormatter::for_reader()
             .format(nine_and_a_half_thousand(), MoneyStyle::WholeWhenIntegral),
-        "€\u{a0}9,500"
+        "€9,500"
     );
 }

@@ -18,7 +18,10 @@ pub enum RelativeUnit {
 }
 
 impl RelativeUnit {
-    /// Every unit, in the order the relative-word table holds them.
+    /// How many units there are: one past the highest [`index`](Self::index).
+    pub(crate) const COUNT: usize = 6;
+
+    /// Every unit, in the order of their [`index`](Self::index).
     #[cfg(test)]
     pub(crate) const ALL: [Self; 6] = [
         Self::Minute,

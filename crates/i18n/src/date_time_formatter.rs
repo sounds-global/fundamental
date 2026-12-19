@@ -8,20 +8,26 @@ use chrono::{
     TimeZone, Timelike, Utc,
 };
 use chrono_tz::Tz;
+use fixed_decimal::Decimal;
 use fundamental_core::i18n::Locale;
 use icu_calendar::{Date, Gregorian};
 use icu_datetime::FixedCalendarDateTimeFormatter;
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
 use icu_datetime::fieldsets::enums::CompositeFieldSet;
 use icu_datetime::options::{Length, TimePrecision};
+use icu_datetime::provider::Baked as DatetimeData;
+use icu_datetime::provider::names::DatetimeNamesMonthGregorianV1;
+use icu_experimental::provider::Baked as RelativeData;
+use icu_experimental::relativetime::options::Numeric;
+use icu_experimental::relativetime::provider::DatetimeRelativeDayLongV1;
+use icu_experimental::relativetime::{RelativeTimeFormatter, RelativeTimeFormatterOptions};
 use icu_locale_core::Locale as IcuLocale;
-use icu_plurals::{PluralCategory, PluralRules};
 use icu_time::zone::{TimeZoneInfo, UtcOffset, models::AtTime};
 use icu_time::{DateTime as IcuDateTime, Time, TimeZone as IcuTimeZone, ZonedDateTime};
 use tracing::warn;
 
-use crate::relative_words::RelativeWords;
-use crate::{CountFormatter, DateStyle, DayStyle, RelativeUnit, TimeStyle};
+use crate::icu_data;
+use crate::{DateStyle, DayStyle, RelativeUnit, TimeStyle};
 
 type Pattern = FixedCalendarDateTimeFormatter<Gregorian, CompositeFieldSet>;
 type Input = ZonedDateTime<Gregorian, TimeZoneInfo<AtTime>>;
@@ -31,13 +37,17 @@ const SLOTS: usize = 4 + 2 + 4 + 4 * 4;
 
 /// Writes dates, times and relative phrases for one locale, on one IANA time zone's wall clock.
 ///
+/// Each capability stands alone: a locale ICU knows writes its dates and times in its own words,
+/// and a phrase it has no relative words for is written as the date itself, in the locale's words
+/// when it has them (`8 oct 2026`), or in ISO 8601 (`2026-10-08`, or `P3D` without a date).
+///
 /// ```
 /// use chrono::{TimeZone, Utc};
 /// use fundamental_i18n::{DateStyle, DateTimeFormatter, DayStyle, RelativeUnit, TimeStyle, Tz};
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let amsterdam: Tz = "Europe/Amsterdam".parse()?;
-/// let nl = DateTimeFormatter::new(&"nl-NL".parse()?, amsterdam).ok_or("nl is carried")?;
+/// let nl = DateTimeFormatter::new(&"nl-NL".parse()?, amsterdam);
 /// let start = Utc.with_ymd_and_hms(2026, 10, 8, 12, 5, 0).single().ok_or("an instant")?;
 ///
 /// assert_eq!(nl.day(start, DayStyle::Medium), "do 8 okt");
@@ -56,10 +66,27 @@ pub struct DateTimeFormatter {
 
 struct Vocabulary {
     icu_locale: IcuLocale,
-    words: &'static RelativeWords,
-    plurals: Option<PluralRules>,
-    count: CountFormatter,
+    /// `false` for a language ICU carries no relative words for: its phrases are written as dates.
+    relative_words: bool,
+    /// One ICU relative-time formatter per [`RelativeUnit`], built on first use.
+    relative: [OnceLock<Option<RelativeTimeFormatter>>; RelativeUnit::COUNT],
     patterns: [OnceLock<Option<Pattern>>; SLOTS],
+}
+
+impl Vocabulary {
+    /// ICU's formatter for phrases in `unit`, or `None` when the language has no relative words.
+    fn relative(&self, unit: RelativeUnit) -> Option<&RelativeTimeFormatter> {
+        if !self.relative_words {
+            return None;
+        }
+        self.relative[unit.index()]
+            .get_or_init(|| {
+                relative_formatter(&self.icu_locale, unit)
+                    .map_err(|error| warn!(locale = %self.icu_locale, ?unit, %error, "ICU cannot build relative phrases; writing them in ISO 8601"))
+                    .ok()
+            })
+            .as_ref()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,32 +98,25 @@ enum Shape {
 }
 
 impl DateTimeFormatter {
-    /// A formatter for `locale` on `zone`'s wall clock, or `None` for an uncarried language.
+    /// A formatter for `locale` on `zone`'s wall clock.
+    ///
+    /// Never fails: a locale ICU does not understand writes everything in ISO 8601.
     #[must_use]
-    pub fn new(locale: &Locale, zone: Tz) -> Option<Self> {
-        let words = RelativeWords::for_language(locale.language())?;
-        let icu_locale = IcuLocale::try_from_str(&locale.to_string())
-            .or_else(|error| {
-                warn!(locale = %locale, %error, "locale not understood by ICU; using its language alone");
-                IcuLocale::try_from_str(locale.language())
-            })
-            .map_err(|error| warn!(locale = %locale, %error, "language not understood by ICU; no date vocabulary"))
-            .ok()?;
-        let plurals = PluralRules::try_new_cardinal((&icu_locale).into())
-            .map_err(|error| warn!(locale = %locale, %error, "no CLDR plural rules; relative phrases use the `other` form"))
-            .ok();
-        Some(Self {
+    pub fn new(locale: &Locale, zone: Tz) -> Self {
+        let Some(icu_locale) = icu_locale(locale) else {
+            return Self::iso(locale, zone);
+        };
+        Self {
             locale: locale.clone(),
             zone,
             icu_zone: IcuTimeZone::from_iana_id(zone.name()),
             vocabulary: Some(Vocabulary {
+                relative_words: has_relative_words(&icu_locale),
                 icu_locale,
-                words,
-                plurals,
-                count: CountFormatter::new(locale),
+                relative: array::from_fn(|_| OnceLock::new()),
                 patterns: array::from_fn(|_| OnceLock::new()),
             }),
-        })
+        }
     }
 
     /// A formatter that writes everything in ISO 8601.
@@ -121,10 +141,18 @@ impl DateTimeFormatter {
         self.zone
     }
 
-    /// Whether this formatter writes in the locale's words, rather than in ISO 8601.
+    /// Whether this formatter writes dates and times in the locale's words, rather than in ISO 8601.
     #[must_use]
     pub fn is_localised(&self) -> bool {
         self.vocabulary.is_some()
+    }
+
+    /// Whether this formatter writes relative phrases in the locale's words, rather than in ISO 8601.
+    #[must_use]
+    pub fn has_relative_words(&self) -> bool {
+        self.vocabulary
+            .as_ref()
+            .is_some_and(|vocabulary| vocabulary.relative_words)
     }
 
     /// The date `at` falls on in the zone: `donderdag 8 oktober 2026`, `8 Oct 2026`.
@@ -167,31 +195,32 @@ impl DateTimeFormatter {
     /// `2 weeks ago`. A negative amount is in the past.
     #[must_use]
     pub fn relative(&self, amount: i64, unit: RelativeUnit) -> String {
-        let Some(vocabulary) = &self.vocabulary else {
-            return iso_duration(amount, unit);
-        };
-        if let Some(word) = vocabulary.words.named(unit, amount) {
-            return word.to_owned();
-        }
-        let magnitude = amount.unsigned_abs();
-        let category = vocabulary
-            .plurals
+        self.vocabulary
             .as_ref()
-            .map_or(PluralCategory::Other, |rules| rules.category_for(magnitude));
-        let number = vocabulary.count.format(magnitude);
-        vocabulary
-            .words
-            .pattern(unit, amount >= 0, category)
-            .replace("{0}", &number)
+            .and_then(|vocabulary| vocabulary.relative(unit))
+            .map_or_else(
+                || iso_duration(amount, unit),
+                |formatter| formatter.format(Decimal::from(amount)).to_string(),
+            )
     }
 
     /// How many calendar days `at` lies from `now` in the zone, in the locale's words:
     /// `vandaag`, `morgen`, `over 3 dagen`.
     ///
-    /// Counted in wall-clock dates, so a daylight-saving day is one day.
+    /// Counted in wall-clock dates, so a daylight-saving day is one day. A locale with no
+    /// relative words reads `at`'s date instead, as [`DateStyle::Medium`] writes it.
     #[must_use]
     pub fn relative_days(&self, at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-        self.relative(self.days_between(at, now), RelativeUnit::Day)
+        match self
+            .vocabulary
+            .as_ref()
+            .and_then(|vocabulary| vocabulary.relative(RelativeUnit::Day))
+        {
+            Some(formatter) => formatter
+                .format(Decimal::from(self.days_between(at, now)))
+                .to_string(),
+            None => self.date(at, DateStyle::Medium),
+        }
     }
 
     /// How many calendar days `at` lies from `now` on the zone's wall clock: `-1` for yesterday.
@@ -371,6 +400,48 @@ impl Shape {
     }
 }
 
+/// `locale` as ICU reads it; `None` when ICU carries no date words for its language.
+fn icu_locale(locale: &Locale) -> Option<IcuLocale> {
+    let icu_locale = icu_data::icu_locale(locale)?;
+    if !has_date_words(&icu_locale) {
+        warn!(locale = %locale, "ICU carries no date words for this language; writing its dates in ISO 8601");
+        return None;
+    }
+    Some(icu_locale)
+}
+
+/// ICU's long relative-time formatter for `unit`, naming the days it has words for (`morgen`).
+fn relative_formatter(
+    locale: &IcuLocale,
+    unit: RelativeUnit,
+) -> Result<RelativeTimeFormatter, icu_provider::DataError> {
+    let prefs = locale.into();
+    let options = RelativeTimeFormatterOptions::default().with_numeric(Numeric::Auto);
+    match unit {
+        RelativeUnit::Minute => RelativeTimeFormatter::try_new_long_minute(prefs, options),
+        RelativeUnit::Hour => RelativeTimeFormatter::try_new_long_hour(prefs, options),
+        RelativeUnit::Day => RelativeTimeFormatter::try_new_long_day(prefs, options),
+        RelativeUnit::Week => RelativeTimeFormatter::try_new_long_week(prefs, options),
+        RelativeUnit::Month => RelativeTimeFormatter::try_new_long_month(prefs, options),
+        RelativeUnit::Year => RelativeTimeFormatter::try_new_long_year(prefs, options),
+    }
+}
+
+/// Whether ICU's compiled data carries relative phrases for `locale`'s language itself, rather
+/// than falling back to the root locale's (`+3 d`).
+fn has_relative_words(locale: &IcuLocale) -> bool {
+    icu_data::carries::<DatetimeRelativeDayLongV1, _>(&RelativeData, locale, "")
+}
+
+/// Whether ICU's compiled data names the months of `locale`'s language itself, rather than
+/// falling back to the root locale's placeholders (`2026 M10 8`).
+///
+/// Months, not weekdays: ICU's data shares English's weekday names with the root locale, so
+/// only the months tell a language ICU carries from one it does not.
+fn has_date_words(locale: &IcuLocale) -> bool {
+    icu_data::carries::<DatetimeNamesMonthGregorianV1, _>(&DatetimeData, locale, "4")
+}
+
 /// `shape` in ISO 8601: `2026-10-08`, `14:05:00+02:00`.
 fn iso_form(local: NaiveDateTime, offset: i32, shape: Shape) -> String {
     let time = |style: TimeStyle| match style {
@@ -414,7 +485,7 @@ mod tests {
     use super::*;
 
     fn formatter(tag: &str) -> DateTimeFormatter {
-        DateTimeFormatter::new(&tag.parse().expect("locale"), Amsterdam).expect("carried")
+        DateTimeFormatter::new(&tag.parse().expect("locale"), Amsterdam)
     }
 
     #[expect(clippy::too_many_arguments, reason = "readability baseline")]
@@ -429,7 +500,7 @@ mod tests {
         utc(2026, 10, 8, 12, 5, 0)
     }
 
-    // Expected strings are CLDR 48.2.1's, for `nl` and `en-GB`.
+    // Expected strings are CLDR 49's, for `nl` and `en-GB`.
 
     #[test]
     fn nl_nl_writes_every_date_style_as_cldr_does() {
@@ -670,9 +741,58 @@ mod tests {
     }
 
     #[test]
-    fn a_language_without_a_vocabulary_has_no_formatter() {
-        assert!(DateTimeFormatter::new(&"de".parse().expect("locale"), Amsterdam).is_none());
-        assert!(DateTimeFormatter::new(&"xx".parse().expect("locale"), Amsterdam).is_none());
+    fn a_language_icu_carries_needs_no_table_of_its_own() {
+        let es = formatter("es-ES");
+        assert!(es.is_localised());
+        assert!(es.has_relative_words());
+        assert_eq!(es.date(thursday(), DateStyle::Long), "8 de octubre de 2026");
+        assert_eq!(es.time(thursday(), TimeStyle::Long), "14:05:00 CEST");
+        assert_eq!(es.relative(2, RelativeUnit::Day), "pasado mañana");
+        assert_eq!(es.relative(3, RelativeUnit::Day), "dentro de 3 días");
+        let de = formatter("de");
+        assert_eq!(de.date(thursday(), DateStyle::Long), "8. Oktober 2026");
+        assert_eq!(de.relative(-1, RelativeUnit::Week), "letzte Woche");
+    }
+
+    #[test]
+    fn a_language_icu_carries_no_words_for_writes_iso_8601() {
+        for tag in ["xx", "tlh", "und"] {
+            let unknown = formatter(tag);
+            assert!(!unknown.is_localised(), "{tag}");
+            assert!(!unknown.has_relative_words(), "{tag}");
+            assert_eq!(
+                unknown.date(thursday(), DateStyle::Long),
+                "2026-10-08",
+                "{tag}"
+            );
+            assert_eq!(
+                unknown.time(thursday(), TimeStyle::Long),
+                "14:05:00+02:00",
+                "{tag}"
+            );
+            assert_eq!(
+                unknown.relative_days(utc(2026, 10, 10, 9, 0, 0), thursday()),
+                "2026-10-10",
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_language_with_dates_but_no_relative_words_reads_the_date_in_its_own_words() {
+        let mut es = formatter("es-ES");
+        if let Some(vocabulary) = es.vocabulary.as_mut() {
+            vocabulary.relative_words = false;
+        }
+        assert!(!es.has_relative_words());
+        assert_eq!(
+            es.relative_days(utc(2026, 10, 10, 9, 0, 0), thursday()),
+            "10 oct 2026"
+        );
+        assert_eq!(
+            es.relative_days(utc(2026, 10, 5, 9, 0, 0), thursday()),
+            "5 oct 2026"
+        );
     }
 
     #[test]

@@ -1338,6 +1338,31 @@ The first public release.
 
 ### Changed
 
+- **Breaking**: `DateTimeFormatter::new` returns a formatter for every locale, not an `Option`:
+  drop the `None` branch. A language ICU carries writes its dates and times in its own words
+  (`8. Oktober 2026`, `8 de octubre de 2026`). Where it has no relative words,
+  `relative_days` writes the date itself in its words (`10 oct 2026`) and `relative`, which has
+  no date to write, falls back to ISO 8601 (`P3D`); a language ICU carries no words for writes
+  everything in ISO 8601 (`2026-10-10`). `DateTimeFormatter::has_relative_words` says which. `Catalog::date_time_formatter`
+  no longer writes a page's dates in the source locale when its language has no relative
+  words: it writes them in the page's language and warns once per locale.
+- `DateTimeFormatter::relative` writes its phrases with ICU4X's relative-time formatter
+  (`icu_experimental` 0.7.0, pinned exactly), so every language ICU carries has them:
+  `übermorgen` in `de`, `dentro de 3 días` in `es`, `après-demain` in `fr` instead of `P2D` and
+  `P3D`. Phrases in `en` and `nl` read as before. The framework's own copy of CLDR's relative words for `en` and `nl` is
+  gone.
+- `MoneyFormatter` takes the currency symbol, where it goes and how the sign is shown from CLDR
+  through ICU4X, for every locale ICU carries, and keeps the reader's region: `2.500,00 €` in
+  `de`, `2500,00 €` in `es-ES`, `€ 2.500,00` in `en-NL`. The digits are still the amount's own,
+  never rounded, so `€ 0,0025` keeps every digit. English writes the euro as CLDR does, tight
+  and with the sign in front (`€2,500`, `-€1.70`, was `€ 2,500` and `€ -1.70`); Dutch and the
+  dollar in both languages read as before. A locale ICU carries no currency data for still writes
+  `EUR 2500.00`.
+- The ICU4X crates move from 2.3 to 2.4, which carries Unicode 18 and CLDR 49.
+  `fundamental_canonical`'s registry profile checks against Unicode 18.0
+  (`UnicodeData::REGISTRY`): a code point assigned in Unicode 18 is no longer refused as
+  unassigned, and nothing accepted before is refused now. Dates and numbers in `en` and `nl` read
+  as before.
 - Three dependencies move off versions with open RustSec advisories, so a project on
   `fundamental` passes `cargo deny check advisories` for them once its lock moves
   (`cargo update -p fundamental`): `fundamental_offline` takes rusqlite 0.41, whose
