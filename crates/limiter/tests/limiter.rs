@@ -15,6 +15,7 @@ use fundamental_limiter::{
     MemoryLimitStore,
 };
 use fundamental_macros::Error;
+use tracing::debug;
 use tracing_test::traced_test;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -48,6 +49,7 @@ struct FailingStore;
 
 impl LimitStore for FailingStore {
     async fn count(&self, _counter: &LimitCounter) -> Result<u64, AnyError> {
+        debug!("the app's own store");
         Err(AppError::TableGone.into())
     }
 }
@@ -205,6 +207,7 @@ fn two_calls_at_one_moment_from_two_threads_are_counted_as_two() {
     assert!(answers.contains(&wait(2700)), "{answers:?}");
 }
 
+#[traced_test]
 #[tokio::test]
 async fn a_store_that_fails_is_an_error_and_never_allowed() {
     let limiter = Limiter::new(FailingStore, keys());
@@ -226,8 +229,14 @@ async fn a_store_that_fails_is_an_error_and_never_allowed() {
         cause.downcast_ref::<AppError>(),
         Some(AppError::TableGone)
     ));
+    assert!(logs_contain(
+        "fundamental.limiter.count{rule=\"codes\" window_ends_at=1798023600}"
+    ));
+    assert!(logs_contain("outcome=\"store_failed\""));
+    assert!(logs_contain("error=StoreFailed"));
 }
 
+#[traced_test]
 #[tokio::test]
 async fn asking_no_rule_is_an_error_and_never_allowed() {
     let error = limiter()
@@ -237,6 +246,7 @@ async fn asking_no_rule_is_an_error_and_never_allowed() {
     assert!(matches!(error, LimiterError::NoRules));
     assert_eq!(error.error_code(), "LIMITER_002");
     assert_eq!(error.http_status_code(), 500);
+    assert!(logs_contain("outcome=\"no_rules\""));
 }
 
 #[tokio::test]
@@ -263,6 +273,7 @@ async fn the_store_never_sees_the_subject() {
         assert!(!rule.contains(ADA));
         assert!(
             !subject
+                .as_bytes()
                 .windows(3)
                 .any(|part| ADA.as_bytes().windows(3).any(|w| w == part))
         );
@@ -297,7 +308,11 @@ async fn an_empty_and_a_very_long_subject_cost_the_store_what_a_short_one_does()
         let answer = ask(&limiter, &[(&codes, subject)], "2026-12-23T10:15:00Z").await;
         assert_eq!(answer, LimitAnswer::Allowed);
     }
-    let mut digests: Vec<[u8; 32]> = store.given().iter().map(|given| given.subject).collect();
+    let mut digests: Vec<[u8; 32]> = store
+        .given()
+        .iter()
+        .map(|given| *given.subject.as_bytes())
+        .collect();
     assert_eq!(digests.len(), 4, "one count and 32 bytes each");
     digests.sort_unstable();
     digests.dedup();
@@ -328,6 +343,10 @@ async fn the_logs_name_the_rule_and_the_outcome_but_never_the_subject() {
     assert!(logs_contain(
         "limit counted rule=\"codes\" count=2 highest=1"
     ));
-    assert!(logs_contain("limit answered"));
+    assert!(logs_contain("outcome=\"allowed\""));
+    assert!(logs_contain("outcome=\"refused\""));
+    assert!(logs_contain(
+        "limit answered answer=Refused { retry_after_secs: 2700 }"
+    ));
     assert!(!logs_contain(ADA));
 }

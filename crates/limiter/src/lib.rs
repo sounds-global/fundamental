@@ -11,6 +11,11 @@
 //! app's [`Keyring`](fundamental_encryption::Keyring) for [`LimitSubjectKey`]: a copy of the
 //! counters names nobody. [`MemoryLimitStore`] keeps them in the process.
 //!
+//! `fundamental_cql` has a fixed-window limiter too, `RateLimit`. Use that one to shed requests by
+//! one limit in a service that already keeps a YCQL counter table, when the key may be stored as it
+//! is. Use this one when the subject is personal, when several rules answer together, or when the
+//! counters live anywhere else.
+//!
 //! ```
 //! use std::time::Duration;
 //!

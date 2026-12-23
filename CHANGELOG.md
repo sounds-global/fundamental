@@ -16,6 +16,7 @@ The first public release.
   and `MemoryLimitStore` keeps them in the process. A store gets a subject only as a digest keyed
   by a `Keyring<LimitSubjectKey>` together with the rule's name, and a store that fails is an
   error, never an allow.
+- `fundamental_encryption::KeyedTag` implements `Hash`, so a tag can key a map.
 - The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
   as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what
   is not, the poll interval as the floor, the refusals and running one by hand, retiring one with

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use tracing::{error, instrument};
+
 use crate::LimiterError;
 
 /// How many times in how long a window one kind of subject may do something.
@@ -19,7 +21,12 @@ impl LimitRule {
     ///
     /// [`LimiterError::InvalidRule`] when `name` is empty, `highest` is zero, or `window` is not a
     /// whole number of seconds from 1 to [`u32::MAX`].
+    #[instrument(name = "fundamental.limiter.rule")]
     pub fn new(name: &'static str, highest: u64, window: Duration) -> Result<Self, LimiterError> {
+        Self::checked(name, highest, window).inspect_err(log_refusal)
+    }
+
+    fn checked(name: &'static str, highest: u64, window: Duration) -> Result<Self, LimiterError> {
         let refused = |problem| Err(LimiterError::InvalidRule { name, problem });
         if name.is_empty() {
             return refused("the name is empty");
@@ -52,9 +59,15 @@ impl LimitRule {
     }
 }
 
+/// Logs what `#[instrument(err(Debug))]` would, whose expansion passes the complexity limit.
+fn log_refusal(refusal: &LimiterError) {
+    error!(error = ?refusal);
+}
+
 #[cfg(test)]
 mod tests {
     use fundamental_core::Error as _;
+    use tracing_test::traced_test;
 
     use super::*;
 
@@ -75,6 +88,17 @@ mod tests {
         }
         assert!(LimitRule::new("codes", 1, second).is_ok());
         assert!(LimitRule::new("codes", 1, Duration::from_secs(u32::MAX.into())).is_ok());
+    }
+
+    #[traced_test]
+    #[test]
+    fn a_refused_rule_is_logged_with_what_it_was_given() {
+        let refused = LimitRule::new("codes", 0, Duration::from_secs(60));
+        assert!(matches!(refused, Err(LimiterError::InvalidRule { .. })));
+        assert!(logs_contain(
+            "fundamental.limiter.rule{name=\"codes\" highest=0 window=60s}"
+        ));
+        assert!(logs_contain("error=InvalidRule"));
     }
 
     #[test]

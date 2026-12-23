@@ -33,7 +33,8 @@ impl<S: LimitStore> Limiter<S> {
     #[instrument(
         name = "fundamental.limiter.ask",
         skip_all,
-        fields(rules = asks.len(), %now, outcome = Empty)
+        fields(rules = asks.len(), %now, outcome = Empty),
+        err(Debug)
     )]
     pub async fn ask(
         &self,
@@ -51,18 +52,11 @@ impl<S: LimitStore> Limiter<S> {
         for (rule, subject) in asks {
             let counter = LimitCounter {
                 rule: rule.name(),
-                subject: *self
-                    .keys
-                    .tag(&[rule.name().as_bytes(), subject.as_bytes()])
-                    .as_bytes(),
+                subject: self.keys.tag(&[rule.name().as_bytes(), subject.as_bytes()]),
                 window_ends_at: rule.window_ends_at(now),
             };
-            let count = self.store.count(&counter).await.map_err(|cause| {
+            let count = self.count(&counter).await.inspect_err(|_| {
                 span.record("outcome", "store_failed");
-                LimiterError::StoreFailed {
-                    rule: rule.name(),
-                    cause,
-                }
             })?;
             debug!(
                 rule = rule.name(),
@@ -86,5 +80,21 @@ impl<S: LimitStore> Limiter<S> {
         };
         debug!(?answer, "limit answered");
         Ok(answer)
+    }
+
+    /// The store's one step, in a span that covers every app's store; `ask` logs its error.
+    #[instrument(
+        name = "fundamental.limiter.count",
+        skip_all,
+        fields(rule = counter.rule, window_ends_at = counter.window_ends_at)
+    )]
+    async fn count(&self, counter: &LimitCounter) -> Result<u64, LimiterError> {
+        self.store
+            .count(counter)
+            .await
+            .map_err(|cause| LimiterError::StoreFailed {
+                rule: counter.rule,
+                cause,
+            })
     }
 }
