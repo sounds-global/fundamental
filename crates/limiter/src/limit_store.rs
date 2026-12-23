@@ -13,8 +13,5 @@ pub trait LimitStore: Send + Sync {
     /// # Errors
     ///
     /// The store's own error when the count was not kept; never a made-up count.
-    fn count(
-        &self,
-        counter: &LimitCounter,
-    ) -> impl Future<Output = Result<u64, AnyError>> + Send;
+    fn count(&self, counter: &LimitCounter) -> impl Future<Output = Result<u64, AnyError>> + Send;
 }

@@ -22,8 +22,9 @@ below may point at a file that does not exist yet. Decisions that span contexts 
   the idempotent inbox, due jobs, fencing leases, NATS messaging and the surface supervisor.
   Crates: `inbox`, `jobs`, `lease`, `nats`, `runtime`.
 - [Identity and access](./docs/glossary/identity-and-access.md): who a principal is and what
-  it may do: JWT verification and relationship-based authorization.
-  Crates: `auth`, `authz`.
+  it may do, and how often: JWT verification, relationship-based authorization and the action
+  limiter.
+  Crates: `auth`, `authz`, `limiter`.
 - [Surfaces](./docs/glossary/surfaces.md): the App value and the ways an app is reached: the
   HTTP core, the API, rendered web pages, the native shell, WebSockets and introspection.
   Crates: `app`, `server`, `api`, `web`, `native`, `ws`, `ws_client`, `ws_wire`, `introspect`.

@@ -71,17 +71,20 @@ impl<S: LimitStore> Limiter<S> {
                 window_ends_at = counter.window_ends_at,
                 "limit counted"
             );
-            if count > rule.highest() {
-                refused = true;
+            refused |= count > rule.highest();
+            // A rule this call has just filled allows it, but would refuse the next one.
+            if count >= rule.highest() {
                 retry_after_secs = retry_after_secs.max(counter.window_ends_at.abs_diff(now));
             }
         }
-        if refused {
+        let answer = if refused {
             span.record("outcome", "refused");
-            Ok(LimitAnswer::Refused { retry_after_secs })
+            LimitAnswer::Refused { retry_after_secs }
         } else {
             span.record("outcome", "allowed");
-            Ok(LimitAnswer::Allowed)
-        }
+            LimitAnswer::Allowed
+        };
+        debug!(?answer, "limit answered");
+        Ok(answer)
     }
 }

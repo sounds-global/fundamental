@@ -261,7 +261,11 @@ async fn the_store_never_sees_the_subject() {
             window_ends_at,
         } = counter;
         assert!(!rule.contains(ADA));
-        assert!(!subject.windows(3).any(|part| ADA.as_bytes().windows(3).any(|w| w == part)));
+        assert!(
+            !subject
+                .windows(3)
+                .any(|part| ADA.as_bytes().windows(3).any(|w| w == part))
+        );
         assert_eq!(*window_ends_at, 1_798_023_600, "2026-12-23T11:00:00Z");
     }
     assert_ne!(
@@ -297,7 +301,11 @@ async fn an_empty_and_a_very_long_subject_cost_the_store_what_a_short_one_does()
     assert_eq!(digests.len(), 4, "one count and 32 bytes each");
     digests.sort_unstable();
     digests.dedup();
-    assert_eq!(digests.len(), 4, "a long subject is not cut to a shared start");
+    assert_eq!(
+        digests.len(),
+        4,
+        "a long subject is not cut to a shared start"
+    );
 }
 
 #[test]
@@ -317,7 +325,9 @@ async fn the_logs_name_the_rule_and_the_outcome_but_never_the_subject() {
     for _ in 0..2 {
         let _ = ask(&limiter, &[(&codes, ADA)], "2026-12-23T10:15:00Z").await;
     }
-    assert!(logs_contain("limit counted rule=\"codes\" count=2 highest=1"));
+    assert!(logs_contain(
+        "limit counted rule=\"codes\" count=2 highest=1"
+    ));
     assert!(logs_contain("limit answered"));
     assert!(!logs_contain(ADA));
 }
