@@ -31,6 +31,10 @@ impl LimitStore for &RecordingStore {
         self.0.lock().expect("not poisoned").push(*counter);
         Ok(1)
     }
+
+    async fn remove_ended(&self, _moment: i64, _at_most: u32) -> Result<u64, AnyError> {
+        Ok(0)
+    }
 }
 
 impl RecordingStore {
@@ -50,6 +54,10 @@ struct FailingStore;
 impl LimitStore for FailingStore {
     async fn count(&self, _counter: &LimitCounter) -> Result<u64, AnyError> {
         debug!("the app's own store");
+        Err(AppError::TableGone.into())
+    }
+
+    async fn remove_ended(&self, _moment: i64, _at_most: u32) -> Result<u64, AnyError> {
         Err(AppError::TableGone.into())
     }
 }
@@ -247,6 +255,23 @@ async fn asking_no_rule_is_an_error_and_never_allowed() {
     assert_eq!(error.error_code(), "LIMITER_002");
     assert_eq!(error.http_status_code(), 500);
     assert!(logs_contain("outcome=\"no_rules\""));
+}
+
+#[tokio::test]
+async fn a_clean_up_through_the_limiter_keeps_the_open_window() {
+    let limiter = limiter();
+    let codes = rule("codes", 1, HOUR);
+    let asks = [(&codes, ADA)];
+    let _ = ask(&limiter, &asks, "2026-12-23T09:15:00Z").await;
+    let _ = ask(&limiter, &asks, "2026-12-23T10:15:00Z").await;
+
+    let now = at("2026-12-23T10:15:00Z").timestamp();
+    let removed = limiter.store().remove_ended(now, 100).await;
+    assert_eq!(removed.expect("removed"), 1);
+    assert_eq!(
+        ask(&limiter, &asks, "2026-12-23T10:15:00Z").await,
+        wait(2700)
+    );
 }
 
 #[tokio::test]

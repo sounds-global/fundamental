@@ -15,13 +15,22 @@ bench = false
 [lints]
 workspace = true
 
+[features]
+# `check_limit_store`, the contract tests an app runs on its own store.
+test-support = ["dep:futures"]
+
 [dependencies]
 fundamental_core.workspace = true
 fundamental_macros.workspace = true
 fundamental_encryption.workspace = true
 chrono.workspace = true
+futures = { workspace = true, optional = true }
 tracing.workspace = true
 
 [dev-dependencies]
+fundamental_limiter = { path = ".", features = ["test-support"] }
+fundamental_db.workspace = true
+fundamental_sql.workspace = true
+sqlx = { workspace = true, features = ["postgres"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }

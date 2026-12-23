@@ -16,6 +16,13 @@ The first public release.
   and `MemoryLimitStore` keeps them in the process. A store gets a subject only as a digest keyed
   by a `Keyring<LimitSubjectKey>` together with the rule's name, and a store that fails is an
   error, never an allow.
+- `fundamental_limiter::check_limit_store` holds an app's own `LimitStore` to the port's promises in
+  one call: a count that starts at one, one step for each call, also for calls at once, a counter
+  of its own for each rule, subject and window, and the clean-up. It comes with the `test-support`
+  feature (fundamental's `limiter-test-support`), and the crate documentation shows a store on an
+  app's own table.
+- `LimitStore::remove_ended` removes counters whose window ended before a given moment, at most a
+  given number at a time, and answers how many went. `Limiter::store` reaches it.
 - `fundamental_encryption::KeyedTag` implements `Hash`, so a tag can key a map.
 - The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
   as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what

@@ -21,6 +21,13 @@ impl<S: LimitStore> Limiter<S> {
         Self { store, keys }
     }
 
+    /// The store this limiter counts in, to call its clean-up,
+    /// [`remove_ended`](LimitStore::remove_ended).
+    #[must_use]
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
     /// Counts one call at `now` for each rule's subject, and answers whether all of them allow it.
     ///
     /// Every rule is counted, also after one refuses, and a refused call counts too.
