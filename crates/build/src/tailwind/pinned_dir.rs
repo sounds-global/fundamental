@@ -18,7 +18,7 @@ use crate::BuildError;
 type Result<T> = std::result::Result<T, BuildError>;
 
 /// The Tailwind release every project's stylesheet is built with.
-pub const VERSION: &str = "4.1.11";
+pub const VERSION: &str = "4.3.5";
 
 /// The name every fetch's own download file starts with, ahead of what makes it unique.
 const DOWNLOAD_PREFIX: &str = ".tailwindcss.download";
@@ -27,19 +27,19 @@ const DOWNLOAD_PREFIX: &str = ".tailwindcss.download";
 const DIGESTS: [(&str, &str); 4] = [
     (
         "linux-arm64",
-        "0409aa4222969f47fa6f4160fe5387e79bf7269e7afe0e8b22f7532c98e1d314",
+        "ffcd0d21dbd7c605dc12743ff0c0b47debc963c86b399674084c1c8f2c96ecad",
     ),
     (
         "linux-x64",
-        "64805b84af4292e043ea6f86d242f191c0ac75359c1a498455dfe6c642afdbab",
+        "e47695cee3f0d90623a91f3939b08bdee610eb5ad99340adff9d4145b284d6cc",
     ),
     (
         "macos-arm64",
-        "f5984b9c005c3e67841c33906c7a7c92e85e405f61e029e9bb62e880dd662e79",
+        "f3f4f5d1727e2b693b8f1c9a1492b5dd87008c86ea286bee1589cb458e6235fc",
     ),
     (
         "macos-x64",
-        "76e27326506d10d50e65b751795f0537f9304ecb100abe835ec138c41774f38c",
+        "a63702686a3ed048b3135d84a73be49ea9d47f880c9b20e54b3ef60934ad8cdf",
     ),
 ];
 
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn each_fetch_downloads_into_its_own_file() {
-        let dir = Path::new("/cache/tailwindcss/4.1.11");
+        let dir = Path::new("/cache/tailwindcss/4.3.5");
         let first = partial_in(dir);
         let second = partial_in(dir);
         assert_eq!(first.parent(), Some(dir));
