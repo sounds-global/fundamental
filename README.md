@@ -115,6 +115,7 @@ door; the building blocks live in focused crates you can also depend on directly
 | [`fundamental_web`] | Server-rendered web surface: SSR pages with opt-in `#[island]` interactivity, Leptos behind one seam |
 | [`fundamental_native`] | Native (Tauri) surface: the same pages/actions in a desktop/mobile app — in-process SSR, no bound port, and a hosted offline database (`SyncHost`) syncing while the webview sleeps |
 | [`fundamental_auth`] | Principal authentication: a token becomes a typed `AuthenticatedPrincipal` (bundled `JwtVerifier`) |
+| [`fundamental_limiter`] | Action limiter: rules of a highest count in a fixed window, counted behind a store port that sees only a keyed hash of the subject |
 | [`fundamental_keys`] | Per-device identity: ed25519 signing keys held in platform-native secure storage |
 | [`fundamental_sync`] | Offline-first device sync: the engine, the slice model, and the wire protocol |
 | [`fundamental_sync_server`] | Server sync endpoint: slice-resolved, principal-scoped WebSocket sync, with reactive projection maintenance |
@@ -149,6 +150,7 @@ door; the building blocks live in focused crates you can also depend on directly
 [`fundamental_web`]: crates/web
 [`fundamental_native`]: crates/native
 [`fundamental_auth`]: crates/auth
+[`fundamental_limiter`]: crates/limiter
 [`fundamental_keys`]: crates/keys
 [`fundamental_sync`]: crates/sync
 [`fundamental_sync_server`]: crates/sync_server

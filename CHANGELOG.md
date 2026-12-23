@@ -9,6 +9,14 @@ The first public release.
 
 ### Added
 
+- `fundamental_limiter` (the `limiter` feature) limits an action. An app writes each limit as a
+  `LimitRule`, a highest count in a fixed window, and `Limiter::ask` counts one call for one or
+  more rules at a given moment: allowed, or refused with the seconds until every rule would allow
+  it. Counters live behind the `LimitStore` port, one step to add one and answer the new count,
+  and `MemoryLimitStore` keeps them in the process. A store gets a subject only as a digest keyed
+  by a `Keyring<LimitSubjectKey>` together with the rule's name, and a store that fails is an
+  error, never an allow.
+- `fundamental_encryption::KeyedTag` implements `Hash`, so a tag can key a map.
 - The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
   as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what
   is not, the poll interval as the floor, the refusals and running one by hand, retiring one with

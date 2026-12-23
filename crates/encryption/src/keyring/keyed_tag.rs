@@ -1,5 +1,6 @@
 use crate::{KeyPurpose, KeyringVersion};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use subtle::ConstantTimeEq;
 
@@ -58,6 +59,13 @@ impl<P: KeyPurpose> PartialEq for KeyedTag<P> {
 
 impl<P: KeyPurpose> Eq for KeyedTag<P> {}
 
+impl<P: KeyPurpose> Hash for KeyedTag<P> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.version.hash(state);
+        self.bytes.hash(state);
+    }
+}
+
 impl<P: KeyPurpose> fmt::Debug for KeyedTag<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyedTag")
@@ -72,6 +80,7 @@ impl<P: KeyPurpose> fmt::Debug for KeyedTag<P> {
 mod tests {
     use super::KeyedTag;
     use crate::{KeyPurpose, KeyringVersion};
+    use std::collections::HashSet;
 
     struct Digests;
     impl KeyPurpose for Digests {
@@ -92,6 +101,12 @@ mod tests {
         assert_eq!(tag(1, 7), tag(1, 7));
         assert_ne!(tag(1, 7), tag(2, 7));
         assert_ne!(tag(1, 7), tag(1, 8));
+    }
+
+    #[test]
+    fn a_set_holds_equal_tags_once() {
+        let tags = HashSet::from([tag(1, 7), tag(1, 7), tag(2, 7), tag(1, 8)]);
+        assert_eq!(tags.len(), 3);
     }
 
     #[test]

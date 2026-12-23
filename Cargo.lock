@@ -2739,6 +2739,7 @@ dependencies = [
  "fundamental_jobs",
  "fundamental_keys",
  "fundamental_lease",
+ "fundamental_limiter",
  "fundamental_macros",
  "fundamental_manifest",
  "fundamental_messages",
@@ -3336,6 +3337,19 @@ dependencies = [
  "tracing",
  "tracing-test",
  "uuid",
+]
+
+[[package]]
+name = "fundamental_limiter"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fundamental_core",
+ "fundamental_encryption",
+ "fundamental_macros",
+ "tokio",
+ "tracing",
+ "tracing-test",
 ]
 
 [[package]]
