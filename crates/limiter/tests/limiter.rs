@@ -257,21 +257,45 @@ async fn asking_no_rule_is_an_error_and_never_allowed() {
     assert!(logs_contain("outcome=\"no_rules\""));
 }
 
+#[traced_test]
 #[tokio::test]
-async fn a_clean_up_through_the_limiter_keeps_the_open_window() {
+async fn a_clean_up_keeps_the_open_window_and_logs_how_many_went() {
     let limiter = limiter();
     let codes = rule("codes", 1, HOUR);
     let asks = [(&codes, ADA)];
     let _ = ask(&limiter, &asks, "2026-12-23T09:15:00Z").await;
     let _ = ask(&limiter, &asks, "2026-12-23T10:15:00Z").await;
 
-    let now = at("2026-12-23T10:15:00Z").timestamp();
-    let removed = limiter.store().remove_ended(now, 100).await;
+    let removed = limiter.remove_ended(at("2026-12-23T10:15:00Z"), 100).await;
     assert_eq!(removed.expect("removed"), 1);
     assert_eq!(
         ask(&limiter, &asks, "2026-12-23T10:15:00Z").await,
         wait(2700)
     );
+    assert!(logs_contain("ended limit counters removed removed=1"));
+}
+
+#[traced_test]
+#[tokio::test]
+async fn a_clean_up_that_fails_in_the_store_is_an_error_and_logged() {
+    let error = Limiter::new(FailingStore, keys())
+        .remove_ended(at("2026-12-23T10:15:00Z"), 100)
+        .await
+        .expect_err("nothing was removed");
+    assert_eq!(error.error_code(), "LIMITER_004");
+    assert_eq!(error.http_status_code(), 503);
+    assert!(error.is_retryable());
+    let LimiterError::CleanUpFailed { cause } = error else {
+        panic!("another error: {error:?}");
+    };
+    assert!(matches!(
+        cause.downcast_ref::<AppError>(),
+        Some(AppError::TableGone)
+    ));
+    assert!(logs_contain(
+        "fundamental.limiter.remove_ended{moment=2026-12-23 10:15:00 UTC at_most=100}"
+    ));
+    assert!(logs_contain("error=CleanUpFailed"));
 }
 
 #[tokio::test]

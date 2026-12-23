@@ -95,23 +95,7 @@ async fn removes_only_what_ended<S: LimitStore>(store: &S) {
         );
     }
 
-    let removed = remove_ended(store, 120, 2).await;
-    assert!(
-        removed <= 2,
-        "the clean-up removes at most the given number, but removed {removed} of at most 2"
-    );
-    assert_eq!(
-        removed, 2,
-        "the clean-up answers how many it removed: three had ended, and it was given 2"
-    );
-    for left in [1, 0] {
-        assert_eq!(
-            remove_ended(store, 120, 2).await,
-            left,
-            "the clean-up removes only windows that ended before the moment, and at most the \
-             given number: {left} should have been left to remove"
-        );
-    }
+    removes_at_most_the_given_number(store).await;
     for kept in [&ends_at_the_moment, &open] {
         assert_eq!(
             count(store, kept).await,
@@ -125,6 +109,32 @@ async fn removes_only_what_ended<S: LimitStore>(store: &S) {
         2,
         "the clean-up removes the kept windows once they have ended"
     );
+}
+
+/// Takes the three counters that ended before 120.
+async fn removes_at_most_the_given_number<S: LimitStore>(store: &S) {
+    let removed = remove_ended(store, 120, 2).await;
+    assert!(
+        removed <= 2,
+        "the clean-up removes at most the given number, but removed {removed} of at most 2"
+    );
+    assert_eq!(
+        removed, 2,
+        "the clean-up answers how many it removed: three had ended, and it was given 2"
+    );
+    assert_eq!(
+        remove_ended(store, 120, 0).await,
+        0,
+        "the clean-up removes nothing when it is given 0, also while an ended counter is left"
+    );
+    for left in [1, 0] {
+        assert_eq!(
+            remove_ended(store, 120, 2).await,
+            left,
+            "the clean-up removes only windows that ended before the moment, and at most the \
+             given number: {left} should have been left to remove"
+        );
+    }
 }
 
 fn counter(rule: &'static str, subject: u8, window_ends_at: i64) -> LimitCounter {

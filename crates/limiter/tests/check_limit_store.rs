@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use fundamental_core::AnyError;
 use fundamental_encryption::KeyedTag;
 use fundamental_limiter::{LimitCounter, LimitStore, MemoryLimitStore, check_limit_store};
+use fundamental_macros::Error;
 use tokio::task::yield_now;
 
 /// The in-memory store with one promise broken: what it is asked or what it answers is changed.
@@ -57,6 +58,37 @@ impl LimitStore for ReadsFirst {
 
     async fn remove_ended(&self, _moment: i64, _at_most: u32) -> Result<u64, AnyError> {
         Ok(0)
+    }
+}
+
+#[derive(Debug, Error)]
+enum AppError {
+    #[error(code = "APP_001", message = "The table is gone", status = 500)]
+    TableGone,
+}
+
+struct FailsToCount;
+
+impl LimitStore for FailsToCount {
+    async fn count(&self, _counter: &LimitCounter) -> Result<u64, AnyError> {
+        Err(AppError::TableGone.into())
+    }
+
+    async fn remove_ended(&self, _moment: i64, _at_most: u32) -> Result<u64, AnyError> {
+        Ok(0)
+    }
+}
+
+#[derive(Default)]
+struct FailsToRemove(MemoryLimitStore);
+
+impl LimitStore for FailsToRemove {
+    async fn count(&self, counter: &LimitCounter) -> Result<u64, AnyError> {
+        self.0.count(counter).await
+    }
+
+    async fn remove_ended(&self, _moment: i64, _at_most: u32) -> Result<u64, AnyError> {
+        Err(AppError::TableGone.into())
     }
 }
 
@@ -141,6 +173,28 @@ async fn a_clean_up_that_ignores_the_number_fails() {
         ..Faulty::default()
     };
     check_limit_store(&store).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "removes nothing when it is given 0")]
+async fn a_clean_up_that_takes_one_when_given_zero_fails() {
+    let store = Faulty {
+        removal: |moment, at_most| (moment, at_most.max(1)),
+        ..Faulty::default()
+    };
+    check_limit_store(&store).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the store counts")]
+async fn a_store_whose_count_errors_fails() {
+    check_limit_store(&FailsToCount).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "the store removes ended counters")]
+async fn a_store_whose_clean_up_errors_fails() {
+    check_limit_store(&FailsToRemove::default()).await;
 }
 
 #[tokio::test]

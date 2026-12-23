@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use fundamental_core::AnyError;
-use tracing::{debug, warn};
+use tracing::warn;
 
 use crate::{LimitCounter, LimitStore};
 
 /// The counters held in memory, for tests and for an app with one process.
 ///
 /// A restart forgets every count. A counter stays after its window has ended until
-/// [`remove_ended`](LimitStore::remove_ended) takes it, so call that from time to time.
+/// [`Limiter::remove_ended`](crate::Limiter::remove_ended) takes it, so call that from time to time.
 #[derive(Debug, Default)]
 pub struct MemoryLimitStore {
     counts: Mutex<HashMap<LimitCounter, u64>>,
@@ -30,9 +30,7 @@ impl LimitStore for MemoryLimitStore {
             left -= u32::from(goes);
             !goes
         });
-        let removed = u64::from(at_most - left);
-        debug!(moment, at_most, removed, "ended limit counters removed");
-        Ok(removed)
+        Ok(u64::from(at_most - left))
     }
 }
 

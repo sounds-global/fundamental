@@ -21,8 +21,9 @@ The first public release.
   of its own for each rule, subject and window, and the clean-up. It comes with the `test-support`
   feature (fundamental's `limiter-test-support`), and the crate documentation shows a store on an
   app's own table.
-- `LimitStore::remove_ended` removes counters whose window ended before a given moment, at most a
-  given number at a time, and answers how many went. `Limiter::store` reaches it.
+- `Limiter::remove_ended` removes counters whose window ended before a given moment, at most a
+  given number at a time, and answers how many went. A store does it in `LimitStore::remove_ended`,
+  and one that fails is `LimiterError::CleanUpFailed`.
 - `fundamental_encryption::KeyedTag` implements `Hash`, so a tag can key a map.
 - The `fundamental_jobs` crate documentation has a section on repeating jobs: one in each style
   as a doc-tested example, the accepted spellings and bounds of `every`, what is promised and what

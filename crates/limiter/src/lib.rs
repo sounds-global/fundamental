@@ -128,8 +128,7 @@
 //! (`limiter-test-support` on `fundamental`): turn it on under `[dev-dependencies]` only.
 //!
 //! Counters of ended windows stay until the app removes them, so call
-//! [`remove_ended`](LimitStore::remove_ended) from time to time, such as from a repeating job.
-//! [`Limiter::store`] reaches it.
+//! [`Limiter::remove_ended`] from time to time, such as from a repeating job.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
