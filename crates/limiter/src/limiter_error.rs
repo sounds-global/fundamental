@@ -1,7 +1,7 @@
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
-/// Why a rule could not be made or a limiter could not answer; never holds a subject.
+/// Why a rule could not be made, or a limiter could not answer or clean up; never holds a subject.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum LimiterError {
@@ -39,6 +39,20 @@ pub enum LimiterError {
     StoreFailed {
         /// The rule being counted.
         rule: &'static str,
+        /// The store's own error.
+        #[source]
+        cause: AnyError,
+    },
+
+    /// The store did not remove the ended counters; the next clean-up can.
+    #[error(
+        code = "LIMITER_004",
+        message = "The clean-up did not finish. Try again shortly",
+        developer_message = "the store did not remove ended limit counters: {cause}",
+        status = 503,
+        retryable
+    )]
+    CleanUpFailed {
         /// The store's own error.
         #[source]
         cause: AnyError,

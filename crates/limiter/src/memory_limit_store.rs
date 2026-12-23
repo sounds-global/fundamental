@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use fundamental_core::AnyError;
 use tracing::warn;
@@ -8,8 +8,8 @@ use crate::{LimitCounter, LimitStore};
 
 /// The counters held in memory, for tests and for an app with one process.
 ///
-/// A restart forgets every count, and a counter is kept after its window has ended.
-// shortcut: ended windows are never removed, so memory grows; until the port gains its clean-up (#434)
+/// A restart forgets every count. A counter stays after its window has ended until
+/// [`Limiter::remove_ended`](crate::Limiter::remove_ended) takes it, so call that from time to time.
 #[derive(Debug, Default)]
 pub struct MemoryLimitStore {
     counts: Mutex<HashMap<LimitCounter, u64>>,
@@ -17,19 +17,31 @@ pub struct MemoryLimitStore {
 
 impl LimitStore for MemoryLimitStore {
     async fn count(&self, counter: &LimitCounter) -> Result<u64, AnyError> {
-        // One statement under the lock cannot leave the map half-written, so a poisoned one is sound.
-        let mut counts = self.counts.lock().unwrap_or_else(|poisoned| {
-            warn!(
-                rule = counter.rule,
-                window_ends_at = counter.window_ends_at,
-                "limit counters were poisoned by a panic; recovering their counts"
-            );
-            self.counts.clear_poison();
-            poisoned.into_inner()
-        });
+        let mut counts = self.locked();
         let count = counts.entry(*counter).or_default();
         *count = count.saturating_add(1);
         Ok(*count)
+    }
+
+    async fn remove_ended(&self, moment: i64, at_most: u32) -> Result<u64, AnyError> {
+        let mut left = at_most;
+        self.locked().retain(|counter, _| {
+            let goes = left > 0 && counter.window_ends_at < moment;
+            left -= u32::from(goes);
+            !goes
+        });
+        Ok(u64::from(at_most - left))
+    }
+}
+
+impl MemoryLimitStore {
+    fn locked(&self) -> MutexGuard<'_, HashMap<LimitCounter, u64>> {
+        // No step under the lock can leave the map half-written, so a poisoned one is sound.
+        self.counts.lock().unwrap_or_else(|poisoned| {
+            warn!("limit counters were poisoned by a panic; recovering their counts");
+            self.counts.clear_poison();
+            poisoned.into_inner()
+        })
     }
 }
 

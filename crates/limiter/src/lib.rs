@@ -51,10 +51,90 @@
 //! # })?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # A store on the app's own table
+//!
+//! Several servers share their counts through the app's database. The table is a model, so its
+//! migration is generated like any other, and each call of the store is one statement:
+//!
+//! ```no_run
+//! use fundamental_core::AnyError;
+//! use fundamental_limiter::{LimitCounter, LimitStore};
+//! use fundamental_macros::Model;
+//! use fundamental_sql::{SqlError, SqlPool};
+//!
+//! #[derive(Clone, Model)]
+//! #[model(
+//!     sql,
+//!     table = "limit_counts",
+//!     index(name = "limit_counts_ended", columns = ["window_ends_at asc"])
+//! )]
+//! struct LimitCount {
+//!     #[model(id)]
+//!     rule: String,
+//!     #[model(id)]
+//!     subject: Vec<u8>,
+//!     #[model(id)]
+//!     window_ends_at: i64,
+//!     count: i64,
+//! }
+//!
+//! struct AppLimitStore {
+//!     pool: SqlPool,
+//! }
+//!
+//! impl LimitStore for AppLimitStore {
+//!     async fn count(&self, counter: &LimitCounter) -> Result<u64, AnyError> {
+//!         let mut conn = self.pool.connector().acquire().await.map_err(AnyError::new)?;
+//!         let count: i64 = sqlx::query_scalar(
+//!             "INSERT INTO limit_counts (rule, subject, window_ends_at, count) \
+//!              VALUES ($1, $2, $3, 1) \
+//!              ON CONFLICT (rule, subject, window_ends_at) \
+//!              DO UPDATE SET count = limit_counts.count + 1 \
+//!              RETURNING count",
+//!         )
+//!         .bind(counter.rule)
+//!         .bind(counter.subject.as_bytes().as_slice())
+//!         .bind(counter.window_ends_at)
+//!         .fetch_one(&mut *conn)
+//!         .await
+//!         .map_err(|error| AnyError::new(SqlError::from(error)))?;
+//!         Ok(count.unsigned_abs())
+//!     }
+//!
+//!     async fn remove_ended(&self, moment: i64, at_most: u32) -> Result<u64, AnyError> {
+//!         let mut conn = self.pool.connector().acquire().await.map_err(AnyError::new)?;
+//!         let removed = sqlx::query(
+//!             "DELETE FROM limit_counts WHERE (rule, subject, window_ends_at) IN \
+//!              (SELECT rule, subject, window_ends_at FROM limit_counts \
+//!               WHERE window_ends_at < $1 ORDER BY window_ends_at LIMIT $2)",
+//!         )
+//!         .bind(moment)
+//!         .bind(i64::from(at_most))
+//!         .execute(&mut *conn)
+//!         .await
+//!         .map_err(|error| AnyError::new(SqlError::from(error)))?;
+//!         Ok(removed.rows_affected())
+//!     }
+//! }
+//!
+//! // In the app's tests, with `pool` on a test database whose table is empty:
+//! # async fn proves(pool: SqlPool) {
+//! fundamental_limiter::check_limit_store(&AppLimitStore { pool }).await;
+//! # }
+//! ```
+//!
+//! `check_limit_store` runs every contract test. It comes with the `test-support` feature
+//! (`limiter-test-support` on `fundamental`): turn it on under `[dev-dependencies]` only.
+//!
+//! Counters of ended windows stay until the app removes them, so call
+//! [`Limiter::remove_ended`] from time to time, such as from a repeating job.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "test-support")]
+mod check_limit_store;
 mod limit_answer;
 mod limit_counter;
 mod limit_rule;
@@ -64,6 +144,8 @@ mod limiter;
 mod limiter_error;
 mod memory_limit_store;
 
+#[cfg(feature = "test-support")]
+pub use check_limit_store::check_limit_store;
 pub use limit_answer::LimitAnswer;
 pub use limit_counter::LimitCounter;
 pub use limit_rule::LimitRule;

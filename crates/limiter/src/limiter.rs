@@ -82,6 +82,34 @@ impl<S: LimitStore> Limiter<S> {
         Ok(answer)
     }
 
+    /// Removes counters whose window ended before `moment`, at most `at_most` of them, and answers
+    /// how many it removed.
+    ///
+    /// An answer below `at_most` means none are left.
+    ///
+    /// # Errors
+    ///
+    /// [`LimiterError::CleanUpFailed`] when the store could not remove them.
+    #[instrument(
+        name = "fundamental.limiter.remove_ended",
+        skip_all,
+        fields(%moment, at_most = at_most),
+        err(Debug)
+    )]
+    pub async fn remove_ended(
+        &self,
+        moment: DateTime<Utc>,
+        at_most: u32,
+    ) -> Result<u64, LimiterError> {
+        let removed = self
+            .store
+            .remove_ended(moment.timestamp(), at_most)
+            .await
+            .map_err(|cause| LimiterError::CleanUpFailed { cause })?;
+        debug!(removed, "ended limit counters removed");
+        Ok(removed)
+    }
+
     /// The store's one step, in a span that covers every app's store; `ask` logs its error.
     #[instrument(
         name = "fundamental.limiter.count",

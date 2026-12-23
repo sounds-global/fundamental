@@ -3345,8 +3345,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "fundamental_core",
+ "fundamental_db",
  "fundamental_encryption",
+ "fundamental_limiter",
  "fundamental_macros",
+ "fundamental_sql",
+ "futures",
+ "sqlx",
  "tokio",
  "tracing",
  "tracing-test",
