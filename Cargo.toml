@@ -46,6 +46,7 @@ fundamental_runtime = { workspace = true, optional = true }
 fundamental_inbox = { workspace = true, optional = true }
 fundamental_lease = { workspace = true, optional = true }
 fundamental_jobs = { workspace = true, optional = true }
+fundamental_limiter = { workspace = true, optional = true }
 fundamental_server = { workspace = true, optional = true }
 fundamental_api = { workspace = true, optional = true }
 fundamental_web = { workspace = true, optional = true }
@@ -91,6 +92,7 @@ runtime = ["dep:fundamental_runtime"]
 lease = ["dep:fundamental_lease", "sql", "runtime"]
 jobs = ["dep:fundamental_jobs", "sql", "runtime", "command"]
 jobs-test-support = ["jobs", "fundamental_jobs?/test-support"]
+limiter = ["dep:fundamental_limiter", "encryption"]
 inbox = ["dep:fundamental_inbox", "sql", "nats", "runtime", "command"]
 observability = ["dep:fundamental_observability"]
 observability-otlp = ["observability", "fundamental_observability/otlp"]
@@ -131,7 +133,7 @@ native-client-tpm = ["native-client-identity", "fundamental_keys?/client-tpm"]
 web-hydrate-tauri = ["web-hydrate", "fundamental_web/tauri"]
 build = ["dep:fundamental_build"]
 
-full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "observability", "server", "api", "web", "app", "native", "native-sync-host"]
+full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host"]
 
 [lints]
 workspace = true
@@ -225,6 +227,7 @@ fundamental_inbox = { path = "crates/inbox" }
 fundamental_lease = { path = "crates/lease" }
 fundamental_package = { path = "crates/package" }
 fundamental_jobs = { path = "crates/jobs" }
+fundamental_limiter = { path = "crates/limiter" }
 fundamental_server = { path = "crates/server" }
 fundamental_api = { path = "crates/api" }
 fundamental_web = { path = "crates/web", default-features = false }

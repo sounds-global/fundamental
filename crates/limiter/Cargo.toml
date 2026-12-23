@@ -1,0 +1,27 @@
+[package]
+name = "fundamental_limiter"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "An action limiter: rules of a highest count in a fixed window, counted in one step behind a store port that sees only a keyed hash of the subject."
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fundamental_core.workspace = true
+fundamental_macros.workspace = true
+fundamental_encryption.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+tracing-test = { workspace = true, features = ["no-env-filter"] }

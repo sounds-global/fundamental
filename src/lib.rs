@@ -217,6 +217,11 @@ pub use fundamental_lease as lease;
 #[cfg_attr(docsrs, doc(cfg(feature = "jobs")))]
 pub use fundamental_jobs as jobs;
 
+/// An action limited by rules of a highest count in a window. See [`fundamental_limiter`].
+#[cfg(feature = "limiter")]
+#[cfg_attr(docsrs, doc(cfg(feature = "limiter")))]
+pub use fundamental_limiter as limiter;
+
 /// An idempotent-consumer inbox. See [`fundamental_inbox`].
 #[cfg(feature = "inbox")]
 #[cfg_attr(docsrs, doc(cfg(feature = "inbox")))]
