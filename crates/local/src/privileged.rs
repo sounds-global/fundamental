@@ -29,6 +29,7 @@ impl Privileged {
     }
 
     /// [`tool`](Self::tool) with `root` as root's uid, so that a test can own the tool it plants.
+    #[instrument]
     fn tool_of(candidates: &[&str], root: u32) -> Result<PathBuf, LocalError> {
         let found = candidates
             .iter()
@@ -53,6 +54,7 @@ impl Privileged {
     }
 
     /// [`root_owned`](Self::root_owned) with `root` as root's uid.
+    #[instrument(fields(path = %path.display()))]
     fn owned_by(path: &Path, root: u32) -> Result<(), LocalError> {
         let refuse = |why: String| LocalError::ToolFailed {
             argv: path.display().to_string(),
@@ -117,7 +119,7 @@ impl Privileged {
     ///
     /// [`LocalError::RunAsRoot`] (`LOCAL_017`) when `euid` is root's.
     pub const fn refuse_root(euid: u32) -> Result<(), LocalError> {
-        if euid == 0 {
+        if euid == ROOT {
             Err(LocalError::RunAsRoot)
         } else {
             Ok(())
@@ -177,5 +179,25 @@ mod tests {
         let path = tee.display().to_string();
         let found = Privileged::tool_of(&["/nonexistent/fundamental/tee", &path], root);
         assert_eq!(found.expect("root's own tool"), tee);
+    }
+
+    #[test]
+    fn a_tool_others_can_write_to_is_refused() {
+        let root = Privileged::effective_uid();
+        let dir = tempfile::tempdir().expect("a directory");
+        let tee = dir.path().join("tee");
+        std::fs::write(&tee, "#!/bin/sh\n").expect("a tool");
+        let path = tee.display().to_string();
+        for (tool_mode, dir_mode) in [(0o775, 0o755), (0o757, 0o755), (0o755, 0o775)] {
+            std::fs::set_permissions(&tee, std::fs::Permissions::from_mode(tool_mode))
+                .expect("the tool's mode");
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(dir_mode))
+                .expect("the directory's mode");
+            let refused = Privileged::tool_of(&[&path], root)
+                .expect_err("a tool or directory others can write to");
+            assert_eq!(refused.error_code(), "LOCAL_012");
+            let message = refused.to_string();
+            assert!(message.contains("writable by its group"), "{message}");
+        }
     }
 }
