@@ -1,0 +1,5 @@
+error: TypeDB has no lists: an owner holds a set of values, with no order and no duplicates. Use `BTreeSet<T>`
+ --> tests/compile_fail/no_list_in_an_entity.rs:9:11
+  |
+9 |     tags: Vec<String>,
+  |           ^^^^^^^^^^^

@@ -1,0 +1,20 @@
+error[E0277]: `u64` cannot be a field of a TypeDB model
+ --> tests/compile_fail/no_entity_field_typedb_cannot_hold.rs:9:13
+  |
+9 |     visits: u64,
+  |             ^^^ not a TypeDB attribute value
+  |
+  = help: the trait `AttributeValue` is not implemented for `u64`
+  = note: A field is a `bool`, an integer up to `i64` or `u32`, an `f32` or `f64`, a `String`, a `Uuid`, a chrono date or time, or a `#[derive(Attribute)]` newtype over one of these.
+  = note: TypeDB has no lists: a `Vec<T>` field is refused, a `BTreeSet<T>` is a set.
+  = help: the following other types implement trait `AttributeValue`:
+            f32
+            f64
+            i16
+            i32
+            i64
+            i8
+            u16
+            u32
+            u8
+  = note: required for `u64` to implement `OwnedField`

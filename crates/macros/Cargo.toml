@@ -38,3 +38,4 @@ toml.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 trybuild.workspace = true
+typeql.workspace = true

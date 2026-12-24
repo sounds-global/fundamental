@@ -15,6 +15,16 @@ The first public release.
   `EntityType`, `RelationType`, `Owns`, `Role`, `Plays`, `Cardinality`, `ValueConstraint`,
   `ValueType`), each written by its `Display` as its `define` statement, and `check_label`, which
   says whether a name can be a TypeQL label. No backend reads them yet.
+- `#[derive(Entity)]` makes a struct a TypeDB entity type and `#[derive(Attribute)]` makes a newtype
+  an attribute type. An entity is labelled by its name in kebab case and identified by the one field
+  marked `#[entity(id)]`, stored as its `@key`. A plain field is stored under an attribute type of
+  the entity's own (`person-name`), so two entities with a `name` share nothing; a field of a derived
+  attribute newtype is stored under that one shared type. A field is required, an `Option<T>` holds
+  none or one and a `BTreeSet<T>` any number. `unique`, `regex`, `values` and `range` become the
+  TypeQL constraints of the same names, and `name = "…"` gives a label. A `Vec` field, a type TypeDB
+  has no value type for, a missing or second id, a unique `double`, a `regex` on a number and a
+  label TypeQL would not take are each refused when the model compiles.
+  `fundamental_core::model::typeql::AttributeValue` names the Rust types an attribute can hold.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no

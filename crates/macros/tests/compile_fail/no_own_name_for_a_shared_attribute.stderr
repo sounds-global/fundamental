@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `name` names an attribute type of `Person`'s own, and `Person::email` is stored under its type's shared one: remove `name`
+  --> tests/compile_fail/no_own_name_for_a_shared_attribute.rs:12:21
+   |
+12 |     #[entity(name = "contact")]
+   |                     ^^^^^^^^^ evaluation of `_` failed here

@@ -1,0 +1,5 @@
+error: an entity is identified by one field: mark it `#[entity(id)]`
+ --> tests/compile_fail/no_entity_without_an_id.rs:6:8
+  |
+6 | struct Person {
+  |        ^^^^^^

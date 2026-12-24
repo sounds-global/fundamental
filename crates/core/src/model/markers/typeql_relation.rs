@@ -14,7 +14,9 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model {
     /// The relation type as TypeQL declares it.
     const TYPE: RelationType;
 
-    /// The attribute types this relation's own fields declare, each owned by it alone.
+    /// The attribute type each of this relation's fields is stored under, in field order. One
+    /// of the relation's own is listed here alone; a shared one is listed by every model that
+    /// owns it.
     const ATTRIBUTES: &'static [AttributeType];
 
     /// The domain this model belongs to (the named connection it is routed to).

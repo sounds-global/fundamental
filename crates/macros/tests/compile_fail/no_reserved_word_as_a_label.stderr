@@ -1,0 +1,11 @@
+error: `match` cannot be a TypeQL label: the label is a word TypeQL reserves; name it with `name = "…"`
+ --> tests/compile_fail/no_reserved_word_as_a_label.rs:6:8
+  |
+6 | struct Match {
+  |        ^^^^^
+
+error: `has.dots` cannot be a TypeQL label: a label holds ASCII letters, digits, `_` and `-` only, not `.`; name it with `name = "…"`
+  --> tests/compile_fail/no_reserved_word_as_a_label.rs:12:20
+   |
+12 | #[attribute(name = "has.dots")]
+   |                    ^^^^^^^^^^

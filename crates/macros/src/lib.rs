@@ -440,6 +440,84 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
     derives::scope::derive(input)
 }
 
+/// Derive [`TypeqlAttribute`](fundamental_core::model::TypeqlAttribute) for a newtype: one
+/// TypeDB attribute type, shared by every model with a field of this type.
+///
+/// A plain field (`name: String`) is stored under an attribute type of its owner's own. A field
+/// of a derived newtype is stored under the newtype's one type, so two models that own it share
+/// its values and its constraints. The label is the type's name in kebab case.
+///
+/// # Attributes
+/// - `#[attribute(name = "…")]` — the TypeQL label, instead of the type's name.
+/// - `#[attribute(independent)]` — a value outlives its last owner.
+/// - `#[attribute(regex = "…")]` — a string must match the pattern.
+/// - `#[attribute(values("a", "b"))]` — the value is one of these.
+/// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
+///   be left out.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::model::TypeqlAttribute;
+/// use fundamental_macros::Attribute;
+///
+/// #[derive(Attribute)]
+/// #[attribute(regex = "^.+@.+$")]
+/// struct Email(String);
+///
+/// assert_eq!(
+///     Email::TYPE.to_string(),
+///     r#"attribute email, value string @regex("^.+@.+$");"#
+/// );
+/// ```
+#[proc_macro_derive(Attribute, attributes(attribute))]
+pub fn derive_attribute(input: TokenStream) -> TokenStream {
+    derives::typeql::attribute::derive(input)
+}
+
+/// Derive [`TypeqlEntity`](fundamental_core::model::TypeqlEntity) for a struct: a TypeDB entity
+/// type, with each field an attribute it owns.
+///
+/// The entity's label is the struct's name in kebab case, and a field's attribute type is named
+/// after both (`person-name`), so two entities with a `name` field share nothing. A field whose
+/// type derives [`Attribute`](macro@Attribute) is stored under that shared type instead. A field
+/// is required, an `Option<T>` holds none or one, and a `BTreeSet<T>` any number; a `Vec<T>` is
+/// refused, because TypeDB has no lists.
+///
+/// # Attributes
+/// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[entity(id)]` on one field — the entity's id, stored as its `@key`.
+/// - `#[entity(unique)]` — no two entities share a value.
+/// - `#[entity(name = "…")]` on a field — the label of its attribute type.
+/// - `#[entity(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
+///   this entity owns.
+///
+/// # Example
+/// ```rust
+/// use std::collections::BTreeSet;
+///
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+///     nickname: Option<String>,
+///     tags: BTreeSet<String>,
+/// }
+///
+/// assert_eq!(
+///     Person::TYPE.to_string(),
+///     "entity person, owns person-id @key, owns person-name @card(1..1), \
+///      owns person-nickname @card(0..1), owns person-tags @card(0..);"
+/// );
+/// ```
+#[proc_macro_derive(Entity, attributes(entity))]
+pub fn derive_entity(input: TokenStream) -> TokenStream {
+    derives::typeql::entity::derive(input)
+}
+
 /// Derive [`Identifier`](fundamental_core::model::Identifier) for a newtype id, with
 /// `From<Inner>`, `Display` and the detected sqlx and CQL bindings.
 ///

@@ -20,8 +20,9 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model {
     /// The entity type as TypeQL declares it.
     const TYPE: EntityType;
 
-    /// The attribute types this entity's own fields declare, each owned by it alone. A shared
-    /// attribute type is declared by its own [`TypeqlAttribute`](super::TypeqlAttribute).
+    /// The attribute type each of this entity's fields is stored under, in field order. One of
+    /// the entity's own is listed here alone; a shared one, declared by a
+    /// [`TypeqlAttribute`](super::TypeqlAttribute), is listed by every model that owns it.
     const ATTRIBUTES: &'static [AttributeType];
 
     /// The domain this model belongs to (the named connection it is routed to).

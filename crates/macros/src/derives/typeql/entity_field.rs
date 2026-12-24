@@ -1,0 +1,174 @@
+//! One field of a `#[derive(Entity)]` struct: what it is stored as, and the checks it needs.
+
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::ext::IdentExt as _;
+use syn::spanned::Spanned as _;
+use syn::{Field, Ident, LitStr};
+
+use super::constraints::Constraints;
+use super::field_shape::FieldShape;
+use super::label::{checked_label, to_kebab_case};
+
+/// A field of an entity, with what its `#[entity(...)]` says.
+pub(super) struct EntityField<'a> {
+    pub(super) ident: &'a Ident,
+    pub(super) field: &'a Field,
+    pub(super) shape: FieldShape<'a>,
+    pub(super) id: bool,
+    unique: bool,
+    name: Option<LitStr>,
+    constraints: Constraints,
+    /// The label of the attribute type the entity declares for it, when its type is a plain value.
+    label: String,
+}
+
+impl<'a> EntityField<'a> {
+    /// Reads `field` of the entity labelled `entity_label`.
+    pub(super) fn parse(field: &'a Field, entity_label: &str) -> syn::Result<Self> {
+        let ident = field.ident.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(
+                field,
+                "Entity can only be derived for a struct with named fields",
+            )
+        })?;
+        let mut parsed = Self {
+            ident,
+            field,
+            shape: FieldShape::of(&field.ty)?,
+            id: false,
+            unique: false,
+            name: None,
+            constraints: Constraints::default(),
+            label: String::new(),
+        };
+        for attr in &field.attrs {
+            if attr.path().is_ident("entity") {
+                attr.parse_nested_meta(|meta| parsed.take(&meta))?;
+            }
+        }
+        parsed.label = match &parsed.name {
+            Some(given) => given.value(),
+            None => format!(
+                "{entity_label}-{}",
+                to_kebab_case(&ident.unraw().to_string())
+            ),
+        };
+        let span = parsed
+            .name
+            .as_ref()
+            .map_or_else(|| ident.span(), LitStr::span);
+        checked_label(&parsed.label, span)?;
+        parsed.check_id()?;
+        Ok(parsed)
+    }
+
+    fn take(&mut self, meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
+        if meta.path.is_ident("id") {
+            self.id = true;
+        } else if meta.path.is_ident("unique") {
+            self.unique = true;
+        } else if meta.path.is_ident("name") {
+            self.name = Some(meta.value()?.parse()?);
+        } else if !self.constraints.take(meta)? {
+            return Err(meta.error(
+                "unknown `#[entity(...)]` field attribute; valid: id, unique, name = \"…\", \
+                 regex = \"…\", values(…), range(min = …, max = …)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// An id is exactly one value, and a key already: `unique` beside it says nothing.
+    fn check_id(&self) -> syn::Result<()> {
+        if !self.id {
+            return Ok(());
+        }
+        if !matches!(self.shape, FieldShape::One(_)) {
+            return Err(syn::Error::new_spanned(
+                &self.field.ty,
+                "an entity's id is exactly one value: it cannot be an `Option` or a set",
+            ));
+        }
+        if self.unique {
+            return Err(syn::Error::new_spanned(
+                self.ident,
+                "an `id` is a key, which is unique already: remove `unique`",
+            ));
+        }
+        Ok(())
+    }
+
+    fn owned_field(&self, core: &TokenStream) -> TokenStream {
+        let value = self.shape.value();
+        quote!(<#value as #core::model::typeql::OwnedField>)
+    }
+
+    /// The `AttributeType` this field is stored under: its type's shared one, or the entity's own.
+    pub(super) fn attribute_type(&self, core: &TokenStream) -> TokenStream {
+        let owned = self.owned_field(core);
+        let label = &self.label;
+        quote! {
+            match #owned::SHARED {
+                ::core::option::Option::Some(shared) => shared,
+                ::core::option::Option::None => #core::model::typeql::AttributeType {
+                    label: #label,
+                    value: #owned::VALUE_TYPE,
+                    constraints: &[],
+                    independent: false,
+                },
+            }
+        }
+    }
+
+    /// The `Owns` the entity declares for this field.
+    pub(super) fn owns(&self, core: &TokenStream) -> TokenStream {
+        let attribute = self.attribute_type(core);
+        let cardinality = self.shape.cardinality(core);
+        let key = self.id;
+        let unique = self.id || self.unique;
+        let constraints = self.constraints.tokens(core);
+        quote! {
+            #core::model::typeql::Owns {
+                attribute: (#attribute).label,
+                cardinality: #cardinality,
+                key: #key,
+                unique: #unique,
+                constraints: #constraints,
+            }
+        }
+    }
+
+    /// The compile-time checks of what only the field's type can say.
+    pub(super) fn checks(&self, core: &TokenStream, entity: &Ident) -> TokenStream {
+        let owned = self.owned_field(core);
+        let value_type = quote!(#core::model::typeql::ValueType);
+        let field = self.ident;
+        let span = self.field.ty.span();
+        let no_double = (self.id || self.unique).then(|| {
+            let message = format!(
+                "TypeDB cannot key or make unique a `double`: `{entity}::{field}` is one"
+            );
+            quote_spanned! {span=>
+                ::core::assert!(!::core::matches!(#owned::VALUE_TYPE, #value_type::Double), #message);
+            }
+        });
+        let string_regex = self.constraints.regex().map(|regex| {
+            let message =
+                format!("`regex` constrains a string, and `{entity}::{field}` does not hold one");
+            quote_spanned! {regex.span()=>
+                ::core::assert!(::core::matches!(#owned::VALUE_TYPE, #value_type::String), #message);
+            }
+        });
+        let own_name = self.name.as_ref().map(|name| {
+            let message = format!(
+                "`name` names an attribute type of `{entity}`'s own, and `{entity}::{field}` is \
+                 stored under its type's shared one: remove `name`"
+            );
+            quote_spanned! {name.span()=>
+                ::core::assert!(#owned::SHARED.is_none(), #message);
+            }
+        });
+        quote!(#no_double #string_regex #own_name)
+    }
+}

@@ -1,0 +1,5 @@
+error: an entity has one `#[entity(id)]`: TypeDB keys an instance by one attribute
+  --> tests/compile_fail/no_entity_with_two_ids.rs:10:5
+   |
+10 |     passport: String,
+   |     ^^^^^^^^

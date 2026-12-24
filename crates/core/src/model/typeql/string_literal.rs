@@ -1,10 +1,14 @@
-//! Writing text as a TypeQL string literal.
+//! [`StringLiteral`]: text written as a TypeQL string literal.
 
 use core::fmt::{self, Write as _};
 
-/// Text written as a double-quoted TypeQL string literal, with what the grammar reserves
-/// escaped.
-pub(crate) struct StringLiteral<'a>(pub(crate) &'a str);
+/// Text written by its [`Display`](fmt::Display) as a double-quoted TypeQL string literal, with
+/// what the grammar reserves escaped.
+///
+/// For the literals a schema holds, such as a `@values` entry. A query's values are never
+/// written into its text: they are bound beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StringLiteral<'a>(pub &'a str);
 
 impl fmt::Display for StringLiteral<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
