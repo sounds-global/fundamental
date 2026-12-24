@@ -9,6 +9,10 @@ The first public release.
 
 ### Added
 
+- `fun keys mint --missing` writes every key file the project's settings read as
+  `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
+  file that is there is kept, so running it again writes nothing. It takes no purpose and no
+  `--key-version`.
 - `fundamental_limiter` (the `limiter` feature) limits an action. An app writes each limit as a
   `LimitRule`, a highest count in a fixed window, and `Limiter::ask` counts one call for one or
   more rules at a given moment: allowed, or refused with the seconds until every rule would allow
