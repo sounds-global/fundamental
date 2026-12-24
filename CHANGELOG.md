@@ -13,6 +13,10 @@ The first public release.
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no
   `--key-version`.
+- `fun migrate`, `fun run` and `fun migrate verify` find an app's `migrate` and `commands`
+  binaries where cargo finds them, `src/bin/<name>.rs` and `src/bin/<name>/main.rs`, so they need
+  no `[[bin]]` entry and no `--bin`. A package with `autobins = false` has only the binaries it
+  declares.
 - `fundamental_limiter` (the `limiter` feature) limits an action. An app writes each limit as a
   `LimitRule`, a highest count in a fixed window, and `Limiter::ask` counts one call for one or
   more rules at a given moment: allowed, or refused with the seconds until every rule would allow
@@ -1358,6 +1362,10 @@ The first public release.
 
 ### Changed
 
+- **Breaking**: `fun migrate apply`, `status`, `check` and `resolve` without `--app` run the one
+  app of the project that has a migration binary, where they ran an app named `main` before. A
+  project with several refuses with the new `CLI_111` (`AmbiguousMigrateApp`): pass
+  `--app <name>`. One with none refuses with `CLI_080`.
 - **Breaking**: `DateTimeFormatter::new` returns a formatter for every locale, not an `Option`:
   drop the `None` branch. A language ICU carries writes its dates and times in its own words
   (`8. Oktober 2026`, `8 de octubre de 2026`). Where it has no relative words,

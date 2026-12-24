@@ -16,7 +16,7 @@ pub(crate) struct MigrateResolveArgs {
     /// Why, as the resolution record keeps it.
     #[arg(long)]
     pub reason: String,
-    /// The app whose `migrate` binary to run.
+    /// The app whose `migrate` binary to run (default: the one app that has one).
     #[arg(long)]
     pub app: Option<String>,
     /// The migration binary name; defaults to `<app>-migrate`, falling back to `migrate`.

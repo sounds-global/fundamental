@@ -256,13 +256,24 @@ pub(crate) enum CliError {
     )]
     VerifyBaseUnresolved { base: String, reason: String },
 
-    /// `fun migrate verify` found no app with a migration binary to verify.
+    /// `fun migrate` was given no `--app` and found no app with a migration binary.
     #[error(
         code = "CLI_080",
-        message = "No app declares a migration binary (`<app>-migrate` or `migrate`), so there is nothing to verify",
+        message = "No app has a migration binary (`src/bin/migrate.rs`, or a `[[bin]]` named `<app>-migrate` or `migrate`), so there is nothing to migrate or verify",
         status = 404
     )]
     NoMigrator,
+
+    /// `fun migrate` was given no `--app` and found several apps with a migration binary.
+    #[error(
+        code = "CLI_111",
+        message = "Several apps have a migration binary ({apps}); pass --app <name> to choose one",
+        status = 400
+    )]
+    AmbiguousMigrateApp {
+        /// The comma-separated apps that have one.
+        apps: String,
+    },
 
     /// `fun migrate rebase` could not name the commit its branch is rebased on.
     #[error(
@@ -754,10 +765,10 @@ pub(crate) enum CliError {
     )]
     AuthzServiceError { code: String, message: String },
 
-    /// An app declares no binary for a role, as `<app>-<role>` or `<role>`.
+    /// An app has no binary for a role, as `<app>-<role>` or `<role>`.
     #[error(
         code = "CLI_041",
-        message = "App `{app}` declares no `{role}` binary: expected a `[[bin]] name = \"{prefixed}\"` (or `\"{role}\"`) in {manifest}",
+        message = "App `{app}` has no `{role}` binary: expected `src/bin/{role}.rs`, or a `[[bin]] name = \"{prefixed}\"` (or `\"{role}\"`) in {manifest}",
         status = 400
     )]
     AppBinMissing {

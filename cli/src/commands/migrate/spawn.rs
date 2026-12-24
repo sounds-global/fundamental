@@ -11,11 +11,12 @@ const ROLE: &str = "migrate";
 
 /// Runs `cargo run [-p <app>] --bin <bin> -- <words…>`, each word one argument, never through a shell.
 ///
-/// Inside a project it runs `--app`, else `main`; outside one, the bare role. `fun migrate verify`
-/// runs it once per app.
+/// Inside a project it runs `--app`, else the one app that has a migration binary; outside one,
+/// the bare role. `fun migrate verify` runs it once per app.
 ///
 /// # Errors
-/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`].
+/// [`CliError::MigrateSpawn`], [`CliError::MigrateFailed`] or [`CliError::AppBinMissing`]; with no
+/// `--app`, [`CliError::NoMigrator`] or [`CliError::AmbiguousMigrateApp`].
 #[instrument(skip(ctx))]
 pub(crate) fn run(
     app: Option<&str>,
@@ -25,7 +26,7 @@ pub(crate) fn run(
 ) -> CliResult<()> {
     let discovered = found(Project::discover());
     let project = discovered.as_ref();
-    let package = resolve_package(app, project);
+    let package = resolve_package(app, project)?;
     let bin = resolve_bin(bin, package.as_deref(), project)?;
 
     let mut cargo_args = vec!["run".to_string()];
@@ -69,12 +70,27 @@ fn found(discovered: CliResult<Project>) -> Option<Project> {
         .ok()
 }
 
-/// `--app`, else `main` inside a project, else `None` outside one.
-fn resolve_package(app: Option<&str>, project: Option<&Project>) -> Option<String> {
+/// `--app`, else inside a project the one app that has a migration binary, else `None` outside
+/// one.
+///
+/// # Errors
+/// [`CliError::NoMigrator`] when no app of the project has one, [`CliError::AmbiguousMigrateApp`]
+/// when several do.
+fn resolve_package(app: Option<&str>, project: Option<&Project>) -> CliResult<Option<String>> {
     if let Some(app) = app {
-        return Some(app.to_string());
+        return Ok(Some(app.to_string()));
     }
-    project.map(|_| "main".to_string())
+    let Some(project) = project else {
+        return Ok(None);
+    };
+    let mut apps = project.apps_with_migrator();
+    match apps.len() {
+        0 => Err(CliError::NoMigrator),
+        1 => Ok(Some(apps.remove(0))),
+        _ => Err(CliError::AmbiguousMigrateApp {
+            apps: apps.join(", "),
+        }),
+    }
 }
 
 /// `--bin`, else the app's manifest; outside a project, the bare role.
@@ -141,18 +157,64 @@ mod tests {
         assert_eq!(err.error_code(), "CLI_041");
     }
 
+    /// One more app of `project`, with these `[[bin]]`s.
+    fn add_app(project: &Project, app: &str, bins: &[&str]) {
+        let app_dir = project.app_dir(app);
+        fs::create_dir_all(&app_dir).expect("app dir");
+        let body: String = bins
+            .iter()
+            .map(|b| format!("[[bin]]\nname = \"{b}\"\n\n"))
+            .collect();
+        fs::write(app_dir.join("Cargo.toml"), body).expect("crate manifest");
+    }
+
     #[test]
     fn an_explicit_app_selects_the_package() {
         let (_t, project) = project_with("layer0", &["layer0-migrate"]);
         assert_eq!(
-            resolve_package(Some("layer0"), Some(&project)),
-            Some("layer0".to_string())
+            resolve_package(Some("ops"), Some(&project)).expect("named"),
+            Some("ops".to_string())
         );
+        assert_eq!(resolve_package(None, None).expect("outside"), None);
+    }
+
+    #[test]
+    fn without_an_app_the_one_with_a_migration_binary_is_run() {
+        let (_t, project) = project_with("worker", &["worker"]);
+        add_app(&project, "ops", &["ops"]);
+        let bin = project.app_dir("worker").join("src").join("bin");
+        fs::create_dir_all(&bin).expect("bin dir");
+        fs::write(bin.join("migrate.rs"), "fn main() {}\n").expect("source");
+
+        let package = resolve_package(None, Some(&project)).expect("the one migrator");
+        assert_eq!(package.as_deref(), Some("worker"));
         assert_eq!(
-            resolve_package(None, Some(&project)),
-            Some("main".to_string())
+            resolve_bin(None, package.as_deref(), Some(&project)).expect("found by cargo"),
+            "migrate"
         );
-        assert_eq!(resolve_package(None, None), None);
+    }
+
+    #[test]
+    fn without_an_app_several_migration_binaries_are_refused_by_name() {
+        use fundamental::core::Error as _;
+        let (_t, project) = project_with("worker", &["migrate"]);
+        add_app(&project, "billing", &["billing-migrate"]);
+
+        let err = resolve_package(None, Some(&project)).expect_err("two migrators");
+        assert_eq!(err.error_code(), "CLI_111");
+        assert!(
+            matches!(&err, CliError::AmbiguousMigrateApp { apps } if apps == "billing, worker"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("--app <name>"), "{err}");
+    }
+
+    #[test]
+    fn without_an_app_a_project_with_no_migration_binary_is_refused() {
+        use fundamental::core::Error as _;
+        let (_t, project) = project_with("ops", &["ops"]);
+        let err = resolve_package(None, Some(&project)).expect_err("no migrator");
+        assert_eq!(err.error_code(), "CLI_080");
     }
 
     #[test]
