@@ -267,6 +267,8 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = ["
 opentelemetry-appender-tracing = "0.32"
 tracing-opentelemetry = "0.33"
 trybuild = "1.0"
+# Exact: TypeQL's grammar moves with the server, and the pinned server is 3.15.0.
+typeql = "=3.15.0"
 proptest = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # Exact: the gungraun-runner binary must be the same version.

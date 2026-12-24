@@ -9,6 +9,12 @@ The first public release.
 
 ### Added
 
+- `fundamental_core::model::TypeqlDb` marks TypeDB as a database, beside `SqlDb` and `CqlDb`, with
+  the model traits `TypeqlEntity`, `TypeqlRelation` and `TypeqlAttribute`.
+  `fundamental_core::model::typeql` holds a model's types as TypeQL declares them (`AttributeType`,
+  `EntityType`, `RelationType`, `Owns`, `Role`, `Plays`, `Cardinality`, `ValueConstraint`,
+  `ValueType`), each written by its `Display` as its `define` statement, and `check_label`, which
+  says whether a name can be a TypeQL label. No backend reads them yet.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no

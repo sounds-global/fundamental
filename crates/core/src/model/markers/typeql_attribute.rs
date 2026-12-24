@@ -1,0 +1,14 @@
+//! The [`TypeqlAttribute`] trait.
+
+use crate::model::typeql::AttributeType;
+
+/// A Rust type that stands for one TypeDB attribute type, shared by every model that owns it.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a TypeDB attribute",
+    label = "missing TypeDB attribute implementation",
+    note = "Use `#[derive(Attribute)]` on a newtype over the attribute's value."
+)]
+pub trait TypeqlAttribute {
+    /// The attribute type as TypeQL declares it.
+    const TYPE: AttributeType;
+}

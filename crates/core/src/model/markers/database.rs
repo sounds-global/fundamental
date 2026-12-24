@@ -6,7 +6,7 @@ use core::fmt;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a valid database marker",
     label = "not a database type",
-    note = "Valid database markers are `SqlDb` and `CqlDb`."
+    note = "Valid database markers are `SqlDb`, `CqlDb` and `TypeqlDb`."
 )]
 pub trait Database: Sealed + fmt::Debug + Send + Sync + 'static {
     /// The name of this database type.

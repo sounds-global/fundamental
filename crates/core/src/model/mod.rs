@@ -6,6 +6,8 @@ pub mod cql;
 pub mod offline;
 /// Model definitions and metadata specific to the PostgreSQL-wire backend.
 pub mod sql;
+/// Model definitions and metadata specific to the TypeDB backend.
+pub mod typeql;
 
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;

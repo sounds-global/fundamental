@@ -45,6 +45,7 @@ tempfile.workspace = true
 criterion.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
 subtle = { workspace = true }
+typeql.workspace = true
 
 [features]
 chrono = ["dep:chrono"]
