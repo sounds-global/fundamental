@@ -42,7 +42,8 @@ impl ProjectRoot {
         apexes: &ApexSet,
         now: OffsetDateTime,
     ) -> Result<Self, LocalError> {
-        let key = KeyPair::generate().map_err(|error| failed("mint", &error))?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|error| failed("mint", &error))?;
         let params = Self::params(project, apexes, now)?;
         let certificate = params
             .self_signed(&key)

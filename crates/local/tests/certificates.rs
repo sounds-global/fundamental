@@ -59,7 +59,7 @@ fn the_root_is_a_pathlen_zero_server_auth_ca() {
 
 #[test]
 fn trust_refuses_a_root_whose_profile_is_wrong() {
-    let key = KeyPair::generate().expect("a key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let unconstrained = params.self_signed(&key).expect("a certificate");
@@ -154,7 +154,7 @@ fn a_main_leaf_does_not_cover_a_lane() {
 
 #[test]
 fn the_probe_would_catch_an_unconstrained_root() {
-    let key = KeyPair::generate().expect("a key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = CertificateParams::new(Vec::<String>::new()).expect("params");
     params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];

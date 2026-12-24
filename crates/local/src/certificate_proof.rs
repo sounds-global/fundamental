@@ -151,7 +151,8 @@ impl CertificateProof {
         params.serial_number = Some(serial()?);
         params.not_before = self.now - Duration::hours(1);
         params.not_after = self.now + Duration::hours(1);
-        let key = KeyPair::generate().map_err(|error| failed("probe", &error))?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|error| failed("probe", &error))?;
         let issuer = root.issuer()?;
         params
             .signed_by(&key, &issuer)
