@@ -19,7 +19,7 @@ use fundamental_db::{
     KeyedRepositoryTransaction, KeyedRepositoryTransactionBatch, QueryBuilder,
     RepositoryTransaction, RepositoryTransactionAggregate, RepositoryTransactionBatch,
     RepositoryTransactionCount, RepositoryTransactionExt, RepositoryTransactionQuery,
-    RepositoryTransactionSoftDelete, RepositoryTransactionTranslation, Transaction,
+    RepositoryTransactionSoftDelete, RepositoryTransactionTranslation, Savepoints, Transaction,
     TransactionScope,
 };
 use fundamental_encryption::{KeyManager, SharedKeyManager};
@@ -829,7 +829,9 @@ impl Transaction<SqlDb> for SqlTransaction {
     }
 }
 
-impl TransactionScope<SqlDb> for SqlTransaction {
+impl TransactionScope<SqlDb> for SqlTransaction {}
+
+impl Savepoints<SqlDb> for SqlTransaction {
     async fn savepoint(&mut self, name: &str) -> DatabaseResult<()> {
         self.execute_savepoint(name).await.map_err(Into::into)
     }

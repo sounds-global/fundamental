@@ -5,7 +5,7 @@
 use fundamental_core::model::SqlDb;
 use fundamental_db::{
     DatabaseError, IsolationLevel, KeyedRepositoryTransaction, RepositoryTransaction as _,
-    Transaction as _, TransactionOptions, TransactionScope as _, Transactional,
+    Transaction as _, TransactionOptions, Transactional,
 };
 use uuid::Uuid;
 
@@ -154,12 +154,4 @@ pub async fn a_read_only_transaction_refuses_a_write(database: impl Transactions
         .await
         .expect("begin");
     tx.insert(&Note::new("no", 1)).await.expect_err("read-only")
-}
-
-/// Hands back the refusal of a rollback to an unknown savepoint.
-pub async fn a_savepoint_never_opened_is_refused(database: impl Transactions) -> DatabaseError {
-    let mut tx = begun(&database).await;
-    tx.rollback_to_savepoint("never_opened")
-        .await
-        .expect_err("no such savepoint")
 }

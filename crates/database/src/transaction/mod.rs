@@ -32,6 +32,7 @@ mod repository_transaction_ext;
 mod repository_transaction_query;
 mod repository_transaction_soft_delete;
 mod repository_transaction_translation;
+mod savepoints;
 mod transaction_scope;
 mod transactional;
 
@@ -50,6 +51,7 @@ pub use repository_transaction_ext::RepositoryTransactionExt;
 pub use repository_transaction_query::RepositoryTransactionQuery;
 pub use repository_transaction_soft_delete::RepositoryTransactionSoftDelete;
 pub use repository_transaction_translation::RepositoryTransactionTranslation;
+pub use savepoints::Savepoints;
 pub use transaction_scope::TransactionScope;
 pub use transactional::Transactional;
 
@@ -139,19 +141,7 @@ mod tests {
         }
     }
 
-    impl TransactionScope<TestDb> for FakeTx {
-        async fn savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-
-        async fn rollback_to_savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-
-        async fn release_savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-    }
+    impl TransactionScope<TestDb> for FakeTx {}
 
     #[derive(Default)]
     struct FakePool {

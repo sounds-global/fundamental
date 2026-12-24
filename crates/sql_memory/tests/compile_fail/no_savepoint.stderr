@@ -1,0 +1,5 @@
+error[E0599]: no method named `savepoint` found for struct `MemoryTransaction` in the current scope
+ --> tests/compile_fail/no_savepoint.rs:8:8
+  |
+8 |     tx.savepoint("before").await
+  |        ^^^^^^^^^ method not found in `MemoryTransaction`

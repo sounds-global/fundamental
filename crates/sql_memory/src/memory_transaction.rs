@@ -25,7 +25,8 @@ use crate::{Held, MemoryDatabase, MemoryRepository};
 ///
 /// Every level is kept as `SERIALIZABLE`: a model's rows are read at the transaction's first use
 /// of that model, and the commit is refused, retryably, when a model it used was written outside
-/// it since. Savepoints are refused.
+/// it since. It keeps no savepoints, so it does not implement
+/// [`Savepoints`](fundamental_db::Savepoints) and asking it for one does not compile.
 pub struct MemoryTransaction {
     database: MemoryDatabase,
     staged: MemoryDatabase,
@@ -110,22 +111,7 @@ impl Transaction<SqlDb> for MemoryTransaction {
     }
 }
 
-impl TransactionScope<SqlDb> for MemoryTransaction {
-    /// Refused: the memory database keeps no savepoints.
-    async fn savepoint(&mut self, name: &str) -> DatabaseResult<()> {
-        Err(no_savepoints(name))
-    }
-
-    /// Refused: the memory database keeps no savepoints.
-    async fn rollback_to_savepoint(&mut self, name: &str) -> DatabaseResult<()> {
-        Err(no_savepoints(name))
-    }
-
-    /// Refused: the memory database keeps no savepoints.
-    async fn release_savepoint(&mut self, name: &str) -> DatabaseResult<()> {
-        Err(no_savepoints(name))
-    }
-}
+impl TransactionScope<SqlDb> for MemoryTransaction {}
 
 impl<M: Held> RepositoryTransaction<M, SqlDb> for MemoryTransaction
 where
@@ -274,10 +260,4 @@ where
     async fn purge(&mut self, id: &Self::Id) -> DatabaseResult<bool> {
         self.writing::<M>()?.purge(id).await
     }
-}
-
-fn no_savepoints(name: &str) -> DatabaseError {
-    DatabaseError::query(format!(
-        "the memory database keeps no savepoints: `{name}` was not opened"
-    ))
 }

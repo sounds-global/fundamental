@@ -1,26 +1,16 @@
 //! [`TransactionScope`]: what may be done inside a transaction without ending it.
 
-use crate::DatabaseResult;
 use fundamental_core::model::Database;
 
-/// The part of a transaction that works inside it: savepoints and, through
-/// [`RepositoryTransaction`](crate::RepositoryTransaction), typed reads and writes.
+/// The part of a transaction that works inside it: through
+/// [`RepositoryTransaction`](crate::RepositoryTransaction), typed reads and writes, and on an
+/// engine that keeps them, [`Savepoints`](crate::Savepoints).
 ///
 /// Split from [`Transaction`](crate::Transaction) so a handle can be lent to code that must
-/// not end the transaction.
+/// not end the transaction. It has no method of its own: what a scope can do is said by the
+/// capability traits built on it, so an engine implements only those it can honour.
 pub trait TransactionScope<D>: Send + Sync
 where
     D: Database,
 {
-    /// Creates a savepoint within the transaction.
-    fn savepoint(&mut self, name: &str) -> impl Future<Output = DatabaseResult<()>> + Send;
-
-    /// Rolls back to a savepoint.
-    fn rollback_to_savepoint(
-        &mut self,
-        name: &str,
-    ) -> impl Future<Output = DatabaseResult<()>> + Send;
-
-    /// Releases a savepoint.
-    fn release_savepoint(&mut self, name: &str) -> impl Future<Output = DatabaseResult<()>> + Send;
 }

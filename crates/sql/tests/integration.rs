@@ -19,7 +19,7 @@ use fundamental_db::{
     RepositoryBatch, RepositoryExt, RepositorySoftDelete, RepositoryTransaction,
     RepositoryTransactionAggregate, RepositoryTransactionBatch, RepositoryTransactionExt,
     RepositoryTransactionQuery, RepositoryTransactionSoftDelete, RepositoryTransactionTranslation,
-    Transaction, TransactionScope, Transactional,
+    Savepoints, Transaction, Transactional,
 };
 use fundamental_macros::Model;
 use fundamental_sql::migration::SqlIntrospector;
@@ -280,7 +280,7 @@ async fn test_savepoint_via_trait() {
     .await
     .expect("Failed to insert user 1");
 
-    TransactionScope::savepoint(&mut tx, "sp1")
+    Savepoints::savepoint(&mut tx, "sp1")
         .await
         .expect("trait savepoint should succeed");
 
@@ -291,11 +291,11 @@ async fn test_savepoint_via_trait() {
     .await
     .expect("Failed to insert user 2");
 
-    TransactionScope::rollback_to_savepoint(&mut tx, "sp1")
+    Savepoints::rollback_to_savepoint(&mut tx, "sp1")
         .await
         .expect("trait rollback_to_savepoint should succeed");
 
-    TransactionScope::release_savepoint(&mut tx, "sp1")
+    Savepoints::release_savepoint(&mut tx, "sp1")
         .await
         .expect("trait release_savepoint should succeed");
 
@@ -323,7 +323,7 @@ async fn test_savepoint_via_trait_rejects_invalid_name() {
         .await
         .expect("Failed to begin transaction");
 
-    let result = TransactionScope::savepoint(&mut tx, "not-valid").await;
+    let result = Savepoints::savepoint(&mut tx, "not-valid").await;
     let err = result.expect_err("invalid savepoint name must be rejected");
     assert_eq!(err.error_code(), "SQL_006");
 }

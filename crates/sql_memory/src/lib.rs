@@ -13,8 +13,9 @@
 //! leave, so an app's migration list is tested without an engine.
 //!
 //! Not supported: `SqlModelQuery`, `update_where`, savepoints, `Secret` columns and `read_by` row
-//! security. A transaction refuses `update_where`, savepoints and `Secret` columns with the same
-//! typed errors.
+//! security. A transaction refuses `update_where` and `Secret` columns with the same typed errors.
+//! It does not implement [`Savepoints`](fundamental_db::Savepoints), so a savepoint on it does not
+//! compile.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

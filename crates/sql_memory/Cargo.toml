@@ -29,6 +29,7 @@ tracing.workspace = true
 [dev-dependencies]
 fundamental_db_migrator = { workspace = true, features = ["memory"] }
 tempfile.workspace = true
+trybuild.workspace = true
 fundamental_macros.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid = { workspace = true, features = ["v4"] }
