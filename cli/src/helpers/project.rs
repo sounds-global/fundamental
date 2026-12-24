@@ -238,7 +238,8 @@ impl Project {
         })
     }
 
-    /// The apps that declare a migration binary (`<app>-migrate`, or `migrate`), sorted.
+    /// The apps that have a migration binary (`<app>-migrate`, or `migrate`), declared as a
+    /// `[[bin]]` or found by cargo under `src/bin/`, sorted.
     pub(crate) fn apps_with_migrator(&self) -> Vec<String> {
         self.apps_matching(|dir| {
             dir.file_name()

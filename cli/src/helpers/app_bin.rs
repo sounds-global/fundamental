@@ -1,24 +1,28 @@
 //! [`resolve_app_bin()`]: the binary name for a conventional per-app role.
 
 use std::fs;
+use std::path::Path;
 
 use tracing::{debug, instrument};
 
 use crate::helpers::Project;
 use crate::{CliError, CliResult};
 
-/// Resolve the `[[bin]]` carrying `role` for `app`: `<app>-<role>`, which cannot collide, else `<role>`.
+/// Resolve the binary carrying `role` for `app`: `<app>-<role>`, which cannot collide, else `<role>`.
+/// A binary is one the manifest declares as a `[[bin]]`, or one cargo finds by itself under
+/// `src/bin/`.
 ///
 /// # Errors
 /// [`CliError::FileIo`] if the package manifest cannot be read, [`CliError::AppBinMissing`] for neither.
 #[instrument(skip(project), fields(app, role))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn resolve_app_bin(project: &Project, app: &str, role: &str) -> CliResult<String> {
-    let manifest_path = project.app_dir(app).join("Cargo.toml");
+    let app_dir = project.app_dir(app);
+    let manifest_path = app_dir.join("Cargo.toml");
     let text =
         fs::read_to_string(&manifest_path).map_err(|e| CliError::file_io(&manifest_path, e))?;
 
-    let declared = bin_names(&text);
+    let declared = bin_targets(&app_dir, &text);
     let prefixed = format!("{app}-{role}");
 
     if declared.iter().any(|name| name == &prefixed) {
@@ -36,6 +40,45 @@ pub(crate) fn resolve_app_bin(project: &Project, app: &str, role: &str) -> CliRe
         prefixed,
         manifest: manifest_path.display().to_string(),
     })
+}
+
+/// Every binary target of the package at `dir`: each `[[bin]]` its manifest declares, and each
+/// cargo finds by itself under `src/bin/`, unless the manifest says `autobins = false`.
+fn bin_targets(dir: &Path, manifest: &str) -> Vec<String> {
+    let mut names = bin_names(manifest);
+    if finds_bins_itself(manifest) {
+        names.extend(found_bins(&dir.join("src").join("bin")));
+    }
+    names
+}
+
+/// Whether cargo finds the binaries under `src/bin/` itself: it does unless `[package]` says
+/// `autobins = false`.
+fn finds_bins_itself(manifest: &str) -> bool {
+    manifest
+        .parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|doc| doc.get("package")?.get("autobins")?.as_bool())
+        .unwrap_or(true)
+}
+
+/// The binaries cargo finds in `bin_dir`: `<name>.rs`, and `<name>/main.rs`.
+fn found_bins(bin_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(bin_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = if path.is_dir() {
+                path.join("main.rs").is_file().then(|| path.file_name())?
+            } else {
+                (path.extension()? == "rs").then(|| path.file_stem())?
+            };
+            name?.to_str().map(str::to_string)
+        })
+        .collect()
 }
 
 /// The `name` of every `[[bin]]` target, parsed so `[package]`/`[[bench]]` names are not taken.
@@ -116,6 +159,47 @@ mod tests {
         };
         assert_eq!(role, "migrate");
         assert_eq!(prefixed, "layer0-migrate");
+    }
+
+    /// `layer0` with `manifest`, and each of `sources` an empty file under its `src/bin/`.
+    fn project_with_sources(manifest: &str, sources: &[&str]) -> (TempDir, Project) {
+        let (tmp, project) = project_with("layer0", manifest);
+        let bin = project.app_dir("layer0").join("src").join("bin");
+        for source in sources {
+            let file = bin.join(source);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("bin dir");
+            fs::write(file, "fn main() {}\n").expect("source");
+        }
+        (tmp, project)
+    }
+
+    #[test]
+    fn a_binary_cargo_finds_under_src_bin_needs_no_declaration() {
+        let (_t, project) = project_with_sources(
+            "[package]\nname = \"layer0\"\n\n[[bin]]\nname = \"layer0\"\npath = \"src/main.rs\"\n",
+            &["migrate.rs", "seed/main.rs", "notes.txt", "empty/readme.md"],
+        );
+        assert_eq!(
+            resolve_app_bin(&project, "layer0", "migrate").expect("a file"),
+            "migrate"
+        );
+        assert_eq!(
+            resolve_app_bin(&project, "layer0", "seed").expect("a directory"),
+            "seed"
+        );
+        for role in ["notes", "empty"] {
+            assert!(resolve_app_bin(&project, "layer0", role).is_err(), "{role}");
+        }
+    }
+
+    #[test]
+    fn a_package_that_turns_autobins_off_has_only_its_declared_binaries() {
+        let (_t, project) = project_with_sources(
+            "[package]\nname = \"layer0\"\nautobins = false\n",
+            &["migrate.rs"],
+        );
+        let err = resolve_app_bin(&project, "layer0", "migrate").expect_err("not a target");
+        assert!(matches!(err, CliError::AppBinMissing { .. }), "{err:?}");
     }
 
     #[test]

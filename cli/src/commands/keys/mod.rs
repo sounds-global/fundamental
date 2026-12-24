@@ -3,6 +3,7 @@
 mod keys_args;
 mod keys_command;
 mod mint;
+mod missing;
 mod run;
 
 pub(crate) use keys_args::KeysArgs;
