@@ -551,7 +551,10 @@ mod tests {
     fn a_path_part_that_is_not_utf8_is_spelled_with_replacement_characters() {
         use std::os::unix::ffi::OsStrExt as _;
 
-        assert_eq!(utf8_part(OsStr::from_bytes(b"sh\xffop")), "sh\u{fffd}op");
+        // Under a subscriber, as the test below: a first call with none can leave the warning's
+        // call site off for the other test, when both run as threads of one process.
+        let (part, _logs) = logged(|| utf8_part(OsStr::from_bytes(b"sh\xffop")));
+        assert_eq!(part, "sh\u{fffd}op");
     }
 
     #[cfg(unix)]
