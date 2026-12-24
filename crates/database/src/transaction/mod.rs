@@ -153,6 +153,7 @@ mod tests {
 
     impl Transactional<TestDb> for FakePool {
         type Transaction = FakeTx;
+        type Isolation = IsolationLevel;
 
         async fn begin_with(&self, options: TransactionOptions) -> DatabaseResult<FakeTx> {
             *self.begun_isolation.lock().expect("isolation lock") = Some(options.isolation_level);
@@ -275,5 +276,46 @@ mod tests {
             Some(IsolationLevel::ReadCommitted)
         );
         assert_eq!(pool.recorder.events(), ["begin", "commit"]);
+    }
+
+    /// The one level of an engine that has no other.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Snapshot;
+
+    #[derive(Default)]
+    struct SnapshotPool {
+        begun: Arc<Mutex<Vec<TransactionOptions<Snapshot>>>>,
+    }
+
+    impl Transactional<TestDb> for SnapshotPool {
+        type Transaction = FakeTx;
+        type Isolation = Snapshot;
+
+        async fn begin_with(
+            &self,
+            options: TransactionOptions<Snapshot>,
+        ) -> DatabaseResult<FakeTx> {
+            self.begun.lock().expect("begun lock").push(options);
+            Ok(FakeTx {
+                recorder: Recorder::default(),
+                fail_commit: false,
+                fail_rollback: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_engine_begins_at_a_level_of_its_own() {
+        let pool = SnapshotPool::default();
+        pool.begin(Snapshot).await.expect("begin");
+        pool.begin_with(TransactionOptions::new(Snapshot).read_only().timeout(250))
+            .await
+            .expect("begin");
+
+        let begun = pool.begun.lock().expect("begun lock");
+        assert_eq!(begun[0].isolation_level, Snapshot);
+        assert!(!begun[0].read_only);
+        assert!(begun[1].read_only);
+        assert_eq!(begun[1].timeout_ms, Some(250));
     }
 }

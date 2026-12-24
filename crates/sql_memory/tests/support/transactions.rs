@@ -13,12 +13,20 @@ use super::{Note, Notes, holding, refused_by};
 
 /// A database that opens transactions writing [`Note`]s.
 pub trait Transactions:
-    Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+    Transactional<
+        SqlDb,
+        Isolation = IsolationLevel,
+        Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+    >
 {
 }
 
 impl<D> Transactions for D where
-    D: Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+    D: Transactional<
+            SqlDb,
+            Isolation = IsolationLevel,
+            Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+        >
 {
 }
 

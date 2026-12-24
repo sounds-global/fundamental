@@ -206,6 +206,7 @@ impl<M: Held> Snapshot for Vec<Row<M>> {
 
 impl Transactional<SqlDb> for MemoryDatabase {
     type Transaction = MemoryTransaction;
+    type Isolation = IsolationLevel;
 
     /// Opens a transaction on this database's rows; every level is kept as `SERIALIZABLE`.
     async fn begin_with(&self, options: TransactionOptions) -> DatabaseResult<MemoryTransaction> {

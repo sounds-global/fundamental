@@ -1368,6 +1368,13 @@ The first public release.
   called through `TransactionScope`. `TransactionScope` keeps no method, so an engine without
   savepoints implements it and leaves `Savepoints` out. `MemoryTransaction` does that: a savepoint
   on it no longer compiles, where it was refused at run time with `DB_002`.
+- **Breaking**: an engine names its own isolation levels. `Transactional` has a new associated
+  type `Isolation`, which `begin` takes, and `TransactionOptions` is generic over it
+  (`TransactionOptions<I = IsolationLevel>`). `SqlPool` and `MemoryDatabase` name `IsolationLevel`,
+  so calls on them are unchanged; code generic over `Transactional<D>` that begins at an
+  `IsolationLevel` adds the bound `Transactional<D, Isolation = IsolationLevel>`, and an
+  implementation adds `type Isolation`. `TransactionOptions::deferrable` is offered at
+  `IsolationLevel` alone.
 - **Breaking**: `fun migrate apply`, `status`, `check` and `resolve` without `--app` run the one
   app of the project that has a migration binary, where they ran an app named `main` before. A
   project with several refuses with the new `CLI_111` (`AmbiguousMigrateApp`): pass

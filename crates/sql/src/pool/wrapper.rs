@@ -811,6 +811,7 @@ impl SqlPool {
 
 impl Transactional<SqlDb> for SqlPool {
     type Transaction = SqlTransaction;
+    type Isolation = IsolationLevel;
 
     #[instrument(
         level = "debug",
