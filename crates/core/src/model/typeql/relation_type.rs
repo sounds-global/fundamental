@@ -59,10 +59,14 @@ mod tests {
             is_abstract: false,
             relates: &[
                 Role {
+                    specialises: None,
+                    is_abstract: false,
                     name: "employee",
                     cardinality: Cardinality::ONE,
                 },
                 Role {
+                    specialises: None,
+                    is_abstract: false,
                     name: "employer",
                     cardinality: Cardinality::ONE,
                 },

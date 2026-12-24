@@ -14,7 +14,9 @@ The first public release.
   `fundamental_core::model::typeql` holds a model's types as TypeQL declares them (`AttributeType`,
   `EntityType`, `RelationType`, `Owns`, `Role`, `Plays`, `Cardinality`, `ValueConstraint`,
   `ValueType`), each written by its `Display` as its `define` statement, and `check_label`, which
-  says whether a name can be a TypeQL label. No backend reads them yet.
+  says whether a name can be a TypeQL label. An attribute type can be abstract or a subtype of
+  another, and a role can be abstract or specialise a role of its relation's supertype
+  (`relates father as parent`). No backend reads them yet.
 - `#[derive(Entity)]` makes a struct a TypeDB entity type and `#[derive(Attribute)]` makes a newtype
   an attribute type. An entity is labelled by its name in kebab case and identified by the one field
   marked `#[entity(id)]`, stored as its `@key`. A plain field is stored under an attribute type of

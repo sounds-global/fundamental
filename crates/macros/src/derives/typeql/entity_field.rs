@@ -113,6 +113,8 @@ impl<'a> EntityField<'a> {
                 ::core::option::Option::Some(shared) => shared,
                 ::core::option::Option::None => #core::model::typeql::AttributeType {
                     label: #label,
+                    sub: ::core::option::Option::None,
+                    is_abstract: false,
                     value: #owned::VALUE_TYPE,
                     constraints: &[],
                     independent: false,

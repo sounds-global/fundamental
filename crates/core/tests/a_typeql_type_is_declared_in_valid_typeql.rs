@@ -88,6 +88,8 @@ fn every_value_type_declares_an_attribute() {
     .map(|(index, value)| {
         let label: &'static str = Box::leak(format!("thing-{index}").into_boxed_str());
         AttributeType {
+            sub: None,
+            is_abstract: false,
             label,
             value,
             constraints: &[],
@@ -103,6 +105,8 @@ fn every_value_type_declares_an_attribute() {
 fn a_constrained_and_independent_attribute_is_declared() {
     parsed(&[
         AttributeType {
+            sub: None,
+            is_abstract: false,
             label: "email",
             value: ValueType::String,
             constraints: &[ValueConstraint::Regex(r#"^[^@"\s]+@.+\.\w+$"#)],
@@ -110,6 +114,8 @@ fn a_constrained_and_independent_attribute_is_declared() {
         }
         .to_string(),
         AttributeType {
+            sub: None,
+            is_abstract: false,
             label: "status",
             value: ValueType::String,
             constraints: &[ValueConstraint::Values(&[r#""draft""#, r#""live""#])],
@@ -117,6 +123,8 @@ fn a_constrained_and_independent_attribute_is_declared() {
         }
         .to_string(),
         AttributeType {
+            sub: None,
+            is_abstract: false,
             label: "score",
             value: ValueType::Integer,
             constraints: &[ValueConstraint::Range {
@@ -182,10 +190,14 @@ fn a_relation_with_roles_ownerships_and_a_role_of_its_own_is_declared() {
         is_abstract: false,
         relates: &[
             Role {
+                specialises: None,
+                is_abstract: false,
                 name: "employee",
                 cardinality: Cardinality::ONE,
             },
             Role {
+                specialises: None,
+                is_abstract: false,
                 name: "employer",
                 cardinality: Cardinality::MANY,
             },
@@ -197,4 +209,54 @@ fn a_relation_with_roles_ownerships_and_a_role_of_its_own_is_declared() {
         }],
     }
     .to_string()]);
+}
+
+#[test]
+fn an_attribute_subtype_and_a_specialised_role_are_declared() {
+    let id = AttributeType {
+        label: "id",
+        sub: None,
+        is_abstract: true,
+        value: ValueType::String,
+        constraints: &[],
+        independent: false,
+    };
+    let page_id = AttributeType {
+        label: "page-id",
+        sub: Some("id"),
+        is_abstract: false,
+        ..id
+    };
+    let interaction = RelationType {
+        label: "interaction",
+        sub: None,
+        is_abstract: true,
+        relates: &[Role {
+            name: "subject",
+            specialises: None,
+            is_abstract: true,
+            cardinality: Cardinality::ONE,
+        }],
+        owns: &[],
+        plays: &[],
+    };
+    let viewing = RelationType {
+        label: "viewing",
+        sub: Some("interaction"),
+        is_abstract: false,
+        relates: &[Role {
+            name: "viewer",
+            specialises: Some("subject"),
+            is_abstract: false,
+            cardinality: Cardinality::ONE,
+        }],
+        owns: &[],
+        plays: &[],
+    };
+    parsed(&[
+        id.to_string(),
+        page_id.to_string(),
+        interaction.to_string(),
+        viewing.to_string(),
+    ]);
 }

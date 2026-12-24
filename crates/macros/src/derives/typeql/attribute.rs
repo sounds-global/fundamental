@@ -58,6 +58,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         impl #core::model::TypeqlAttribute for #name {
             const TYPE: #typeql::AttributeType = #typeql::AttributeType {
                 label: #label,
+                sub: ::core::option::Option::None,
+                is_abstract: false,
                 value: #value_type,
                 constraints: #constraints,
                 independent: #independent,
