@@ -1375,6 +1375,9 @@ The first public release.
   `IsolationLevel` adds the bound `Transactional<D, Isolation = IsolationLevel>`, and an
   implementation adds `type Isolation`. `TransactionOptions::deferrable` is offered at
   `IsolationLevel` alone.
+- **Breaking**: `ConnectionPool` no longer requires `Transactional`, so a pool of an engine
+  without transactions implements it: `CqlPool` now does. Code generic over `ConnectionPool<D>`
+  that begins a transaction adds the bound `Transactional<D>`.
 - **Breaking**: `fun migrate apply`, `status`, `check` and `resolve` without `--app` run the one
   app of the project that has a migration binary, where they ran an app named `main` before. A
   project with several refuses with the new `CLI_111` (`AmbiguousMigrateApp`): pass
@@ -1859,6 +1862,9 @@ The first public release.
   `role="status"` line.
 
 ### Removed
+
+- `ConnectionPool::resize`: no pool could do it. `SqlPool`'s only logged a warning and answered
+  `Ok`, and nothing called it. Change a pool's size in its configuration.
 
 - `CLI_001` (`DirectoryExists`): `fun new` no longer refuses a directory for existing. Match
   `CLI_105` (`ScaffoldFilesExist`) instead, which it returns when a file it writes is in the way.

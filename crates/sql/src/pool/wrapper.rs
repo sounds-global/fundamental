@@ -653,6 +653,21 @@ impl ConnectionPool<SqlDb> for SqlPool {
         Self::connect(config).await.map_err(Into::into)
     }
 
+    /// What the pool holds now.
+    ///
+    /// ```rust,no_run
+    /// # use fundamental_db::ConnectionPool;
+    /// # fn example(pool: &fundamental_sql::SqlPool) {
+    /// let status = pool.status();
+    /// // `None` where the backend cannot count what it holds, so an unmeasured pool
+    /// // reads as an absent series rather than as a comfortable zero.
+    /// if let Some(used) = status.utilization()
+    ///     && used >= 90.0
+    /// {
+    ///     println!("Pool near exhaustion: {used:.0}% of {}", status.max);
+    /// }
+    /// # }
+    /// ```
     fn status(&self) -> PoolStatus {
         let pool = self.connector.pool();
         let size = pool.size();
@@ -699,34 +714,6 @@ impl ConnectionPool<SqlDb> for SqlPool {
             .await
             .map(|_| ())
             .map_err(|e| SqlError::from(e).into())
-    }
-
-    /// A no-op: SQLx cannot resize a pool after it is created.
-    ///
-    /// ```rust,no_run
-    /// # use fundamental_db::ConnectionPool;
-    /// # fn example(pool: &fundamental_sql::SqlPool) {
-    /// let status = pool.status();
-    /// // `None` where the backend cannot count what it holds, so an unmeasured pool
-    /// // reads as an absent series rather than as a comfortable zero.
-    /// if let Some(used) = status.utilization()
-    ///     && used >= 90.0
-    /// {
-    ///     println!("Pool near exhaustion: {used:.0}% of {}", status.max);
-    /// }
-    /// # }
-    /// ```
-    async fn resize(&self, min: u32, max: u32) -> DatabaseResult<()> {
-        warn!(
-            current_min = self.connector.pool().options().get_min_connections(),
-            current_max = self.connector.pool().options().get_max_connections(),
-            requested_min = min,
-            requested_max = max,
-            "Pool resize requested but SQLx does not support dynamic resizing. \
-             To change pool size, restart the application with new configuration. \
-             See documentation for workarounds."
-        );
-        Ok(())
     }
 }
 

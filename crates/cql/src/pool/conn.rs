@@ -9,7 +9,7 @@ use std::{
 };
 
 use fundamental_core::model::{BoundTo, CqlDb, CqlModel};
-use fundamental_db::{DatabaseMetrics, DatabaseResult, PoolStatus};
+use fundamental_db::{ConnectionPool, DatabaseMetrics, DatabaseResult, PoolStatus};
 use fundamental_encryption::SharedKeyManager;
 use scylla::client::session::Session;
 use scylla::deserialize::row::DeserializeRow;
@@ -41,6 +41,27 @@ pub struct CqlPool {
 
 /// The narrow "can it be reached" view a readiness probe needs.
 impl fundamental_db::HealthCheck for CqlPool {
+    async fn health_check(&self) -> DatabaseResult<()> {
+        Self::health_check(self).await
+    }
+}
+
+/// The pool as every engine's is seen: YCQL has no transactions, and a pool all the same.
+impl ConnectionPool<CqlDb> for CqlPool {
+    type Config = CqlConfig;
+
+    async fn connect(config: &Self::Config) -> DatabaseResult<Self> {
+        Self::connect(config).await.map_err(Into::into)
+    }
+
+    fn status(&self) -> PoolStatus {
+        Self::status(self)
+    }
+
+    async fn close(&self) {
+        Self::close(self).await;
+    }
+
     async fn health_check(&self) -> DatabaseResult<()> {
         Self::health_check(self).await
     }
@@ -583,5 +604,18 @@ impl std::fmt::Debug for CqlPool {
             .field("has_metrics", &self.metrics.is_some())
             .field("in_flight", &self.in_flight.load(Ordering::Relaxed))
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_pool_of<P: ConnectionPool<CqlDb>>() {}
+
+    /// A pool without transactions is a pool all the same; the compiler is the assertion.
+    #[test]
+    fn a_cql_pool_is_a_connection_pool() {
+        a_pool_of::<CqlPool>();
     }
 }
