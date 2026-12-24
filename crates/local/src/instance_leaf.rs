@@ -69,7 +69,8 @@ impl InstanceLeaf {
         params.serial_number = Some(serial.clone());
         params.not_before = now - Duration::hours(1);
         params.not_after = now + LEAF_LIFETIME;
-        let key = KeyPair::generate().map_err(|error| failed("issue", &error))?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|error| failed("issue", &error))?;
         let certificate = params
             .signed_by(&key, &root.issuer()?)
             .map_err(|error| failed("issue", &error))?;
