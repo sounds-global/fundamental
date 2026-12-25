@@ -2057,6 +2057,37 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 ///   migrator's `typeql` feature.
 /// - At least one backend. `verify` replays `sql`, and for `typeql` checks that the models, the
 ///   snapshot and the files agree; with neither it is refused.
+/// - `keys = <expr>` — optional: the `SharedKeyManager` the app seals with, for `stale` and
+///   `reseal`. It may read `app` and may `.await?`, as a connection does.
+///
+/// # Encryption keys: `stale` and `reseal`
+/// The binary also runs the two commands that retire a key version (`fun keys stale` and
+/// `fun keys reseal` call them), over every model it already lists that has an encrypted
+/// field: the `sql` and `cql` models, and the entities and relations of the `typeql` schema
+/// (`TypeqlSchema::sealed_models`). No model is listed a second time, and one with no
+/// encrypted field is left out.
+///
+/// - `stale [--model <name>]… [--engine <sql | cql | typeql>]` prints, per model, how many
+///   rows or instances hold a value that is not under its field's current key, then the
+///   total. Nothing is decrypted or written.
+/// - `reseal [--model <name>]… [--engine …] [--batch-size <n>] [--max-batches <n>]` seals
+///   each such value again under the current key, in batches, and prints per model what was
+///   rewritten, skipped and failed, with each key that is not held.
+/// - Exit status: `0` when nothing is stale (`stale`) or every model's run was clean
+///   (`reseal`); `3` when values are stale or were left stale (`MIGRATE_KEYS_005`,
+///   `MIGRATE_KEYS_006`); `1` for a failure; `2` for a command line it cannot run.
+/// - The key manager is `keys = <expr>` when given. Without it one is built from the app's
+///   `[encryption]` settings (`KeyManager::from_settings`, with a Vault client when the keys
+///   are Vault-wrapped), and the commands refuse with `MIGRATE_KEYS_002` when that yields
+///   none. Keys carried as configuration values need their purposes, which only code
+///   declares: such an app gives `keys`.
+/// - A listed `sql` or `cql` model with an encrypted column and no row conversion
+///   (`no_from_row`) has no repository to be read through: it is reported on its line, and
+///   neither command is clean while it is listed.
+/// - Not covered: an `offline` store, whose rows are sealed on the device; the tables of an
+///   `embedded` set; a TypeDB type registered by hand.
+/// - A TypeDB subtype is a model of its own: its instances, with the fields they inherit,
+///   are read once, through it.
 ///
 /// # TypeDB
 /// `apply` runs the files the database's ledger does not name, each in one schema transaction
@@ -2079,6 +2110,7 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 ///     sql = (connect_pool(app).await?, [User, Post]),
 ///     offline = (open_offline().await?, [CachedDoc]),
 ///     typeql = (connect_typedb(app).await?, my_app::graph::schema),
+///     keys = my_app::keys(app).await?,
 /// }
 /// ```
 #[proc_macro]

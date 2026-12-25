@@ -43,6 +43,9 @@ struct MigrateMainInput {
     embedded: Vec<Expr>,
     /// Or one iterable of them all, so the binary and the app's tests share a list.
     embedded_list: Option<Expr>,
+    /// The app's own `SharedKeyManager` for `stale` and `reseal`; without it one is built from
+    /// the app's `[encryption]` settings.
+    keys: Option<Expr>,
 }
 
 impl Parse for MigrateMainInput {
@@ -58,6 +61,7 @@ impl Parse for MigrateMainInput {
         let mut typeql = None;
         let mut embedded: Option<Vec<Expr>> = None;
         let mut embedded_list: Option<Expr> = None;
+        let mut keys: Option<Expr> = None;
 
         while !input.is_empty() {
             let key: syn::Ident = input.parse()?;
@@ -78,6 +82,8 @@ impl Parse for MigrateMainInput {
                 offline = Some(parse_backend(input)?);
             } else if key == "typeql" {
                 typeql = Some(parse_typeql(input)?);
+            } else if key == "keys" {
+                keys = Some(input.parse()?);
             } else if key == "embedded" && !input.peek(syn::token::Bracket) {
                 embedded_list = Some(input.parse()?);
             } else if key == "embedded" {
@@ -92,7 +98,7 @@ impl Parse for MigrateMainInput {
                 return Err(syn::Error::new(
                     key.span(),
                     "unknown `migrate_main!` key; valid keys: app, telemetry, migrations_dir, \
-                     guard, sql, cql, offline, typeql, embedded",
+                     guard, sql, cql, offline, typeql, embedded, keys",
                 ));
             }
             if input.peek(Token![,]) {
@@ -142,6 +148,7 @@ impl Parse for MigrateMainInput {
             typeql,
             embedded,
             embedded_list,
+            keys,
         })
     }
 }
@@ -193,6 +200,7 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
         typeql,
         embedded,
         embedded_list,
+        keys,
     } = input;
     let migrator = migrator_path();
     let db = db_path();
@@ -214,6 +222,12 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
         Some(backend) => (Some(backend.conn), Some(backend.schema)),
         None => (None, None),
     };
+    let keys_arms = keys_arms(
+        keys,
+        [cr.as_ref(), sc.as_ref(), tq.as_ref()],
+        [&cr_models, &sc_models],
+        tq_schema.as_ref(),
+    );
     let register_tq = tq_schema.map(|schema| {
         quote! { let __runner = __runner.typeql_schema((#schema)()); }
     });
@@ -460,6 +474,7 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
                         #migrator::MigrateCommand::Status => { #cr_status #sc_status #off_status #tq_status }
                         #verify_arm
                         #resolve_arm
+                        #keys_arms
                     }
                     ::core::result::Result::Ok::<(), #db::migration::MigrationError>(())
                 })
@@ -471,10 +486,161 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
     }
 }
 
+/// The `stale` and `reseal` arm of a binary with an on-device store alone, whose rows are
+/// sealed with keys this binary never holds: a refusal by name.
+fn keys_refused() -> TokenStream2 {
+    let migrator = migrator_path();
+    let core = core_path();
+    quote! {
+        __keys @ (#migrator::MigrateCommand::Stale(_) | #migrator::MigrateCommand::Reseal(_)) => {
+            return ::core::result::Result::Err(::core::convert::From::from(
+                #core::AnyError::new(#migrator::KeysCommandError::NoEngine {
+                    command: ::std::string::ToString::to_string(__keys.word()),
+                }),
+            ));
+        }
+    }
+}
+
+/// The `stale` and `reseal` arms: the listed SQL and CQL models and the TypeDB schema's, each
+/// registered with a `ResealModels` that holds the app's key manager, then run.
+///
+/// `conns` are the `sql`, `cql` and `typeql` connections, `models` the SQL and CQL lists. A
+/// store is connected to only when `--engine` leaves it in.
+fn keys_arms(
+    keys: Option<Expr>,
+    conns: [Option<&Expr>; 3],
+    models: [&[Path]; 2],
+    schema: Option<&Expr>,
+) -> TokenStream2 {
+    let migrator = migrator_path();
+    let core = core_path();
+    let [sql, cql, typeql] = conns;
+    let [sql_models, cql_models] = models;
+    if sql.is_none() && cql.is_none() && typeql.is_none() {
+        return keys_refused();
+    }
+    let manager = match keys {
+        Some(keys) => quote! { #keys },
+        None => quote! {
+            #migrator::key_manager(&app.config().encryption, &app.config().secrets).await?
+        },
+    };
+    let tables = |conn: Option<&Expr>, models: &[Path], [engine, db, give]: [TokenStream2; 3]| {
+        conn.map(|c| {
+            quote! {
+                if __models.wants(#migrator::ResealEngine::#engine) {
+                    let __conn = #c;
+                    __models.#give(&__conn);
+                    #(
+                        (&#migrator::ResealProbe::<#core::model::#db, #models>::new())
+                            .register(&mut __models);
+                    )*
+                }
+            }
+        })
+    };
+    let of_sql = tables(sql, sql_models, [quote!(Sql), quote!(SqlDb), quote!(sql)]);
+    let of_cql = tables(cql, cql_models, [quote!(Cql), quote!(CqlDb), quote!(cql)]);
+    let of_typeql = typeql.zip(schema).map(|(c, schema)| {
+        quote! {
+            if __models.wants(#migrator::ResealEngine::Typeql) {
+                let __conn = #c;
+                __models.typeql(&__conn, &(#schema)());
+            }
+        }
+    });
+    // Which of the two traits a listed model takes is method lookup's to say, through the
+    // reference: one trait may go unused, and the reference is not needless.
+    let run = quote! {
+        #[allow(unused_imports, clippy::needless_borrow)]
+        let () = {
+            use #migrator::{ResealThroughRepository as _, ResealUnreadable as _};
+            #of_sql
+            #of_cql
+            #of_typeql
+        };
+        __models.run(&mut |__line: &str| ::std::println!("{}", __line)).await?;
+    };
+    quote! {
+        #migrator::MigrateCommand::Stale(__keys) => {
+            let mut __models = #migrator::ResealModels::stale(__keys, #manager);
+            #run
+        }
+        #migrator::MigrateCommand::Reseal(__keys) => {
+            let mut __models = #migrator::ResealModels::reseal(__keys, #manager);
+            #run
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use quote::quote;
+
+    #[test]
+    fn stale_and_reseal_register_every_listed_model_and_the_typedb_schema() {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            sql = (pool, [User, Post]),
+            cql = (session, [Event]),
+            typeql = (typedb, graph::schema),
+        })
+        .expect("valid invocation");
+        let tokens = build(input).to_string();
+        for expected in [
+            "MigrateCommand :: Stale (__keys) =>",
+            "ResealModels :: stale (__keys ,",
+            "MigrateCommand :: Reseal (__keys) =>",
+            "ResealModels :: reseal (__keys ,",
+            "key_manager (& app . config () . encryption , & app . config () . secrets) . await ?",
+            "if __models . wants (",
+            "__models . sql (& __conn) ;",
+            ":: model :: SqlDb , User > :: new ()) . register (& mut __models) ;",
+            ":: model :: SqlDb , Post > :: new ()) . register (& mut __models) ;",
+            "__models . cql (& __conn) ;",
+            ":: model :: CqlDb , Event > :: new ()) . register (& mut __models) ;",
+            "__models . typeql (& __conn , & (graph :: schema) ()) ;",
+            "__models . run (",
+        ] {
+            assert!(tokens.contains(expected), "{expected}: {tokens}");
+        }
+    }
+
+    #[test]
+    fn the_apps_own_key_manager_replaces_the_one_built_from_its_settings() {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            sql = (pool, [User]),
+            keys = main::keys(app).await?,
+        })
+        .expect("`keys` is a key");
+        let tokens = build(input).to_string();
+        assert!(
+            tokens.contains("ResealModels :: reseal (__keys , main :: keys (app) . await ?)"),
+            "{tokens}"
+        );
+        assert!(!tokens.contains("key_manager"), "{tokens}");
+    }
+
+    #[test]
+    fn an_on_device_store_alone_refuses_stale_and_reseal_by_name() {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            offline = (open_db().await?, [CachedDoc]),
+        })
+        .expect("valid invocation");
+        let tokens = build(input).to_string();
+        assert!(tokens.contains("KeysCommandError :: NoEngine"), "{tokens}");
+        assert!(!tokens.contains("ResealModels"), "{tokens}");
+    }
 
     fn parse(tokens: TokenStream2) -> syn::Result<MigrateMainInput> {
         syn::parse2(tokens)
