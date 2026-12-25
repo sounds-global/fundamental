@@ -1,6 +1,7 @@
 //! Type-safe CRUD repository for YSQL-bound models.
 
 mod in_place;
+mod rebind;
 mod reseal;
 
 use fundamental_db::SchemaName;

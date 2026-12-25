@@ -4,7 +4,7 @@ use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, Ident, Type};
 
 use fundamental_core::model::cql::ClusteringOrder;
-use fundamental_core::model::sql::SealedColumn;
+use fundamental_core::model::sql::{Rebinding, SealedColumn};
 
 use crate::derives::option_inner::option_inner;
 
@@ -368,12 +368,44 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
         ));
     }
 
+    // While the model is rebinding, the columns its stored rows were sealed to before: a
+    // column marked `rebinding` is entering the binding, or with `unbound` leaving it.
+    let old_bound_fields: Vec<&FieldInfo> = field_infos
+        .iter()
+        .filter(|f| !f.attrs.skip && !f.holds_envelopes())
+        .filter(|f| f.attrs.unbound == f.attrs.rebinding)
+        .collect();
+    let old_bound_col_names: Vec<String> = old_bound_fields
+        .iter()
+        .map(|f| {
+            f.attrs
+                .column
+                .clone()
+                .unwrap_or_else(|| f.ident.to_string())
+        })
+        .collect();
+    // The id of the binding the rows are moving to, which every envelope written meanwhile
+    // carries.
+    let rebinding_id: Option<String> = field_infos.iter().any(|f| f.attrs.rebinding).then(|| {
+        let bound: Vec<&str> = bound_col_names.iter().map(String::as_str).collect();
+        Rebinding::id(&row_table_name, &bound)
+    });
+    if let Some(moving) = field_infos.iter().find(|f| f.attrs.in_place.is_some())
+        && rebinding_id.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            moving.ident,
+            "a model converts a column in place or rebinds its rows, one at a time: end the \
+             `rebinding` first, then mark the column `sealing` or `unsealing`",
+        ));
+    }
+
     for f in &field_infos {
-        let others = secret_fields.iter().any(|secret| secret.ident != f.ident);
-        f.check_in_place(struct_attrs.backends.sql, others)?;
+        let sql_alone = struct_attrs.backends.sql && !struct_attrs.backends.cql;
+        f.check_in_place(sql_alone)?;
+        f.check_rebinding(sql_alone, !secret_fields.is_empty())?;
         let is_key = f.attrs.is_id || f.attrs.partition_key || f.attrs.clustering_key.is_some();
-        // A column converted in place says with `unbound` that it is unbound while plain.
-        let secret = FieldInfo::is_encrypted_column(f.ty) && f.attrs.in_place.is_none();
+        let secret = f.holds_envelopes();
         if f.attrs.unbound && (is_key || secret) {
             return Err(syn::Error::new_spanned(
                 f.ident,
@@ -434,6 +466,10 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
     };
     let sealing_col_names = columns_at(&[InPlace::Sealing]);
     let unsealing_col_names = columns_at(&[InPlace::Unsealing]);
+    let rebinding_tokens = match &rebinding_id {
+        Some(id) => quote! { ::core::option::Option::Some(#id) },
+        None => quote! { ::core::option::Option::None },
+    };
     let secret_columns_method = if secret_fields.is_empty() {
         quote! {}
     } else {
@@ -444,6 +480,10 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
 
             fn row_bound_columns() -> &'static [&'static str] {
                 &[#(#bound_col_names),*]
+            }
+
+            fn rebinding() -> ::core::option::Option<&'static str> {
+                #rebinding_tokens
             }
 
             fn sealing_columns() -> &'static [&'static str] {
@@ -659,6 +699,15 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 soft_delete,
                 syncable,
             );
+            // A table made while its model is rebinding records it as an older one does.
+            let cr_main_ddl = match (&rebinding_id, cr_main_ddl.strip_suffix("\n)")) {
+                (Some(id), Some(open)) => format!(
+                    "{open},\n    CONSTRAINT {} CHECK ({})\n)",
+                    Rebinding::check_name(id),
+                    Rebinding::EXPRESSION
+                ),
+                _ => cr_main_ddl,
+            };
             let cr_translation_methods = if cr_has_localized {
                 let cols = &cr_localized_columns;
                 let row_methods = translation_row_methods(&core, &cr_localized_fields, cols);
@@ -876,6 +925,26 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         quote! { #key_manager #decrypt }
                     };
+                    // While the model is rebinding, an envelope with the new binding's mark
+                    // opens with the new binding; any other with the one before, and with
+                    // the new one when that fails, as one written once the rebinding ended.
+                    let decrypt = match &rebinding_id {
+                        Some(id) => quote! {
+                            let __open = |__row_parts: &#enc::RowParts| -> #sql::SqlResult<_> {
+                                #decrypt
+                                ::core::result::Result::Ok(__pt)
+                            };
+                            let __pt = if #enc::BindingHint::new(#id).marks(&__env) {
+                                __open(&__row_parts)?
+                            } else {
+                                match __open(&__old_row_parts) {
+                                    ::core::result::Result::Ok(__pt) => __pt,
+                                    ::core::result::Result::Err(_) => __open(&__row_parts)?,
+                                }
+                            };
+                        },
+                        None => decrypt,
+                    };
                     // A `String` being unsealed is its text; a secret wraps it.
                     let value = if unsealing {
                         quote! { __pt }
@@ -929,6 +998,14 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     let name = f.attrs.column.clone().unwrap_or_else(|| f.ident.to_string());
                     quote! { (#name, #core::model::RowBound::row_part(&#local, #core::model::TimestampPrecision::Microseconds)) }
                     }
+                })
+                .collect();
+            let from_row_old_bound_parts: Vec<_> = old_bound_fields
+                .iter()
+                .map(|f| {
+                    let local = local_of(f);
+                    let name = f.attrs.column.clone().unwrap_or_else(|| f.ident.to_string());
+                    quote! { (#name, #core::model::RowBound::row_part(&#local, #core::model::TimestampPrecision::Microseconds)) }
                 })
                 .collect();
             let from_row_secret_locals: Vec<_> = field_infos
@@ -1008,7 +1085,13 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             } else {
                 quote! {}
             };
-            let from_row_row_parts = if has_secret {
+            let from_row_row_parts = if has_secret && rebinding_id.is_some() {
+                quote! {
+                    let __row_parts: #enc::RowParts = ::std::vec![#(#from_row_bound_parts),*];
+                    let __old_row_parts: #enc::RowParts =
+                        ::std::vec![#(#from_row_old_bound_parts),*];
+                }
+            } else if has_secret {
                 quote! {
                     let __row_parts: ::std::vec::Vec<(&'static str, ::core::option::Option<::std::vec::Vec<u8>>)> =
                         ::std::vec![#(#from_row_bound_parts),*];
@@ -1029,6 +1112,27 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                         quote! { let #local: #ty = #value; }
                     })
                     .collect();
+                let before = if rebinding_id.is_some() {
+                    let old_locals: Vec<_> = old_bound_fields
+                        .iter()
+                        .map(|f| {
+                            let local = local_of(f);
+                            let ty = f.ty;
+                            let value = gen_from_row_value(f);
+                            quote! { let #local: #ty = #value; }
+                        })
+                        .collect();
+                    quote! {
+                        fn row_bound_parts_before(
+                            row: &#sql::sqlx::postgres::PgRow,
+                        ) -> #sql::SqlResult<#enc::RowParts> {
+                            #(#old_locals)*
+                            ::core::result::Result::Ok(::std::vec![#(#from_row_old_bound_parts),*])
+                        }
+                    }
+                } else {
+                    quote! {}
+                };
                 quote! {
                     fn row_bound_parts(
                         row: &#sql::sqlx::postgres::PgRow,
@@ -1036,6 +1140,8 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                         #(#bound_locals)*
                         ::core::result::Result::Ok(::std::vec![#(#from_row_bound_parts),*])
                     }
+
+                    #before
                 }
             } else {
                 quote! {}
@@ -1198,6 +1304,14 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         quote! { __km.encrypt_string(__secret.expose(), #key_id, &#enc::RowBinding::new(#row_table_name, #col, &__row_parts)) }
                     };
+                    // While the model is rebinding, what it writes carries the mark of the
+                    // binding it seals to.
+                    let encoded = match &rebinding_id {
+                        Some(id) => quote! {
+                            #enc::BindingHint::new(#id).mark(#enc::encode_envelope(&__ct))
+                        },
+                        None => quote! { #enc::encode_envelope(&__ct) },
+                    };
                     let envelope = quote! {
                         {
                             let __km = enc.ok_or_else(|| #sql::SqlError::Config(
@@ -1205,7 +1319,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             let __ct = #encrypt
                                 .map_err(|e| #sql::SqlError::Config(
                                     format!("encrypt secret column '{}' failed: {}", #col, e)))?;
-                            #enc::encode_envelope(&__ct)
+                            #encoded
                         }
                     };
                     if optional {
@@ -1775,6 +1889,13 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     },
                     None => quote! { __table.seal_column(#column); },
                 });
+            }
+            // What the encrypted columns are sealed to, which changes only by a rebinding.
+            if !secret_fields.is_empty() {
+                cr_index_adds.push(quote! { __table.bind(&[#(#bound_col_names),*]); });
+            }
+            if rebinding_id.is_some() {
+                cr_index_adds.push(quote! { __table.rebind_from(&[#(#old_bound_col_names),*]); });
             }
             for retired in &struct_attrs.retired.columns {
                 if cr_column_names.contains(&retired.value()) {

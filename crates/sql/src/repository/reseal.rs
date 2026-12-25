@@ -88,6 +88,11 @@ fn secret_columns<M: Model + SqlModel>(
     let Some((first, _)) = M::secret_columns().first() else {
         return Ok(None);
     };
+    // While its rows are rebound they are sealed to two sets of columns, and `rebind`
+    // seals each under its key's current version as it goes.
+    if M::rebinding().is_some() {
+        return Ok(None);
+    }
     let refused = |column, reason| SqlError::ResealRefused {
         table: M::TABLE,
         column,

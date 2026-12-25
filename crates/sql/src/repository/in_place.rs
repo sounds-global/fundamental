@@ -94,12 +94,17 @@ fn pending(direction: Direction, columns: &[Column]) -> String {
     any.join(" OR ")
 }
 
-/// One batch of rows with a value still to move, in key order; the key to resume after is
-/// bound from `$2`.
-fn scan_sql<M: SqlModel>(table: &str, pending: &str, resumed: bool, limit: usize) -> String {
+/// One batch of rows with a value still to move, in key order; the key to resume after,
+/// when there is one, is bound from the parameter `resumed` numbers.
+pub(super) fn scan_sql<M: SqlModel>(
+    table: &str,
+    pending: &str,
+    resumed: Option<usize>,
+    limit: usize,
+) -> String {
     let key = M::KEY_COLUMNS.join(", ");
-    let after = if resumed {
-        let bound: Vec<String> = (2..M::KEY_COLUMNS.len() + 2)
+    let after = if let Some(first) = resumed {
+        let bound: Vec<String> = (first..M::KEY_COLUMNS.len() + first)
             .map(|at| format!("${at}"))
             .collect();
         format!(" AND ({key}) > ({})", bound.join(", "))
@@ -337,7 +342,7 @@ where
         limit: usize,
     ) -> SqlResult<Vec<PgRow>> {
         let table = self.schema.qualify(M::TABLE);
-        let scan = scan_sql::<M>(&table, pending, after.is_some(), limit);
+        let scan = scan_sql::<M>(&table, pending, after.map(|_| 2), limit);
         let mut query = pg_query(scan).bind(ENVELOPE_PATTERN);
         for value in after.into_iter().flatten() {
             query = query.bind(value.clone());
@@ -393,12 +398,12 @@ mod tests {
     fn a_scan_pages_over_the_pending_rows_in_key_order() {
         let pending = pending(Direction::Sealing, &columns()[..1]);
         assert_eq!(
-            scan_sql::<Account>("app.accounts", &pending, false, 500),
+            scan_sql::<Account>("app.accounts", &pending, None, 500),
             "SELECT * FROM app.accounts WHERE ((token IS NOT NULL AND token !~ $1)) \
              ORDER BY tenant, id LIMIT 500"
         );
         assert_eq!(
-            scan_sql::<Account>("app.accounts", &pending, true, 500),
+            scan_sql::<Account>("app.accounts", &pending, Some(2), 500),
             "SELECT * FROM app.accounts WHERE ((token IS NOT NULL AND token !~ $1)) \
              AND (tenant, id) > ($2, $3) ORDER BY tenant, id LIMIT 500"
         );

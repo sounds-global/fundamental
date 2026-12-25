@@ -104,9 +104,37 @@ impl<'a> FieldInfo<'a> {
         Self::is_encrypted_column(self.ty) && self.attrs.in_place.is_none()
     }
 
+    /// Refuses a `rebinding` this field cannot declare. `sql` says the model is stored in
+    /// SQL alone, and `secrets` that it has encrypted fields.
+    pub fn check_rebinding(&self, sql: bool, secrets: bool) -> syn::Result<()> {
+        if !self.attrs.rebinding {
+            return Ok(());
+        }
+        let refuse = |why: &str| Err(syn::Error::new_spanned(self.ident, why));
+        if !sql {
+            return refuse(
+                "`rebinding` moves stored rows from one row binding to another, which only \
+                 the repository of a model stored in `sql` alone does",
+            );
+        }
+        if !secrets {
+            return refuse(
+                "`rebinding` says the column enters or leaves what the model's encrypted \
+                 fields are sealed to, and this model has none",
+            );
+        }
+        if self.attrs.skip || self.holds_envelopes() || self.attrs.in_place.is_some() {
+            return refuse(
+                "`rebinding` is for a stored plain column that enters the row binding, or \
+                 with `unbound` leaves it; an encrypted or skipped field is never part of it",
+            );
+        }
+        Ok(())
+    }
+
     /// Refuses a conversion in place this field cannot make. `sql` says the model is stored
-    /// in SQL alone, and `others` that it has encrypted fields beside this one.
-    pub fn check_in_place(&self, sql: bool, others: bool) -> syn::Result<()> {
+    /// in SQL alone.
+    pub fn check_in_place(&self, sql: bool) -> syn::Result<()> {
         let Some(step) = self.attrs.in_place else {
             return Ok(());
         };
@@ -142,14 +170,6 @@ impl<'a> FieldInfo<'a> {
                 );
             }
             _ => {}
-        }
-        if others && !self.attrs.unbound {
-            return refuse(
-                "the model's other encrypted fields are sealed to every bound plain column of \
-                 their row, and this column is plain before or after its conversion. Convert it \
-                 in place only if it is `#[model(unbound)]` as a plain column, and say so here \
-                 with `unbound`; a bound column takes the new-column route",
-            );
         }
         Ok(())
     }
@@ -950,7 +970,8 @@ mod tests {
         parse_str(s).expect("type parses")
     }
 
-    /// What `check_in_place` says of a field of type `field_ty` under `attrs`.
+    /// What `check_in_place`, then `check_rebinding`, say of a field of type `field_ty`
+    /// under `attrs`; `others` says the model has encrypted fields.
     fn in_place(field_ty: &str, attrs: syn::Attribute, sql: bool, others: bool) -> String {
         let (ident, field_ty) = (
             Ident::new("email", proc_macro2::Span::call_site()),
@@ -961,7 +982,9 @@ mod tests {
             ty: &field_ty,
             attrs: FieldAttrs::from_attrs(&[attrs]).expect("read"),
         };
-        let checked = field.check_in_place(sql, others);
+        let checked = field
+            .check_in_place(sql)
+            .and_then(|()| field.check_rebinding(sql, others));
         checked.map_or_else(|refused| refused.to_string(), |()| "accepted".to_owned())
     }
 
@@ -1010,15 +1033,30 @@ mod tests {
     }
 
     #[test]
-    fn a_column_other_secrets_may_be_bound_to_says_it_is_unbound() {
-        let attrs = syn::parse_quote!(#[model(encrypted, sealing)]);
-        let refused = in_place("SecretString", attrs, true, true);
-        assert!(refused.contains("say so here with `unbound`"), "{refused}");
-        let attrs = syn::parse_quote!(#[model(unsealing)]);
-        let refused = in_place("String", attrs, true, true);
-        assert!(refused.contains("say so here with `unbound`"), "{refused}");
-        let attrs = syn::parse_quote!(#[model(encrypted, sealing, unbound)]);
-        assert_eq!(in_place("SecretString", attrs, true, true), "accepted");
+    fn a_plain_column_of_a_sql_model_with_secrets_enters_or_leaves_the_binding() {
+        for attrs in [
+            syn::parse_quote!(#[model(rebinding)]),
+            syn::parse_quote!(#[model(unbound, rebinding)]),
+        ] {
+            assert_eq!(in_place("String", attrs, true, true), "accepted");
+        }
+        let attrs = syn::parse_quote!(#[model(rebinding)]);
+        let refused = in_place("String", attrs, false, true);
+        assert!(refused.contains("stored in `sql` alone"), "{refused}");
+        let attrs = syn::parse_quote!(#[model(rebinding)]);
+        let refused = in_place("String", attrs, true, false);
+        assert!(refused.contains("this model has none"), "{refused}");
+        for (field_ty, attrs) in [
+            (
+                "SecretString",
+                syn::parse_quote!(#[model(encrypted, rebinding)]),
+            ),
+            ("String", syn::parse_quote!(#[model(unsealing, rebinding)])),
+            ("String", syn::parse_quote!(#[model(skip, rebinding)])),
+        ] {
+            let refused = in_place(field_ty, attrs, true, true);
+            assert!(refused.contains("never part of it"), "{refused}");
+        }
     }
 
     #[test]

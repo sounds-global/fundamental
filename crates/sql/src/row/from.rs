@@ -67,4 +67,16 @@ pub trait FromRow: Sized {
         let _ = row;
         Ok(Vec::new())
     }
+
+    /// What the `Secret` columns of `row` were bound to before the model changed it
+    /// (`#[model(rebinding)]`): the binding a stored envelope without the new binding's mark
+    /// opens with. As [`row_bound_parts`](Self::row_bound_parts) for a model that is not
+    /// rebinding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a column of that binding cannot be read.
+    fn row_bound_parts_before(row: &PgRow) -> SqlResult<RowParts> {
+        Self::row_bound_parts(row)
+    }
 }

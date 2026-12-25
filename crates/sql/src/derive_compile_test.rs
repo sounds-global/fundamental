@@ -503,9 +503,9 @@ fn every_encrypted_column_carries_its_marker_and_a_plain_one_none() {
 struct MovingRow {
     #[model(id)]
     id: uuid::Uuid,
-    #[model(encrypted = "pii", sealing, unbound)]
+    #[model(encrypted = "pii", sealing)]
     being_sealed: SecretString,
-    #[model(unsealing, unbound)]
+    #[model(unsealing)]
     being_unsealed: Option<String>,
     #[model(encrypted = "pii")]
     sealed: SecretString,
@@ -541,6 +541,53 @@ fn a_column_converted_in_place_carries_the_check_that_records_its_transition() {
     ] {
         assert!(ddl.contains(check), "{ddl}");
     }
+}
+
+/// A model whose `region` is leaving what its token is sealed to, and whose `plan` enters it.
+#[derive(Clone, Model)]
+#[model(sql, table = "rebound_rows")]
+struct ReboundRow {
+    #[model(id)]
+    id: uuid::Uuid,
+    #[model(unbound, rebinding)]
+    region: String,
+    #[model(rebinding)]
+    plan: Option<String>,
+    #[model(unbound)]
+    seen: i64,
+    #[model(encrypted = "pii")]
+    token: SecretString,
+}
+
+#[test]
+fn a_model_that_is_rebinding_records_both_bindings_and_the_check_of_the_new_one() {
+    use fundamental_core::Model;
+    use fundamental_core::model::SqlDb;
+    use fundamental_core::model::sql::Rebinding;
+    use fundamental_db::migration::ModelSchema;
+
+    let table = <ReboundRow as ModelSchema<SqlDb>>::table_schema();
+    let listed = |columns: &Option<std::collections::BTreeSet<String>>| {
+        let columns = columns.clone().unwrap_or_default();
+        columns.into_iter().collect::<Vec<_>>().join(",")
+    };
+    assert_eq!(listed(&table.bound), "id,plan");
+    assert_eq!(listed(&table.bound_before), "id,region");
+    let id = Rebinding::id("rebound_rows", &["id", "plan"]);
+    assert_eq!(<ReboundRow as Model>::rebinding(), Some(id.as_str()));
+    let check = Rebinding::check_name(&id);
+    assert_eq!(table.check_constraints[&check].expression, "true");
+    let ddl = ReboundRow::create_table_sql();
+    assert!(
+        ddl.contains(&format!("CONSTRAINT {check} CHECK (true)")),
+        "{ddl}"
+    );
+
+    let settled = <MovingRow as ModelSchema<SqlDb>>::table_schema();
+    assert_eq!(listed(&settled.bound), "id");
+    assert_eq!(settled.bound_before, None);
+    assert_eq!(<MovingRow as Model>::rebinding(), None);
+    assert_eq!(<Widget as ModelSchema<SqlDb>>::table_schema().bound, None);
 }
 
 /// A customer whose code is unique per issuer, as a hand-written `CONSTRAINT … UNIQUE` made it.

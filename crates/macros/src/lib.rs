@@ -346,6 +346,12 @@ pub fn derive_validate(input: TokenStream) -> TokenStream {
 /// - `#[model(unsealing)]` - On a `String` that was a `SecretString`, on `sql`: the other
 ///   way, with `open_stored`. Both, and the route through a new column, are in
 ///   `fundamental_db::migration::generate`
+/// - `#[model(unbound)]` - Leave a bookkeeping column out of what the model's encrypted
+///   fields are sealed to. On `sql`, changing which columns those are is refused
+/// - `#[model(rebinding)]` - On `sql`: the column is entering what the encrypted fields are
+///   sealed to, or with `unbound` leaving it. The model opens either binding and seals to the
+///   new one, `rebind` on its repository seals what is stored again, then `rebinding` is
+///   removed
 /// - `#[model(was = "old")]` - The column's previous name
 ///
 /// # Example

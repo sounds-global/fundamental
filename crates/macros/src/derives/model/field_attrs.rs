@@ -37,6 +37,9 @@ pub(super) struct FieldAttrs {
     pub erasable: bool,
     /// How the stored column is converted between plain and encrypted where it is.
     pub in_place: Option<InPlace>,
+    /// The column is entering the row binding, or with `unbound` leaving it, while the
+    /// stored rows are rebound.
+    pub rebinding: bool,
 }
 
 /// A step of converting a stored `sql` column between plain and encrypted where it is.
@@ -128,6 +131,8 @@ impl FieldAttrs {
                     result.owner = true;
                 } else if meta.path.is_ident("unbound") {
                     result.unbound = true;
+                } else if meta.path.is_ident("rebinding") {
+                    result.rebinding = true;
                 } else if meta.path.is_ident("erasable") {
                     result.erasable = true;
                 } else if let Some(step) = InPlace::named(&meta.path) {
@@ -182,6 +187,7 @@ impl FieldAttrs {
                          - no_sync - Exclude from offline sync (syncable models)\n  \
                          - owner - Slice scoping column (syncable models)\n  \
                          - unbound - Bookkeeping column left out of the row binding\n  \
+                         - rebinding - The column is entering the row binding, or with unbound leaving it, while `rebind` moves the stored rows (sql)\n  \
                          - erasable - Column an erasure may clear, left out of an outbox seal\n  \
                          - r#enum - Enum field (stored as string, parsed via FromStr)\n  \
                          - variant - A `Variant`, stored as its value\n  \
