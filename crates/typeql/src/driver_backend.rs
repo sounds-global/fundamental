@@ -23,7 +23,7 @@ use typedb_driver::{
 
 use crate::{
     Answer, Backend, BackendTransaction, BeginOptions, Concept, Query, Row, TransactionKind,
-    TypeqlConfig, TypeqlError, TypeqlResult, TypeqlTls,
+    TypeqlConfig, TypeqlError, TypeqlResult, TypeqlTls, install_tls_provider,
 };
 
 /// How long a rotation waits for the work still running on the replaced connection.
@@ -341,6 +341,10 @@ async fn open(
     password: &SecretString,
 ) -> TypeqlResult<TypeDBDriver> {
     let (address, tls, request_timeout) = endpoint;
+    // The driver's gRPC stack builds its TLS configuration without naming a provider, and a
+    // build with TypeDB has two compiled in: rustls panics there unless one is installed.
+    // Whatever the posture, since whatever speaks TLS after this needs it as well.
+    install_tls_provider();
     let addresses =
         Addresses::try_from_address_str(address).map_err(|error| TypeqlError::Config {
             reason: format!("the address cannot be read: {error}"),

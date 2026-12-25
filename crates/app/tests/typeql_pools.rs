@@ -154,6 +154,34 @@ async fn an_app_that_declares_no_typedb_pool_opens_none() {
     ));
 }
 
+/// Under nextest the process is this test's own, so nothing but the serve installed it.
+#[tokio::test]
+async fn an_app_that_opens_no_typedb_pool_still_serves_on_aws_lc_rs() {
+    let app = App::new("www")
+        .pages(|router: Router<()>| {
+            router.route(Route::html("/", |_| async { Ok("<p>www</p>".to_owned()) }))
+        })
+        .state(|_: &Served| Ok(()));
+
+    start(app, &settings(""))
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+
+    // TypeDB's driver and the test engine compile ring into rustls beside aws-lc-rs, so a
+    // configuration that names no provider is built only once one is installed.
+    let unnamed = rustls::ClientConfig::builder()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    assert!(
+        unnamed
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .any(|group| group.name() == rustls::NamedGroup::X25519MLKEM768),
+        "the provider of the process is not aws-lc-rs: it has no X25519MLKEM768"
+    );
+}
+
 #[tokio::test]
 #[traced_test]
 async fn a_pool_whose_server_does_not_answer_stops_the_start_before_the_state_is_built() {

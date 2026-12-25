@@ -37,6 +37,9 @@ chrono.workspace = true
 chrono-tz = { version = "=0.9.0", default-features = false, features = ["std"] }
 futures.workspace = true
 prometheus.workspace = true
+# The driver's gRPC stack compiles ring into rustls beside the workspace's aws-lc-rs, and rustls
+# picks neither by itself: `install_tls_provider` names aws-lc-rs for the process.
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

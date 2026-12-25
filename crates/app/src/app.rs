@@ -1002,7 +1002,10 @@ where
     /// while the app serves, `/metrics` shows the `fundamental_typeql_*` counters and
     /// histograms, and the default pool is the readiness probe `typeql`.
     /// `Served::typeql_connections` hands the pools to the state. An app that declares no
-    /// `[database.typeql]` opens none.
+    /// `[database.typeql]` opens none. Whether or not it opens one, the serve first makes
+    /// aws-lc-rs the TLS provider of the process, unless the process has one: TypeDB's driver
+    /// compiles a second provider into rustls, which then picks neither for a library that
+    /// names none.
     ///
     /// Once the state is built and the web listener's router with every part's
     /// [`install`](AppPart::install), each part's [`prepare`](AppPart::prepare) is awaited in
@@ -1115,6 +1118,10 @@ where
         drain: Drain,
         shutdown: Option<Shutdown>,
     ) -> Result<(), AnyError> {
+        // Before anything speaks TLS: with TypeDB linked rustls has two providers compiled in,
+        // and picks neither for a library that names none.
+        #[cfg(feature = "typeql")]
+        fundamental_typeql::install_tls_provider();
         declared(settings)?;
         self.runs_every_named(settings)?;
         if let Some(catalog) = self.build_catalog()? {

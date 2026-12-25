@@ -296,6 +296,13 @@
 //! its bound values, and runs each query and each begin, commit and rollback in a span
 //! ([`create_query_span`], [`create_transaction_span`]). All of it sits above the backend
 //! seam, so every engine is observed the same way.
+//!
+//! # TLS
+//!
+//! The driver's gRPC stack compiles ring into rustls beside the aws-lc-rs the rest of the
+//! framework is built on, and with two providers rustls picks neither by itself. Opening a
+//! connection makes aws-lc-rs the provider of the process ([`install_tls_provider`]), and so
+//! does an app that starts serving; a binary that speaks TLS before either calls it first.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -319,6 +326,7 @@ mod entity_ops;
 mod error;
 mod function;
 pub mod guide;
+mod install_tls_provider;
 mod metrics;
 pub mod migration;
 mod otel;
@@ -366,6 +374,7 @@ pub use function::{
     FunctionArg, FunctionCall, FunctionType, Stream, TypeqlFunction, function_definition,
 };
 pub use fundamental_macros::{TypeqlRow, typeql, typeql_function as function};
+pub use install_tls_provider::install_tls_provider;
 pub use metrics::TypeqlMetrics;
 pub use otel::{create_query_span, create_transaction_span, record_outcome};
 pub use pool::TypeqlPool;

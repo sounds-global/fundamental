@@ -160,6 +160,33 @@ A deployed environment (staging, production) refuses to load settings whose Type
 connection is `disabled`, naming the connection (`typeql`, `typeql.graph`), so the posture
 is always stated there: `enabled`, or `terminated_upstream` behind a proxy that encrypts.
 
+## The TLS provider
+
+The framework is built on one rustls provider, aws-lc-rs. A build with the `typeql` feature
+has a second one compiled in: the TypeDB driver speaks gRPC through `tonic` 0.12, which
+turns rustls' `ring` feature on, and no feature of the driver turns it off. With two
+providers rustls picks neither by itself, so a library that builds a TLS configuration
+without naming one (`rustls::ClientConfig::builder()`: the driver itself, and
+`tokio-tungstenite` under the WebSocket client) panics unless a provider was installed for
+the process.
+
+The framework installs aws-lc-rs, with
+[`install_tls_provider`](crate::install_tls_provider), wherever TypeDB starts being used:
+
+- when a connection is opened, by an app, by
+  [`TypeqlPool::connect`](crate::TypeqlPool::connect) or by the migration binary;
+- when an app built with the `typeql` feature starts serving, before it opens anything.
+
+So an app and its migration binary need nothing. A binary of your own that speaks TLS
+before it opens a TypeDB connection calls `fundamental::typeql::install_tls_provider()` at
+the top of `main`. A provider the binary installed itself is never replaced: it stays the
+one of the process, and the driver's connections then use it too.
+
+`fundamental`'s `typeql-memory` feature compiles `ring` in a second way (the engine reports
+through `sentry` over `ureq` 2), in test builds only. A test that serves an app or opens a
+connection is covered the same way; one that only speaks TLS through such a library beside
+a memory pool calls `install_tls_provider()` first.
+
 # Settings
 
 Connections are declared in settings and read by `fundamental_config`. The unnamed
