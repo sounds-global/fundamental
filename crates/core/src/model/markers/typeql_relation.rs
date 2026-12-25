@@ -4,7 +4,7 @@ use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
     AttributeType, DecodeRefusal, EntityType, OwnedValues, RelationType, RolePlayer, RolePlayers,
-    SoftDelete, TypeChanges, Value,
+    SealedField, SoftDelete, TypeChanges, Value,
 };
 
 /// Extension trait for models stored as TypeDB relations.
@@ -96,6 +96,14 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// Calls `visit` with every attribute value this relation owns, each under its attribute
     /// type's label: one per required field, none or one per `Option`, one per member of a set.
     fn each_owned(&self, visit: &mut dyn FnMut(&'static str, Value));
+
+    /// Calls `visit` with the plaintext of every encrypted field that holds a value, and what
+    /// the field is sealed under: the adapter's to encrypt, and left out of
+    /// [`each_owned`](Self::each_owned). A relation with an encrypted field has a
+    /// [`KEY`](Self::KEY), which its sealed values are bound to.
+    fn each_sealed(&self, visit: &mut dyn FnMut(&SealedField, &[u8])) {
+        let _ = visit;
+    }
 
     /// The relation of the players and the attribute values read for one instance.
     ///

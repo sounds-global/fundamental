@@ -137,6 +137,18 @@ fn a_soft_deletable_typedb_model_declares_its_marker_once() {
         .compile_fail("tests/compile_fail/no_soft_delete_on_a_subtype_of_a_soft_deletable_type.rs");
 }
 
+/// An encrypted field is a secret, stored as ciphertext TypeDB cannot read: `encrypted` on a
+/// plain field, a key, uniqueness, a constraint or a set on a secret, a secret on a relation
+/// with no key, and a query that reads the value, do not compile.
+#[test]
+fn an_encrypted_typedb_field_is_one_secret_that_nothing_reads() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_encrypted_on_a_field_that_is_no_secret.rs");
+    cases.compile_fail("tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs");
+    cases.compile_fail("tests/compile_fail/no_encrypted_field_on_a_relation_without_a_key.rs");
+    cases.compile_fail("tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

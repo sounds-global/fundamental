@@ -4419,6 +4419,7 @@ dependencies = [
  "fundamental_config",
  "fundamental_core",
  "fundamental_db",
+ "fundamental_encryption",
  "fundamental_macros",
  "fundamental_secrets",
  "fundamental_test_containers",

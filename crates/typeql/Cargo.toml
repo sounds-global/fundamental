@@ -22,6 +22,7 @@ fundamental_core = { workspace = true, features = ["chrono"] }
 fundamental_config.workspace = true
 fundamental_macros = { workspace = true, features = ["typeql"] }
 fundamental_secrets.workspace = true
+fundamental_encryption = { workspace = true, optional = true }
 typedb-driver.workspace = true
 typeql.workspace = true
 blake3.workspace = true
@@ -39,9 +40,12 @@ tracing.workspace = true
 [features]
 # Never enabled in a release build.
 test-support = ["fundamental_db/ephemeral"]
+# Encrypted model fields: a pool takes a key manager, and seals a model's secrets with it.
+encryption = ["dep:fundamental_encryption"]
 
 [dev-dependencies]
-fundamental_typeql = { path = ".", features = ["test-support"] }
+fundamental_typeql = { path = ".", features = ["test-support", "encryption"] }
+fundamental_encryption.workspace = true
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
 fundamental_typeql_memory.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

@@ -10,6 +10,7 @@ use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::{OwnedField, OwnedValues, Value, check_label};
 
 use crate::deleted::Deleted;
+use crate::sealer::Sealer;
 use crate::{Concept, Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
 /// The variable an entity's key is bound to.
@@ -70,11 +71,16 @@ fn by_key<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<String> {
     ))
 }
 
-/// Every `(label, value)` `entity` owns, in field order.
-fn owned_by<E: TypeqlEntity>(entity: &E) -> Vec<(&'static str, Value)> {
+/// Every `(label, value)` `entity` owns, in field order, then the ciphertext `sealer` makes of
+/// each of its encrypted fields.
+fn owned_by<E: TypeqlEntity>(
+    entity: &E,
+    sealer: &Sealer,
+) -> TypeqlResult<Vec<(&'static str, Value)>> {
     let mut owned = Vec::new();
     entity.each_owned(&mut |label, value| owned.push((label, value)));
-    owned
+    sealer.seal_into(E::TYPE.label, &mut owned, |visit| entity.each_sealed(visit))?;
+    Ok(owned)
 }
 
 /// `has <label> == $v<n>` for each of `owned`, and `query` with each value bound.
@@ -110,10 +116,10 @@ pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
     Ok(Query::new(format!("define\n{}", statements.join("\n"))))
 }
 
-/// The insert of `entity` with every value it owns.
-pub(crate) fn insert_query<E: TypeqlEntity>(entity: &E) -> TypeqlResult<Query> {
+/// The insert of `entity` with every value it owns, its encrypted fields sealed by `sealer`.
+pub(crate) fn insert_query<E: TypeqlEntity>(entity: &E, sealer: &Sealer) -> TypeqlResult<Query> {
     let label = type_label::<E>()?;
-    having::<E>(owned_by(entity), |has| {
+    having::<E>(owned_by(entity, sealer)?, |has| {
         Query::new(format!("insert $e isa {label}, {has};"))
     })
 }
@@ -224,12 +230,10 @@ pub(crate) fn attribute_of(row: &Row, variable: &str) -> TypeqlResult<(String, V
     }
 }
 
-/// The `E` of the attributes read for one instance.
-fn decoded<E: TypeqlEntity>(owned: Vec<(String, Value)>) -> TypeqlResult<E> {
-    E::from_owned(&mut OwnedValues::new(owned)).map_err(|refusal| TypeqlError::Decode {
-        entity: E::TYPE.label,
-        refusal,
-    })
+/// The `E` of the attributes read for one instance, its encrypted fields opened by `sealer`.
+fn decoded<E: TypeqlEntity>(owned: Vec<(String, Value)>, sealer: &Sealer) -> TypeqlResult<E> {
+    E::from_owned(&mut sealer.opening(OwnedValues::new(owned)))
+        .map_err(|refusal| TypeqlError::decode(E::TYPE.label, refusal))
 }
 
 /// Stores `entity`.
@@ -237,7 +241,7 @@ pub(crate) async fn insert<E: TypeqlEntity>(
     tx: &TypeqlTransaction,
     entity: &E,
 ) -> TypeqlResult<()> {
-    tx.query(&insert_query(entity)?).await?;
+    tx.query(&insert_query(entity, tx.sealer())?).await?;
     Ok(())
 }
 
@@ -262,7 +266,7 @@ where
         .iter()
         .map(|row| attribute_of(row, "a"))
         .collect::<TypeqlResult<Vec<_>>>()?;
-    decoded(owned).map(Some)
+    decoded(owned, tx.sealer()).map(Some)
 }
 
 /// Whether an `E` keyed `id` that a read of `deleted` sees is stored.
@@ -308,7 +312,10 @@ pub(crate) async fn all<E: TypeqlEntity>(
         });
         instances[at].push(attribute_of(row, "a")?);
     }
-    instances.into_iter().map(decoded).collect()
+    instances
+        .into_iter()
+        .map(|owned| decoded(owned, tx.sealer()))
+        .collect()
 }
 
 /// Removes the `E` keyed `id`, deleted or not, and says whether one was stored.
@@ -378,10 +385,11 @@ where
             entity: E::TYPE.label,
         });
     }
-    tx.query(&disown_query::<E>(id.to_value())?).await?;
     let key = key_label::<E>()?;
-    let mut owned = owned_by(entity);
+    // Sealed before anything is disowned: a secret that cannot be sealed changes nothing.
+    let mut owned = owned_by(entity, tx.sealer())?;
     owned.retain(|(label, _)| *label != key);
+    tx.query(&disown_query::<E>(id.to_value())?).await?;
     if !owned.is_empty() {
         tx.query(&own_query::<E>(id.to_value(), owned)?).await?;
     }
@@ -509,7 +517,7 @@ mod tests {
 
     #[test]
     fn an_insert_binds_every_owned_value_and_writes_none() {
-        let query = insert_query(&note()).expect("insertable");
+        let query = insert_query(&note(), &Sealer::default()).expect("insertable");
         assert_eq!(
             query.body(),
             "insert $e isa note, has note-id == $v0, has note-rank == $v1, \
@@ -593,8 +601,8 @@ mod tests {
 
     #[test]
     fn rows_that_are_not_the_model_are_a_decode_error_naming_the_entity() {
-        let refused = decoded::<Note>(vec![("tag".to_owned(), Value::String("a".to_owned()))])
-            .expect_err("no id");
+        let owned = vec![("tag".to_owned(), Value::String("a".to_owned()))];
+        let refused = decoded::<Note>(owned, &Sealer::default()).expect_err("no id");
         assert!(
             matches!(
                 refused,
@@ -647,7 +655,7 @@ mod tests {
         for refused in [
             count_query::<Hostile>(Deleted::Hidden),
             define_query::<Hostile>(),
-            insert_query(&Hostile),
+            insert_query(&Hostile, &Sealer::default()),
         ] {
             let refused = refused.expect_err("refused");
             assert!(

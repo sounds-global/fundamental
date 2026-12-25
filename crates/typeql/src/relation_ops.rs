@@ -18,6 +18,7 @@ use tracing::debug;
 
 use crate::deleted::Deleted;
 use crate::entity_ops::{attribute_of, count_of};
+use crate::sealer::Sealer;
 use crate::{Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
 /// The variable a key, or the id of the one player asked about, is bound to.
@@ -133,6 +134,19 @@ fn owned_by<R: TypeqlRelation>(relation: &R) -> Vec<(&'static str, Value)> {
     let mut owned = Vec::new();
     relation.each_owned(&mut |label, value| owned.push((label, value)));
     owned
+}
+
+/// Every `(label, value)` `relation` is written with: what it owns, then the ciphertext
+/// `sealer` makes of each of its encrypted fields.
+fn written_by<R: TypeqlRelation>(
+    relation: &R,
+    sealer: &Sealer,
+) -> TypeqlResult<Vec<(&'static str, Value)>> {
+    let mut owned = owned_by(relation);
+    sealer.seal_into(R::TYPE.label, &mut owned, |visit| {
+        relation.each_sealed(visit);
+    })?;
+    Ok(owned)
 }
 
 /// `$p<n> isa <entity>, has <key> == $i<n>;` for each of `players`.
@@ -326,14 +340,18 @@ pub(crate) fn define_query<R: TypeqlRelation>() -> TypeqlResult<Query> {
 /// It answers one row when the relation is written and none when a player is not stored. A
 /// relation with no key is identified by its players, so its query also matches nothing when
 /// one with exactly these players is stored.
-fn insert_query<R: TypeqlRelation>(relation: &R, players: &[Player]) -> TypeqlResult<Query> {
+fn insert_query<R: TypeqlRelation>(
+    relation: &R,
+    players: &[Player],
+    sealer: &Sealer,
+) -> TypeqlResult<Query> {
     let label = type_label::<R>()?;
     let unseen = if R::KEY.is_none() {
         format!(" not {{ {} }};", exactly::<R>("o", players)?)
     } else {
         String::new()
     };
-    let owned = owned_by(relation);
+    let owned = written_by(relation, sealer)?;
     let mut written = vec![links(players)];
     written.extend(having::<R>(&owned)?);
     let text = format!(
@@ -573,12 +591,9 @@ where
     let linked = tx.query(&linked).await?.into_rows();
     let owned = tx.query(&owned_query(&selector)).await?.into_rows();
     let decode = |label: &str, (players, owned): (Pairs, Pairs)| {
-        S::from_parts(label, RolePlayers::new(players), OwnedValues::new(owned)).map_err(
-            |refusal| TypeqlError::Decode {
-                entity: <S::Of as Queryable>::LABEL,
-                refusal,
-            },
-        )
+        let owned = tx.sealer().opening(OwnedValues::new(owned));
+        S::from_parts(label, RolePlayers::new(players), owned)
+            .map_err(|refusal| TypeqlError::decode(<S::Of as Queryable>::LABEL, refusal))
     };
     let mut read = Vec::with_capacity(types.len());
     let mut seen = HashSet::with_capacity(types.len());
@@ -598,15 +613,15 @@ where
     Ok(read)
 }
 
-/// The `R` of the players and the values read for one instance. The one place a relation is
-/// decoded.
-fn decoded<R: TypeqlRelation>((players, owned): (Pairs, Pairs)) -> TypeqlResult<R> {
-    R::from_parts(&mut RolePlayers::new(players), &mut OwnedValues::new(owned)).map_err(|refusal| {
-        TypeqlError::Decode {
-            entity: R::TYPE.label,
-            refusal,
-        }
-    })
+/// The `R` of the players and the values read for one instance, its encrypted fields opened
+/// by `sealer`. The one place a relation is decoded.
+fn decoded<R: TypeqlRelation>(
+    (players, owned): (Pairs, Pairs),
+    sealer: &Sealer,
+) -> TypeqlResult<R> {
+    let mut owned = sealer.opening(OwnedValues::new(owned));
+    R::from_parts(&mut RolePlayers::new(players), &mut owned)
+        .map_err(|refusal| TypeqlError::decode(R::TYPE.label, refusal))
 }
 
 /// Reads every `R` `selector` names.
@@ -621,7 +636,7 @@ async fn read<R: TypeqlRelation>(
     let owned = tx.query(&owned_query(selector)).await?.into_rows();
     instances(&linked, &owned)?
         .into_iter()
-        .map(decoded)
+        .map(|parts| decoded(parts, tx.sealer()))
         .collect()
 }
 
@@ -673,7 +688,7 @@ pub(crate) async fn insert<R: TypeqlRelation>(
 ) -> TypeqlResult<()> {
     let players = players_named::<R>(&pairs_of(relation))?;
     let written = tx
-        .query(&insert_query(relation, &players)?)
+        .query(&insert_query(relation, &players, tx.sealer())?)
         .await?
         .into_rows();
     if !written.is_empty() {
@@ -877,8 +892,9 @@ pub(crate) async fn update<R: TypeqlRelation>(
     }
     // Found: from here it is addressed whole, so a player written back is not read as hidden.
     let selector = identity(relation, Deleted::Included)?;
+    // Sealed before anything is disowned: a secret that cannot be sealed changes nothing.
+    let mut owned = written_by(relation, tx.sealer())?;
     tx.query(&disown_query::<R>(&selector)?).await?;
-    let mut owned = owned_by(relation);
     if let Some(key) = R::KEY {
         owned.retain(|(label, _)| *label != key);
     }
@@ -1012,7 +1028,8 @@ mod tests {
     #[test]
     fn an_insert_matches_every_player_and_writes_the_relation_unless_it_is_stored() {
         let employment = employment();
-        let query = insert_query(&employment, &players(&employment)).expect("insertable");
+        let query = insert_query(&employment, &players(&employment), &Sealer::default())
+            .expect("insertable");
         let exactly = EXACTLY_ADA_AT_ACME_BEFORE_BOB.replace("$VAR", "$o");
         assert_eq!(
             body(&query),
@@ -1039,7 +1056,8 @@ mod tests {
     #[test]
     fn a_keyed_insert_is_guarded_by_its_key_alone() {
         let marriage = marriage();
-        let query = insert_query(&marriage, &players(&marriage)).expect("insertable");
+        let query =
+            insert_query(&marriage, &players(&marriage), &Sealer::default()).expect("insertable");
         assert_eq!(
             body(&query),
             "match $p0 isa person, has person-id == $i0; $p1 isa person, has person-id == $i1; \
@@ -1453,7 +1471,7 @@ mod tests {
         let read: Vec<Employment> = instances(&linked, &owned)
             .expect("grouped")
             .into_iter()
-            .map(decoded)
+            .map(|parts| decoded(parts, &Sealer::default()))
             .collect::<TypeqlResult<_>>()
             .expect("decoded");
 
@@ -1490,7 +1508,8 @@ mod tests {
     #[test]
     fn parts_that_are_not_the_model_are_a_decode_error_naming_the_relation() {
         let players = vec![("employee".to_owned(), text("ada"))];
-        let refused = decoded::<Employment>((players, Vec::new())).expect_err("no hirer");
+        let refused =
+            decoded::<Employment>((players, Vec::new()), &Sealer::default()).expect_err("no hirer");
         assert!(
             matches!(
                 refused,

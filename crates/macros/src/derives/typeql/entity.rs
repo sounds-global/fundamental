@@ -278,12 +278,35 @@ fn values_impl(
         let model = parent.model(core);
         quote!(#field: #model::from_owned(owned)?,)
     });
+    let seals: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.seal_visit(core, index))
+        .collect();
+    // A model with no encrypted field, and no supertype that may have one, keeps the default.
+    let each_sealed = (parent.is_some() || !seals.is_empty()).then(|| {
+        let parent_seals = parent.map(|parent| {
+            let field = parent.ident;
+            quote!(#core::model::TypeqlEntity::each_sealed(&self.#field, visit);)
+        });
+        quote! {
+            fn each_sealed(
+                &self,
+                visit: &mut dyn ::core::ops::FnMut(&#typeql::SealedField, &[::core::primitive::u8]),
+            ) {
+                #parent_seals
+                #(#seals)*
+            }
+        }
+    });
 
     quote! {
         fn each_owned(&self, visit: &mut dyn ::core::ops::FnMut(&'static str, #typeql::Value)) {
             #parent_visit
             #(#visits)*
         }
+
+        #each_sealed
 
         fn from_owned(
             owned: &mut #typeql::OwnedValues,

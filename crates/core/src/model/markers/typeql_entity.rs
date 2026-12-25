@@ -3,7 +3,8 @@
 use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
-    AttributeType, DecodeRefusal, EntityType, OwnedValues, SoftDelete, TypeChanges, Value,
+    AttributeType, DecodeRefusal, EntityType, OwnedValues, SealedField, SoftDelete, TypeChanges,
+    Value,
 };
 
 /// Extension trait for models stored as TypeDB entities.
@@ -63,6 +64,14 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
     /// type's label: one per required field, none or one per `Option`, one per member of a set.
     /// A subtype hands out its supertype's values, then its own.
     fn each_owned(&self, visit: &mut dyn FnMut(&'static str, Value));
+
+    /// Calls `visit` with the plaintext of every encrypted field that holds a value, and what
+    /// the field is sealed under. It is the adapter's to encrypt: a plaintext is never a
+    /// [`Value`], and [`each_owned`](Self::each_owned) leaves these fields out. A subtype
+    /// hands out its supertype's, then its own. A model with no encrypted field hands out none.
+    fn each_sealed(&self, visit: &mut dyn FnMut(&SealedField, &[u8])) {
+        let _ = visit;
+    }
 
     /// The entity of the attribute values read for one instance.
     ///

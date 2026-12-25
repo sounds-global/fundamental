@@ -71,6 +71,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     }
     check_roles(input, &parts)?;
     let key = the_key(&parts.owned)?;
+    check_sealed(input, &parts, key)?;
     parts.marker = attrs
         .soft_delete
         .map(|span| Marker::of(&label, span, &parts.owned, Owner::Relation))
@@ -161,7 +162,20 @@ fn sub_checks(
         .marker
         .as_ref()
         .map(|marker| marker.sub_check(core, name, parent));
-    quote!(#abstract_check #one_key #one_marker #(#own_names)* #(#specialising)*)
+    let keyed = parts
+        .owned
+        .iter()
+        .find(|field| field.is_sealed())
+        .map(|field| {
+            let message = keyless(name, field.ident);
+            quote::quote_spanned! {field.ident.span()=>
+                ::core::assert!(
+                    <#name as #core::model::TypeqlRelation>::KEY.is_some(),
+                    #message
+                );
+            }
+        });
+    quote!(#abstract_check #one_key #one_marker #keyed #(#own_names)* #(#specialising)*)
 }
 
 /// The key of the relation and how one instance is identified: its own `#[relation(id)]`
@@ -411,6 +425,67 @@ fn type_tokens(
     }
 }
 
+/// Why `field` of the relation `name` cannot be encrypted: the relation has no key.
+fn keyless(name: &syn::Ident, field: &syn::Ident) -> String {
+    format!(
+        "`{name}::{field}` is encrypted, and its ciphertext is bound to the key of its \
+         instance: `{name}` is identified by its players and has none. Give it a \
+         `#[relation(id)]` field, or keep the secret on an entity"
+    )
+}
+
+/// A relation with an encrypted field has a key to bind the ciphertext to: its own, or, for a
+/// subtype, its supertype's, which a compile-time check asks for.
+fn check_sealed(input: &DeriveInput, parts: &Parts<'_>, key: Option<usize>) -> syn::Result<()> {
+    if key.is_some() || parts.parent.is_some() {
+        return Ok(());
+    }
+    parts
+        .owned
+        .iter()
+        .find(|field| field.is_sealed())
+        .map_or(Ok(()), |field| {
+            Err(syn::Error::new_spanned(
+                field.ident,
+                keyless(&input.ident, field.ident),
+            ))
+        })
+}
+
+/// The method that hands out the plaintext of a relation's encrypted fields: its supertype's,
+/// then its own. A model with no encrypted field, and no supertype that may have one, keeps
+/// the default.
+fn sealed_impl(
+    parts: &Parts<'_>,
+    core: &proc_macro2::TokenStream,
+) -> Option<proc_macro2::TokenStream> {
+    let seals: Vec<_> = parts
+        .owned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.seal_visit(core, index))
+        .collect();
+    if parts.parent.is_none() && seals.is_empty() {
+        return None;
+    }
+    let parent_seals = parts.parent.as_ref().map(|parent| {
+        let field = parent.ident;
+        quote!(#core::model::TypeqlRelation::each_sealed(&self.#field, visit);)
+    });
+    Some(quote! {
+        fn each_sealed(
+            &self,
+            visit: &mut dyn ::core::ops::FnMut(
+                &#core::model::typeql::SealedField,
+                &[::core::primitive::u8],
+            ),
+        ) {
+            #parent_seals
+            #(#seals)*
+        }
+    })
+}
+
 /// The methods that hand a relation's players and values out, and build it of them.
 fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let typeql = quote!(#core::model::typeql);
@@ -437,6 +512,7 @@ fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro
                 Some(embedded.taken(&model)),
             )
         });
+    let each_sealed = sealed_impl(parts, core);
     // A relation that owns nothing and embeds no supertype never reads `owned`, nor calls its
     // `visit`.
     let (owned, visit) = if parts.owned.is_empty() && parts.parent.is_none() {
@@ -455,6 +531,8 @@ fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro
             #parent_owned
             #(#owned_visits)*
         }
+
+        #each_sealed
 
         fn from_parts(
             players: &mut #typeql::RolePlayers,

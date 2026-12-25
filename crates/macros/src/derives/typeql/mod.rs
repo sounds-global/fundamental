@@ -15,5 +15,6 @@ mod plays_role;
 mod plays_traversal;
 pub mod relation;
 mod role_field;
+mod sealed;
 pub mod subtypes;
 mod super_field;

@@ -881,3 +881,107 @@ mod soft_deleted {
         assert_eq!(plain.body(), "match\n  $e isa book;\nreduce $n = count;");
     }
 }
+
+/// A model with encrypted fields: what is written for it, and what a query can ask of it.
+mod encrypted {
+    use std::sync::Arc;
+
+    use fundamental_core::Error as _;
+    use fundamental_core::model::typeql::Value;
+    use fundamental_core::secrets::SecretString;
+    use fundamental_encryption::{EncryptedBytes, KeyManager, decode_envelope};
+    use fundamental_macros::Entity;
+    use fundamental_typeql::{Query, TypeqlPool};
+
+    use super::{Canned, names, parsed, string};
+
+    #[derive(Entity, Clone)]
+    struct Patient {
+        #[entity(id)]
+        id: String,
+        name: String,
+        #[entity(encrypted = "pii")]
+        diagnosis: SecretString,
+        insurance: Option<SecretString>,
+    }
+
+    fn ada() -> Patient {
+        Patient {
+            id: "p1".to_owned(),
+            name: "Ada".to_owned(),
+            diagnosis: SecretString::new("influenza".to_owned()),
+            insurance: None,
+        }
+    }
+
+    /// A pool that answers nothing, and what it was asked.
+    fn asked_of() -> (TypeqlPool, Arc<std::sync::Mutex<Vec<Query>>>) {
+        let backend = Canned::default();
+        let asked = Arc::clone(&backend.asked);
+        (TypeqlPool::from_backend(backend), asked)
+    }
+
+    fn keyed(pool: TypeqlPool) -> TypeqlPool {
+        let keys = KeyManager::builder()
+            .with_local_key("pii", &[1; 32])
+            .with_local_key("default", &[2; 32]);
+        pool.with_key_manager(Arc::new(keys.build().expect("keys")))
+    }
+
+    #[tokio::test]
+    async fn an_insert_binds_the_envelope_of_a_secret_and_never_its_plaintext() {
+        let (pool, asked) = asked_of();
+        let stored = keyed(pool).repository::<Patient>().insert(&ada()).await;
+        stored.expect("stored");
+
+        let asked = asked.lock().expect("asked");
+        let insert = parsed(Ok(asked[0].clone()));
+        assert_eq!(
+            insert.body(),
+            "insert $e isa patient, has patient-id == $v0, has patient-name == $v1, \
+             has patient-diagnosis == $v2;"
+        );
+        assert_eq!(names(&insert), ["v0", "v1", "v2"]);
+        let bound = insert.bindings();
+        assert_eq!((&bound[0].1, &bound[1].1), (&string("p1"), &string("Ada")));
+        let Value::String(envelope) = &bound[2].1 else {
+            panic!("a secret is bound as a string: {bound:?}");
+        };
+        assert!(!insert.to_typeql().contains("influenza"));
+        let sealed: EncryptedBytes = decode_envelope(envelope).expect("an envelope");
+        assert_eq!((sealed.key_id(), sealed.key_version()), ("pii", 1));
+    }
+
+    #[tokio::test]
+    async fn with_no_key_manager_nothing_is_sent() {
+        let (pool, asked) = asked_of();
+
+        let refused = pool.repository::<Patient>().insert(&ada()).await;
+
+        let refused = refused.expect_err("no key manager");
+        assert_eq!(refused.error_code(), "TYPEQL_031", "{refused:?}");
+        assert_eq!(
+            refused.developer_message().as_deref(),
+            Some(
+                "`patient` holds the encrypted `patient-diagnosis`, and its pool has no key \
+                 manager: attach one with `with_key_manager`, which the `encryption` feature adds"
+            )
+        );
+        assert!(asked.lock().expect("asked").is_empty());
+    }
+
+    #[test]
+    fn a_query_asks_whether_an_encrypted_field_holds_a_value_and_nothing_of_the_value() {
+        let (pool, _) = asked_of();
+        let patients = pool.repository::<Patient>();
+        let uninsured = patients.query().filter(|p| p.insurance.is_none());
+        let query = parsed(uninsured.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            "match\n  $e isa patient;\n  not { $e has patient-insurance $_; };\n\
+             reduce $n = count;"
+        );
+        assert!(query.bindings().is_empty());
+    }
+}

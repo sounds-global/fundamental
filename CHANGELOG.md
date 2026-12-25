@@ -105,6 +105,25 @@ The first public release.
 - `fundamental_typeql::guide`: the TypeDB guide as rustdoc pages (setup, modelling, repositories,
   typed queries, hand-written TypeQL, migrations, operations, testing, errors, coming from SQL
   and CQL), with a worked example in `crates/typeql/examples/people_and_companies`.
+- TypeDB models can be soft-deleted: `#[entity(soft_delete)]` and `#[relation(soft_delete)]`
+  declare a `<label>-deleted-at` marker; repositories gain `soft_delete`, `soft_delete_at`,
+  `restore`, `purge`, `find_with_deleted`, `with_deleted()` and `only_deleted()`; typed queries
+  hide deleted instances and the relations of deleted players unless asked; `TypeqlTransaction`
+  implements `RepositoryTransactionSoftDelete`; `TypeqlError::NotSoftDeletable` (`TYPEQL_030`).
+  `delete` stays a removal, as in SQL.
+- TypeDB models can hold encrypted fields: a `SecretString` or `SecretBytes` field (bare or
+  `Option`) is stored as the framework's envelope in one `string` attribute, under the key
+  `#[entity(encrypted = "…")]` / `#[relation(encrypted = "…")]` names or `"default"`,
+  authenticated with the type label, the attribute label and the instance key. The cargo feature
+  `encryption` on `fundamental_typeql`, enabled by the umbrella's `encryption`, adds
+  `TypeqlPool::with_key_manager` and `TypeqlConnections::with_key_manager`. An encrypted field's
+  query handle refuses comparison, search, sort and grouping at compile time and offers only
+  `is_some()` / `is_none()`. Errors `TypeqlError::NoKeyManager` (`TYPEQL_031`) and
+  `TypeqlError::Sealed` (`TYPEQL_032`).
+- `typeql!` and `#[typeql::function]` refuse a comparison of two literals (`match 1 == 0;`) in
+  any pattern of the query: TypeDB 3.15.0's planner panics on one, which ends a server. Bind one
+  side to a variable with `let` (`let $x = 1; $x == 0;`), or drop the statement. A `Query` built
+  by hand with `Query::new` is not checked.
 - Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
   compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
   and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot

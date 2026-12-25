@@ -11,7 +11,8 @@ use crate::model::typeql::{Value, ValueRefusal};
     message = "`{Self}` cannot key a group",
     label = "not a single-valued field",
     note = "`group_by` takes a reference to a required or an optional field of the handle, as \
-            `|p| &p.city`. A set field cannot key a group."
+            `|p| &p.city`. A set field cannot key a group, and neither can an encrypted field, \
+            whose value TypeDB cannot read."
 )]
 pub trait GroupKey {
     /// What a group's key is read as: the field's type, or an `Option` of it.

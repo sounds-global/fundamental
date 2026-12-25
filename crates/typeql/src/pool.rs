@@ -10,9 +10,12 @@ use fundamental_db::{
     ConnectionPool, DatabaseError, DatabaseMetrics, DatabaseResult, HealthCheck, PoolStatus,
     TransactionOptions, Transactional,
 };
+#[cfg(feature = "encryption")]
+use fundamental_encryption::SharedKeyManager;
 use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
+use crate::sealer::Sealer;
 use crate::telemetry::Telemetry;
 use crate::{
     AsQuery, Backend, BeginOptions, ConflictRetry, DriverBackend, PendingQuery, Snapshot,
@@ -35,6 +38,8 @@ pub struct TypeqlPool {
     retry: ConflictRetry,
     /// The spans, the metrics and the slow-query record of everything done through the pool.
     telemetry: Telemetry,
+    /// The key manager the encrypted fields of its models are sealed and opened with.
+    sealer: Sealer,
 }
 
 impl TypeqlPool {
@@ -70,7 +75,38 @@ impl TypeqlPool {
             backend: Arc::new(backend),
             retry: ConflictRetry::default(),
             telemetry: Telemetry::new(),
+            sealer: Sealer::default(),
         }
+    }
+
+    /// Attaches the key manager the encrypted fields of this pool's models are sealed and
+    /// opened with. Without one, a model with an encrypted field is refused with
+    /// [`TypeqlError::NoKeyManager`] where it is first written or read.
+    #[cfg(feature = "encryption")]
+    #[must_use]
+    pub fn with_key_manager(mut self, key_manager: SharedKeyManager) -> Self {
+        self.sealer = Sealer::with(key_manager);
+        self
+    }
+
+    /// The attached key manager, if any.
+    #[cfg(feature = "encryption")]
+    #[must_use]
+    pub const fn key_manager(&self) -> Option<&SharedKeyManager> {
+        self.sealer.keys()
+    }
+
+    /// This pool with `sealer`, unless it has a key manager of its own.
+    pub(crate) fn sealing(mut self, sealer: &Sealer) -> Self {
+        if !self.sealer.holds_keys() {
+            self.sealer = sealer.clone();
+        }
+        self
+    }
+
+    /// What seals and opens the encrypted fields of this pool's models.
+    pub(crate) const fn sealer(&self) -> &Sealer {
+        &self.sealer
     }
 
     /// Sets how a conflicting [`transaction`](Self::transaction) is run again.
@@ -182,11 +218,8 @@ impl TypeqlPool {
     ) -> TypeqlResult<TypeqlTransaction> {
         let begin = self.backend.begin(kind, options);
         let inner = self.telemetry.step("begin", begin).await?;
-        Ok(TypeqlTransaction::observed(
-            inner,
-            kind,
-            self.telemetry.clone(),
-        ))
+        let opened = TypeqlTransaction::observed(inner, kind, self.telemetry.clone());
+        Ok(opened.sealing(self.sealer.clone()))
     }
 
     /// Runs `work` in a write transaction: committed when it returns `Ok`, rolled back when

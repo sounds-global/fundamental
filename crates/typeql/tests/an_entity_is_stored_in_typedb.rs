@@ -53,6 +53,13 @@ mod a_model_is_soft_deleted_in_typedb {
     crate::support::soft_delete::soft_delete_cases!(on_typedb);
 }
 
+/// The cases of models with encrypted fields, in a module of their own.
+mod a_model_is_encrypted_in_typedb {
+    use super::on_typedb;
+
+    crate::support::encryption::encryption_cases!(on_typedb);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_test_database_is_deleted_when_its_fixture_drops() {
     let server = TypedbServer::shared().await.expect("a TypeDB server");

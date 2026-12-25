@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use tracing::instrument;
 
 use crate::deleted::Deleted;
+use crate::sealer::Sealer;
 use crate::telemetry::Telemetry;
 use crate::{
     Answer, AsQuery, BackendTransaction, PendingQuery, Query, TransactionKind, TypeqlError,
@@ -41,6 +42,8 @@ pub struct TypeqlTransaction {
     telemetry: Telemetry,
     /// When it was opened, for the duration its end is recorded with.
     began: Instant,
+    /// What seals and opens the encrypted fields of the models stored through it.
+    sealer: Sealer,
 }
 
 impl TypeqlTransaction {
@@ -63,7 +66,19 @@ impl TypeqlTransaction {
             conflicted: AtomicBool::new(false),
             telemetry,
             began: Instant::now(),
+            sealer: Sealer::default(),
         }
+    }
+
+    /// This transaction, sealing and opening encrypted fields with its pool's `sealer`.
+    pub(crate) fn sealing(mut self, sealer: Sealer) -> Self {
+        self.sealer = sealer;
+        self
+    }
+
+    /// What seals and opens the encrypted fields of the models stored through it.
+    pub(crate) const fn sealer(&self) -> &Sealer {
+        &self.sealer
     }
 
     /// What this transaction may do.

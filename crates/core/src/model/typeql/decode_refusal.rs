@@ -3,7 +3,7 @@
 use alloc::string::String;
 use core::fmt;
 
-use super::ValueRefusal;
+use super::{SealRefusal, ValueRefusal};
 
 /// Why the attributes, and for a relation the players, read for one instance cannot become its
 /// model.
@@ -58,6 +58,13 @@ pub enum DecodeRefusal {
         /// The instance's exact type label.
         found: String,
     },
+    /// The ciphertext stored for an encrypted field did not open.
+    Sealed {
+        /// The attribute type's label.
+        attribute: &'static str,
+        /// Why it did not open.
+        refusal: SealRefusal,
+    },
 }
 
 impl DecodeRefusal {
@@ -104,6 +111,9 @@ impl fmt::Display for DecodeRefusal {
                      type: add one for it"
                 )
             }
+            Self::Sealed { attribute, refusal } => {
+                write!(f, "the encrypted `{attribute}` was not opened: {refusal}")
+            }
         }
     }
 }
@@ -112,6 +122,7 @@ impl core::error::Error for DecodeRefusal {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Value { refusal, .. } | Self::PlayerId { refusal, .. } => Some(refusal),
+            Self::Sealed { refusal, .. } => Some(refusal),
             Self::Missing { .. }
             | Self::TooMany { .. }
             | Self::NoPlayer { .. }

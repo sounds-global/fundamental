@@ -41,10 +41,7 @@ fn model<M: Queryable>(
     let (players, owned) = instances.next().ok_or(TypeqlError::UnexpectedAnswer {
         expected: "an instance for every selected model",
     })?;
-    M::from_parts(players, owned).map_err(|refusal| TypeqlError::Decode {
-        entity: M::LABEL,
-        refusal,
-    })
+    M::from_parts(players, owned).map_err(|refusal| TypeqlError::decode(M::LABEL, refusal))
 }
 
 impl<A: Queryable> Selection for (A,) {

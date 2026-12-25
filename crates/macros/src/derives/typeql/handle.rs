@@ -225,6 +225,8 @@ impl Inherited {
 /// The handle type of `field`: one value, none or one, or a set.
 fn kind(field: &EntityField<'_>, query: &TokenStream) -> TokenStream {
     match field.shape {
+        FieldShape::Optional(_) if field.is_sealed() => quote!(#query::OptionalEncryptedField),
+        _ if field.is_sealed() => quote!(#query::EncryptedField),
         FieldShape::One(_) => quote!(#query::Field),
         FieldShape::Optional(_) => quote!(#query::OptionalField),
         FieldShape::Set(_) => quote!(#query::SetField),

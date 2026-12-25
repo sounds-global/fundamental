@@ -950,11 +950,16 @@ pub async fn declaring_a_model_soft_deletable_migrates_its_marker_in_beside_the_
         schema.model().expect("one schema")
     );
     assert!(migrations.drift(pool).await.expect("compared").is_empty());
+    assert_soft_deletes(pool, &ada).await;
+}
+
+/// `ada`, stored before the marker existed, is soft-deleted and still read on request.
+async fn assert_soft_deletes(pool: &TypeqlPool, ada: &derived::Person) {
     let people = pool.repository::<soft_deletable::Person>();
     assert!(people.soft_delete(&ada.id).await.expect("soft-deleted"));
     assert_eq!(people.find(&ada.id).await.expect("read"), None);
     let kept = people.find_with_deleted(&ada.id).await.expect("read");
-    assert_eq!(kept.map(|person| person.name), Some(ada.name));
+    assert_eq!(kept.map(|person| person.name), Some(ada.name.clone()));
 }
 
 mod functions {

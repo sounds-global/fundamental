@@ -38,6 +38,11 @@ impl Constraints {
         Ok(true)
     }
 
+    /// Whether nothing is constrained.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.regex.is_none() && self.values.is_empty() && self.range.is_none()
+    }
+
     /// The `regex` literal, for a check that the value it constrains is a string.
     pub(super) fn regex(&self) -> Option<&LitStr> {
         self.regex.as_ref()

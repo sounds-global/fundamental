@@ -1,5 +1,6 @@
 //! [`QueryScope`]: where a typed query runs.
 
+use crate::sealer::Sealer;
 use crate::{Query, Row, TypeqlPool, TypeqlResult, TypeqlTransaction};
 
 /// Where a typed query runs: in a read transaction of its own, or inside one it was given.
@@ -19,6 +20,14 @@ impl QueryScope<'_> {
             Self::Pool(pool) => pool.read(async |tx| tx.query(query).await).await,
         };
         answer.map(crate::Answer::into_rows)
+    }
+
+    /// What opens the encrypted fields of the models read here.
+    pub(crate) const fn sealer(&self) -> &Sealer {
+        match self {
+            Self::Pool(pool) => pool.sealer(),
+            Self::Transaction(tx) => tx.sealer(),
+        }
     }
 
     /// `pool` or `transaction`, for a `Debug`.

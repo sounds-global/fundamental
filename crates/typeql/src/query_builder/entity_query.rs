@@ -214,10 +214,9 @@ impl<'t, E: Queryable> EntityQuery<'t, (E,)> {
         typed_instances(&rows, &parts)?
             .into_iter()
             .map(|(label, players, owned)| {
-                A::from_parts(&label, players, owned).map_err(|refusal| TypeqlError::Decode {
-                    entity: E::LABEL,
-                    refusal,
-                })
+                let owned = self.scope.sealer().opening(owned);
+                A::from_parts(&label, players, owned)
+                    .map_err(|refusal| TypeqlError::decode(E::LABEL, refusal))
             })
             .collect()
     }
@@ -338,8 +337,14 @@ impl<'t, S: Selection> EntityQuery<'t, S> {
             answers = read.len(),
             "typed query answered"
         );
+        let sealer = self.scope.sealer();
         read.into_iter()
-            .map(|instances| S::from_instances(&mut instances.into_iter()))
+            .map(|instances| {
+                let mut opening = instances
+                    .into_iter()
+                    .map(|(players, owned)| (players, sealer.opening(owned)));
+                S::from_instances(&mut opening)
+            })
             .collect()
     }
 

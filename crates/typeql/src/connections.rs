@@ -9,9 +9,12 @@ use fundamental_core::Error as _;
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::{Connection, TypeqlEntity, TypeqlRelation};
 use fundamental_db::{DatabaseMetrics, DatabaseResult, HealthCheck};
+#[cfg(feature = "encryption")]
+use fundamental_encryption::SharedKeyManager;
 use fundamental_secrets::{LeasedCredential, RenewerHandle, VaultClient, spawn_db_lease_renewer};
 use tracing::{info, warn};
 
+use crate::sealer::Sealer;
 use crate::{
     Backend as _, DriverBackend, TypeqlConfig, TypeqlError, TypeqlPool, TypeqlRelationRepository,
     TypeqlRepository, TypeqlResult,
@@ -82,6 +85,8 @@ pub struct TypeqlConnections {
     metrics: Option<Arc<dyn DatabaseMetrics>>,
     /// Lease-renewal tasks, aborted when the last clone is dropped.
     renewers: Arc<Vec<RenewerHandle>>,
+    /// The key manager every pool taken out of this registry seals with, unless it has its own.
+    sealer: Sealer,
 }
 
 impl TypeqlConnections {
@@ -133,7 +138,24 @@ impl TypeqlConnections {
             named,
             metrics: None,
             renewers: Arc::new(Vec::new()),
+            sealer: Sealer::default(),
         }
+    }
+
+    /// Attaches the key manager every pool taken out of this registry seals and opens its
+    /// models' encrypted fields with. A pool given one of its own keeps it.
+    #[cfg(feature = "encryption")]
+    #[must_use]
+    pub fn with_key_manager(mut self, key_manager: SharedKeyManager) -> Self {
+        self.sealer = Sealer::with(key_manager);
+        self
+    }
+
+    /// The attached key manager, if any.
+    #[cfg(feature = "encryption")]
+    #[must_use]
+    pub const fn key_manager(&self) -> Option<&SharedKeyManager> {
+        self.sealer.keys()
     }
 
     /// Registers a pool for a typed [`Connection`], keyed by its `NAME`.
@@ -273,6 +295,7 @@ impl TypeqlConnections {
 
     /// `pool` with this registry's collector attached.
     fn observed(&self, pool: TypeqlPool) -> TypeqlPool {
+        let pool = pool.sealing(&self.sealer);
         match &self.metrics {
             Some(metrics) => pool.with_metrics(Arc::clone(metrics)),
             None => pool,

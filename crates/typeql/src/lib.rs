@@ -166,6 +166,58 @@
 //! typed query, read them. `delete` stays a removal. See [`TypeqlRepository`] and
 //! [`TypeqlRelationRepository`].
 //!
+//! # Encrypted fields
+//!
+//! A field whose type is a secret (`SecretString` or `SecretBytes`, bare or in an `Option`) is
+//! stored as ciphertext: one `string` attribute that holds the framework's envelope, sealed
+//! under the key `#[entity(encrypted = "…")]` names, or `"default"`. With the `encryption`
+//! feature a pool takes the key manager, with `TypeqlPool::with_key_manager`; a model with an
+//! encrypted field is refused with [`TypeqlError::NoKeyManager`] where it is first written or
+//! read through a pool without one.
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//!
+//! use fundamental_core::secrets::SecretString;
+//! use fundamental_encryption::KeyManager;
+//! use fundamental_macros::Entity;
+//! use fundamental_typeql::{TypeqlConfig, TypeqlPool};
+//!
+//! #[derive(Entity)]
+//! struct Patient {
+//!     #[entity(id)]
+//!     id: String,
+//!     #[entity(encrypted = "pii")]
+//!     diagnosis: SecretString,
+//!     insurance_number: Option<SecretString>,
+//! }
+//!
+//! # async fn example(pii: [u8; 32], default: [u8; 32]) -> Result<(), Box<dyn std::error::Error>> {
+//! let keys = KeyManager::builder()
+//!     .with_local_key("pii", &pii)
+//!     .with_local_key("default", &default)
+//!     .build()?;
+//! let config = TypeqlConfig::new("typedb.internal:1729", "clinic").with_credentials("app", "…");
+//! let pool = TypeqlPool::connect(&config).await?.with_key_manager(Arc::new(keys));
+//!
+//! let patients = pool.repository::<Patient>();
+//! // Uninsured patients: whether a value is there is all a query can ask of an encrypted field.
+//! let uninsured = patients.query().filter(|p| p.insurance_number.is_none()).all().await?;
+//! # let _ = uninsured;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The ciphertext is authenticated with the label of the type that declares the field, the
+//! label of its attribute type and the instance's key, so a value copied onto another
+//! instance, or under another attribute, does not open: [`TypeqlError::Sealed`]. Renaming the
+//! type or the attribute therefore needs the values written again. A relation with an
+//! encrypted field has a `#[relation(id)]`. Each write seals anew, so equal secrets are stored
+//! as different values: an encrypted field cannot be an id, `unique` or constrained, and its
+//! handle has no comparison, search or sort key, which the compiler refuses with the reason.
+//! Keys rotate by version, as in the key manager: a value is opened with the version it was
+//! sealed under and written back under the current one.
+//!
 //! # The backend seam
 //!
 //! Everything above is written against two object-safe traits, [`Backend`] and
@@ -251,6 +303,7 @@ mod relation_repository;
 mod repository;
 mod result;
 mod row;
+mod sealer;
 mod snapshot;
 mod telemetry;
 // `debug_assertions` too: a fixture's defaults never reach a release build.

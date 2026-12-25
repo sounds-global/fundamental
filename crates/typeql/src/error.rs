@@ -1,7 +1,7 @@
 //! TypeDB error type, classified by the server's error codes.
 
 use fundamental_core::AnyError;
-use fundamental_core::model::typeql::DecodeRefusal;
+use fundamental_core::model::typeql::{DecodeRefusal, SealRefusal};
 use fundamental_db::DatabaseError;
 use fundamental_macros::Error;
 
@@ -370,9 +370,70 @@ pub enum TypeqlError {
         /// The label of the entity or relation type.
         entity: &'static str,
     },
+
+    /// A model with an encrypted field was written or read through a pool that has no key
+    /// manager, or by a build without the `encryption` feature. Nothing was written.
+    #[error(
+        code = "TYPEQL_031",
+        message = "Something went wrong while executing the query.",
+        developer_message = "`{entity}` holds the encrypted `{attribute}`, and its pool has no key manager: attach one with `with_key_manager`, which the `encryption` feature adds",
+        status = 500
+    )]
+    NoKeyManager {
+        /// The label of the entity or relation type.
+        entity: &'static str,
+        /// The label of the encrypted field's attribute type.
+        attribute: &'static str,
+    },
+
+    /// An encrypted field was not sealed, or what is stored for it was not opened: the key is
+    /// not held, the stored value is no envelope, or it does not authenticate for the instance
+    /// and the attribute it was read for.
+    #[error(
+        code = "TYPEQL_032",
+        message = "Something went wrong while reading stored data.",
+        developer_message = "the encrypted `{attribute}` of a `{entity}` was refused: {refusal}",
+        status = 500
+    )]
+    Sealed {
+        /// The label of the entity or relation type.
+        entity: &'static str,
+        /// The label of the encrypted field's attribute type.
+        attribute: &'static str,
+        /// Why it was refused.
+        #[source]
+        refusal: SealRefusal,
+    },
 }
 
 impl TypeqlError {
+    /// The error of an encrypted `attribute` of an `entity` that was refused.
+    pub(crate) const fn sealed(
+        entity: &'static str,
+        attribute: &'static str,
+        refusal: SealRefusal,
+    ) -> Self {
+        match refusal {
+            SealRefusal::NoKeyManager => Self::NoKeyManager { entity, attribute },
+            _ => Self::Sealed {
+                entity,
+                attribute,
+                refusal,
+            },
+        }
+    }
+
+    /// The error of an `entity` that was read and is not its model: [`Decode`](Self::Decode),
+    /// or what an encrypted field's refusal stands for.
+    pub(crate) fn decode(entity: &'static str, refusal: DecodeRefusal) -> Self {
+        match refusal {
+            DecodeRefusal::Sealed { attribute, refusal } => {
+                Self::sealed(entity, attribute, refusal)
+            }
+            refusal => Self::Decode { entity, refusal },
+        }
+    }
+
     /// The error a server refusal stands for.
     ///
     /// `codes` are the refusal's codes from the outermost in: a refusal is a chain of causes,

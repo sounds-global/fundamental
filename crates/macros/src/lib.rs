@@ -569,6 +569,52 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// );
 /// ```
 ///
+/// # Encrypted fields
+/// A field whose type is a secret, `SecretString` or `SecretBytes`, bare or in an `Option`, is
+/// encrypted: the type alone says so, as for an SQL model. It is stored as ciphertext under one
+/// `string` attribute of the entity's own, and `#[entity(encrypted = "…")]` names the key it is
+/// sealed under, `"default"` when it names none. `encrypted` on a field of another type does
+/// not compile.
+///
+/// The plaintext is no [`Value`](fundamental_core::model::typeql::Value):
+/// [`each_owned`](fundamental_core::model::TypeqlEntity::each_owned) leaves the field out, and
+/// [`each_sealed`](fundamental_core::model::TypeqlEntity::each_sealed) hands it to the adapter
+/// with the [`SealedField`](fundamental_core::model::typeql::SealedField) it is bound to: the
+/// label of the type that declares it, the label of its attribute, and the entity's key.
+///
+/// TypeDB holds only the ciphertext, a new one for each write, so nothing it would check
+/// against the value can be declared: an encrypted field cannot be the id, `unique`,
+/// constrained with `regex`, `values` or `range`, or a set. Its query handle is an
+/// [`EncryptedField`](fundamental_core::model::typeql::query::EncryptedField) or an
+/// [`OptionalEncryptedField`](fundamental_core::model::typeql::query::OptionalEncryptedField):
+/// a comparison, a search or a sort key on it does not compile, and says why; an optional one
+/// answers `is_some()` and `is_none()`.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_core::secrets::SecretString;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Patient {
+///     #[entity(id)]
+///     id: String,
+///     #[entity(encrypted = "pii")]
+///     diagnosis: SecretString,
+///     insurance_number: Option<SecretString>,
+/// }
+///
+/// assert_eq!(
+///     Patient::ATTRIBUTES[1].to_string(),
+///     "attribute patient-diagnosis, value string;"
+/// );
+/// assert_eq!(
+///     Patient::TYPE.to_string(),
+///     "entity patient, owns patient-id @key, owns patient-diagnosis @card(1..1), \
+///      owns patient-insurance-number @card(0..1);"
+/// );
+/// ```
+///
 /// # The query handle
 ///
 /// The derive also implements
@@ -612,6 +658,8 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// - `#[entity(name = "…")]` on a field — the label of its attribute type.
 /// - `#[entity(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
 ///   this entity owns.
+/// - `#[entity(encrypted)]`, `#[entity(encrypted = "…")]` on a field of a secret type — the id
+///   of the key it is sealed under, `"default"` without one.
 ///
 /// # Example
 /// ```rust
@@ -733,6 +781,12 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// marker of each player that is soft-deletable, whether the relation is or not: a relation is
 /// left out of a read while any of its players is deleted.
 ///
+/// # Encrypted fields
+/// An owned field whose type is a secret is encrypted, as [`Entity`](macro@Entity) says. Its
+/// ciphertext is bound to the relation's key, so the relation has a `#[relation(id)]`, its own
+/// or its supertype's: an encrypted field on a relation identified by its players does not
+/// compile.
+///
 /// # The query handle
 /// The derive also implements
 /// [`Queryable`](fundamental_core::model::typeql::query::Queryable), as [`Entity`](macro@Entity)
@@ -762,6 +816,8 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// - `#[relation(name = "…")]` on an owned field — the label of its attribute type.
 /// - `#[relation(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
 ///   this relation owns.
+/// - `#[relation(encrypted)]`, `#[relation(encrypted = "…")]` on an owned field of a secret type
+///   — the id of the key it is sealed under, `"default"` without one.
 ///
 /// # Example
 /// ```rust

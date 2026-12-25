@@ -11,6 +11,7 @@ use super::constraints::Constraints;
 use super::field_shape::FieldShape;
 use super::label::{checked_label, to_kebab_case};
 use super::owner::Owner;
+use super::sealed::{Beside, Encrypted, Sealed};
 
 /// A field an entity or a relation owns as an attribute, with what its `#[entity(...)]` or
 /// `#[relation(...)]` says.
@@ -27,6 +28,10 @@ pub(super) struct EntityField<'a> {
     constraints: Constraints,
     /// The label of the attribute type the owner declares for it, when its type is a plain value.
     label: String,
+    /// What `encrypted` says on it.
+    encrypted: Option<Encrypted>,
+    /// How it is sealed, when its type is a secret.
+    sealed: Option<Sealed>,
 }
 
 impl<'a> EntityField<'a> {
@@ -52,6 +57,8 @@ impl<'a> EntityField<'a> {
             was: None,
             constraints: Constraints::default(),
             label: String::new(),
+            encrypted: None,
+            sealed: None,
         };
         for attr in &field.attrs {
             if attr.path().is_ident(owner.attr()) {
@@ -70,6 +77,12 @@ impl<'a> EntityField<'a> {
             .as_ref()
             .map_or_else(|| ident.span(), LitStr::span);
         checked_label(&parsed.label, span)?;
+        let beside = Beside {
+            id: parsed.id,
+            unique: parsed.unique,
+            constrained: !parsed.constraints.is_empty(),
+        };
+        parsed.sealed = Sealed::of(field, &parsed.shape, parsed.encrypted.as_ref(), &beside)?;
         parsed.check_id()?;
         Ok(parsed)
     }
@@ -85,6 +98,8 @@ impl<'a> EntityField<'a> {
             let was: LitStr = meta.value()?.parse()?;
             checked_label(&was.value(), was.span())?;
             self.was = Some(was);
+        } else if meta.path.is_ident("encrypted") {
+            self.encrypted = Some(Encrypted::parse(meta)?);
         } else if !self.constraints.take(meta)? {
             return Err(meta.error(format!(
                 "unknown `#[{}(...)]` field attribute; valid: {}",
@@ -124,6 +139,11 @@ impl<'a> EntityField<'a> {
         &self.label
     }
 
+    /// Whether the field is encrypted: its type is a secret, stored as ciphertext.
+    pub(super) const fn is_sealed(&self) -> bool {
+        self.sealed.is_some()
+    }
+
     fn owned_field(&self, core: &TokenStream) -> TokenStream {
         let value = self.shape.value();
         quote!(<#value as #core::model::typeql::OwnedField>)
@@ -131,6 +151,9 @@ impl<'a> EntityField<'a> {
 
     /// The `AttributeType` this field is stored under: its type's shared one, or the owner's own.
     pub(super) fn attribute_type(&self, core: &TokenStream) -> TokenStream {
+        if self.is_sealed() {
+            return Sealed::attribute_type(core, &self.label);
+        }
         let owned = self.owned_field(core);
         let label = &self.label;
         quote! {
@@ -151,6 +174,9 @@ impl<'a> EntityField<'a> {
     /// The supertypes of the attribute type this field is stored under: its type's shared
     /// one's, and none of the owner's own.
     pub(super) fn attribute_ancestors(&self, core: &TokenStream) -> TokenStream {
+        if self.is_sealed() {
+            return quote!(&[]);
+        }
         let owned = self.owned_field(core);
         quote!(#owned::SHARED_ANCESTORS)
     }
@@ -163,6 +189,9 @@ impl<'a> EntityField<'a> {
             || quote!(::core::option::Option::None),
             |was| quote!(::core::option::Option::Some(#was)),
         );
+        if self.is_sealed() {
+            return own;
+        }
         quote! {
             match #owned::SHARED {
                 ::core::option::Option::Some(_) => #owned::SHARED_WAS,
@@ -195,12 +224,22 @@ impl<'a> EntityField<'a> {
         quote!(<Self as #model>::TYPE.owns[#index].attribute)
     }
 
+    /// The code that hands the field's plaintext to `each_sealed`'s `visit`, when it is the
+    /// `index`th field of its owner and encrypted.
+    pub(super) fn seal_visit(&self, core: &TokenStream, index: usize) -> Option<TokenStream> {
+        let sealed = self.sealed.as_ref()?;
+        Some(sealed.visit(core, self.owner, index, (self.ident, &self.shape)))
+    }
+
     /// The statement that hands this field's values, under the label `owns[index]` gives it,
-    /// to `visit`.
+    /// to `visit`: none for an encrypted field, whose plaintext is no value.
     pub(super) fn visit(&self, core: &TokenStream, index: usize) -> TokenStream {
         let field = self.ident;
         let label = self.label_at(core, index);
         let to_value = quote!(#core::model::typeql::OwnedField::to_value);
+        if self.is_sealed() {
+            return TokenStream::new();
+        }
         match self.shape {
             FieldShape::One(_) => quote!(visit(#label, #to_value(&self.#field));),
             FieldShape::Optional(_) => quote! {
@@ -219,6 +258,9 @@ impl<'a> EntityField<'a> {
     /// The field initialiser that takes this field's values from `owned`.
     pub(super) fn taken(&self, core: &TokenStream, index: usize) -> TokenStream {
         let field = self.ident;
+        if let Some(sealed) = &self.sealed {
+            return sealed.taken(core, self.owner, index, (field, &self.shape));
+        }
         let label = self.label_at(core, index);
         let method = match self.shape {
             FieldShape::One(_) => quote!(one),
@@ -230,6 +272,10 @@ impl<'a> EntityField<'a> {
 
     /// The compile-time checks of what only the field's type can say.
     pub(super) fn checks(&self, core: &TokenStream, entity: &Ident) -> TokenStream {
+        // An encrypted field's type is checked where it is sealed and opened: as a `Sealable`.
+        if self.is_sealed() {
+            return TokenStream::new();
+        }
         let owned = self.owned_field(core);
         let value_type = quote!(#core::model::typeql::ValueType);
         let field = self.ident;

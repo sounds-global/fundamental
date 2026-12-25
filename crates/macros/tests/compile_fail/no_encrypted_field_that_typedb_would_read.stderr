@@ -1,0 +1,65 @@
+error: an encrypted field cannot be the id: its ciphertext is new each time it is written, so it identifies nothing, and it is bound to the id
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:12:5
+   |
+12 |     value: SecretString,
+   |     ^^^^^
+
+error: an encrypted field cannot be `unique`: TypeDB would compare ciphertexts, which differ for equal secrets
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:20:5
+   |
+20 |     tax_number: SecretString,
+   |     ^^^^^^^^^^
+
+error: an encrypted field takes no `regex`, `values` or `range`: TypeDB would check the ciphertext against it
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:28:5
+   |
+28 |     number: SecretString,
+   |     ^^^^^^
+
+error: an encrypted field holds one secret, or none in an `Option`: a set of them would be stored as ciphertexts TypeDB cannot tell apart
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:35:12
+   |
+35 |     codes: BTreeSet<SecretString>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0277]: `Secret<Vec<std::string::String>>` cannot be an encrypted field of a TypeDB model
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:42:18
+   |
+42 |     preferences: SecretJson<Vec<String>>,
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^ not a secret TypeDB can store
+   |
+   = help: the trait `Sealable` is not implemented for `Secret<Vec<std::string::String>>`
+   = note: An encrypted field holds a `SecretString` or a `SecretBytes`, bare or in an `Option`. Serialise anything else into one of them.
+help: the following other types implement trait `Sealable`
+  --> $WORKSPACE/crates/core/src/model/typeql/sealable.rs
+   |
+   | impl Sealable for Secret<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Secret<std::string::String>`
+...
+   | impl Sealable for Secret<Vec<u8>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Secret<Vec<u8>>`
+
+error[E0277]: `Secret<Vec<std::string::String>>` cannot be an encrypted field of a TypeDB model
+  --> tests/compile_fail/no_encrypted_field_that_typedb_would_read.rs:42:18
+   |
+38 | #[derive(Entity)]
+   |          ------ required by a bound introduced by this call
+...
+42 |     preferences: SecretJson<Vec<String>>,
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^ not a secret TypeDB can store
+   |
+   = help: the trait `Sealable` is not implemented for `Secret<Vec<std::string::String>>`
+   = note: An encrypted field holds a `SecretString` or a `SecretBytes`, bare or in an `Option`. Serialise anything else into one of them.
+help: the following other types implement trait `Sealable`
+  --> $WORKSPACE/crates/core/src/model/typeql/sealable.rs
+   |
+   | impl Sealable for Secret<String> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Secret<std::string::String>`
+...
+   | impl Sealable for Secret<Vec<u8>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Secret<Vec<u8>>`
+note: required by a bound in `OwnedValues::sealed_one`
+  --> $WORKSPACE/crates/core/src/model/typeql/owned_values.rs
+   |
+   |     pub fn sealed_one<T: Sealable>(&mut self, field: &SealedField) -> Result<T, DecodeRefusal> {
+   |                          ^^^^^^^^ required by this bound in `OwnedValues::sealed_one`
