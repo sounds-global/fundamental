@@ -196,6 +196,22 @@ The first public release.
   finds stale values or a `reseal` is not clean (`MIGRATE_KEYS_005`, `MIGRATE_KEYS_006`).
   `fundamental_db_migrator`'s `sql`, `cql` and `typeql` features enable its new `keys`
   feature, and `typeql` enables `fundamental_typeql/encryption`.
+- TypeDB: a stored field can be converted between plain text and ciphertext in place, under
+  its label, in three deploys. Mark the field `#[entity(sealing)]` (a `SecretString` that was
+  a `String`) or `#[entity(unsealing)]` (a `String` that was a `SecretString`), also on a
+  keyed relation: the model reads both forms and writes the new one, and its attribute type
+  carries the marker of the transition (`SealedField::SEALING`, `SealedField::UNSEALING`).
+  `repository.seal_stored(&options)` / `open_stored(&options)` convert what is stored in
+  batches, beside traffic, and `stored_plain()` / `stored_sealed()` count what is left. The
+  migration that ends a transition is refused while a value was not converted:
+  `TYPEQL_MIG_020` (`StillPlain`, the server's check) and `TYPEQL_MIG_021` (`StillSealed`, a
+  count the migrator makes before it drops the marker). `seal_stored`/`open_stored` on a
+  transaction's repository is `TYPEQL_050`. `TYPEQL_MIG_012` now names both routes, and a
+  migration that gives the encrypted-field marker over stored plain text reports
+  `TYPEQL_MIG_020` instead of `TYPEQL_MIG_010`. `stale`/`reseal` leave a field in transition
+  alone.
+- Fixed: reading a TypeDB relation by its players no longer sends a query shape that panics
+  TypeDB 3.15.0's engine and exits a server (a `select` between two `match` stages).
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
