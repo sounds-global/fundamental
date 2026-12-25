@@ -24,6 +24,38 @@ fn table(name: &str, split: ShardKind) -> TableSchema {
     table
 }
 
+/// A pool on the colocated database `name`, created if it is not there.
+///
+/// A `CREATE DATABASE` whose first attempt was cut short is retried by the pool, and the retry
+/// can find the name taken before the database can be connected to, or find it gone again. So
+/// the two steps are taken together until the database answers.
+async fn colocated(node: &SqlNode, admin: &SqlPool, name: &str) -> SqlPool {
+    let mut last = String::new();
+    for _ in 0..30 {
+        if let Err(error) = admin
+            .execute_ddl(&format!("CREATE DATABASE {name} WITH COLOCATION = true"))
+            .await
+        {
+            // The engine's words are in the cause, not in the public message.
+            let said = format!("{error:?}");
+            assert!(
+                said.contains("already exists"),
+                "a colocated database: {said}"
+            );
+        }
+        match SqlPool::connect(&SqlConfig::development(node.url(name).as_str())).await {
+            Ok(pool) => return pool,
+            Err(error) => last = format!("{error:?}"),
+        }
+        assert!(
+            last.contains("does not exist"),
+            "the colocated database: {last}"
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    panic!("the colocated database never answered: {last}");
+}
+
 #[tokio::test]
 async fn a_table_out_of_colocation_is_split_and_written_as_its_model_says() {
     let node = SqlNode::shared().await.expect("the shared node");
@@ -31,20 +63,7 @@ async fn a_table_out_of_colocation_is_split_and_written_as_its_model_says() {
     let admin = SqlPool::connect(&SqlConfig::development(node.bootstrap_url().as_str()))
         .await
         .expect("the bootstrap database");
-    // A retried `CREATE DATABASE` can find the database its first attempt made.
-    if let Err(error) = admin
-        .execute_ddl(&format!("CREATE DATABASE {name} WITH COLOCATION = true"))
-        .await
-    {
-        assert!(
-            // The engine's words are in the cause, not in the public message.
-            format!("{error:?}").contains("already exists"),
-            "a colocated database: {error:?}"
-        );
-    }
-    let pool = SqlPool::connect(&SqlConfig::development(node.url(&name).as_str()))
-        .await
-        .expect("the colocated database");
+    let pool = colocated(node, &admin, &name).await;
 
     let mut apart = table("placed_events", ShardKind::Hash);
     apart.set_colocated(false);

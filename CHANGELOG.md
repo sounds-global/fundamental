@@ -272,6 +272,23 @@ The first public release.
   before, so a device-side binary that links TypeDB connects whether or not a provider was
   installed, and `MemoryTypedb::new` installs the provider as opening a connection to a
   server does.
+- A YCQL model's encrypted columns are held to a record the migrator keeps
+  (`fundamental_cql::migration::SealRecords`, the table `_fundamental_seal_records`): every
+  `migrate` run and `migrate check` compares each registered YCQL model with it. A stored
+  column that goes between plain and encrypted in one step is refused (`MIGRATE_030`), as is
+  a change of the columns a table's ciphertexts are sealed to with no rebinding
+  (`MIGRATE_033`). `#[model(sealing)]`, `#[model(unsealing)]` and `#[model(rebinding)]` work
+  on `cql` models, with `stored_plain`/`seal_stored`, `stored_sealed`/`open_stored` and
+  `rebind_pending`/`rebind` on `CqlRepository`. The migrate run that ends a transition or a
+  rebinding counts what is left and refuses while there is one (`MIGRATE_031`, `MIGRATE_032`,
+  `MIGRATE_034`). No migration file is written for a step: the deploy's migrate run records
+  it. Each count and each run reads the whole table. An existing keyspace is adopted by its
+  next migrate run, which refuses a column declared encrypted that still holds plain text
+  (`MIGRATE_035`); until then `migrate check` names the tables in the new
+  `MigrationCheck::unrecorded` and fails. YCQL enforces none of this in the store: see "On
+  YCQL" in `fundamental_db::migration::generate`. `stale` and `reseal` leave a YCQL column in
+  transition and a rebinding model alone.
+- Fixed: `migrate check` on YCQL no longer reports the migrator's own lock table as drift.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
