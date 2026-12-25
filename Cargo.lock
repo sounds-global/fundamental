@@ -3854,6 +3854,7 @@ dependencies = [
  "fundamental_core",
  "fundamental_i18n_keys",
  "fundamental_stored_names",
+ "fundamental_typeql_check",
  "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
@@ -4424,6 +4425,7 @@ dependencies = [
  "fundamental_secrets",
  "fundamental_test_containers",
  "fundamental_typeql",
+ "fundamental_typeql_check",
  "fundamental_typeql_memory",
  "futures",
  "prometheus",
@@ -4438,6 +4440,13 @@ dependencies = [
  "typedb-driver",
  "typeql 3.15.0",
  "uuid",
+]
+
+[[package]]
+name = "fundamental_typeql_check"
+version = "0.1.0"
+dependencies = [
+ "typeql 3.15.0",
 ]
 
 [[package]]

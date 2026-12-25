@@ -301,8 +301,8 @@ pub enum TypeqlError {
     )]
     SchemaQuery,
 
-    /// A query's text cannot be run: it is not TypeQL, or a label written into it cannot be
-    /// one.
+    /// A query's text cannot be run: it is not TypeQL, a label written into it cannot be one,
+    /// or it compares two literals, which TypeDB 3.15.0 does not survive. Nothing was sent.
     #[error(
         code = "TYPEQL_021",
         message = "Something went wrong while executing the query.",

@@ -79,7 +79,7 @@ impl Lowering {
     pub(crate) fn into_query(self, body: String) -> Query {
         self.bindings
             .into_iter()
-            .fold(Query::new(body), |query, (name, value)| {
+            .fold(Query::vetted(body), |query, (name, value)| {
                 query.bind(name, value)
             })
     }

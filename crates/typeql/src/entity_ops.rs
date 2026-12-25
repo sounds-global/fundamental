@@ -113,32 +113,32 @@ pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
         }
     }
     statements.push(E::TYPE.to_string());
-    Ok(Query::new(format!("define\n{}", statements.join("\n"))))
+    Ok(Query::vetted(format!("define\n{}", statements.join("\n"))))
 }
 
 /// The insert of `entity` with every value it owns, its encrypted fields sealed by `sealer`.
 pub(crate) fn insert_query<E: TypeqlEntity>(entity: &E, sealer: &Sealer) -> TypeqlResult<Query> {
     let label = type_label::<E>()?;
     having::<E>(owned_by(entity, sealer)?, |has| {
-        Query::new(format!("insert $e isa {label}, {has};"))
+        Query::vetted(format!("insert $e isa {label}, {has};"))
     })
 }
 
 /// The read of every attribute the `E` keyed `id` owns, one row each.
 fn find_query<E: TypeqlEntity>(id: Value, deleted: Deleted) -> TypeqlResult<Query> {
     let by_key = by_key::<E>(deleted)?;
-    Ok(Query::new(format!("match {by_key} $e has $a; select $a;")).bind(ID, id))
+    Ok(Query::vetted(format!("match {by_key} $e has $a; select $a;")).bind(ID, id))
 }
 
 /// The count of the `E`s keyed `id`: one or none.
 fn exists_query<E: TypeqlEntity>(id: Value, deleted: Deleted) -> TypeqlResult<Query> {
     let by_key = by_key::<E>(deleted)?;
-    Ok(Query::new(format!("match {by_key} reduce $c = count;")).bind(ID, id))
+    Ok(Query::vetted(format!("match {by_key} reduce $c = count;")).bind(ID, id))
 }
 
 /// The count of every `E`.
 fn count_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match $e isa! {};{} reduce $c = count;",
         type_label::<E>()?,
         seen::<E>(deleted)?
@@ -147,7 +147,7 @@ fn count_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
 
 /// The read of every `E`'s attributes, one row each, beside its owner's key.
 fn all_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match $e isa! {}, has {} $k;{} $e has $a; select $k, $a;",
         type_label::<E>()?,
         key_label::<E>()?,
@@ -158,7 +158,7 @@ fn all_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
 /// The delete of the `E` keyed `id`, deleted or not.
 fn delete_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
     let by_key = by_key::<E>(Deleted::Included)?;
-    Ok(Query::new(format!("match {by_key} delete $e;")).bind(ID, id))
+    Ok(Query::vetted(format!("match {by_key} delete $e;")).bind(ID, id))
 }
 
 /// The removal of everything the `E` keyed `id` owns but its key and the marker of its
@@ -168,7 +168,7 @@ fn disown_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
         Some(marker) => format!(" not {{ $a isa {}; }};", checked::<E>(marker)?),
         None => String::new(),
     };
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match {} $e has $a; not {{ $a isa {}; }};{kept_marker} delete has $a of $e;",
         by_key::<E>(Deleted::Included)?,
         key_label::<E>()?
@@ -178,7 +178,7 @@ fn disown_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
 
 /// The marking of the `E` keyed `id` as deleted at `at`.
 fn mark_query<E: TypeqlEntity>(id: Value, at: DateTime<Utc>) -> TypeqlResult<Query> {
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match {} insert $e has {} == ${AT};",
         by_key::<E>(Deleted::Included)?,
         marker::<E>()?
@@ -189,7 +189,7 @@ fn mark_query<E: TypeqlEntity>(id: Value, at: DateTime<Utc>) -> TypeqlResult<Que
 
 /// The removal of the marker from the `E` keyed `id`.
 fn unmark_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match {} $e has {} $d; delete has $d of $e;",
         by_key::<E>(Deleted::Included)?,
         marker::<E>()?
@@ -201,7 +201,7 @@ fn unmark_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
 fn own_query<E: TypeqlEntity>(id: Value, owned: Vec<(&'static str, Value)>) -> TypeqlResult<Query> {
     let by_key = by_key::<E>(Deleted::Included)?;
     Ok(having::<E>(owned, |has| {
-        Query::new(format!("match {by_key} insert $e {has};"))
+        Query::vetted(format!("match {by_key} insert $e {has};"))
     })?
     .bind(ID, id))
 }

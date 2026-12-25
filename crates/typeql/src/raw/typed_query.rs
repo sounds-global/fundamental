@@ -58,8 +58,20 @@ impl<S> TypedQuery<S> {
     /// The query whose text is `parts`, one after another.
     ///
     /// A [`QueryPart::Label`] that cannot be a TypeQL label is not written: the query is kept,
-    /// and refused as a [`TypeqlError::InvalidQuery`] when it is run.
+    /// and refused as a [`TypeqlError::InvalidQuery`] when it is run. The text is read then as
+    /// that of [`Query::new`] is: one that compares two literals is refused too.
     pub fn from_parts(parts: &[QueryPart<'_>]) -> Self {
+        Self::written(parts, Query::new)
+    }
+
+    /// The query whose text is `parts`, which `typeql!` checked where they were written: it
+    /// is not read again when it is run.
+    #[doc(hidden)]
+    pub fn from_checked_parts(parts: &[QueryPart<'_>]) -> Self {
+        Self::written(parts, Query::vetted)
+    }
+
+    fn written(parts: &[QueryPart<'_>], query: fn(String) -> Query) -> Self {
         let mut body = String::new();
         let mut refused = None;
         for part in parts {
@@ -77,7 +89,7 @@ impl<S> TypedQuery<S> {
             }
         }
         Self {
-            query: Query::new(body),
+            query: query(body),
             refused,
             selection: None,
             selected: PhantomData,
@@ -163,6 +175,25 @@ mod tests {
             matches!(&refused, TypeqlError::InvalidQuery { reason } if reason.contains("person; delete $p")),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn parts_put_together_by_hand_are_read_and_those_the_macro_checked_are_not() {
+        let parts = [QueryPart::Text("match 1 == 0;")];
+        let by_hand: TypedQuery = TypedQuery::from_parts(&parts);
+        assert!(by_hand.refusal().is_some());
+        assert!(
+            by_hand
+                .bind("a", Value::Integer(1))
+                .into_query()
+                .refusal()
+                .is_some()
+        );
+        // The macro refuses this text; it shows the text it passed is not parsed again.
+        let checked: TypedQuery = TypedQuery::from_checked_parts(&parts);
+        assert_eq!(checked.refusal(), None);
+        let taken: TypedQuery = TypedQuery::new(Query::new("match 1 == 0;"));
+        assert!(taken.refusal().is_some());
     }
 
     #[test]

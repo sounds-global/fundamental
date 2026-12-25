@@ -2128,7 +2128,8 @@ pub fn migrate_main(input: TokenStream) -> TokenStream {
 /// - A schema query (`define`, `redefine`, `undefine`) is refused: the schema changes through
 ///   migrations.
 /// - A comparison of two literals (`1 == 0;`) is refused, in any pattern of the query: it
-///   crashes TypeDB 3.15.0. Bind one side with `let`, or drop the statement.
+///   crashes TypeDB 3.15.0. Bind one side with `let`, or drop the statement. A query built by
+///   hand with `Query::new` is refused the same way when it is run, before it is sent.
 /// - The variables of the last `select` or `reduce` are kept in the query's type, so a
 ///   `#[derive(TypeqlRow)]` struct that reads another does not compile.
 ///

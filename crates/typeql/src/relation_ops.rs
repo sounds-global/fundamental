@@ -44,7 +44,7 @@ impl Selector {
     /// `match <pattern> <tail>`, with the pattern's values bound.
     fn query(&self, tail: &str) -> Query {
         bound(
-            Query::new(format!("match {} {tail}", self.pattern)),
+            Query::vetted(format!("match {} {tail}", self.pattern)),
             self.bindings.clone(),
         )
     }
@@ -332,7 +332,7 @@ pub(crate) fn define_query<R: TypeqlRelation>() -> TypeqlResult<Query> {
         }
     }
     statements.push(R::TYPE.to_string());
-    Ok(Query::new(format!("define\n{}", statements.join("\n"))))
+    Ok(Query::vetted(format!("define\n{}", statements.join("\n"))))
 }
 
 /// The one query that matches every player and writes `relation` with them.
@@ -359,7 +359,10 @@ fn insert_query<R: TypeqlRelation>(
         matching(players),
         written.join(", ")
     );
-    Ok(bound(Query::new(text), ids(players).chain(values(owned))))
+    Ok(bound(
+        Query::vetted(text),
+        ids(players).chain(values(owned)),
+    ))
 }
 
 /// The role and the key of every player of the relations `selector` names.
@@ -485,14 +488,14 @@ fn link_query(selector: &Selector, players: &[Player]) -> Query {
         links(players)
     );
     bound(
-        Query::new(text),
+        Query::vetted(text),
         ids(players).chain(selector.bindings.iter().cloned()),
     )
 }
 
 /// How many entities are the player `player` with `id`: none or one.
 fn player_query(player: &RolePlayer, id: &Value) -> Query {
-    Query::new(format!(
+    Query::vetted(format!(
         "match $q isa {}, has {} == ${ID}; reduce $c = count;",
         player.entity, player.key
     ))

@@ -66,6 +66,8 @@ While the crate compiles:
 - every value: a type TypeDB cannot hold does not compile;
 - that it is no schema query: `define`, `redefine` and `undefine` belong to
   [`migrations`](crate::guide::migrations);
+- that no pattern compares two literals, which TypeDB 3.15.0 does not survive (see
+  [below](#a-comparison-of-two-literals-is-never-sent));
 - the variables of the last `select` or `reduce`, which the query's type keeps, so a row
   struct that reads another does not compile.
 
@@ -92,13 +94,25 @@ let query = typeql!(
 assert_eq!(query.bindings().len(), 1);
 ```
 
-## A caution: no bare constant comparison
+## A comparison of two literals is never sent
 
-> TypeDB 3.15.0 crashes on a query that contains a bare comparison of constants, such as
-> `1 == 0;`: a statement that compares two literals and names no variable. The server goes
-> down, and every connection to it with it. Never send one, by hand or built at run time.
-> To match nothing, compare a variable (`$p has {Person::id} == {id}` with an id nobody
-> has), or do not run the query at all.
+TypeDB 3.15.0 crashes on a query whose `match` pattern compares two literals, such as
+`1 == 0;`: the server goes down, and every connection to it with it. So such a query never
+reaches a server:
+
+- `typeql!` and `#[typeql::function]` refuse it while the crate compiles;
+- a [`Query`](crate::Query) built by hand ([`Query::new`](crate::Query::new),
+  [`TypedQuery::from_parts`](crate::TypedQuery::from_parts)) is read the first time it is
+  run, and refused with [`TypeqlError::InvalidQuery`](crate::TypeqlError::InvalidQuery)
+  (`TYPEQL_021`) before anything is sent. The transaction stays open;
+- a statement of a migration file is read the same way, the functions a `define` declares
+  included, and the migration fails on it.
+
+The refusal names the statement and says what to write: bind one side to a variable
+(`let $x = 1; $x == 0;`), or drop the statement. A comparison with a variable, a bound
+value or an expression on a side (`$n == {name}`, `(1) == 1`) is answered and is not
+refused. To match nothing, compare a variable (`$p has {Person::id} == {id}` with an id
+nobody has), or do not run the query at all.
 
 # Reading the answer
 

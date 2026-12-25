@@ -102,9 +102,11 @@ build, so none of it reaches a release.
 
 ## One caution
 
-Never send the shared server a query that holds a bare comparison of constants, such as
-`1 == 0;`: TypeDB 3.15.0 crashes on it, and takes every other test's database with it. See
-[`hand_written`](crate::guide::hand_written).
+TypeDB 3.15.0 crashes on a query that compares two literals, such as `1 == 0;`, and takes
+every other test's database with it. A pool and a transaction never send one: it is refused
+first, as [`hand_written`](crate::guide::hand_written) says. Only a test that calls a
+[`Backend`](crate::Backend) directly, under the pool, can still send it: never do that on
+the shared server.
 
 # Without a server: the in-process backend
 

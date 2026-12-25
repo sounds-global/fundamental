@@ -129,13 +129,16 @@ impl FunctionCall {
             self.name,
             self.arguments.join(", ")
         ));
+        // Every other word of the text is this crate's; a name that is one label adds none.
+        let query = match check_label(self.name) {
+            Ok(()) => Query::vetted(body),
+            Err(_) => Query::new(body),
+        };
         Ok(self
             .bound
             .iter()
             .cloned()
-            .fold(Query::new(body), |query, (name, value)| {
-                query.bind(name, value)
-            }))
+            .fold(query, |query, (name, value)| query.bind(name, value)))
     }
 
     /// Runs the call of a function that answers every match, and reads each answer.

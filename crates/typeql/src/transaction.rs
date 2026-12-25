@@ -111,7 +111,9 @@ impl TypeqlTransaction {
     ///
     /// # Errors
     /// When it runs: [`TypeqlError::InvalidBinding`] when a bound name is no identifier,
-    /// otherwise the backend's error, classified by the server's code.
+    /// [`TypeqlError::InvalidQuery`] when text written by hand compares two literals, which
+    /// [is never sent](Query#what-is-refused-before-it-is-sent) and leaves the transaction
+    /// open, otherwise the backend's error, classified by the server's code.
     pub fn query<'a, Q>(&'a self, query: &'a Q) -> PendingQuery<'a, Q::Selected>
     where
         Q: AsQuery + ?Sized,
@@ -130,6 +132,12 @@ impl TypeqlTransaction {
         if let Some(name) = query.invalid_binding() {
             return Err(TypeqlError::InvalidBinding {
                 name: name.to_owned(),
+            });
+        }
+        // The one way to the backend: what a server does not survive stops here.
+        if let Some(reason) = query.refusal() {
+            return Err(TypeqlError::InvalidQuery {
+                reason: reason.to_owned(),
             });
         }
         let run = async { self.inner.lock().await.query(query).await };
@@ -353,6 +361,20 @@ mod tests {
         let refused = tx.query(&query).await.expect_err("refused");
         assert!(
             matches!(&refused, TypeqlError::InvalidBinding { name } if name == "a; delete $p"),
+            "{refused:?}"
+        );
+        assert!(!tx.conflicted());
+    }
+
+    #[tokio::test]
+    async fn a_comparison_of_two_literals_never_reaches_the_backend() {
+        let tx = refusing(|| TypeqlError::from_server_codes(["STC2"], "never reached"));
+        let refused = tx
+            .query(&Query::new("match 1 == 0;"))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(&refused, TypeqlError::InvalidQuery { reason } if reason.starts_with("`1 == 0` compares two constants")),
             "{refused:?}"
         );
         assert!(!tx.conflicted());

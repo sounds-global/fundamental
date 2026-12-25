@@ -29,7 +29,7 @@ fn expand(input: TokenStream) -> Result<TokenStream> {
         Some(variables) => selecting(&typeql, &variables, parts),
         None => (
             TokenStream::new(),
-            quote!(#typeql::TypedQuery::<#typeql::Unchecked>::from_parts(&[#(#parts),*])),
+            quote!(#typeql::TypedQuery::<#typeql::Unchecked>::from_checked_parts(&[#(#parts),*])),
         ),
     };
     Ok(quote! {{
@@ -56,7 +56,7 @@ fn selecting(
         )*
     };
     let query = quote! {
-        #typeql::TypedQuery::<__TypeqlSelected>::from_parts(&[#(#parts),*])
+        #typeql::TypedQuery::<__TypeqlSelected>::from_checked_parts(&[#(#parts),*])
             .selecting(&[#(#variables),*])
     };
     (declared, query)

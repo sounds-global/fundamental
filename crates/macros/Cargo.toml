@@ -31,10 +31,11 @@ proc-macro-crate.workspace = true
 darling.workspace = true
 unicode-normalization.workspace = true
 typeql = { workspace = true, optional = true }
+fundamental_typeql_check = { workspace = true, optional = true }
 
 [features]
 # TypeDB's grammar, for `typeql!` and `#[typeql::function]`: checked where the query is written.
-typeql = ["dep:typeql"]
+typeql = ["dep:typeql", "dep:fundamental_typeql_check"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

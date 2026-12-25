@@ -100,7 +100,8 @@
 //!   tests need a Tokio runtime, and a query cannot be cancelled once it has started.
 //! - A query on which the engine panics is one failed query here, a
 //!   [`Server`](fundamental_typeql::TypeqlError::Server) error with no code, where the server
-//!   goes down. In 3.15.0 a comparison of two constants (`match 1 == 0;`) is one.
+//!   goes down. In 3.15.0 a comparison of two constants (`match 1 == 0;`) is one; a pool
+//!   refuses to send it, so only a query handed to a [`MemoryBackend`] directly meets it.
 //! - When several of an instance's ownerships break their cardinality at once, the commit
 //!   names whichever the engine comes to first (`DVL8` for a key, `DVL10` for another), in an
 //!   order that changes from one process to the next, here and on a server. The code the

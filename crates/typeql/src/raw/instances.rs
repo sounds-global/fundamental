@@ -155,7 +155,7 @@ fn reading(instances: &[String], players: &'static [RolePlayer]) -> TypeqlResult
         }
         (format!("{};", branches.join(" or ")), "$i0, $part, $a")
     };
-    Ok(Query::new(format!(
+    Ok(Query::vetted(format!(
         "match\n  {named}\nmatch\n  {parts}\n  let $i0 = iid($e);\nselect {columns};"
     )))
 }
