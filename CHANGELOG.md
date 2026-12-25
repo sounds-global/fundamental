@@ -91,6 +91,23 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- `fun migrate` runs TypeDB migrations. An app's migrate binary declares
+  `migrate_main!(…, typeql = (<connection>, <schema fn>))`, where the function returns the
+  `TypeqlSchema` its `tests/migrations.rs` generates from, and enables `fundamental`'s `typeql`
+  feature (`fundamental_db_migrator/typeql`); an app without it links no TypeDB driver. `apply`
+  runs the `migrations/typeql/*.up.tql` files the database's ledger does not name; `status` lists
+  each migration as applied, with its time and checksum, or pending; `check` refuses models no
+  file makes (`TYPEQL_MIG_005`, with the statements) and files not applied (`MIGRATE_008`), and
+  reports the statements the live schema is short of; `verify` checks that the models, the
+  snapshot and the files agree, without a replay. `resolve` of a TypeDB migration is refused with
+  `MIGRATE_TYPEQL_002`, since a failed file applied nothing; `regenerate` and `rebase` say they
+  rewrite SQL files only. `fun migrate list` lists TypeDB files, and
+  `fun migrate create <name> --engine typeql` writes the next numbered forward-only `.up.tql`
+  stub. `MigrateRunner` gains `typeql_schema`, `apply_typeql`, `applied_typeql`, `check_typeql`,
+  `status_typeql`, `verify_typeql` and `resolve_typeql`, with `TypeqlCheck`, `TypeqlStatus`,
+  `TypeqlStatusEntry` and `TypeqlCommandError`.
+- A failed migrate command prints the error's developer message under
+  `migrate failed [<code>]: …` when it says more than the user-safe one.
 - Typed TypeDB queries. `pool.repository::<E>().query()` (and the same inside a
   `TypeqlTransaction`) starts an `EntityQuery`: filters (`eq`, `ne`, `gt`…, `one_of`, `contains`,
   `starts_with`, `like`, `is_none`, set `contains`/`is_empty`, combined with `&`, `|`, `!`),

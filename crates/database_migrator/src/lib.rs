@@ -18,7 +18,17 @@ mod formatters;
 mod manager;
 // A runner is its engines' methods; with no engine enabled there is nothing for one to run.
 mod migrate_command;
-#[cfg(any(feature = "sql", feature = "cql", feature = "offline"))]
+#[cfg(any(
+    feature = "sql",
+    feature = "cql",
+    feature = "offline",
+    feature = "typeql"
+))]
+// With TypeDB alone, what reads the table engines' files and ledgers has no caller.
+#[cfg_attr(
+    not(any(feature = "sql", feature = "cql", feature = "offline")),
+    expect(unused, reason = "only a table engine runs it")
+)]
 mod migrate_runner;
 mod migration_check;
 mod migration_path;
@@ -31,6 +41,8 @@ mod run_main;
 mod scratch_keyspace;
 #[cfg(feature = "sql")]
 mod scratch_schema;
+#[cfg(feature = "typeql")]
+mod typeql;
 #[cfg(feature = "sql")]
 mod verify;
 
@@ -43,12 +55,19 @@ pub use ephemeral::EphemeralSchema;
 pub use formatters::*;
 pub use manager::MigrationManager;
 pub use migrate_command::MigrateCommand;
-#[cfg(any(feature = "sql", feature = "cql", feature = "offline"))]
+#[cfg(any(
+    feature = "sql",
+    feature = "cql",
+    feature = "offline",
+    feature = "typeql"
+))]
 pub use migrate_runner::MigrateRunner;
 pub use migration_check::{DRIFT_BLIND_SPOTS, MigrationCheck};
 #[cfg(all(debug_assertions, feature = "test-support", feature = "sql"))]
 pub use pooled::PooledSchema;
 pub use run_main::run_main;
+#[cfg(feature = "typeql")]
+pub use typeql::{TypeqlCheck, TypeqlCommandError, TypeqlStatus, TypeqlStatusEntry};
 #[cfg(feature = "sql")]
 pub use verify::Verification;
 

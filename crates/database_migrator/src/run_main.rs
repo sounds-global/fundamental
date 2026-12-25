@@ -1,5 +1,6 @@
 //! [`run_main`] — everything a migrate binary does after its models and connections are known.
 
+use std::borrow::Cow;
 use std::process::ExitCode;
 
 use fundamental_core::Error as _;
@@ -19,7 +20,9 @@ const USAGE_LINE: &str = "usage: migrate <apply | status | check | verify <base>
 /// turns its outcome into an exit status.
 ///
 /// An unknown or malformed subcommand prints the usage and exits `2`, never `0`; a failure is
-/// logged once with its code, printed as `migrate failed [<code>]: …`, and exits `1`.
+/// logged once with its code, printed as `migrate failed [<code>]: …`, and exits `1`. When the
+/// failure has a developer message that says more than its user-safe one, as a TypeDB refusal
+/// listing the statements no migration makes, that follows on the next lines.
 pub fn run_main<S: AsRef<str>>(
     args: &[S],
     run: impl FnOnce(MigrateCommand) -> Result<(), MigrationError>,
@@ -47,11 +50,17 @@ fn outcome(command: &str, result: Result<(), MigrationError>) -> (ExitCode, Opti
         }
         Err(failure) => {
             let code = failure.error_code();
-            error!(command, code, error = %failure, "migrate failed");
-            (
-                ExitCode::FAILURE,
-                Some(format!("migrate failed [{code}]: {failure}")),
-            )
+            let said = failure.to_string();
+            let detail = failure
+                .developer_message()
+                .filter(|detail| *detail != said)
+                .map(Cow::into_owned);
+            error!(command, code, error = %failure, detail, "migrate failed");
+            let report = match detail {
+                Some(detail) => format!("migrate failed [{code}]: {said}\n{detail}"),
+                None => format!("migrate failed [{code}]: {said}"),
+            };
+            (ExitCode::FAILURE, Some(report))
         }
     }
 }
@@ -74,6 +83,40 @@ mod tests {
             status = 503
         )]
         StreamRefused,
+        #[error(
+            code = "TEST_MIG_002",
+            message = "the models and their migrations disagree",
+            developer_message = "run `fun migrate generate <name>` to write:\n{statement}",
+            status = 409
+        )]
+        Pending { statement: String },
+    }
+
+    #[test]
+    fn a_failure_with_more_to_tell_a_developer_prints_it_under_its_code() {
+        let failure: MigrationError = AnyError::new(Provisioning::Pending {
+            statement: "define attribute nick, value string;".to_owned(),
+        })
+        .into();
+        let (_, report) = outcome("check", Err(failure));
+        assert_eq!(
+            report.as_deref(),
+            Some(
+                "migrate failed [TEST_MIG_002]: the models and their migrations disagree\n\
+                 run `fun migrate generate <name>` to write:\n\
+                 define attribute nick, value string;"
+            )
+        );
+    }
+
+    #[test]
+    fn a_failure_with_one_message_prints_it_once() {
+        let failure: MigrationError = AnyError::new(Provisioning::StreamRefused).into();
+        let (_, report) = outcome("apply", Err(failure));
+        assert_eq!(
+            report.as_deref(),
+            Some("migrate failed [TEST_MIG_001]: the stream refused its configuration")
+        );
     }
 
     #[test]

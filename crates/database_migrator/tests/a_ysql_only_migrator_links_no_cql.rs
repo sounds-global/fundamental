@@ -1,4 +1,5 @@
-//! An app that migrates YSQL alone links no CQL code, and no build links `rustls-pemfile`.
+//! An app that migrates YSQL alone links no CQL code and no TypeDB code, one that migrates
+//! TypeDB alone links neither table engine, and no build links `rustls-pemfile`.
 //!
 //! Asked of cargo's own resolution: the umbrella's feature forwarding decides it.
 
@@ -47,7 +48,13 @@ fn the_migrator_with_ysql_alone_links_no_cql_crate() {
     let linked = linked_by("migrator,sql");
     assert!(linked.contains("fundamental_db_migrator"), "{linked}");
     assert!(linked.contains("fundamental_sql"), "{linked}");
-    for absent in ["fundamental_cql", "scylla", "rustls-pemfile"] {
+    for absent in [
+        "fundamental_cql",
+        "scylla",
+        "rustls-pemfile",
+        "fundamental_typeql",
+        "typedb-driver",
+    ] {
         assert!(
             !linked.lines().any(|line| line.starts_with(absent)),
             "a YSQL-only migrator links {absent}"
@@ -70,6 +77,50 @@ fn the_migrator_with_ycql_links_the_cql_crate() {
             .any(|line| line.starts_with("fundamental_sql ")),
         "{linked}"
     );
+    for absent in ["fundamental_typeql", "typedb-driver"] {
+        assert!(
+            !linked.lines().any(|line| line.starts_with(absent)),
+            "a YCQL-only migrator links {absent}"
+        );
+    }
+}
+
+#[test]
+fn the_migrator_with_typedb_alone_links_the_typeql_crate_and_no_table_engine() {
+    let linked = linked_by("migrator,typeql");
+    for present in [
+        "fundamental_db_migrator",
+        "fundamental_typeql",
+        "typedb-driver",
+    ] {
+        assert!(
+            linked.lines().any(|line| line.starts_with(present)),
+            "a TypeDB migrator links {present}: {linked}"
+        );
+    }
+    for absent in [
+        "fundamental_sql ",
+        "fundamental_cql",
+        "fundamental_offline",
+        "scylla",
+        "sqlx",
+    ] {
+        assert!(
+            !linked.lines().any(|line| line.starts_with(absent)),
+            "a TypeDB-only migrator links {absent}"
+        );
+    }
+}
+
+#[test]
+fn no_build_without_the_typeql_feature_links_the_typedb_driver() {
+    let linked = linked_by("migrator,sql,cql,offline");
+    for absent in ["fundamental_typeql", "typedb-driver"] {
+        assert!(
+            !linked.lines().any(|line| line.starts_with(absent)),
+            "a migrator of every table engine links {absent}"
+        );
+    }
 }
 
 #[test]

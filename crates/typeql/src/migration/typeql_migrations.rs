@@ -18,6 +18,10 @@ use crate::TypeqlPool;
 /// the migration to write, or `baseline`. The same one SQL migrations read.
 pub(crate) const NAME_VARIABLE: &str = "FUNDAMENTAL_MIGRATION";
 
+/// The variable `fun migrate regenerate` and `fun migrate rebase` set for the same test. Neither
+/// rewrites a TypeDB file: see [`unsupported_mode`].
+const MODE_VARIABLE: &str = "FUNDAMENTAL_MIGRATION_MODE";
+
 /// The directory, under the migrations directory, that holds the TypeQL files.
 const FILES: &str = "typeql";
 
@@ -220,9 +224,15 @@ impl TypeqlMigrations {
     /// file ([`generate`](Self::generate)) or, for the name `baseline`, the snapshot
     /// ([`write_baseline`](Self::write_baseline)).
     ///
+    /// `fun migrate regenerate` and `fun migrate rebase` run this test too, and rewrite SQL
+    /// files only: under either it prints that no TypeDB file was rewritten, then checks.
+    ///
     /// # Panics
     /// With what disagrees, or what could not be written, so the test fails saying it.
     pub fn the_models_are_their_migrations(&self) {
+        if let Some(notice) = unsupported_mode(std::env::var(MODE_VARIABLE).ok().as_deref()) {
+            println!("{notice}");
+        }
         let name = std::env::var(NAME_VARIABLE).ok();
         let outcome = match name.as_deref().map(str::trim) {
             None | Some("") => self.check().map(|()| None),
@@ -279,6 +289,17 @@ impl TypeqlMigrations {
         std::fs::write(&path, snapshot.written()).map_err(|source| io(&path, source))?;
         Ok(path)
     }
+}
+
+/// What a run under `fun migrate regenerate` or `fun migrate rebase` is told: that the command
+/// rewrites no TypeDB file, and what was done in its place. `None` for a plain run.
+fn unsupported_mode(mode: Option<&str>) -> Option<String> {
+    let mode = mode.map(str::trim).filter(|mode| !mode.is_empty())?;
+    Some(format!(
+        "typeql: `fun migrate {mode}` rewrites SQL migrations only, so no TypeDB file was \
+         rewritten; the TypeDB models were checked against their files as they are. A TypeDB \
+         change goes in a new file: `fun migrate generate <name>`"
+    ))
 }
 
 fn io(path: &Path, source: std::io::Error) -> TypeqlMigrationError {
@@ -533,6 +554,20 @@ mod tests {
             matches!(refused, TypeqlMigrationError::UnsafeName { .. }),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_run_under_regenerate_or_rebase_is_told_no_typedb_file_was_rewritten() {
+        for mode in ["regenerate", "rebase"] {
+            let notice = unsupported_mode(Some(mode)).expect("a notice");
+            assert!(
+                notice.starts_with(&format!("typeql: `fun migrate {mode}` rewrites SQL")),
+                "{notice}"
+            );
+            assert!(notice.contains("no TypeDB file was rewritten"), "{notice}");
+        }
+        assert_eq!(unsupported_mode(None), None);
+        assert_eq!(unsupported_mode(Some(" ")), None);
     }
 
     #[test]

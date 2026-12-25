@@ -10,6 +10,69 @@
 //! something is a `redefine` or an `undefine`, one thing per query, and each
 //! [`MigrationStep`] is one such query with its safety tier.
 //!
+//! # The workflow
+//!
+//! 1. Register the models in one function the crate's test and its migrate binary share, and
+//!    say there what was renamed or retired, since a diff alone cannot tell a rename from a
+//!    drop and an add:
+//!
+//!    ```
+//!    use fundamental_typeql::migration::TypeqlSchema;
+//!
+//!    pub fn schema() -> TypeqlSchema {
+//!        TypeqlSchema::new() // .entity::<Person>().relation::<Employment>()
+//!            .renamed("nick", "nickname") // `redefine`-renamed, its data kept
+//!            .retired("fax") // dropped on purpose; without this the drop is refused
+//!    }
+//!    ```
+//!
+//!    [`renamed_role`](TypeqlSchema::renamed_role), [`retired_owns`](TypeqlSchema::retired_owns)
+//!    and [`retired_role`](TypeqlSchema::retired_role) say the same of a role and an ownership.
+//!    A declaration stays until every database has run its file.
+//! 2. Hold one test, `tests/migrations.rs`, named `the_models_are_their_migrations`, calling
+//!    [`TypeqlMigrations::the_models_are_their_migrations`]. In CI it fails while the models
+//!    declare what no file makes.
+//! 3. After changing a model, `fun migrate generate <name>` runs that test to write
+//!    `migrations/typeql/<number>_<name>.up.tql` and the snapshot `migrations/schema.tql`:
+//!    the schema after the last file, with that file's checksum. Commit both. A migration
+//!    written by hand (`fun migrate create <name> --engine typeql`, for data that must move
+//!    first) is followed by `fun migrate generate baseline`, which records the snapshot.
+//! 4. Declare the database in the app's migrate binary, beside any other engine:
+//!
+//!    ```text
+//!    fundamental::migrator::migrate_main! {
+//!        app = "main",
+//!        migrations_dir = "apps/main/migrations",
+//!        guard = MigrationGuard::unenforced(),
+//!        typeql = (connect_typedb(app).await?, my_app::graph::schema),
+//!    }
+//!    ```
+//!
+//! 5. Run it:
+//!
+//!    | Command | For TypeDB |
+//!    | --- | --- |
+//!    | `fun migrate apply` | Runs the files the ledger does not name, in order. Running it again runs nothing. |
+//!    | `fun migrate status` | Lists each migration: `applied`, with its time and checksum, or `pending`. |
+//!    | `fun migrate check` | Refuses models no file makes (`TYPEQL_MIG_005`, with the statements) and files not applied (`MIGRATE_008`); reports the statements the live schema is short of. |
+//!    | `fun migrate verify` | Checks that the models, the snapshot and the files agree. Nothing is replayed. |
+//!    | `fun migrate list` | Lists the files, under the engine `typeql`. |
+//!    | `fun migrate resolve <name>` | Refused (`MIGRATE_TYPEQL_002`): a failed file applied nothing, so run `apply` again. |
+//!    | `fun migrate regenerate`, `rebase` | Rewrite SQL files only; a TypeDB crate's test says so and checks. |
+//!
+//! # Safety tiers
+//!
+//! Every statement has a [`SafetyTier`], and a generated file says it in a comment above each
+//! statement that is not safe:
+//!
+//! - **safe**: adds something nothing stored can contradict, such as a new type or an optional
+//!   ownership.
+//! - **review**: the data stored may refuse it, or queries must follow it: a cardinality or a
+//!   constraint tightened, a rename.
+//! - **destructive**: the `undefine` of a type, an ownership or a role, generated only for what
+//!   the registry [`retired`](TypeqlSchema::retired), and refused by the server while instances
+//!   exist.
+//!
 //! # What a step can meet
 //!
 //! Every statement of a file and its ledger row are one transaction. When the server refuses

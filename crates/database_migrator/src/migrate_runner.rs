@@ -28,6 +28,8 @@ use fundamental_sql::runner::SqlMigrator;
 use fundamental_sql::{SqlError, SqlPool};
 #[cfg(feature = "memory")]
 use fundamental_sql_memory::MemoryDatabase;
+#[cfg(feature = "typeql")]
+use fundamental_typeql::migration::TypeqlSchema;
 
 use fundamental_db::DatabaseError;
 #[cfg(any(feature = "sql", feature = "cql"))]
@@ -77,6 +79,9 @@ pub struct MigrateRunner {
     cql: Vec<SchemaFn>,
     offline: Vec<SchemaFn>,
     embedded: Vec<&'static EmbeddedMigrations>,
+    /// The TypeDB models, once [`typeql_schema`](Self::typeql_schema) registered them.
+    #[cfg(feature = "typeql")]
+    pub(crate) typeql: Option<TypeqlSchema>,
 }
 
 impl MigrateRunner {
@@ -90,6 +95,8 @@ impl MigrateRunner {
             cql: Vec::new(),
             offline: Vec::new(),
             embedded: Vec::new(),
+            #[cfg(feature = "typeql")]
+            typeql: None,
         }
     }
 

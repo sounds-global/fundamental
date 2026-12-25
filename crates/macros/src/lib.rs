@@ -1868,7 +1868,7 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 }
 
 /// Generate a migration runner `fn main` for `src/bin/migrate.rs` with the `apply`, `status`,
-/// `check` and `verify <base>` subcommands.
+/// `check`, `verify <base>` and `resolve <name>` subcommands.
 ///
 /// Each backend's connection expression runs in an `async` block, may read `app`, and is
 /// evaluated only for the subcommand run. A failure exits `1` with its code; an unknown or
@@ -1882,8 +1882,20 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 /// - `guard = <MigrationGuard>` — required; its lint levels come from `lints!()?`.
 /// - `embedded = [&A, &B]` or a `&'static [&'static EmbeddedMigrations]` — libraries'
 ///   migrations, applied first, in order.
-/// - `sql = (<conn>, [Model, …])`, `cql = …`, `offline = …` — at least one backend;
-///   `verify` needs `sql`.
+/// - `sql = (<conn>, [Model, …])`, `cql = …`, `offline = …` — a table engine and its models.
+/// - `typeql = (<conn>, <schema fn>)` — a TypeDB pool and a `fn() -> TypeqlSchema`, the registry
+///   the crate's `tests/migrations.rs` generates `migrations/typeql/*.up.tql` from. Needs the
+///   migrator's `typeql` feature.
+/// - At least one backend. `verify` replays `sql`, and for `typeql` checks that the models, the
+///   snapshot and the files agree; with neither it is refused.
+///
+/// # TypeDB
+/// `apply` runs the files the database's ledger does not name, each in one schema transaction
+/// with its ledger row. `check` refuses models no file makes (`TYPEQL_MIG_005`, listing the
+/// statements) and files not applied (`MIGRATE_008`), and reports the statements the live
+/// schema is short of. `status` lists each migration as applied, with its time and checksum,
+/// or pending. `resolve` of a TypeDB migration is refused (`MIGRATE_TYPEQL_002`): a failed file
+/// applied nothing, so there is nothing to settle.
 ///
 /// # Example
 /// ```ignore
@@ -1894,6 +1906,7 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 ///     guard = MigrationGuard::new(1_000, lints!()?, &[]),
 ///     sql = (connect_pool(app).await?, [User, Post]),
 ///     offline = (open_offline().await?, [CachedDoc]),
+///     typeql = (connect_typedb(app).await?, my_app::graph::schema),
 /// }
 /// ```
 #[proc_macro]

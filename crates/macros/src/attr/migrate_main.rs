@@ -9,7 +9,7 @@ use syn::{Expr, LitStr, Path, Token, bracketed, parenthesized, parse_macro_input
 
 use crate::derives::{core_path, db_path, migrator_path, observability_path};
 
-/// Entry point for `migrate_main! { migrations_dir, guard, sql = (<conn>, [Model, ...]), embedded, … }`.
+/// Entry point for `migrate_main! { migrations_dir, guard, sql = (<conn>, [Model, ...]), typeql = (<conn>, <schema fn>), embedded, … }`.
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as MigrateMainInput);
     build(input).into()
@@ -21,6 +21,14 @@ struct Backend {
     models: Vec<Path>,
 }
 
+/// `typeql = (<conn>, <schema fn>)`: TypeDB's models are one registry, not a list of tables.
+#[derive(Debug)]
+struct TypeqlBackend {
+    conn: Expr,
+    /// A `fn() -> TypeqlSchema`, shared with the crate's `tests/migrations.rs`.
+    schema: Expr,
+}
+
 #[derive(Debug)]
 struct MigrateMainInput {
     app: LitStr,
@@ -30,6 +38,7 @@ struct MigrateMainInput {
     sql: Option<Backend>,
     cql: Option<Backend>,
     offline: Option<Backend>,
+    typeql: Option<TypeqlBackend>,
     /// The dependencies' `EmbeddedMigrations` sets, in apply order.
     embedded: Vec<Expr>,
     /// Or one iterable of them all, so the binary and the app's tests share a list.
@@ -46,6 +55,7 @@ impl Parse for MigrateMainInput {
         let mut sql = None;
         let mut cql = None;
         let mut offline = None;
+        let mut typeql = None;
         let mut embedded: Option<Vec<Expr>> = None;
         let mut embedded_list: Option<Expr> = None;
 
@@ -66,6 +76,8 @@ impl Parse for MigrateMainInput {
                 cql = Some(parse_backend(input)?);
             } else if key == "offline" {
                 offline = Some(parse_backend(input)?);
+            } else if key == "typeql" {
+                typeql = Some(parse_typeql(input)?);
             } else if key == "embedded" && !input.peek(syn::token::Bracket) {
                 embedded_list = Some(input.parse()?);
             } else if key == "embedded" {
@@ -80,7 +92,7 @@ impl Parse for MigrateMainInput {
                 return Err(syn::Error::new(
                     key.span(),
                     "unknown `migrate_main!` key; valid keys: app, telemetry, migrations_dir, \
-                     guard, sql, cql, offline, embedded",
+                     guard, sql, cql, offline, typeql, embedded",
                 ));
             }
             if input.peek(Token![,]) {
@@ -106,10 +118,10 @@ impl Parse for MigrateMainInput {
                  migrations are held to",
             )
         })?;
-        if sql.is_none() && cql.is_none() && offline.is_none() {
-            return Err(
-                input.error("`migrate_main!` needs at least one backend (sql, cql, or offline)")
-            );
+        if sql.is_none() && cql.is_none() && offline.is_none() && typeql.is_none() {
+            return Err(input.error(
+                "`migrate_main!` needs at least one backend (sql, cql, offline, or typeql)",
+            ));
         }
         let embedded = embedded.unwrap_or_default();
         // Embedded sets are SQL-only; without a `sql` backend they would join the drift check and never be created.
@@ -127,10 +139,32 @@ impl Parse for MigrateMainInput {
             sql,
             cql,
             offline,
+            typeql,
             embedded,
             embedded_list,
         })
     }
+}
+
+fn parse_typeql(input: ParseStream<'_>) -> syn::Result<TypeqlBackend> {
+    let content;
+    parenthesized!(content in input);
+    let conn: Expr = content.parse()?;
+    content.parse::<Token![,]>()?;
+    if content.peek(syn::token::Bracket) {
+        return Err(content.error(
+            "`typeql = (<conn>, <schema fn>)` takes a `fn() -> TypeqlSchema`, not a list of \
+             models: the registry also says what was renamed and retired",
+        ));
+    }
+    let schema: Expr = content.parse()?;
+    if content.peek(Token![,]) {
+        content.parse::<Token![,]>()?;
+    }
+    if !content.is_empty() {
+        return Err(content.error("`typeql = (<conn>, <schema fn>)` takes those two and no more"));
+    }
+    Ok(TypeqlBackend { conn, schema })
 }
 
 fn parse_backend(input: ParseStream<'_>) -> syn::Result<Backend> {
@@ -156,6 +190,7 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
         sql,
         cql,
         offline,
+        typeql,
         embedded,
         embedded_list,
     } = input;
@@ -175,6 +210,13 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
     let (cr, cr_models) = split(sql);
     let (sc, sc_models) = split(cql);
     let (off, off_models) = split(offline);
+    let (tq, tq_schema) = match typeql {
+        Some(backend) => (Some(backend.conn), Some(backend.schema)),
+        None => (None, None),
+    };
+    let register_tq = tq_schema.map(|schema| {
+        quote! { let __runner = __runner.typeql_schema((#schema)()); }
+    });
 
     let register_cr = cr_models.iter().map(|m| quote! { .sql_model::<#m>() });
     let register_sc = sc_models.iter().map(|m| quote! { .cql_model::<#m>() });
@@ -286,18 +328,31 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
     let cr_apply = apply_block(&cr, "sql", quote!(apply_sql));
     let sc_apply = apply_block(&sc, "cql", quote!(apply_cql));
     let off_apply = apply_block(&off, "offline", quote!(apply_offline));
+    let tq_check = check_block(&tq, "typeql", quote!(check_typeql));
+    let tq_apply = apply_block(&tq, "typeql", quote!(apply_typeql));
+    let tq_status = ledger_block(&tq, "typeql", quote!(status_typeql));
+    // No replay and no base: what `verify` can hold TypeDB to needs no connection.
+    let tq_verify = tq.as_ref().map(|_| {
+        quote! { ::std::println!("typeql: {}", __runner.verify_typeql()?); }
+    });
+    // A TypeDB migration commits whole, so naming one is answered, never settled.
+    let tq_resolve = tq.as_ref().map(|_| {
+        quote! { __runner.resolve_typeql(&__name)?; }
+    });
     let cr_status = ledger_block(&cr, "sql", quote!(status_sql));
     // Only SQL migrations have committed snapshots to verify against.
     let verify_call = erased(quote!(__runner.verify_sql(&__conn, &__base)));
-    let cr_verify = match &cr {
-        Some(c) => quote! {
+    let cr_verify = match (&cr, &tq_verify) {
+        (Some(c), _) => quote! {
             {
                 let __conn = #c;
                 let __verified = #verify_call?;
                 ::std::println!("sql: {}", __verified.summary());
             }
+            #tq_verify
         },
-        None => quote! {
+        (None, Some(tq_verify)) => quote! { #tq_verify },
+        (None, None) => quote! {
             ::core::result::Result::<(), #db::migration::MigrationError>::Err(
                 #db::migration::MigrationError::Unverified {
                     message: ::std::string::ToString::to_string(
@@ -325,6 +380,7 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
                 #cr_resolve
                 #sc_resolve
                 if !__found {
+                    #tq_resolve
                     return ::core::result::Result::Err(
                         #db::migration::MigrationError::NotFound(__name),
                     );
@@ -334,6 +390,7 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
     } else {
         quote! {
             #migrator::MigrateCommand::Resolve { name: __name, .. } => {
+                #tq_resolve
                 return ::core::result::Result::Err(
                     #db::migration::MigrationError::NotFound(__name),
                 );
@@ -395,11 +452,12 @@ fn build(input: MigrateMainInput) -> TokenStream2 {
                         #(#register_cr)*
                         #(#register_sc)*
                         #(#register_off)*;
+                    #register_tq
 
                     match __command {
-                        #migrator::MigrateCommand::Check => { #cr_check #sc_check #off_check }
-                        #migrator::MigrateCommand::Apply => { #cr_apply #sc_apply #off_apply }
-                        #migrator::MigrateCommand::Status => { #cr_status #sc_status #off_status }
+                        #migrator::MigrateCommand::Check => { #cr_check #sc_check #off_check #tq_check }
+                        #migrator::MigrateCommand::Apply => { #cr_apply #sc_apply #off_apply #tq_apply }
+                        #migrator::MigrateCommand::Status => { #cr_status #sc_status #off_status #tq_status }
                         #verify_arm
                         #resolve_arm
                     }
@@ -519,6 +577,103 @@ mod tests {
         let err = parse(quote! { app = "main", migrations_dir = "m", guard = GUARD })
             .expect_err("a backend is required");
         assert!(err.to_string().contains("at least one backend"));
+    }
+
+    fn typeql_only() -> String {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            typeql = (typedb(app).await?, graph::schema),
+        })
+        .expect("TypeDB alone is a backend");
+        build(input).to_string()
+    }
+
+    #[test]
+    fn a_typedb_backend_registers_its_schema_and_runs_every_command() {
+        let tokens = typeql_only();
+        assert!(
+            tokens.contains("__runner . typeql_schema ((graph :: schema) ())"),
+            "{tokens}"
+        );
+        for call in [
+            "__runner . check_typeql (& __conn)",
+            "__runner . apply_typeql (& __conn)",
+            "__runner . status_typeql (& __conn)",
+        ] {
+            assert!(tokens.contains(call), "{call}: {tokens}");
+        }
+        assert!(!tokens.contains("_sql"), "{tokens}");
+        assert!(!tokens.contains("_cql"), "{tokens}");
+    }
+
+    #[test]
+    fn verify_with_typedb_alone_checks_the_files_and_is_not_refused_for_having_no_sql() {
+        let tokens = typeql_only();
+        assert!(tokens.contains("__runner . verify_typeql () ?"), "{tokens}");
+        assert!(!tokens.contains("MigrationError :: Unverified"), "{tokens}");
+    }
+
+    #[test]
+    fn verify_beside_sql_replays_sql_and_then_checks_the_typedb_files() {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            sql = (pool, [User]),
+            typeql = (typedb, graph::schema),
+        })
+        .unwrap();
+        let tokens = build(input).to_string();
+        let sql = tokens.find("verify_sql").expect("sql is replayed");
+        let typeql = tokens.find("verify_typeql").expect("typeql is checked");
+        assert!(sql < typeql, "{tokens}");
+    }
+
+    #[test]
+    fn resolve_asks_typedb_only_once_no_table_engine_knows_the_name() {
+        let input = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            sql = (pool, [User]),
+            typeql = (typedb, graph::schema),
+        })
+        .unwrap();
+        let tokens = build(input).to_string();
+        let sql = tokens.find("resolve_sql").expect("the sql wire first");
+        let typeql = tokens
+            .find("__runner . resolve_typeql (& __name) ?")
+            .expect("then typeql answers");
+        let not_found = tokens
+            .find("MigrationError :: NotFound (__name)")
+            .expect("else it is not found");
+        assert!(sql < typeql && typeql < not_found, "{tokens}");
+    }
+
+    #[test]
+    fn resolve_with_typedb_alone_is_answered_before_it_is_not_found() {
+        let tokens = typeql_only();
+        let typeql = tokens
+            .find("__runner . resolve_typeql (& __name) ?")
+            .expect("typeql answers");
+        let not_found = tokens
+            .find("MigrationError :: NotFound (__name)")
+            .expect("else it is not found");
+        assert!(typeql < not_found, "{tokens}");
+    }
+
+    #[test]
+    fn a_typedb_backend_given_a_model_list_is_told_to_give_its_schema_function() {
+        let err = parse(quote! {
+            app = "main",
+            migrations_dir = "m",
+            guard = GUARD,
+            typeql = (typedb, [Person]),
+        })
+        .expect_err("a list is the table engines' shape");
+        assert!(err.to_string().contains("fn() -> TypeqlSchema"), "{err}");
     }
 
     #[test]
