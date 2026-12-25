@@ -1,4 +1,5 @@
-Operations: metrics, slow queries, tracing, timeouts, credential rotation and health.
+Operations: metrics, slow queries, tracing, timeouts, credential rotation, encryption keys
+and health.
 
 Everything here sits above the backend seam, so it is the same whatever engine answers.
 
@@ -103,6 +104,47 @@ of it, so repositories held since start-up keep working. A transaction open at t
 finishes on the connection it began on.
 [`TypeqlConnections::close`](crate::TypeqlConnections::close) closes the pools and revokes
 the leases.
+
+# Encryption keys
+
+An app whose models have [encrypted fields](crate::guide::modelling#encrypted-fields)
+attaches its key manager once, to the registry, and every pool taken out of it seals and
+opens with it. `with_key_manager` is there with the `encryption` feature.
+
+```rust,no_run
+use fundamental_config::FundamentalConfig;
+use fundamental_core::Environment;
+use fundamental_encryption::KeyManager;
+use fundamental_secrets::VaultClient;
+use fundamental_typeql::TypeqlConnections;
+
+# async fn example() -> Result<(), Box<dyn std::error::Error>> {
+let config = FundamentalConfig::new(Environment::Development);
+let vault = VaultClient::from_settings(&config.secrets).await?;
+let keys = KeyManager::from_settings(&config.encryption, vault.as_ref()).await?;
+let connections =
+    TypeqlConnections::from_settings(&config.database, config.environment, vault.as_ref())
+        .await?
+        .with_key_manager(keys);
+# let _ = connections;
+# Ok(())
+# }
+```
+
+A key is rotated in the key manager, by adding a version; nothing in TypeDB changes when it
+is. An envelope names the key and the version that sealed it:
+
+- a process that holds the old and the new version opens both, and seals under the new;
+- a stored value moves to the new version when its instance is next written, and not
+  before: to retire an old version, `update` every instance that still names it, then drop
+  it from the key manager;
+- a process that does not hold the version an envelope names cannot read that instance
+  ([`Sealed`](crate::TypeqlError::Sealed), `TYPEQL_032`), so roll a new version out to
+  every process before any of them seals with it.
+
+Neither a secret nor an envelope is in a log, a span or a metric label: an encrypted value
+is bound to its query like any other value, and a refusal names the type and the attribute
+only.
 
 # Health
 

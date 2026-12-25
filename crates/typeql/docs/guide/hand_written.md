@@ -320,6 +320,151 @@ A function that recurses through a negation, a reduction or a single return cann
 stratified, and the schema that holds it is refused when its transaction commits
 ([`FunctionRecursion`](crate::TypeqlError::FunctionRecursion)).
 
+# Encrypted fields and soft delete
+
+A hand-written query is sent as it is written. Repositories and typed queries leave the
+soft-deleted out and open encrypted fields; a `typeql!` query, a [`Query`](crate::Query)
+and the body of a function do neither. What each needs is said in the query.
+
+## Soft-deleted instances are matched
+
+A query written by hand matches a
+[soft-deleted](crate::guide::repositories#soft-delete) instance like any other, and the
+relations a deleted entity plays in. To leave them out, deny the marker. No field of the
+model holds it, so its label is written out: `<label>-deleted-at`, which is the
+supertype's for a subtype.
+
+```rust
+use fundamental_macros::Entity;
+use fundamental_typeql::{TypeqlResult, typeql};
+use fundamental_typeql_memory::MemoryTypedb;
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[entity(soft_delete)]
+struct Author {
+    #[entity(id)]
+    id: String,
+    name: String,
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> TypeqlResult<()> {
+let pool = MemoryTypedb::new()?.pool();
+pool.define::<Author>().await?;
+let authors = pool.repository::<Author>();
+for (id, name) in [("ada", "Ada"), ("bob", "Bob")] {
+    let author = Author {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    };
+    authors.insert(&author).await?;
+}
+authors.soft_delete(&"ada".to_owned()).await?;
+assert_eq!(authors.count().await?, 1);
+
+// Written by hand, the query answers Ada too.
+let everyone = typeql! {
+    match $a isa {Author}, has {Author::name} $n;
+    select $n;
+    sort $n;
+};
+let names: Vec<(String,)> = pool.query(&everyone).tuples().await?;
+assert_eq!(names, [("Ada".to_owned(),), ("Bob".to_owned(),)]);
+
+// Deny the marker to leave the deleted out.
+let live = typeql! {
+    match
+        $a isa {Author}, has {Author::name} $n;
+        not { $a has author-deleted-at $at; };
+    select $n;
+};
+let names: Vec<(String,)> = pool.query(&live).tuples().await?;
+assert_eq!(names, [("Bob".to_owned(),)]);
+# Ok(())
+# }
+```
+
+A typed query also hides a relation while one of its players is deleted. By hand that is
+one more denial for each role whose player can be deleted:
+`not { $w links (author: $x); $x has author-deleted-at $at; };`. The text a typed query
+sends ([`to_query`](crate::EntityQuery::to_query)) shows the statements it adds. Leave the
+marker itself to the repository: `soft_delete` and `restore` set it and take it away.
+
+## Encrypted fields stay sealed
+
+Nothing a hand-written query answers is opened, with or without a key manager on the pool:
+
+| Written by hand | Answers |
+|---|---|
+| `{Patient::diagnosis}`, the field's path | does not compile: the handle of an encrypted field names no label for `typeql!` |
+| the attribute by its label (`has patient-diagnosis $d`, `$p.patient-diagnosis` in a `fetch`) | the stored envelope, as a `String`: JSON that names the key, its version and the algorithm beside the ciphertext, and never the secret |
+| a pattern on whether the attribute is owned (`not { $p has patient-insurance $i; }`) | as for any attribute |
+| a row or a tuple field that reads the whole model (`select $p` into a `Patient`) | refused as [`Decode`](crate::TypeqlError::Decode) (`TYPEQL_009`), whose refusal says no key manager is attached: the instances a hand-written row reads are not opened |
+
+So a model with an encrypted field is read with a repository or a typed query. A
+hand-written query selects its key, and the repository reads the instance:
+
+```rust
+use std::sync::Arc;
+
+use fundamental_core::secrets::SecretString;
+use fundamental_encryption::KeyManager;
+use fundamental_macros::Entity;
+use fundamental_typeql::{TypeqlError, TypeqlResult, typeql};
+use fundamental_typeql_memory::MemoryTypedb;
+
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    diagnosis: SecretString,
+    insurance: Option<SecretString>,
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let keys = KeyManager::builder()
+    .with_local_key("default", &[2; 32])
+    .build()?;
+let pool = MemoryTypedb::new()?
+    .pool()
+    .with_key_manager(Arc::new(keys));
+pool.define::<Patient>().await?;
+let patients = pool.repository::<Patient>();
+let ada = Patient {
+    id: "ada".to_owned(),
+    diagnosis: SecretString::new("influenza".to_owned()),
+    insurance: None,
+};
+patients.insert(&ada).await?;
+
+// The query finds the instances; the repository opens them.
+let uninsured = typeql! {
+    match
+        $p isa {Patient}, has {Patient::id} $id;
+        not { $p has patient-insurance $i; };
+    select $id;
+};
+let ids: Vec<(String,)> = pool.query(&uninsured).tuples().await?;
+let found = patients.find(&ids[0].0).await?.expect("stored");
+assert_eq!(found.diagnosis.expose(), "influenza");
+
+// Read whole by a hand-written row, the model is refused.
+let whole = typeql! {
+    match $p isa {Patient};
+    select $p;
+};
+let refused: TypeqlResult<Vec<(Patient,)>> = pool.query(&whole).tuples().await;
+assert!(matches!(refused, Err(TypeqlError::Decode { .. })));
+# Ok(())
+# }
+```
+
+Never write an encrypted attribute by hand. A value that is no envelope is refused when the
+model is next read ([`Sealed`](crate::TypeqlError::Sealed)), and an envelope copied from
+another instance or another attribute does not open: only `insert` and `update` of a
+repository seal a secret for the instance that holds it.
+
 # What the compiler catches
 
 - a query that is not TypeQL, with the parser's message;

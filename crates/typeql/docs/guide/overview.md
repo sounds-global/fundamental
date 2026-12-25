@@ -1,7 +1,7 @@
 The guide to TypeDB in Fundamental: from a first model to a migrated, observed database.
 
 The reference is the rustdoc of each item; this guide is the path through it. Every sample
-is compiled with the crate's doctests, and is an excerpt of one worked example,
+is compiled with the crate's doctests. Most are excerpts of one worked example,
 `crates/typeql/examples/people_and_companies`, whose tour runs against a real server in
 `crates/typeql/tests/the_guide_examples_hold.rs`:
 
@@ -9,6 +9,10 @@ is compiled with the crate's doctests, and is an excerpt of one worked example,
 docker run -d -p 1729:1729 typedb/typedb:3.15.0
 cargo run --example people_and_companies -p fundamental_typeql
 ```
+
+The samples of soft delete, encrypted fields and the in-process test backend declare models
+of their own, and are run by the doctests with no server, on TypeDB's engine inside the
+process ([`testing`]).
 
 # When to choose TypeDB
 
@@ -31,22 +35,16 @@ place for the framework's own bookkeeping, or for bulk rows nobody relates to an
 1. [`setup`]: the feature, the `[database.typeql]` settings, named connections, TLS and
    credentials.
 2. [`modelling`]: entities, attributes, keys, cardinality, constraints, relations and their
-   roles, inheritance, typed ids, and what the compiler catches.
-3. [`repositories`]: storing and reading entities and relations, and transactions.
+   roles, inheritance, typed ids, soft delete, encrypted fields, and what the compiler
+   catches.
+3. [`repositories`]: storing and reading entities and relations, transactions, and soft
+   delete.
 4. [`queries`]: typed queries: filters, traversals, joins, sorting, paging, aggregates and
-   groups.
+   groups, and what they ask of soft-deleted and encrypted data.
 5. [`hand_written`]: TypeQL written by hand with `typeql!`, typed answers, and functions.
 6. [`migrations`]: the models as the schema: generating, applying and checking migrations.
 7. [`operations`]: metrics, slow queries, tracing, timeouts, credential rotation and health.
-8. [`testing`]: a real server for tests, one database a test.
+8. [`testing`]: TypeDB's engine inside the test process, or a real server in a container,
+   one database a test.
 9. [`errors`]: every error code, what it means and what to do.
 10. [`coming_from_sql_and_cql`]: what maps to what, and what is different on purpose.
-
-# Coming in this release
-
-Three parts of TypeDB support are still being built, and are not described yet. Each has a
-marked placeholder where it will be documented:
-
-- the in-process test backend, in [`testing`];
-- encrypted fields, in [`modelling`];
-- soft delete, in [`repositories`].

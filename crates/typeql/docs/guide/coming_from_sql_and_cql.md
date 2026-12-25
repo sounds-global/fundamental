@@ -26,7 +26,9 @@ the engine is.
 | Stored logic | none in the framework | none | functions: `#[typeql::function]` |
 | Transactions | yes | batches | yes, snapshot isolation only |
 | Migrations | SQL files, generated | CQL files, generated | TypeQL files, generated; forward-only |
-| Test fixture | a container, or `fundamental_sql_memory` | a container | a container; an in-process backend is coming |
+| Soft delete | `#[model(soft_delete)]`: a `deleted_at` column | `#[model(soft_delete)]`: a `deleted_at` column | `#[entity(soft_delete)]`, `#[relation(soft_delete)]`: a `<label>-deleted-at` attribute the type owns |
+| Encrypted fields | a secret field, `#[model(encrypted = "…")]` | a secret field, `#[model(encrypted = "…")]` | a `SecretString` or `SecretBytes` field, `#[entity(encrypted = "…")]`; bound to its type, its attribute and its instance's key |
+| Test fixture | a container, or `fundamental_sql_memory` | a container | a container, or `fundamental_typeql_memory`: TypeDB's own engine in the test process |
 
 # What is different on purpose
 
@@ -69,6 +71,24 @@ leaves nothing half done. A rename or a drop is declared on the model (`was`, `r
 the generator refuses a diff it would have to guess at. `fun migrate regenerate` and
 `rebase` rewrite SQL files only.
 
+**Soft delete hides relations too.** As in SQL, `delete` removes and `soft_delete` marks,
+and every read leaves the marked out unless asked (`with_deleted()`, `only_deleted()`).
+What SQL has no word for: a relation is hidden while any of its players is deleted, and a
+typed query does not traverse to or through what is deleted. Hand-written TypeQL is not
+filtered, as hand-written SQL is not. See
+[`repositories`](crate::guide::repositories#soft-delete).
+
+**An encrypted field cannot be renamed.** Its ciphertext is bound to the labels of its type
+and of its attribute, and to its instance's key, so `was` on it does not compile. Only
+text and bytes are sealed (`SecretString`, `SecretBytes`), a relation with a secret has a
+key, and a query can ask no more of one than whether it is there. See
+[`modelling`](crate::guide::modelling#encrypted-fields).
+
+**The in-process test backend is the real engine.** `fundamental_sql_memory` is an
+implementation of the repositories in memory. `fundamental_typeql_memory` is TypeDB's own
+engine, of the server's version, run in the test process: queries, constraints, conflicts
+and error codes are the server's. See [`testing`](crate::guide::testing).
+
 **Two engines are two transactions.** A TypeDB transaction cannot be joined to a SQL one.
 Where both must change, make the TypeDB write one that can be run again, and let the SQL
 side decide whether it is run.
@@ -77,6 +97,5 @@ side decide whether it is run.
 
 - No offline store: `fundamental_offline` is SQLite, and TypeDB models live on the server.
 - No decimal, duration or struct values in a model field.
-- Encrypted fields, soft delete and the in-process test backend are coming in this
-  release, and are not described yet: see [`modelling`](crate::guide::modelling),
-  [`repositories`](crate::guide::repositories) and [`testing`](crate::guide::testing).
+- No encrypted JSON (`SecretJson<T>`): serialise into a `SecretString`.
+- No search on an encrypted value: no query compares, sorts or groups by one.

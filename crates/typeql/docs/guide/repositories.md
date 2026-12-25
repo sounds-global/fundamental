@@ -106,6 +106,8 @@ What each operation answers:
 | `all`, `count` | every instance, and how many | empty, `0` |
 | `query` | a [typed query](crate::guide::queries) | |
 
+A model declared `soft_delete` has more: see [Soft delete](#soft-delete) below.
+
 A repository reads the instances of exactly its type. A subtype has a repository of its
 own, and is found by the id it inherits:
 
@@ -133,6 +135,13 @@ assert_eq!(startups.find(&bolt.company.id).await?, Some(bolt));
 Deleting an entity takes it out of every role it plays. A relation left with no player
 disappears, and one left without a required player refuses the commit as a
 [`Cardinality`](crate::TypeqlError::Cardinality): remove the relation first.
+
+A model with [encrypted fields](crate::guide::modelling#encrypted-fields) is stored and read
+by the same operations: `insert` and `update` seal each secret, and `find`, `all` and a
+typed query open it. The pool must have a key manager; without one every operation that
+writes or reads an instance is refused as
+[`NoKeyManager`](crate::TypeqlError::NoKeyManager), and nothing is written. `exists`,
+`count` and `delete` touch no secret and need none.
 
 # Relations
 
@@ -336,6 +345,154 @@ isolation level, for code written over any engine.
 
 # Soft delete
 
-> **Coming in this release.** Soft delete for TypeDB models is being built and is not
-> described yet. This section will say how a model opts in, what a delete then stores, and
-> how reads and typed queries treat what was deleted.
+A model declared `#[entity(soft_delete)]` or `#[relation(soft_delete)]` (see
+[`modelling`](crate::guide::modelling#soft-delete)) can be deleted by marking it. A soft
+delete sets the instance's marker, `<label>-deleted-at`, to the moment of the call, by this
+process's clock, in UTC. Nothing is removed: the instance keeps everything it owns and
+every relation it plays in, and every read leaves it out until it is restored.
+
+This sample is run with the crate's doctests, on the
+[in-process backend](crate::guide::testing#without-a-server-the-in-process-backend):
+
+```rust
+use fundamental_macros::{Entity, Relation};
+use fundamental_typeql::{TypeqlError, TypeqlResult};
+use fundamental_typeql_memory::MemoryTypedb;
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[entity(soft_delete, plays(Authorship::author))]
+struct Author {
+    #[entity(id)]
+    id: String,
+    name: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[entity(plays(Authorship::book))]
+struct Book {
+    #[entity(id)]
+    id: String,
+}
+
+/// Not soft-deletable itself: it is hidden with its author all the same.
+#[derive(Relation, Debug, Clone, PartialEq)]
+struct Authorship {
+    #[relation(role(Author))]
+    author: String,
+    #[relation(role(Book))]
+    book: String,
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> TypeqlResult<()> {
+let pool = MemoryTypedb::new()?.pool();
+pool.definition()
+    .entity::<Author>()
+    .entity::<Book>()
+    .relation::<Authorship>()
+    .define()
+    .await?;
+let (authors, books) = (pool.repository::<Author>(), pool.repository::<Book>());
+let authorships = pool.relations::<Authorship>();
+let ada = Author {
+    id: "ada".to_owned(),
+    name: "Ada".to_owned(),
+};
+let engines = Book {
+    id: "engines".to_owned(),
+};
+authors.insert(&ada).await?;
+books.insert(&engines).await?;
+authorships
+    .insert(&Authorship {
+        author: ada.id.clone(),
+        book: engines.id.clone(),
+    })
+    .await?;
+
+// `true`: this call deleted her. Asked again it deletes nothing, and the first moment stays.
+assert!(authors.soft_delete(&ada.id).await?);
+assert!(!authors.soft_delete(&ada.id).await?);
+
+// Every read leaves her out, and with her the relation she plays in.
+assert_eq!(authors.find(&ada.id).await?, None);
+assert!(!authors.exists(&ada.id).await?);
+assert_eq!(authors.count().await?, 0);
+assert_eq!(authorships.count().await?, 0);
+
+// She is still stored, and read when asked for.
+assert_eq!(authors.find_with_deleted(&ada.id).await?, Some(ada.clone()));
+assert_eq!(authors.with_deleted().count().await?, 1);
+assert_eq!(authors.only_deleted().all().await?, [ada.clone()]);
+assert_eq!(authorships.with_deleted().count().await?, 1);
+
+// She still holds her key, and an update does not find her.
+let twin = authors.insert(&ada).await;
+assert!(matches!(twin, Err(TypeqlError::UniqueViolation { .. })));
+let unseen = authors.update(&ada).await;
+assert!(matches!(unseen, Err(TypeqlError::NotFound { .. })));
+
+// Restored, she is read again, and so is her authorship.
+assert!(authors.restore(&ada.id).await?);
+assert_eq!(authors.count().await?, 1);
+assert_eq!(authorships.count().await?, 1);
+
+// A model that is not declared `soft_delete` has no marker to set.
+let refused = books.soft_delete(&engines.id).await;
+assert!(matches!(refused, Err(TypeqlError::NotSoftDeletable { .. })));
+# Ok(())
+# }
+```
+
+## What each operation does
+
+| Operation | On a soft-deletable model | Answers |
+|---|---|---|
+| `soft_delete(&id)` | marks the instance as deleted now | `true` when this call deleted it; `false` when none is stored or it was deleted already |
+| `soft_delete_at(&id, at)` | the same, at a moment the caller holds: for a test, or one moment for several deletes | as `soft_delete` |
+| `restore(&id)` | takes the marker away | `true` when the instance is stored, deleted or not |
+| `delete(&id)`, `purge(&id)` | removes the instance for good, deleted or not; `purge` is `delete` under the name it has beside a soft delete | `true` when one was stored |
+| `find`, `exists`, `all`, `count`, `query` | leave the deleted out | |
+| `update` | does not find a deleted instance | [`NotFound`](crate::TypeqlError::NotFound) |
+| `find_with_deleted(&id)` | reads the instance, deleted or not | `Option` |
+| `with_deleted()` | a repository that reads, counts, queries and updates the deleted too | a repository |
+| `only_deleted()` | a repository that sees the deleted and nothing else | a repository |
+
+A relation repository has the same operations. One with a key takes the key; one
+identified by its players has `soft_delete_by_players`, `soft_delete_by_players_at`,
+`restore_by_players` and `purge_by_players`, which take
+[`RelationPlayers`](crate::RelationPlayers).
+
+All of it works inside a transaction, on the repositories the transaction hands out, and a
+soft delete that is rolled back deletes nothing. For code written over any engine,
+[`TypeqlTransaction`](crate::TypeqlTransaction) implements `fundamental_db`'s
+[`RepositoryTransactionSoftDelete`](fundamental_db::RepositoryTransactionSoftDelete).
+
+## What to know
+
+- **A deleted instance is still there.** It holds its key and its `unique` values, so an
+  insert under them is a [`UniqueViolation`](crate::TypeqlError::UniqueViolation); a
+  deleted relation without a key still holds its players, so the same players again are a
+  [`DuplicateRelation`](crate::TypeqlError::DuplicateRelation). `restore` it, or `purge`
+  it first.
+- **An update never restores.** Through `with_deleted()` an update changes a deleted
+  instance, which stays deleted with the moment it had.
+- **A relation is hidden with its players.** While any player of a relation is a deleted
+  entity, the relation is left out of every read, soft-deletable or not, and comes back
+  when the player is restored. `with_deleted()` reads it; `only_deleted()` does not, since
+  the relation is not deleted itself.
+- **A subtype is deleted by its supertype's marker.** Deleting an `Essayist` hides it from
+  the repository of `Essayist` and from a typed query of `Author` alike.
+- **`delete` did not change.** It removes, as before, and what a removed entity leaves
+  behind is checked as before: a relation left without a required player refuses the
+  commit, so `purge` the relations of an entity before the entity.
+- **A model that is not soft-deletable** refuses `soft_delete`, `restore` and every read
+  of `only_deleted()` with [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable)
+  (`TYPEQL_030`). `with_deleted()` and `find_with_deleted` read it as usual: it has no
+  deleted instances.
+- **Hand-written TypeQL is not filtered.** A `typeql!` query and a function match deleted
+  instances like any other; say what is wanted in the query, as
+  [`hand_written`](crate::guide::hand_written#encrypted-fields-and-soft-delete) shows.
+
+What typed queries do with the deleted is in
+[`queries`](crate::guide::queries#soft-deleted-instances).

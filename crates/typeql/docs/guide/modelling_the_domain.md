@@ -1,4 +1,5 @@
-Modelling: entities, attributes, relations and their roles, inheritance and typed ids.
+Modelling: entities, attributes, relations and their roles, inheritance, typed ids, soft
+delete and encrypted fields.
 
 A TypeDB schema has three kinds of type. An **entity** is a thing; an **attribute** is a
 value a thing owns; a **relation** ties things together, each playing a named **role**. In

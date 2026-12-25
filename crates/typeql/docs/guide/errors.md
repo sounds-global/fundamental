@@ -65,7 +65,7 @@ These are a 500: the program or the schema is wrong, and a user can do nothing.
 
 | Code | Variant | Meaning | What to do |
 |---|---|---|---|
-| `TYPEQL_009` | `Decode` | What was stored for an instance is not its model. | The schema and the models drifted: run `fun migrate check`, and migrate. |
+| `TYPEQL_009` | `Decode` | What was stored for an instance is not its model. | The schema and the models drifted: run `fun migrate check`, and migrate. A hand-written row that reads a model with an encrypted field whole is refused this way too: read it with a repository ([`hand_written`](crate::guide::hand_written#encrypted-fields-stay-sealed)). |
 | `TYPEQL_010` | `Server` | The server refused with a code that has no variant of its own. | Read `server_code()` against TypeDB's error reference. |
 | `TYPEQL_011` | `UnsupportedValue` | An answer holds a `decimal`, a `duration` or a struct, which no model field can be. | Select something else, or convert it in the query. |
 | `TYPEQL_012` | `InvalidBinding` | A `Query` binds a value under a name that is no plain identifier. | Name it with letters, digits and `_`; or use `typeql!`. |
@@ -73,10 +73,13 @@ These are a 500: the program or the schema is wrong, and a user can do nothing.
 | `TYPEQL_015` | `Config` | The configuration cannot open a connection: the database does not exist, a model's domain has no connection, a CA file is missing. | Fix the settings; the reason says which. |
 | `TYPEQL_016` | `UnexpectedAnswer` | A query answered in a shape its caller cannot read. | A `Query` read with the wrong method (`rows` of a `fetch`); otherwise report it. |
 | `TYPEQL_020` | `SchemaQuery` | A `define`, `redefine` or `undefine` was handed to a pool as a query. | Change the models and generate a migration. |
-| `TYPEQL_021` | `InvalidQuery` | A query's text is not TypeQL, or holds a label that cannot be one. | Only a run-time `Query` can be: prefer `typeql!`, which refuses it at compile time. |
+| `TYPEQL_021` | `InvalidQuery` | A query's text is not TypeQL, holds a label that cannot be one, or compares two literals (`1 == 0;`), which is refused before it is sent. The transaction stays open. | Only a run-time `Query` and a migration file can be: prefer `typeql!`, which refuses it at compile time. Bind one side of the comparison to a variable, or drop it. |
 | `TYPEQL_022` | `Column` | A row could not be read into the type asked for; names the variable. | Make the field's type what the variable holds; `Option` for a `try` variable. |
 | `TYPEQL_023` | `Document` | A `fetch` document could not be read into the type asked for; names the path. | Make the type's fields the document's keys. |
 | `TYPEQL_024` | `FunctionRecursion` | A function recurses through a negation, a reduction or a single return (`FUN9`). | Rewrite the function so the recursion is in a stream. |
+| `TYPEQL_030` | `NotSoftDeletable` | `soft_delete`, `restore` or a read of `only_deleted()` was asked of a model that is not declared `soft_delete`. Nothing was sent. | `delete` it, or declare the model `#[entity(soft_delete)]` / `#[relation(soft_delete)]` and migrate. |
+| `TYPEQL_031` | `NoKeyManager` | A model with an encrypted field was written or read through a pool with no key manager, or by a build without the `encryption` feature. Nothing was written. | Attach one with `with_key_manager`, on the pool or on `TypeqlConnections`. |
+| `TYPEQL_032` | `Sealed` | An encrypted field was not sealed, or what is stored for it was not opened. Its `refusal` says why: `KeyNotHeld` (the key, or the version an envelope names, is not held by this process), `Decrypt` (the envelope does not authenticate: other key material, another instance or attribute, or a changed value), `Envelope` (the stored value is no envelope), `Unavailable` (the key store failed), `NoKey` (the instance has no key to bind to). | `KeyNotHeld`: give the process the key and every version still in use. `Decrypt`, `Envelope`: the value was written by hand, moved, or its label was changed; write the secret again through a repository. |
 
 # Migration errors
 
@@ -85,7 +88,7 @@ the runner:
 
 | Code | Variant | Meaning | What to do |
 |---|---|---|---|
-| `TYPEQL_MIG_001` | `InvalidSchema` | The registered models do not make one schema: a label declared two ways, or a type named that is not registered. | Fix the registry; the error names the label. |
+| `TYPEQL_MIG_001` | `InvalidSchema` | The registered models do not make one schema: a label declared two ways, a type named that is not registered, or a rename of a label ciphertexts are bound to (a type with an encrypted field, or the field's attribute). | Fix the registry; the error names the label. Keep the label of what is encrypted. |
 | `TYPEQL_MIG_002` | `Reserved` | A label starts with `fundamental-`, which is the ledger's. | Rename the model. |
 | `TYPEQL_MIG_003` | `Unparsable` | Schema text (a migration file or the snapshot) is not a `define` query the generator can read. | Fix the hand-written file; never edit the snapshot by hand. |
 | `TYPEQL_MIG_004` | `Refused` (409) | The models drop something without saying so; one line for each undeclared change. Nothing is generated. | Declare the rename (`was`) or the retirement (`retired`). |
@@ -122,7 +125,8 @@ From the `fun migrate` commands themselves:
 # Errors the compiler gives instead
 
 Most mistakes never become one of these. A model that is no TypeDB type, a typed query on
-a field that does not exist, a `typeql!` query that is not TypeQL and a function whose
-`return` is not its signature do not compile: see the last section of
+a field that does not exist or on the value of an encrypted one, a `typeql!` query that is
+not TypeQL or compares two literals, and a function whose `return` is not its signature do
+not compile: see the last section of
 [`modelling`](crate::guide::modelling), [`queries`](crate::guide::queries) and
 [`hand_written`](crate::guide::hand_written).

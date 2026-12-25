@@ -101,7 +101,7 @@ door; the building blocks live in focused crates you can also depend on directly
 | [`fundamental_db`] | Abstract, compile-time-safe database traits (repositories, transactions, migrations) |
 | [`fundamental_sql`] | YugabyteDB YSQL adapter (distributed, PostgreSQL-compatible SQL) |
 | [`fundamental_cql`] | YugabyteDB YCQL adapter (wide-column, Cassandra-compatible, high throughput) |
-| [`fundamental_typeql`] | TypeDB adapter (entities, relations and their roles, inheritance; typed queries, checked TypeQL and functions). Start at its `guide` module |
+| [`fundamental_typeql`] | TypeDB adapter (entities, relations and their roles, inheritance, soft delete, encrypted fields; typed queries, checked TypeQL and functions; migrations; tests in process with `fundamental_typeql_memory`). Start at its `guide` module |
 | [`fundamental_offline`] | Offline SQLite: native everywhere, IndexedDB-backed on `wasm32` |
 | [`fundamental_config`] | Type-safe, multi-source configuration |
 | [`fundamental_encryption`] | Field-level encryption with key rotation |

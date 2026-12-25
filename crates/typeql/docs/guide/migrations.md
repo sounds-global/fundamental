@@ -233,12 +233,42 @@ There are two places to say it, and which one depends on whether a model is left
 A declaration stays after its migration is written. It does nothing once the snapshot has
 caught up, and keeps a database that is several migrations behind explained.
 
-An encrypted field is the exception: its ciphertext is bound to the label of its type and to
-the label of its attribute, so under a new label no stored secret would decrypt. `was` on an
-encrypted field, or on a type that has one, does not compile, and the registry refuses
+An [encrypted field](crate::guide::modelling#encrypted-fields) is the exception: its
+ciphertext is bound to the label of its type and to the label of its attribute, so under a
+new label no stored secret would decrypt. `was` on an encrypted field, or on a type that
+has one, does not compile, and the registry refuses
 [`TypeqlSchema::renamed`](crate::migration::TypeqlSchema::renamed) for those labels
-(`TYPEQL_MIG_001`), a supertype's included once any of its subtypes is registered. Keep the old label with `name = "…"` when the Rust name changes, or add
-a new field or type and move the secrets to it by reading and writing them.
+(`TYPEQL_MIG_001`), a supertype's included once any of its subtypes is registered. Keep the
+old label with `name = "…"` when the Rust name changes, or add a new field or type and move
+the secrets to it by reading and writing them.
+
+# Soft delete and encrypted fields in a migration
+
+Both are part of a model's type, so the generator carries them like any other field.
+
+**Soft delete.** Declaring a model `soft_delete` adds its marker: an attribute type and an
+optional ownership, both safe. The instances stored before it are live, and can be
+soft-deleted once it is applied.
+
+```text
+define attribute person-deleted-at, value datetime-tz;
+
+define person owns person-deleted-at @card(0..1);
+```
+
+Apply it before the code that reads the model is deployed: every read of a soft-deletable
+model names the marker. Taking `soft_delete` away again is a retirement like any other: the
+generator refuses until the model says `retired(owns = ["person-deleted-at"])`, and the
+server refuses to drop the ownership while a deleted instance still owns the marker, so
+restore or purge those first.
+
+**Encrypted fields.** To TypeDB an encrypted field is a `string` attribute the type owns,
+and it is migrated as one. Generating and applying need no key manager: a migration moves
+no secret. Changing the key a field names (`encrypted = "…"`) changes nothing in the
+schema and generates no migration. Making a plain field encrypted, or the reverse, keeps
+the label and the value type when the field was a `String`, so the generator sees no
+change: the stored values are then not what the model reads, and must be rewritten through
+a repository, or the field given a new name.
 
 # What the server will not do
 

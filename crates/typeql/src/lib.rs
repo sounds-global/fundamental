@@ -163,10 +163,12 @@
 //!
 //! A model declared `#[entity(soft_delete)]` or `#[relation(soft_delete)]` is deleted by
 //! marking it: `soft_delete` sets its `<label>-deleted-at` attribute to the moment of the call
-//! and `restore` takes it away. Every read leaves the deleted out, and with them the relations
-//! a deleted entity plays in; `with_deleted()` and `only_deleted()`, on a repository or on a
-//! typed query, read them. `delete` stays a removal. See [`TypeqlRepository`] and
-//! [`TypeqlRelationRepository`].
+//! and `restore` takes it away. Every read of a repository or a typed query leaves the deleted
+//! out, and with them the relations a deleted entity plays in; `with_deleted()` and
+//! `only_deleted()`, on a repository or on a typed query, read them. `delete` stays a removal.
+//! Hand-written TypeQL is sent as written and matches the deleted too. See
+//! [`TypeqlRepository`], [`TypeqlRelationRepository`] and
+//! [the guide](guide::repositories#soft-delete).
 //!
 //! # Encrypted fields
 //!
@@ -212,13 +214,17 @@
 //!
 //! The ciphertext is authenticated with the label of the type that declares the field, the
 //! label of its attribute type and the instance's key, so a value copied onto another
-//! instance, or under another attribute, does not open: [`TypeqlError::Sealed`]. Renaming the
-//! type or the attribute therefore needs the values written again. A relation with an
-//! encrypted field has a `#[relation(id)]`. Each write seals anew, so equal secrets are stored
-//! as different values: an encrypted field cannot be an id, `unique` or constrained, and its
-//! handle has no comparison, search or sort key, which the compiler refuses with the reason.
-//! Keys rotate by version, as in the key manager: a value is opened with the version it was
-//! sealed under and written back under the current one.
+//! instance, or under another attribute, does not open: [`TypeqlError::Sealed`]. Neither label
+//! can therefore be renamed: `was` on an encrypted field, or on a type that has one, does not
+//! compile, and [`TypeqlSchema::renamed`](migration::TypeqlSchema::renamed) refuses those
+//! labels. A relation with an encrypted field has a `#[relation(id)]`. Each write seals anew,
+//! so equal secrets are stored as different values: an encrypted field cannot be an id,
+//! `unique` or constrained, and its handle has no comparison, search or sort key, which the
+//! compiler refuses with the reason. Keys rotate by version, as in the key manager: a value is
+//! opened with the key and the version it was sealed under, and written back under the
+//! current one. Hand-written TypeQL opens nothing: it answers the stored envelope, and a row
+//! that reads such a model whole is refused. See
+//! [the guide](guide::modelling#encrypted-fields).
 //!
 //! # The backend seam
 //!

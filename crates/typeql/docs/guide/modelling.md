@@ -238,11 +238,254 @@ field, `#[relation(name = "…")]` on the struct, an owned field or a role,
 said where it happens (`was = "…"`), so its migration keeps the data: see
 [`migrations`](crate::guide::migrations).
 
+# Soft delete
+
+`#[entity(soft_delete)]` and `#[relation(soft_delete)]` declare a model that is deleted by
+marking it. The type owns one more attribute, its marker: `<label>-deleted-at`, a
+`datetime-tz` it owns none or one of, declared after its fields. No field of the struct
+holds it. An instance that owns the marker is deleted; the repository sets it and takes it
+away, and every read leaves the deleted out unless asked: see
+[`repositories`](crate::guide::repositories#soft-delete).
+
+```rust
+use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+use fundamental_macros::{Entity, Relation};
+
+#[derive(Entity)]
+#[entity(soft_delete, plays(Authorship::author))]
+struct Author {
+    #[entity(id)]
+    id: String,
+    name: String,
+}
+
+#[derive(Entity)]
+#[entity(plays(Authorship::book))]
+struct Book {
+    #[entity(id)]
+    id: String,
+}
+
+#[derive(Relation)]
+#[relation(soft_delete)]
+struct Authorship {
+    #[relation(role(Author))]
+    author: String,
+    #[relation(role(Book))]
+    book: String,
+}
+
+assert_eq!(
+    Author::TYPE.to_string(),
+    "entity author, owns author-id @key, owns author-name @card(1..1), \
+     owns author-deleted-at @card(0..1), plays authorship:author;"
+);
+assert_eq!(
+    Authorship::TYPE.to_string(),
+    "relation authorship, relates author @card(1..1), relates book @card(1..1), \
+     owns authorship-deleted-at @card(0..1);"
+);
+let of_author = <Author as TypeqlEntity>::SOFT_DELETE;
+assert_eq!(of_author.marker(), Some("author-deleted-at"));
+// A relation also knows the marker of each player that can be deleted.
+let of_authorship = <Authorship as TypeqlRelation>::SOFT_DELETE;
+assert_eq!(of_authorship.marker(), Some("authorship-deleted-at"));
+assert_eq!(of_authorship.player_markers(), ["author-deleted-at"]);
+```
+
+- The marker is part of the model's type, so a definition and a migration carry it: adding
+  `soft_delete` to a model is a schema change like any other, and its migration is safe.
+- A subtype is deleted by its supertype's marker (`essayist` by `author-deleted-at`).
+  Repeating `soft_delete` on the subtype does not compile, nor does a field stored under
+  the marker's label.
+- A relation is hidden while any of its players is deleted, whether the relation is
+  soft-deletable itself or not: an `Authorship` of a deleted `Author` is left out of every
+  read until she is restored.
+- A deleted instance is still stored. It keeps its key and its `unique` values, so another
+  cannot take them, and it still counts towards every cardinality.
+
 # Encrypted fields
 
-> **Coming in this release.** Field-level encryption for TypeDB models is being built and
-> is not described yet. This section will say how a field is marked, what is stored, and
-> what an encrypted field can and cannot be queried by.
+A field whose type is a secret is stored encrypted: [`SecretString`] or [`SecretBytes`],
+bare or in an `Option`. The type alone says so, as for an SQL model.
+`#[entity(encrypted = "…")]` (or `#[relation(encrypted = "…")]`) names the key the field is
+sealed under, as the key manager names it; a field that names none is sealed under
+`"default"`.
+
+[`SecretString`]: fundamental_core::secrets::SecretString
+[`SecretBytes`]: fundamental_core::secrets::SecretBytes
+
+```rust
+use fundamental_core::model::TypeqlEntity;
+use fundamental_core::secrets::{SecretBytes, SecretString};
+use fundamental_macros::Entity;
+
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    name: String,
+    #[entity(encrypted = "pii")]
+    diagnosis: SecretString,
+    insurance: Option<SecretString>,
+    scan: Option<SecretBytes>,
+}
+
+// To TypeDB an encrypted field is one more string the entity owns.
+assert_eq!(
+    Patient::TYPE.to_string(),
+    "entity patient, owns patient-id @key, owns patient-name @card(1..1), \
+     owns patient-diagnosis @card(1..1), owns patient-insurance @card(0..1), \
+     owns patient-scan @card(0..1);"
+);
+assert_eq!(
+    Patient::ATTRIBUTES[2].to_string(),
+    "attribute patient-diagnosis, value string;"
+);
+// The labels of the attribute types that hold ciphertext.
+assert_eq!(
+    Patient::SEALED,
+    ["patient-diagnosis", "patient-insurance", "patient-scan"]
+);
+```
+
+## What is stored
+
+One `string` attribute of the model's own, holding the framework's envelope as text: the
+ciphertext, with the id and the version of the key that sealed it and the algorithm. The
+plaintext never reaches TypeDB, is never bound to a query and is never written into one.
+Each write seals anew, so the same secret is stored as a different value every time.
+
+## What the ciphertext is bound to
+
+An envelope is authenticated with three things: the label of the type that declares the
+field, the label of the field's attribute type, and the key of the instance (the
+`#[entity(id)]` or `#[relation(id)]` value). Copied onto another instance, or under another
+attribute, it does not open. A subtype's instance seals a field it inherits under its
+supertype's label, so it opens whichever of the two models reads it.
+
+That binding decides what an encrypted field can be:
+
+| Not allowed | Why | What happens |
+|---|---|---|
+| `was = "…"` on the field, or on a type that has an encrypted field | no stored value would open under the new label | does not compile; [`TypeqlSchema::renamed`](crate::migration::TypeqlSchema::renamed) refuses the same labels (`TYPEQL_MIG_001`) |
+| a relation identified by its players | there is no key to bind to | does not compile: give it a `#[relation(id)]`, or keep the secret on an entity |
+| `#[entity(id)]`, `#[relation(id)]` | a ciphertext is new at each write and identifies nothing | does not compile |
+| `unique`, `regex`, `values`, `range` | TypeDB would check the ciphertext | does not compile |
+| `BTreeSet<SecretString>` | TypeDB could not tell the ciphertexts apart | does not compile |
+| another secret type (`SecretJson<T>`, …), or `encrypted` on a field that is no secret | only text and bytes are sealed | does not compile: serialise into a `SecretString` or `SecretBytes` |
+
+To rename what an encrypted field is stored under, keep the stored label with
+`name = "…"` when the Rust name changes, or add a new field (or type), read each secret and
+write it to the new one, and retire the old: see
+[`migrations`](crate::guide::migrations#renames-and-retirements).
+
+## Giving a pool the keys
+
+A pool seals and opens with a key manager of `fundamental_encryption`. Attaching one needs
+the `encryption` feature of this crate, which the umbrella turns on with its own
+`encryption` feature (its `sql` and `cql` features bring that in too): it adds
+`TypeqlPool::with_key_manager` and `TypeqlConnections::with_key_manager`. A registry hands its key manager to every pool it
+serves that has none of its own, and a transaction and a repository use their pool's.
+
+This sample is run with the crate's doctests, on the
+[in-process backend](crate::guide::testing#without-a-server-the-in-process-backend):
+
+```rust
+use std::sync::Arc;
+
+use fundamental_core::secrets::SecretString;
+use fundamental_encryption::KeyManager;
+use fundamental_macros::Entity;
+use fundamental_typeql::{TypeqlError, typeql};
+use fundamental_typeql_memory::MemoryTypedb;
+
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    #[entity(encrypted = "pii")]
+    diagnosis: SecretString,
+    insurance: Option<SecretString>,
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+// Local keys are for development and tests: an app builds its key manager from its
+// settings, with `KeyManager::from_settings(&config.encryption, vault)`.
+let keys = KeyManager::builder()
+    .with_local_key("pii", &[1; 32])
+    .with_local_key("default", &[2; 32])
+    .build()?;
+let bare = MemoryTypedb::new()?.pool();
+bare.define::<Patient>().await?;
+let pool = bare.clone().with_key_manager(Arc::new(keys));
+
+let ada = Patient {
+    id: "ada".to_owned(),
+    diagnosis: SecretString::new("influenza".to_owned()),
+    insurance: None,
+};
+let patients = pool.repository::<Patient>();
+patients.insert(&ada).await?;
+let found = patients.find(&ada.id).await?.expect("stored");
+assert_eq!(found.diagnosis.expose(), "influenza");
+
+// What TypeDB holds is the envelope, which names its key and never the secret.
+let held = typeql!("match $p isa patient, has patient-diagnosis $d; select $d;");
+let stored: Vec<(String,)> = pool.query(&held).tuples().await?;
+assert!(stored[0].0.contains("pii") && !stored[0].0.contains("influenza"));
+
+// A pool with no key manager neither writes nor reads the model.
+let keyless = bare.repository::<Patient>();
+let refused = keyless.find(&ada.id).await;
+assert!(matches!(refused, Err(TypeqlError::NoKeyManager { .. })));
+// What touches no secret needs no key.
+assert!(keyless.exists(&ada.id).await?);
+assert_eq!(keyless.count().await?, 1);
+assert_eq!(keyless.query().count().await?, 1);
+assert!(keyless.delete(&ada.id).await?);
+# Ok(())
+# }
+```
+
+What is refused, and when:
+
+| Refused as | When |
+|---|---|
+| [`NoKeyManager`](crate::TypeqlError::NoKeyManager) (`TYPEQL_031`) | a model with an encrypted field is written or read through a pool with no key manager, or by a build without the `encryption` feature. Nothing is written. |
+| [`Sealed`](crate::TypeqlError::Sealed) (`TYPEQL_032`) | the key the field or the envelope names is not held; the stored value is no envelope; or the envelope does not authenticate: other key material, another instance, another attribute, or a changed value. Its `refusal` says which. |
+
+A model with no encrypted field needs no key manager, and the schema of one that has them
+is defined and migrated without one: only instances are sealed.
+
+## Keys: rotation, and changing a field's key
+
+An envelope names the key and the version that sealed it, and is opened with exactly those,
+whatever the field says today. So:
+
+- **A new version of a key.** A key manager that holds versions 1 and 2 of `pii` opens
+  what either sealed, and seals under 2. Nothing is rewritten on its own: an instance moves
+  to the new version when it is next written (`update`). A process that still holds only
+  version 1 cannot open what version 2 sealed
+  ([`Sealed`](crate::TypeqlError::Sealed), `KeyNotHeld`), so give every process the new
+  version before any of them writes with it, and keep the old one for as long as an
+  envelope names it.
+- **Another key for a field.** Changing `encrypted = "pii"` to `encrypted = "records"` is
+  no rename and no schema change. Values sealed under `pii` still open, as long as the key
+  manager holds `pii`: the binding (type, attribute, instance) is what must match, not the
+  key the field names now. New writes are sealed under `records`.
+- **Other material under the same name and version** opens nothing
+  ([`Sealed`](crate::TypeqlError::Sealed), `Decrypt`).
+
+## In queries
+
+TypeDB holds only ciphertext, so a query cannot read the value. A typed query reads the
+secrets of the instances it answers, and can ask of an optional encrypted field whether a
+value is there; a comparison, a search, a sort, a group key or a reduction on one does not
+compile: see [`queries`](crate::guide::queries#encrypted-fields). Hand-written TypeQL sees
+the stored envelope and never the secret: see
+[`hand_written`](crate::guide::hand_written#encrypted-fields-and-soft-delete).
 
 # What the compiler catches
 
@@ -260,6 +503,12 @@ A model that cannot be a TypeDB type does not compile, and the error says why:
   supertype owns already; an abstract subtype of a concrete type; a `Subtypes` variant that
   is no subtype; a `specialises` that names no inherited role, or a role wider than the one
   it narrows.
+- **Soft delete**: `soft_delete` on a subtype of a soft-deletable type; a field stored
+  under the marker's label.
+- **Encrypted fields**: `encrypted` on a field that is no secret; a secret that is the id,
+  `unique`, constrained or in a set; a secret type other than `SecretString` and
+  `SecretBytes`; an encrypted field on a relation with no key; `was` on an encrypted field
+  or on a type that has one.
 
 What the compiler cannot see is the database: that it holds the types the models declare
 is the job of [`migrations`](crate::guide::migrations).

@@ -108,6 +108,9 @@
 //!   error is classified by, `CNT5`, is the same.
 //! - A test process that is killed leaves its databases' directories behind, in `/dev/shm`
 //!   or the temporary directory, under names that start with `fundamental-typeql-memory-`.
+//!   Nothing sweeps them: remove them when no test is running
+//!   (`rm -rf /dev/shm/fundamental-typeql-memory-*`); those in `/dev/shm` are gone at the next
+//!   reboot.
 //! - A decimal, a duration and a struct cannot be bound to a query or read from a row, as
 //!   with the driver's backend: they are refused with
 //!   [`UnsupportedValue`](fundamental_typeql::TypeqlError::UnsupportedValue).
