@@ -54,6 +54,16 @@ pub enum GenerateError {
         /// Each column, and how its values move instead.
         columns: Vec<UndeclaredChange>,
     },
+    /// What a table's ciphertexts are sealed to changed ([`REBOUND`](Self::REBOUND)): a bound
+    /// column retired, renamed, added with values or made `unbound`, or the reverse. No stored
+    /// value would open again. Nothing is generated; the rows are rebound first
+    /// (`#[model(rebinding)]`).
+    Rebound {
+        /// The owner.
+        owner: &'static str,
+        /// Each table, what changed and how its rows are rebound.
+        tables: Vec<UndeclaredChange>,
+    },
     /// A file makes a role without looking it up in `pg_roles` first, which a migrator without
     /// `CREATEROLE` cannot run.
     RoleNotLookedUp {
@@ -166,7 +176,9 @@ impl std::fmt::Display for GenerateError {
                  generate <name>` to write:\n{}",
                 statements.join("\n")
             ),
-            Self::Refused { .. } | Self::Resealed { .. } => self.fmt_refusal(f),
+            Self::Refused { .. } | Self::Resealed { .. } | Self::Rebound { .. } => {
+                self.fmt_refusal(f)
+            }
             Self::RoleNotLookedUp { .. }
             | Self::NeedsNoCreaterole { .. }
             | Self::UndeclaredDrop { .. }
@@ -209,13 +221,27 @@ impl GenerateError {
     /// (`#[model(unsealing)]` removed) refuses with while the column still holds an envelope.
     pub const STILL_SEALED: &'static str = "MIGRATE_027";
 
+    /// The code of [`Rebound`](Self::Rebound), as its message carries it.
+    pub const REBOUND: &'static str = "MIGRATE_028";
+
+    /// The code the generated migration that ends a table's rebinding
+    /// (`#[model(rebinding)]` removed) refuses with while a row is still sealed to the
+    /// binding before.
+    pub const STILL_BOUND: &'static str = "MIGRATE_029";
+
     /// What refuses `undeclared`: [`Resealed`](Self::Resealed) when each is a column that
-    /// changed whether it is encrypted, [`Refused`](Self::Refused) for any other.
+    /// changed whether it is encrypted, [`Rebound`](Self::Rebound) when each is a table whose
+    /// binding changed, [`Refused`](Self::Refused) for any other.
     pub(super) fn refusal(owner: &'static str, undeclared: Vec<UndeclaredChange>) -> Self {
         if undeclared.iter().all(|change| change.resealed) {
             Self::Resealed {
                 owner,
                 columns: undeclared,
+            }
+        } else if undeclared.iter().all(|change| change.rebound) {
+            Self::Rebound {
+                owner,
+                tables: undeclared,
             }
         } else {
             Self::Refused { owner, undeclared }
@@ -238,6 +264,14 @@ impl GenerateError {
                     Self::RESEALED
                 )?;
                 columns
+            }
+            Self::Rebound { owner, tables } => {
+                write!(
+                    f,
+                    "{owner}: {}: the models change what stored ciphertexts are sealed to:",
+                    Self::REBOUND
+                )?;
+                tables
             }
             _ => return Ok(()),
         };

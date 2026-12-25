@@ -67,7 +67,7 @@ fn said(has: StoredAs) -> &'static str {
 /// One statement that counts the rows of `table` matching `condition` and refuses with
 /// `message`, whose `%` is the count, when there is one. It changes nothing either way, so
 /// it can be run again.
-fn refusing(table: &str, condition: &str, message: &str) -> String {
+pub(super) fn refusing(table: &str, condition: &str, message: &str) -> String {
     format!(
         "DO $$ DECLARE remaining bigint; BEGIN\n    SELECT count(*) INTO remaining FROM {table} \
          WHERE {condition};\n    IF remaining > 0 THEN\n        RAISE EXCEPTION '{message}', \

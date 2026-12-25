@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fundamental_core::model::sql::Lint;
+use fundamental_core::model::sql::{Lint, Rebinding};
 
 use crate::migration::ddl::column_renames;
 use crate::migration::{EmbeddedMigrations, StoredAs, TableSchema, split_statements};
@@ -27,12 +27,30 @@ struct Declared {
     by_hand: BTreeSet<String>,
     readers: BTreeMap<String, BTreeSet<String>>,
     accepted: BTreeMap<String, BTreeSet<Lint>>,
+    /// Each table of the owner's models, with the id of the binding its rows are moving to
+    /// when the model is rebinding.
+    rebinding: BTreeMap<String, Option<String>>,
 }
 
 impl Declared {
     fn passes(&self, verb: &str, object: &str) -> bool {
         self.passed.contains(&(verb.to_owned(), object.to_owned()))
             || (verb == "DROP POLICY" && self.reader_gone(object))
+            || (verb == "DROP CONSTRAINT" && self.rebound(object))
+    }
+
+    /// Whether `object` (`<table>.<check>`) is the check of a rebinding the model of the
+    /// table no longer declares: the one its rows moved to, or an earlier one.
+    fn rebound(&self, object: &str) -> bool {
+        let Some((table, check)) = object.split_once('.') else {
+            return false;
+        };
+        let Some(id) = Rebinding::of_check(check) else {
+            return false;
+        };
+        self.rebinding
+            .get(table)
+            .is_some_and(|now| now.as_deref() != Some(id))
     }
 
     /// Whether `object` (`<table>.<policy>`) is a generated reader policy whose role the model no
@@ -118,6 +136,12 @@ impl Declared {
             .insert(name.clone(), table.readers.keys().cloned().collect());
         self.accepted
             .insert(name.clone(), table.accepted.keys().copied().collect());
+        let rebinding = table.check_constraints.keys();
+        let rebinding = rebinding
+            .filter_map(|check| Rebinding::of_check(check))
+            .next();
+        self.rebinding
+            .insert(name.clone(), rebinding.map(str::to_owned));
     }
 }
 
