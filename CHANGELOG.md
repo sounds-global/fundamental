@@ -150,6 +150,14 @@ The first public release.
   backslash or holds a backslash before a double quote, and a constraint string with an odd run
   of backslashes before a double quote or at its end, do not compile (`TYPEQL_MIG_001` when
   registered by hand).
+- Every value a TypeDB `values` or `range` constraint names is compared as the server spells
+  it, whatever valid spelling the model uses, so no value kind drifts from its database:
+  integers (`+7`, `007`), doubles (`1e3`, `0.10`), decimals (`1dec`), dates and datetimes,
+  zoned datetimes (`Z`, `+0100`, zone names in any case) and durations (`P1W`, `P12M`,
+  `PT90S`). The derive writes numbers in that spelling. A literal TypeDB does not take is
+  refused when the models are read (`TYPEQL_MIG_001`) instead of failing a migration, and the
+  derive refuses an integer past 64 bits, a double that is not finite and a duplicated value at
+  compile time. `fundamental_typeql` now depends on `chrono-tz`.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
