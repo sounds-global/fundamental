@@ -170,6 +170,13 @@ The first public release.
   `check-config` uses. A TypeDB credential that cannot be leased is
   `TypeqlError::CredentialUnleased` (`TYPEQL_033`, was `TYPEQL_015`), which a served app
   reports as `SERVE_011`. `fun new` / `fun add` no longer scaffold `typedb::connect`.
+- A TypeDB pool on a Vault-leased credential keeps its lease renewed and rotated for as long
+  as the pool, a clone of it or a repository taken from it is held, also after the
+  `TypeqlConnections` it came from is dropped, so the pool `fundamental::app::typeql_pool`
+  hands a migrate binary outlasts its first lease. `TypeqlPool::close` revokes the leased
+  credential the pool ran on. A pool built by `TypeqlConnections::unconnected` never
+  connects, and says so when used (`TypeqlError::Unconnected`, `TYPEQL_034`) instead of
+  answering as a lost connection.
 - Fixed: an app keeps renewing and rotating its pools' leased credentials for as long as it
   serves, including when its state holds only one pool (SQL and TypeDB). It dropped the pool
   registry once the runtime was assembled.
