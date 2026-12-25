@@ -129,6 +129,13 @@ impl TableSchema {
             .insert(constraint.name.clone(), constraint);
     }
 
+    /// Says `column` is encrypted: the table carries its marker
+    /// ([`TableCheckConstraint::sealed`]), which is how the schema, its snapshot and the
+    /// database tell it from a plain `TEXT` column.
+    pub fn seal_column(&mut self, column: &str) {
+        self.add_check_constraint(TableCheckConstraint::sealed(column));
+    }
+
     /// Sets the primary key.
     pub fn set_primary_key(&mut self, columns: Vec<String>) {
         self.primary_key = columns;

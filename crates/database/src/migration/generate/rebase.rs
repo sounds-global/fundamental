@@ -75,7 +75,7 @@ pub fn rebase(set: &EmbeddedMigrations, main: &Main) -> Result<Rebased, Generate
     let before = main_snapshot(set, main)?;
     let branch = branch_files(set, main)?;
     let statements = next_statements(&before, &models(set, None), &lints_of(set)?)
-        .map_err(|undeclared| GenerateError::Refused { owner, undeclared })?;
+        .map_err(|undeclared| GenerateError::refusal(owner, undeclared))?;
     let dir = migrations_dir(set)?;
     let sql = dir.join("sql");
     let written = match branch.last() {

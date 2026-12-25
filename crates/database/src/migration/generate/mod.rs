@@ -2,12 +2,44 @@
 //! migrations already written produce (their [`Snapshot`]) and the schema the models declare,
 //! as one forward-only file, read without a database. [`rebase`] rewrites a branch's files on
 //! top of main's ([`Main`]).
+//!
+//! # Encrypted columns
+//!
+//! A `Secret` field is stored as the envelope of its ciphertext in a `TEXT` column, as a
+//! `String` field is stored in one. What tells the two apart is the column's marker
+//! ([`SealedColumn`]): the check `fundamental_sealed_<column>`, which only an envelope passes.
+//! The `Model` derive declares it for every encrypted column, the snapshot records it, and no
+//! model declares, changes or retires it by hand.
+//!
+//! - A new encrypted column is added with its marker in the one statement:
+//!   `ALTER TABLE t ADD COLUMN IF NOT EXISTS c TEXT CONSTRAINT fundamental_sealed_c CHECK (…);`.
+//!   A column the model retires takes its marker with it.
+//! - A stored column that became encrypted, or stopped being encrypted, is refused before
+//!   anything is written ([`GenerateError::Resealed`], `MIGRATE_025`), through a declared
+//!   rename too: what is stored in it is not what the models would read. Add the new column
+//!   under another name, move each value to it through a repository, then retire the old one
+//!   with `#[model(retired(columns = ["…"]))]`. While both columns stand, the one to retire
+//!   is `#[model(unbound)]`: a ciphertext is sealed to every bound column of its row, and one
+//!   sealed to a column that is then dropped never opens again.
+//! - An encrypted column keeps its name: a ciphertext is bound to it, so a rename is refused.
+//! - A snapshot written before markers ([`Snapshot::marks_encrypted`] unset) cannot say which
+//!   columns were encrypted. The next generated migration gives each encrypted column its
+//!   marker with `ALTER TABLE t ADD CONSTRAINT fundamental_sealed_c CHECK (…);`, under a
+//!   comment saying so. The statement reads every row of the table once (about
+//!   12 µs a row, measured on one YugabyteDB node) and fails, changing nothing, while a
+//!   stored value is no envelope. An app that has not applied it runs as before. On a table
+//!   too large to scan in one statement, write the two steps by hand in its place:
+//!   `ADD CONSTRAINT … CHECK (…) NOT VALID`, which guards new writes at once, then
+//!   `VALIDATE CONSTRAINT` in a later migration.
+//!
+//! A drift check reports an encrypted column without its marker as the statement that gives
+//! it, and a marker left on a plain column as the statement that takes it, both for review.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use fundamental_core::model::sql::{Level, Lint, ShardKind};
+use fundamental_core::model::sql::{Level, Lint, SealedColumn, ShardKind};
 
 use crate::migration::render::{
     add_reader, add_writer, create_all, create_index, drop_reader, drop_writer, guard_rows,
@@ -25,6 +57,10 @@ pub struct Snapshot {
     /// The tables, by name.
     #[serde(default)]
     pub tables: BTreeMap<String, SnapshotTable>,
+    /// Whether its tables record the marker of each encrypted column. A snapshot written before
+    /// markers leaves it out, and the next generated migration marks every encrypted column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marks_encrypted: bool,
     /// The tables the owner retired, for the next migration to drop; never written to the file.
     #[serde(skip)]
     pub retired: BTreeSet<String>,
@@ -111,6 +147,7 @@ impl Snapshot {
                 .iter()
                 .map(|table| (table.name.clone(), SnapshotTable::of(table)))
                 .collect(),
+            marks_encrypted: true,
             retired: BTreeSet::new(),
         }
     }
@@ -327,6 +364,9 @@ pub struct UndeclaredChange {
     pub table: String,
     /// What would change, and what the model must declare for it to be written.
     pub reason: String,
+    /// Whether a stored column became encrypted, or stopped being encrypted: what is stored
+    /// in it is not what the models would read, and no declaration lets it through.
+    pub resealed: bool,
 }
 
 /// The statements that take a database from `before` to the schema `models` declare: renames
@@ -373,7 +413,7 @@ pub fn next_statements(
                 }
                 changes.statements.extend(create_all(&created));
             }
-            Some(was) => changes.table(name, was, table),
+            Some(was) => changes.table(name, (was, table), before.marks_encrypted),
         }
     }
     for old in before.tables.keys() {
@@ -414,6 +454,15 @@ impl Changes {
         self.undeclared.push(UndeclaredChange {
             table: table.to_owned(),
             reason,
+            resealed: false,
+        });
+    }
+
+    fn refuse_resealed(&mut self, table: &str, reason: String) {
+        self.undeclared.push(UndeclaredChange {
+            table: table.to_owned(),
+            reason,
+            resealed: true,
         });
     }
 
@@ -426,7 +475,13 @@ impl Changes {
         statements
     }
 
-    fn table(&mut self, name: &str, was: &SnapshotTable, table: &SnapshotTable) {
+    fn table(
+        &mut self,
+        name: &str,
+        (stored, table): (&SnapshotTable, &SnapshotTable),
+        marked: bool,
+    ) {
+        let was = stored;
         let mut by_old: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (new, old) in &table.renamed {
             by_old.entry(old).or_default().push(new);
@@ -468,6 +523,7 @@ impl Changes {
             );
         }
         self.columns(name, was, table, &renames);
+        self.sealing(name, (stored, table), &renames, marked);
         self.indexes(name, was, table);
         self.checks(name, was, table);
         self.readers(name, was, table);
@@ -531,7 +587,9 @@ impl Changes {
                 None if !column.nullable && column.default.is_none() => {
                     self.added_required(name, column, table);
                 }
-                None => self.statements.push(add_column(name, column)),
+                None => self
+                    .statements
+                    .push(add_column(name, column, table.seals(&column.name))),
                 Some(old) if old != column => {
                     self.changed_column(name, (old, column), table, renames);
                 }
@@ -605,7 +663,8 @@ impl Changes {
     /// A column added `NOT NULL` with no default, once `not_null_without_default` passes.
     fn added_required(&mut self, name: &str, column: &SnapshotColumn, table: &SnapshotTable) {
         if self.passes(Lint::NotNullWithoutDefault, table) {
-            self.statements.push(add_column(name, column));
+            self.statements
+                .push(add_column(name, column, table.seals(&column.name)));
             return;
         }
         self.refuse(
@@ -670,8 +729,10 @@ impl Changes {
         self.refuse(name, reason);
     }
 
+    /// The checks a model declares; a marker goes with its column ([`Self::sealing`]).
     fn checks(&mut self, name: &str, was: &SnapshotTable, table: &SnapshotTable) {
-        for (check, expression) in &table.checks {
+        let declared = |(check, _): &(&String, &String)| SealedColumn::of_check(check).is_none();
+        for (check, expression) in table.checks.iter().filter(declared) {
             if table.retired.checks.contains(check) {
                 self.refuse(
                     name,
@@ -691,7 +752,7 @@ impl Changes {
                 Some(_) => {}
             }
         }
-        for old in was.checks.keys() {
+        for (old, _) in was.checks.iter().filter(declared) {
             if table.checks.contains_key(old) {
                 continue;
             }
@@ -803,15 +864,21 @@ fn renamed_in(text: &str, renames: &[(String, String)]) -> String {
     out
 }
 
-fn add_column(table: &str, column: &SnapshotColumn) -> String {
+/// `ADD COLUMN` for `column`, with its marker when it is encrypted (`sealed`).
+fn add_column(table: &str, column: &SnapshotColumn, sealed: bool) -> String {
     let not_null = if column.nullable { "" } else { " NOT NULL" };
     let default = column
         .default
         .as_deref()
         .map(|default| format!(" DEFAULT {default}"))
         .unwrap_or_default();
+    let marker = if sealed {
+        format!(" {}", SealedColumn::new(&column.name).constraint())
+    } else {
+        String::new()
+    };
     format!(
-        "ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {} {}{not_null}{default};",
+        "ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {} {}{not_null}{default}{marker};",
         column.name, column.data_type
     )
 }
@@ -819,6 +886,7 @@ fn add_column(table: &str, column: &SnapshotColumn) -> String {
 mod difference;
 mod owner;
 mod rebase;
+mod sealing;
 
 pub use difference::{SchemaDifference, SchemaItem};
 pub use owner::{

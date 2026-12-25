@@ -1,5 +1,7 @@
 //! The [`SchemaChange`] enum over every individual change type.
 
+use fundamental_core::model::sql::SealedColumn;
+
 use super::*;
 use crate::migration::SafetyTier;
 
@@ -113,14 +115,20 @@ impl SchemaChange {
                 "Drop foreign key '{}' from '{}'",
                 c.constraint_name, c.table_name
             ),
-            Self::AddCheckConstraint(c) => format!(
-                "Add check constraint '{}' to '{}'",
-                c.constraint_name, c.table_name
-            ),
-            Self::DropCheckConstraint(c) => format!(
-                "Drop check constraint '{}' ({}) from '{}'",
-                c.constraint_name, c.expression, c.table_name
-            ),
+            Self::AddCheckConstraint(c) => match SealedColumn::of_check(&c.constraint_name) {
+                Some(marker) => unmarked(&c.table_name, marker),
+                None => format!(
+                    "Add check constraint '{}' to '{}'",
+                    c.constraint_name, c.table_name
+                ),
+            },
+            Self::DropCheckConstraint(c) => match SealedColumn::of_check(&c.constraint_name) {
+                Some(marker) => marked_plain(&c.table_name, marker),
+                None => format!(
+                    "Drop check constraint '{}' ({}) from '{}'",
+                    c.constraint_name, c.expression, c.table_name
+                ),
+            },
             Self::CreateMaterializedView(c) => {
                 format!("Create materialized view '{}'", c.view_name)
             }
@@ -139,5 +147,75 @@ impl SchemaChange {
             Self::ChangeWriter(c) => c.description(),
             Self::ChangePlacement(c) => c.description(),
         }
+    }
+}
+
+/// An encrypted column the database holds without its marker, as the statement that gives it.
+fn unmarked(table: &str, marker: SealedColumn<'_>) -> String {
+    format!(
+        "Encrypted column '{}' of '{table}' lacks its marker; give it with `ALTER TABLE {table} \
+         ADD {};`, which the database refuses while a stored value is no envelope",
+        marker.column(),
+        marker.constraint()
+    )
+}
+
+/// A plain column the database holds with the marker of an encrypted one, as the statement
+/// that takes it.
+fn marked_plain(table: &str, marker: SealedColumn<'_>) -> String {
+    format!(
+        "Column '{}' of '{table}' is not encrypted and carries the marker of an encrypted \
+         column; take it with `ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {};`",
+        marker.column(),
+        marker.check_name()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddCheckConstraintChange, DropCheckConstraintChange, SchemaChange};
+    use crate::migration::{SafetyTier, TableCheckConstraint};
+
+    #[test]
+    fn a_marker_the_database_lacks_or_holds_too_many_is_the_statement_that_settles_it() {
+        let marker = TableCheckConstraint::sealed("token");
+        let lacking = SchemaChange::AddCheckConstraint(AddCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: marker.name.clone(),
+            expression: marker.expression.clone(),
+        });
+        assert_eq!(lacking.safety_tier(), SafetyTier::Review);
+        assert_eq!(
+            lacking.description(),
+            "Encrypted column 'token' of 'accounts' lacks its marker; give it with `ALTER TABLE \
+             accounts ADD CONSTRAINT fundamental_sealed_token CHECK (token ~ \
+             '^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"');`, which the database \
+             refuses while a stored value is no envelope"
+        );
+        let left_over = SchemaChange::DropCheckConstraint(DropCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: marker.name,
+            expression: marker.expression,
+        });
+        assert_eq!(left_over.safety_tier(), SafetyTier::Review);
+        assert_eq!(
+            left_over.description(),
+            "Column 'token' of 'accounts' is not encrypted and carries the marker of an \
+             encrypted column; take it with `ALTER TABLE accounts DROP CONSTRAINT IF EXISTS \
+             fundamental_sealed_token;`"
+        );
+    }
+
+    #[test]
+    fn a_declared_check_is_described_as_before() {
+        let added = SchemaChange::AddCheckConstraint(AddCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: "accounts_kind".to_owned(),
+            expression: "kind <> ''".to_owned(),
+        });
+        assert_eq!(
+            added.description(),
+            "Add check constraint 'accounts_kind' to 'accounts'"
+        );
     }
 }
