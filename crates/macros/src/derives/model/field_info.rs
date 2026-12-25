@@ -104,17 +104,17 @@ impl<'a> FieldInfo<'a> {
         Self::is_encrypted_column(self.ty) && self.attrs.in_place.is_none()
     }
 
-    /// Refuses a `rebinding` this field cannot declare. `sql` says the model is stored in
-    /// SQL alone, and `secrets` that it has encrypted fields.
-    pub fn check_rebinding(&self, sql: bool, secrets: bool) -> syn::Result<()> {
+    /// Refuses a `rebinding` this field cannot declare. `stored` says the model is stored in
+    /// `sql` or in `cql`, and `secrets` that it has encrypted fields.
+    pub fn check_rebinding(&self, stored: bool, secrets: bool) -> syn::Result<()> {
         if !self.attrs.rebinding {
             return Ok(());
         }
         let refuse = |why: &str| Err(syn::Error::new_spanned(self.ident, why));
-        if !sql {
+        if !stored {
             return refuse(
                 "`rebinding` moves stored rows from one row binding to another, which only \
-                 the repository of a model stored in `sql` alone does",
+                 the repository of a model stored in `sql` or `cql` does",
             );
         }
         if !secrets {
@@ -132,16 +132,16 @@ impl<'a> FieldInfo<'a> {
         Ok(())
     }
 
-    /// Refuses a conversion in place this field cannot make. `sql` says the model is stored
-    /// in SQL alone.
-    pub fn check_in_place(&self, sql: bool) -> syn::Result<()> {
+    /// Refuses a conversion in place this field cannot make. `stored` says the model is
+    /// stored in `sql` or in `cql`.
+    pub fn check_in_place(&self, stored: bool) -> syn::Result<()> {
         let Some(step) = self.attrs.in_place else {
             return Ok(());
         };
         let refuse = |why: &str| Err(syn::Error::new_spanned(self.ident, why));
-        if !sql {
+        if !stored {
             return refuse(
-                "a column is converted in place only on a model stored in `sql` alone; on \
+                "a column is converted in place only on a model stored in `sql` or `cql`; on \
                  another backend add the new column under another name, move each value to it \
                  through a repository, then retire the old one",
             );
@@ -1023,10 +1023,10 @@ mod tests {
     }
 
     #[test]
-    fn a_conversion_in_place_is_for_a_sql_model_and_one_step_at_a_time() {
+    fn a_conversion_in_place_is_for_a_sql_or_cql_model_and_one_step_at_a_time() {
         let attrs = syn::parse_quote!(#[model(encrypted, sealing)]);
         let refused = in_place("SecretString", attrs, false, false);
-        assert!(refused.contains("stored in `sql` alone"), "{refused}");
+        assert!(refused.contains("stored in `sql` or `cql`"), "{refused}");
         let both: syn::Attribute = syn::parse_quote!(#[model(encrypted, sealing, unsealing)]);
         let refused = FieldAttrs::from_attrs(&[both]).expect_err("refused");
         assert!(refused.to_string().contains("one way at a time"));
@@ -1042,7 +1042,7 @@ mod tests {
         }
         let attrs = syn::parse_quote!(#[model(rebinding)]);
         let refused = in_place("String", attrs, false, true);
-        assert!(refused.contains("stored in `sql` alone"), "{refused}");
+        assert!(refused.contains("stored in `sql` or `cql`"), "{refused}");
         let attrs = syn::parse_quote!(#[model(rebinding)]);
         let refused = in_place("String", attrs, true, false);
         assert!(refused.contains("this model has none"), "{refused}");

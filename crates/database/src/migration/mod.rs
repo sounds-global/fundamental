@@ -28,6 +28,7 @@ mod result;
 mod revision;
 mod safety;
 mod schema_source;
+mod seal_record;
 mod sql;
 mod table;
 
@@ -50,6 +51,7 @@ pub use result::MigrationResult;
 pub use revision::Revision;
 pub use safety::SafetyTier;
 pub use schema_source::ModelSchema;
+pub use seal_record::{SealGuard, SealRecord, SealRefusal, SealStep};
 pub use sql::split_statements;
 pub(crate) use sql::statement_spans;
 

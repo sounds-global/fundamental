@@ -1,14 +1,15 @@
 //! What a table's ciphertexts are sealed to, in a generated migration: the bound columns of
 //! their row, which change only through a rebinding ([`Rebinding`]).
 
-use std::collections::BTreeSet;
-
 use fundamental_core::model::ENVELOPE_PATTERN;
 use fundamental_core::model::sql::Rebinding;
 
 use super::in_place::refusing;
 use super::{Changes, GenerateError, SnapshotTable};
 use crate::migration::StoredAs;
+use crate::migration::seal_record::wording::{
+    REBOUND_AGAIN, REBOUND_ELSEWHERE, binding_changed, binding_misdeclared,
+};
 
 impl SnapshotTable {
     /// The id of the binding its rows are moving to, while it is rebinding.
@@ -41,13 +42,7 @@ impl Changes {
             (None, None) => self.bound_as_before(name, was, table),
             (None, Some(id)) => self.rebinding_entered(name, id, was, table),
             (Some(old), Some(new)) if old == new => {}
-            (Some(_), Some(_)) => self.refuse_rebound(
-                name,
-                "its rows are being rebound, and the models change what they are sealed to \
-                 again; end the rebinding first: run `rebind` until `rebind_pending` answers \
-                 zero, remove `rebinding`, migrate, then declare the next one"
-                    .to_owned(),
-            ),
+            (Some(_), Some(_)) => self.refuse_rebound(name, REBOUND_AGAIN.to_owned()),
             (Some(id), None) => self.rebinding_ended(name, id, was, table),
         }
     }
@@ -73,7 +68,7 @@ impl Changes {
             })
             .collect();
         if !left.is_empty() || !entered.is_empty() {
-            self.refuse_rebound(name, changed(&left, &entered));
+            self.refuse_rebound(name, binding_changed(&left, &entered));
         }
     }
 
@@ -88,7 +83,7 @@ impl Changes {
         if let (Some(had), Some(before)) = (&was.bound, &table.bound_before)
             && had != before
         {
-            self.refuse_rebound(name, misdeclared(had, before));
+            self.refuse_rebound(name, binding_misdeclared(had, before));
             return;
         }
         self.statements.push(format!(
@@ -113,13 +108,7 @@ impl Changes {
         if let (Some(had), Some(has)) = (&was.bound, &table.bound)
             && had != has
         {
-            self.refuse_rebound(
-                name,
-                "its rows were being rebound, and the models now seal them to other columns \
-                 than that rebinding moved them to; remove `rebinding` and change nothing \
-                 else, migrate, then declare the next rebinding"
-                    .to_owned(),
-            );
+            self.refuse_rebound(name, REBOUND_ELSEWHERE.to_owned());
             return;
         }
         let columns = table.envelope_columns();
@@ -135,45 +124,6 @@ impl Changes {
             Rebinding::check_name(id)
         ));
     }
-}
-
-fn listed(columns: impl IntoIterator<Item = impl AsRef<str>>) -> String {
-    let columns: Vec<String> = columns
-        .into_iter()
-        .map(|column| format!("`{}`", column.as_ref()))
-        .collect();
-    columns.join(", ")
-}
-
-fn changed(left: &[&str], entered: &[&str]) -> String {
-    let mut what = Vec::new();
-    if !left.is_empty() {
-        what.push(format!("no longer bound: {}", listed(left)));
-    }
-    if !entered.is_empty() {
-        what.push(format!("newly bound: {}", listed(entered)));
-    }
-    format!(
-        "what its encrypted columns are sealed to changed ({}), and a stored ciphertext opens \
-         only for the bound columns it was sealed to, so no stored value would open again. \
-         Rebind the rows first: keep each column that leaves the binding on the model as \
-         `#[model(unbound, rebinding)]`, mark each that enters it `#[model(rebinding)]`, \
-         migrate, run `rebind` on the model's repository until `rebind_pending` answers zero, \
-         then remove `rebinding`. A column that left the binding is retired, or encrypted, \
-         from then on; a bound column is renamed by adding the new one and retiring the old, \
-         each that way. A column that is to stay out of the binding is `#[model(unbound)]`",
-        what.join("; ")
-    )
-}
-
-fn misdeclared(had: &BTreeSet<String>, before: &BTreeSet<String>) -> String {
-    format!(
-        "the model says its ciphertexts were sealed to {} before this rebinding, and its \
-         migrations sealed them to {}, so no stored value would open. Mark `rebinding` on \
-         exactly the columns that enter or leave the binding, and change no other",
-        listed(before),
-        listed(had)
-    )
 }
 
 /// The statement that refuses while a row of `table` holds, in one of `columns`, an envelope

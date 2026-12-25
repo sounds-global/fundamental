@@ -179,15 +179,15 @@ impl FieldAttrs {
                          - clustering_key - YCQL clustering key\n  \
                          - indexed - Create database index\n  \
                          - encrypted / encrypted = \"key\" - Field-level encryption\n  \
-                         - sealing - On a SecretString that was a String: its stored column is being sealed where it is (sql)\n  \
-                         - unsealing - On a String that was a SecretString: its stored column is being unsealed where it is (sql)\n  \
+                         - sealing - On a SecretString that was a String: its stored column is being sealed where it is (sql, cql)\n  \
+                         - unsealing - On a String that was a SecretString: its stored column is being unsealed where it is (sql, cql)\n  \
                          - column = \"name\" - Custom column name\n  \
                          - label = \"Name\" - Human-readable field label (i18n)\n  \
                          - skip - Skip in serialization\n  \
                          - no_sync - Exclude from offline sync (syncable models)\n  \
                          - owner - Slice scoping column (syncable models)\n  \
                          - unbound - Bookkeeping column left out of the row binding\n  \
-                         - rebinding - The column is entering the row binding, or with unbound leaving it, while `rebind` moves the stored rows (sql)\n  \
+                         - rebinding - The column is entering the row binding, or with unbound leaving it, while `rebind` moves the stored rows (sql, cql)\n  \
                          - erasable - Column an erasure may clear, left out of an outbox seal\n  \
                          - r#enum - Enum field (stored as string, parsed via FromStr)\n  \
                          - variant - A `Variant`, stored as its value\n  \

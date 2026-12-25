@@ -1,7 +1,7 @@
 //! Migration error types.
 
 use super::generate::SchemaDifference;
-use super::{LedgerError, LintsError};
+use super::{LedgerError, LintsError, SealRefusal};
 use super::{SchemaChange, SchemaDrift};
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
@@ -195,6 +195,12 @@ pub enum MigrationError {
     /// migrator built with `lints!()?` does not start.
     #[error(transparent)]
     Lints(#[from] LintsError),
+
+    /// The models change what a table's encrypted columns hold, or are sealed to, in a way
+    /// that would leave stored values unread, on a store where the migrator keeps that
+    /// record. Nothing was applied.
+    #[error(transparent)]
+    Seal(#[from] SealRefusal),
 }
 
 #[cfg(test)]

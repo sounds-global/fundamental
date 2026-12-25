@@ -12,37 +12,72 @@ use super::{CqlRepository, parse_lwt_result};
 use crate::{CqlError, CqlResult, FromRow, ToRow};
 
 /// One `Secret` column, ready to be read.
-struct Column {
-    name: &'static str,
+pub(super) struct Column {
+    pub(super) name: &'static str,
     /// The id of the key the column is sealed under today.
-    key_id: &'static str,
+    pub(super) key_id: &'static str,
     /// Where the column's envelope is in a scanned row.
-    at: usize,
+    pub(super) at: usize,
     /// Where the seconds the column still has to live are in a scanned row.
-    ttl_at: usize,
+    pub(super) ttl_at: usize,
 }
 
-/// One stale value that opened, and what replaces it.
-struct Rewrite {
-    column: &'static str,
-    key: Vec<CqlValue>,
-    old: String,
-    new: String,
+/// One stored value that is rewritten, and what replaces it.
+pub(super) struct Rewrite {
+    pub(super) column: &'static str,
+    pub(super) key: Vec<CqlValue>,
+    pub(super) old: String,
+    pub(super) new: String,
     /// The seconds the stored value still has to live, which the new one is written with.
-    ttl: Option<i32>,
+    pub(super) ttl: Option<i32>,
 }
 
-/// What a reseal reads of `M`: its `Secret` columns, and where its key is in a scanned row.
-struct Layout {
-    columns: Vec<Column>,
+impl Rewrite {
+    /// `new` in place of the value `row` holds under `column`, with the time that one has
+    /// left to live.
+    pub(super) fn of(layout: &Layout, row: &Row, column: &Column, new: String) -> CqlResult<Self> {
+        Ok(Self {
+            column: column.name,
+            key: layout.key_of(row)?,
+            old: stored(row, column).unwrap_or_default().to_owned(),
+            new,
+            ttl: ttl_of(row, column),
+        })
+    }
+}
+
+/// What a rewrite reads of `M`: the columns it rewrites, and where its key is in a scanned
+/// row.
+pub(super) struct Layout {
+    pub(super) columns: Vec<Column>,
     /// The key columns, partition key first, each with its place in a scanned row.
     key: Vec<(&'static str, usize)>,
 }
 
 impl Layout {
-    /// The layout of `M`, or `None` for a model with no `Secret` column.
-    fn of<M: Model + CqlModel + ToRow>() -> CqlResult<Option<Self>> {
-        if M::secret_columns().is_empty() {
+    /// The layout a reseal of `M` reads, or `None` when it has nothing to reseal: no `Secret`
+    /// column, or none that holds envelopes only under one binding.
+    fn resealable<M: Model + CqlModel + ToRow>() -> CqlResult<Option<Self>> {
+        // While its rows are rebound they are sealed to two sets of columns, and `rebind`
+        // seals each under its key's current version as it goes.
+        if M::rebinding().is_some() {
+            return Ok(None);
+        }
+        // A column in transition holds plain values too, and is converted by its own run.
+        let moving = |name: &&str| {
+            M::sealing_columns().contains(name) || M::unsealing_columns().contains(name)
+        };
+        let settled = M::secret_columns().iter();
+        Self::of::<M>(settled.filter(|(name, _)| !moving(name)).copied())
+    }
+
+    /// The layout that reads `columns` of `M`, each with the id of its key, or `None` when
+    /// there are none.
+    pub(super) fn of<M: CqlModel + ToRow>(
+        columns: impl Iterator<Item = (&'static str, &'static str)>,
+    ) -> CqlResult<Option<Self>> {
+        let columns: Vec<(&'static str, &'static str)> = columns.collect();
+        if columns.is_empty() {
             return Ok(None);
         }
         let place = |name: &'static str| {
@@ -50,8 +85,8 @@ impl Layout {
             at.ok_or_else(|| CqlError::row_conversion(format!("{} has no column {name}", M::TABLE)))
         };
         let width = M::columns().len();
-        let columns = M::secret_columns()
-            .iter()
+        let columns = columns
+            .into_iter()
             .enumerate()
             .map(|(index, (name, key_id))| {
                 Ok(Column {
@@ -112,8 +147,8 @@ impl Layout {
     }
 }
 
-/// The envelope `row` holds under `column`, if it holds one.
-fn stored<'r>(row: &'r Row, column: &Column) -> Option<&'r str> {
+/// The text `row` holds under `column`, if it holds one.
+pub(super) fn stored<'r>(row: &'r Row, column: &Column) -> Option<&'r str> {
     let value = row.columns.get(column.at)?.as_ref()?;
     value.as_text().map(String::as_str)
 }
@@ -234,13 +269,7 @@ where
                 continue;
             };
             if let Some(new) = resealed::<M>(keys, column, old, parts.as_ref(), report) {
-                rewrites.push(Rewrite {
-                    column: column.name,
-                    key: layout.key_of(row)?,
-                    old: old.to_owned(),
-                    new,
-                    ttl: ttl_of(row, column),
-                });
+                rewrites.push(Rewrite::of(layout, row, column, new)?);
             }
         }
     }
@@ -270,24 +299,74 @@ where
     /// error.
     #[instrument(level = "debug", skip(self), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
     pub async fn stale(&self) -> CqlResult<u64> {
-        let Some(layout) = Layout::of::<M>()? else {
+        let Some(layout) = Layout::resealable::<M>()? else {
             return Ok(0);
         };
         let keys = keys_for::<M>(self.key_manager.as_deref(), &layout.columns)?;
-        let mut stale = 0_u64;
+        self.count_rows("stale", &layout, |row| is_stale(keys, &layout.columns, row))
+            .await
+    }
+
+    /// How many rows of the table `counts` says yes to, read a page at a time.
+    pub(super) async fn count_rows(
+        &self,
+        operation: &'static str,
+        layout: &Layout,
+        counts: impl Fn(&Row) -> bool,
+    ) -> CqlResult<u64> {
+        let mut counted = 0_u64;
         let mut paging = PagingState::start();
         loop {
-            let page = self.scan_page(&layout, ResealOptions::DEFAULT_BATCH_SIZE, paging);
-            let (rows, next) = self.timed("stale", page).await?;
-            let found = rows
-                .iter()
-                .filter(|row| is_stale(keys, &layout.columns, row));
-            stale += u64::try_from(found.count()).unwrap_or(u64::MAX);
+            let page = self.scan_page(layout, ResealOptions::DEFAULT_BATCH_SIZE, paging);
+            let (rows, next) = self.timed(operation, page).await?;
+            let found = rows.iter().filter(|row| counts(row));
+            counted += u64::try_from(found.count()).unwrap_or(u64::MAX);
             match next {
                 Some(state) => paging = state,
-                None => return Ok(stale),
+                None => return Ok(counted),
             }
         }
+    }
+
+    /// Reads the whole table, a batch a page, and stores what `plan` makes of each page: one
+    /// conditional write a value, counted as skipped when the value read is no longer the
+    /// one stored.
+    pub(super) async fn rewrite_pages(
+        &self,
+        operation: &'static str,
+        layout: &Layout,
+        options: &ResealOptions,
+        mut plan: impl FnMut(&[Row], &mut ResealReport) -> CqlResult<Vec<Rewrite>>,
+    ) -> CqlResult<ResealReport> {
+        let mut report = ResealReport::new();
+        let mut paging = PagingState::start();
+        while options.allows_another_batch(report.batches()) {
+            let page = self.scan_page(layout, options.batch_size(), paging);
+            let (rows, next) = self.timed(operation, page).await?;
+            let failed = report.failed();
+            let rewrites = plan(&rows, &mut report)?;
+            let read = u64::try_from(rewrites.len()).unwrap_or(u64::MAX);
+            let rewritten = self.timed(operation, self.rewrite(layout, &rewrites));
+            let rewritten = rewritten.await?;
+            report.record_rewritten(rewritten);
+            report.record_skipped(read.saturating_sub(rewritten));
+            report.record_batch();
+            info!(
+                operation,
+                batch = report.batches(),
+                rows = rows.len(),
+                rewritten,
+                skipped = read.saturating_sub(rewritten),
+                failed = report.failed() - failed,
+                "rewrote a batch of stored values"
+            );
+            let Some(state) = next else {
+                report.mark_complete();
+                break;
+            };
+            paging = state;
+        }
+        Ok(report)
     }
 
     /// Seals every [stale](Self::stale) value again, under its column's key id at that key's
@@ -316,39 +395,16 @@ where
     /// whether a write applied. The values written before an error stay written.
     #[instrument(level = "debug", skip(self, options), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
     pub async fn reseal(&self, options: &ResealOptions) -> CqlResult<ResealReport> {
-        let mut report = ResealReport::new();
-        let Some(layout) = Layout::of::<M>()? else {
+        let Some(layout) = Layout::resealable::<M>()? else {
+            let mut report = ResealReport::new();
             report.mark_complete();
             return Ok(report);
         };
         let keys = keys_for::<M>(self.key_manager.as_deref(), &layout.columns)?;
-        let mut paging = PagingState::start();
-        while options.allows_another_batch(report.batches()) {
-            let page = self.scan_page(&layout, options.batch_size(), paging);
-            let (rows, next) = self.timed("reseal_scan", page).await?;
-            let failed = report.failed();
-            let rewrites = opened::<M>(keys, &layout, &rows, &mut report)?;
-            let read = u64::try_from(rewrites.len()).unwrap_or(u64::MAX);
-            let rewritten = self.timed("reseal", self.rewrite(&layout, &rewrites));
-            let rewritten = rewritten.await?;
-            report.record_rewritten(rewritten);
-            report.record_skipped(read.saturating_sub(rewritten));
-            report.record_batch();
-            info!(
-                batch = report.batches(),
-                rows = rows.len(),
-                rewritten,
-                skipped = read.saturating_sub(rewritten),
-                failed = report.failed() - failed,
-                "resealed a batch"
-            );
-            let Some(state) = next else {
-                report.mark_complete();
-                break;
-            };
-            paging = state;
-        }
-        Ok(report)
+        self.rewrite_pages("reseal", &layout, options, |rows, report| {
+            opened::<M>(keys, &layout, rows, report)
+        })
+        .await
     }
 
     /// One page of the table, and where the next one starts when there is one.
