@@ -123,6 +123,24 @@ impl<'a> SuperField<'a> {
         }
     }
 
+    /// The subtype's `each_sealed_label`: the labels its supertype's ciphertexts are bound to,
+    /// which its instances hold too, then its own.
+    pub(super) fn each_sealed_label(&self, core: &TokenStream) -> TokenStream {
+        let model = self.model(core);
+        let own = self.owner.model_trait(core);
+        quote! {
+            fn each_sealed_label(visit: &mut dyn ::core::ops::FnMut(&'static str)) {
+                #model::each_sealed_label(visit);
+                if !<Self as #own>::SEALED.is_empty() {
+                    visit(<Self as #own>::TYPE.label);
+                    for label in <Self as #own>::SEALED {
+                        visit(label);
+                    }
+                }
+            }
+        }
+    }
+
     /// The check that an abstract `subtype` has an abstract supertype, reported at `at`, where
     /// `abstract` is written.
     pub(super) fn abstract_check(

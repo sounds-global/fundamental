@@ -119,7 +119,7 @@ impl TypeqlSchema {
             self.attributes.extend_from_slice(ancestors);
         }
         self.changed(E::TYPE.label, E::ATTRIBUTES, &E::CHANGES);
-        self.seals(E::TYPE.label, E::SEALED);
+        E::each_sealed_label(&mut |label| self.seals(label));
         self.entity_type(E::TYPE)
     }
 
@@ -131,7 +131,7 @@ impl TypeqlSchema {
             self.attributes.extend_from_slice(ancestors);
         }
         self.changed(R::TYPE.label, R::ATTRIBUTES, &R::CHANGES);
-        self.seals(R::TYPE.label, R::SEALED);
+        R::each_sealed_label(&mut |label| self.seals(label));
         self.relation_type(R::TYPE)
     }
 
@@ -164,12 +164,11 @@ impl TypeqlSchema {
         }
     }
 
-    /// Notes that the type labelled `label` stores encrypted fields under `sealed`: their
-    /// ciphertexts are bound to these labels.
-    fn seals(&mut self, label: &'static str, sealed: &[&'static str]) {
-        if !sealed.is_empty() {
+    /// Notes that ciphertexts are bound to `label`: a type with an encrypted field, or the
+    /// attribute type of one.
+    fn seals(&mut self, label: &'static str) {
+        if !self.sealed.contains(&label) {
             self.sealed.push(label);
-            self.sealed.extend_from_slice(sealed);
         }
     }
 
@@ -692,7 +691,8 @@ mod tests {
     #[test]
     fn a_label_ciphertexts_are_bound_to_is_not_renamed() {
         let mut sealed = schema();
-        sealed.seals("person", &["name"]);
+        sealed.seals("person");
+        sealed.seals("name");
 
         let (label, reason) = invalid_in(&sealed.clone().renamed("user", "person"));
         assert_eq!(label, "person");

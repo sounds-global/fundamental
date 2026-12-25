@@ -221,7 +221,7 @@ An encrypted field is the exception: its ciphertext is bound to the label of its
 the label of its attribute, so under a new label no stored secret would decrypt. `was` on an
 encrypted field, or on a type that has one, does not compile, and the registry refuses
 [`TypeqlSchema::renamed`](crate::migration::TypeqlSchema::renamed) for those labels
-(`TYPEQL_MIG_001`). Keep the old label with `name = "…"` when the Rust name changes, or add
+(`TYPEQL_MIG_001`), a supertype's included once any of its subtypes is registered. Keep the old label with `name = "…"` when the Rust name changes, or add
 a new field or type and move the secrets to it by reading and writing them.
 
 # What the server will not do

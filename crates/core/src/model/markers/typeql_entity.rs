@@ -59,6 +59,18 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
     /// migration renames neither while this is not empty.
     const SEALED: &'static [&'static str] = &[];
 
+    /// Hands `visit` every label the ciphertexts an instance holds are bound to: this type's
+    /// label and its [`SEALED`](Self::SEALED) when it has encrypted fields, and, for a subtype,
+    /// those of its supertypes first, whose fields its instances hold too.
+    fn each_sealed_label(visit: &mut dyn FnMut(&'static str)) {
+        if !Self::SEALED.is_empty() {
+            visit(Self::TYPE.label);
+            for label in Self::SEALED {
+                visit(label);
+            }
+        }
+    }
+
     /// How an instance is soft-deleted: the marker attribute `#[entity(soft_delete)]` declares,
     /// or the one a supertype does. A default read leaves out an instance that owns it; the
     /// marker is among [`TYPE`](Self::TYPE)'s `owns` and [`ATTRIBUTES`](Self::ATTRIBUTES), after

@@ -305,6 +305,10 @@ fn declared_tokens(
     let changes = attrs.declared.changes(core, &were, &roles_were);
     let domain = attrs.declared.domain(core);
     let sealed = EntityField::sealed_const(&parts.owned);
+    let sealed_labels = parts
+        .parent
+        .as_ref()
+        .map(|parent| parent.each_sealed_label(core));
     quote! {
         const ATTRIBUTE_ANCESTORS: &'static [&'static [#typeql::AttributeType]] =
             &[#(#attribute_ancestors),*];
@@ -312,6 +316,8 @@ fn declared_tokens(
         #changes
 
         #sealed
+
+        #sealed_labels
 
         #soft_delete
 

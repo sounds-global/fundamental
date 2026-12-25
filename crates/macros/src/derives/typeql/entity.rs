@@ -222,6 +222,7 @@ fn entity_impl(
     let changes = attrs.declared.changes(core, &were, &[]);
     let domain = attrs.declared.domain(core);
     let sealed = EntityField::sealed_const(fields);
+    let sealed_labels = parent.map(|parent| parent.each_sealed_label(core));
     let values = values_impl(fields, parent, core);
 
     quote! {
@@ -250,6 +251,8 @@ fn entity_impl(
             #changes
 
             #sealed
+
+            #sealed_labels
 
             #soft_delete
 

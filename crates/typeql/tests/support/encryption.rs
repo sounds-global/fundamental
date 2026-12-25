@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fundamental_core::Error as _;
+use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::{SealRefusal, Value};
 use fundamental_core::secrets::{SecretBytes, SecretString};
 use fundamental_db::{
@@ -19,6 +20,7 @@ use fundamental_encryption::{
     decode_envelope,
 };
 use fundamental_macros::{Entity, Relation};
+use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema};
 use fundamental_typeql::{
     Concept, Query, Snapshot, TypeqlConnections, TypeqlError, TypeqlPool, TypeqlResult,
 };
@@ -544,4 +546,44 @@ pub async fn a_registry_hands_its_key_manager_to_the_pools_it_serves(pool: Typeq
 
     let found = patients.find(&ada.id).await.expect("read");
     assert_eq!(found.as_ref().map(exposed), Some(exposed(&ada)));
+}
+
+/// The label `renamed_to` is refused under, when the registry says it was once `old`.
+fn refused_rename(schema: &TypeqlSchema, old: &str, renamed_to: &str) -> String {
+    match schema.clone().renamed(old, renamed_to).model() {
+        Err(TypeqlMigrationError::InvalidSchema { label, reason }) => {
+            assert!(reason.contains("ciphertexts"), "{reason}");
+            label
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// A subtype's instances hold its supertype's ciphertexts, so the subtype's model alone tells
+/// the registry what cannot be renamed, with the supertype written out by hand.
+#[test]
+fn a_supertype_whose_secrets_a_subtype_holds_is_not_renamed() {
+    let patient = <Patient as TypeqlEntity>::TYPE;
+    let by_hand = <Patient as TypeqlEntity>::ATTRIBUTES
+        .iter()
+        .fold(TypeqlSchema::new().entity_type(patient), |schema, owned| {
+            schema.attribute_type(*owned)
+        });
+    let schema = by_hand
+        .entity::<Inpatient>()
+        .entity::<Doctor>()
+        .relation::<Treatment>();
+    assert!(schema.model().is_ok());
+
+    assert_eq!(refused_rename(&schema, "person", patient.label), "patient");
+    let diagnosis = "patient-diagnosis";
+    assert_eq!(
+        refused_rename(&schema, "patient-illness", diagnosis),
+        diagnosis
+    );
+    assert_eq!(
+        refused_rename(&schema, "admitted", "inpatient"),
+        "inpatient"
+    );
+    assert!(schema.renamed("physician", "doctor").model().is_ok());
 }
