@@ -15,6 +15,7 @@ use fundamental_secrets::{LeasedCredential, RenewerHandle, VaultClient, spawn_db
 use tracing::{info, warn};
 
 use crate::sealer::Sealer;
+use crate::unconnected_backend::UnconnectedBackend;
 use crate::{
     Backend as _, DriverBackend, TypeqlConfig, TypeqlError, TypeqlPool, TypeqlRelationRepository,
     TypeqlRepository, TypeqlResult,
@@ -94,9 +95,10 @@ impl TypeqlConnections {
     ///
     /// # Errors
     /// [`TypeqlError::Config`] when an instance leases its credentials
-    /// ([`CredentialSource::VaultDynamic`]) and `vault` is `None` or cannot mint them, or its
-    /// database does not exist; [`TypeqlError::Connection`] when a server does not answer.
-    /// The leases already taken are revoked.
+    /// ([`CredentialSource::VaultDynamic`]) and `vault` is `None`, or its database does not
+    /// exist; [`TypeqlError::CredentialUnleased`] when the vault cannot be reached or refuses
+    /// the lease; [`TypeqlError::Connection`] when a server does not answer. The leases
+    /// already taken are revoked.
     pub async fn from_settings(
         settings: &DatabaseSettings,
         environment: Environment,
@@ -124,6 +126,31 @@ impl TypeqlConnections {
                 Some(domain) => drop(registry.named.insert(domain.clone(), pool)),
                 None => registry.default = Some(pool),
             }
+        }
+        Ok(registry)
+    }
+
+    /// The registry [`from_settings`](Self::from_settings) would build, every setting checked
+    /// and nothing connected, so a deploy refuses a bad release before restarting.
+    ///
+    /// Each pool it holds answers every transaction and health check with
+    /// [`TypeqlError::Connection`]: it is there to be handed out, not used.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Config`] naming the instance and what is refused: credentials that are
+    /// missing, an address or a CA certificate that cannot be read, or an instance that leases
+    /// its credentials from Vault, which only connecting asks for.
+    pub fn unconnected(
+        settings: &DatabaseSettings,
+        environment: Environment,
+    ) -> TypeqlResult<Self> {
+        let mut registry = Self::new(None, HashMap::new());
+        if let Some(instance) = &settings.typeql {
+            registry.default = Some(unconnected_pool(DEFAULT_DOMAIN, instance, environment)?);
+        }
+        for (domain, instance) in settings.named.iter().flat_map(|named| &named.typeql) {
+            let pool = unconnected_pool(domain, instance, environment)?;
+            registry.named.insert(domain.clone(), pool);
         }
         Ok(registry)
     }
@@ -345,9 +372,7 @@ async fn connect_pool(
         ),
     })?;
     let minted = vault.dynamic_db_creds(mount, role).await;
-    let credential = minted.map_err(|error| TypeqlError::Config {
-        reason: format!("no credential could be leased (mount='{mount}', role='{role}'): {error}"),
-    })?;
+    let credential = minted.map_err(|source| TypeqlError::CredentialUnleased { source })?;
     let backend = match connect_leased(&config, &credential).await {
         Ok(backend) => backend,
         Err(error) => {
@@ -380,6 +405,29 @@ async fn connect_pool(
         rebuild,
     ));
     Ok(TypeqlPool::from_backend(backend).configured(&config))
+}
+
+/// The pool of the instance `domain` as it would open, checked and never connected.
+fn unconnected_pool(
+    domain: &str,
+    settings: &TypeqlSettings,
+    environment: Environment,
+) -> TypeqlResult<TypeqlPool> {
+    let refused = |reason: String| TypeqlError::Config {
+        reason: format!("the `{domain}` connection: {reason}"),
+    };
+    if let CredentialSource::VaultDynamic { mount, role } = &settings.credentials {
+        return Err(refused(format!(
+            "its credential is leased from Vault (mount='{mount}', role='{role}'), which only \
+             connecting asks for"
+        )));
+    }
+    let config = TypeqlConfig::from_settings(settings, environment);
+    DriverBackend::check(&config).map_err(|error| match error {
+        TypeqlError::Config { reason } => refused(reason),
+        other => refused(other.to_string()),
+    })?;
+    Ok(TypeqlPool::from_backend(UnconnectedBackend::new(&config.database)).configured(&config))
 }
 
 /// A backend connected as `credential`, whose database answered.

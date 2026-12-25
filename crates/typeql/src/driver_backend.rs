@@ -87,6 +87,25 @@ impl DriverBackend {
         })
     }
 
+    /// Whether `config` could open a connection, as far as that is known without a server:
+    /// its credentials are there, its address reads and its CA certificate can be read.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Config`] saying which of those is refused.
+    pub(crate) fn check(config: &TypeqlConfig) -> TypeqlResult<()> {
+        if !config.has_credentials() {
+            return Err(TypeqlError::Config {
+                reason: "a username and a password are required".to_owned(),
+            });
+        }
+        Addresses::try_from_address_str(config.address.as_str()).map_err(|error| {
+            TypeqlError::Config {
+                reason: format!("the address cannot be read: {error}"),
+            }
+        })?;
+        tls_of(&config.tls).map(drop)
+    }
+
     /// Reconnects as `username`, and moves every clone of this backend onto the new
     /// connection.
     ///

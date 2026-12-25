@@ -338,6 +338,7 @@ pub mod test_support;
 mod transaction;
 mod transaction_kind;
 mod typeql_tls;
+mod unconnected_backend;
 
 pub use answer::Answer;
 pub use backend::Backend;

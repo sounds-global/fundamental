@@ -4,6 +4,7 @@ use fundamental_core::AnyError;
 use fundamental_core::model::typeql::{DecodeRefusal, SealRefusal};
 use fundamental_db::DatabaseError;
 use fundamental_macros::Error;
+use fundamental_secrets::SecretError;
 
 /// What can go wrong talking to TypeDB.
 ///
@@ -417,6 +418,22 @@ pub enum TypeqlError {
     ResealInTransaction {
         /// The label of the entity or relation type.
         entity: &'static str,
+    },
+
+    /// No database credential could be leased from the credential source a connection names:
+    /// the vault could not be reached, or it refused the lease. Nothing was connected.
+    ///
+    /// It answers 503 and is not retryable whatever its cause; the cause keeps its own code and
+    /// `retryable` flag in the chain.
+    #[error(
+        code = "TYPEQL_033",
+        message = "No database credential could be leased from the credential source",
+        status = 503
+    )]
+    CredentialUnleased {
+        /// Why the credential source gave no credential.
+        #[source]
+        source: SecretError,
     },
 }
 
