@@ -1,5 +1,7 @@
 //! Type-safe CRUD repository for YSQL-bound models.
 
+mod reseal;
+
 use fundamental_db::SchemaName;
 use std::future::Future;
 use std::marker::PhantomData;
