@@ -960,6 +960,30 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 quote! {}
             };
 
+            // What a reseal binds a stored envelope to, read from the bound columns alone: no
+            // secret is opened, so it answers for a row whose key is not held.
+            let from_row_parts_fn = if has_secret {
+                let bound_locals: Vec<_> = bound_fields
+                    .iter()
+                    .map(|f| {
+                        let local = local_of(f);
+                        let ty = f.ty;
+                        let value = gen_from_row_value(f);
+                        quote! { let #local: #ty = #value; }
+                    })
+                    .collect();
+                quote! {
+                    fn row_bound_parts(
+                        row: &#sql::sqlx::postgres::PgRow,
+                    ) -> #sql::SqlResult<#enc::RowParts> {
+                        #(#bound_locals)*
+                        ::core::result::Result::Ok(::std::vec![#(#from_row_bound_parts),*])
+                    }
+                }
+            } else {
+                quote! {}
+            };
+
             let from_row_impl = if struct_attrs.no_from_row {
                 quote! {}
             } else if needs_key_manager {
@@ -987,6 +1011,8 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                                 #(#from_row_skipped,)*
                             })
                         }
+
+                        #from_row_parts_fn
                     }
                 }
             } else {
@@ -2401,6 +2427,22 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     }
                 })
                 .collect();
+            // What a reseal binds a stored envelope to, read from the bound columns alone.
+            let cql_bound_locals: Vec<proc_macro2::TokenStream> = cql_persisted
+                .iter()
+                .filter(|(_, f)| bound_fields.iter().any(|bound| bound.ident == f.ident))
+                .map(|(idx, f)| {
+                    let local = cql_local_of(f);
+                    let ty = f.ty;
+                    let col_name = f
+                        .attrs
+                        .column
+                        .clone()
+                        .unwrap_or_else(|| f.ident.to_string());
+                    let value = FieldInfo::cql_from_row_value_extraction(f.ty, *idx, &col_name);
+                    quote! { let #local: #ty = #value; }
+                })
+                .collect();
             let cql_fields_from_locals: Vec<proc_macro2::TokenStream> = cql_persisted
                 .iter()
                 .map(|(_, f)| {
@@ -2531,6 +2573,13 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                                 #(#cql_fields_from_locals,)*
                                 #(#from_row_skipped,)*
                             })
+                        }
+
+                        fn row_bound_parts(
+                            cols: &[::core::option::Option<#cql::scylla::value::CqlValue>],
+                        ) -> #cql::CqlResult<#enc::RowParts> {
+                            #(#cql_bound_locals)*
+                            ::core::result::Result::Ok(::std::vec![#(#cql_bound_parts_from_locals),*])
                         }
                     }
                 }

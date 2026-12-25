@@ -1,6 +1,6 @@
 //! Reading Rust types back out of YCQL rows.
 
-use fundamental_encryption::KeyManager;
+use fundamental_encryption::{KeyManager, RowParts};
 
 use crate::CqlResult;
 use scylla::value::{CqlValue, Row};
@@ -108,5 +108,19 @@ pub trait FromRow: Sized {
     fn from_row_encrypted(row: Row, enc: Option<&KeyManager>) -> CqlResult<Self> {
         let _ = enc;
         Self::from_row(row)
+    }
+
+    /// What the `Secret` columns of a row are bound to: the name and the bytes of each
+    /// row-bound column, `None` for a null, from the row's `columns` in `SELECT` order. It
+    /// reads the bound columns alone and opens no secret, so it answers for a row whose key is
+    /// not held: what a reseal authenticates a stored envelope with. Empty for a model with no
+    /// `Secret` column.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a bound column cannot be read.
+    fn row_bound_parts(columns: &[Option<CqlValue>]) -> CqlResult<RowParts> {
+        let _ = columns;
+        Ok(Vec::new())
     }
 }
