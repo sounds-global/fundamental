@@ -105,13 +105,14 @@ fn a_typedb_model_refuses_declarations_that_do_not_hold() {
 }
 
 /// Hand-written TypeQL is checked where it is written: text TypeDB's grammar refuses, a schema
-/// query, a path no model declares, a value TypeDB cannot hold, and a row that reads a variable
-/// its query does not select do not compile.
+/// query, a comparison of two constants, a path no model declares, a value TypeDB cannot hold,
+/// and a row that reads a variable its query does not select do not compile.
 #[test]
 fn a_written_query_refuses_what_typedb_and_its_models_do_not_hold() {
     let cases = trybuild::TestCases::new();
     cases.compile_fail("tests/compile_fail/no_written_query_that_is_not_typeql.rs");
     cases.compile_fail("tests/compile_fail/no_schema_query_written_by_hand.rs");
+    cases.compile_fail("tests/compile_fail/no_written_query_comparing_two_constants.rs");
     cases.compile_fail("tests/compile_fail/no_written_query_naming_what_no_model_declares.rs");
     cases.compile_fail("tests/compile_fail/no_written_query_binding_what_typedb_cannot_hold.rs");
     cases.compile_fail("tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs");

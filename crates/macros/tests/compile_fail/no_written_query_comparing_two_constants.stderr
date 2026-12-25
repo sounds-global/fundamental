@@ -1,0 +1,19 @@
+error: `1 == 0` compares two constants, and that crashes TypeDB 3.15.0: its planner panics on a comparison of two literals, which ends a server. Bind one side to a variable with `let`, as in `let $x = 1; $x == 0;`, or drop the statement
+  --> tests/compile_fail/no_written_query_comparing_two_constants.rs:7:13
+   |
+ 7 |       let _ = typeql! {
+   |  _____________^
+ 8 | |         match $p isa person; 1 == 0;
+ 9 | |         select $p;
+10 | |     };
+   | |_____^
+   |
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `'a' like 'a'` compares two constants, and that crashes TypeDB 3.15.0: its planner panics on a comparison of two literals, which ends a server. Bind one side to a variable with `let`, as in `let $x = 1; $x == 0;`, or drop the statement
+  --> tests/compile_fail/no_written_query_comparing_two_constants.rs:11:13
+   |
+11 |     let _ = typeql!("match $p isa person; not { 'a' like 'a'; }; select $p;");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -9,7 +9,7 @@ mod scripts;
 use std::sync::Arc;
 
 use fundamental_core::model::typeql::Value;
-use fundamental_typeql::{Query, TransactionKind, TypeqlError};
+use fundamental_typeql::{Query, TransactionKind, TypeqlError, TypeqlPool};
 use fundamental_typeql_memory::MemoryTypedb;
 use scripts::script::{play_script, scripts};
 use tokio::task::JoinSet;
@@ -263,6 +263,9 @@ async fn a_fetch_answers_documents_and_a_decimal_is_read_only_in_one() {
 
 /// TypeDB 3.15.0's planner asserts that a comparison has a variable in it. A server does not
 /// survive the panic; here it is one failed query.
+///
+/// `typeql!` refuses such a comparison because of this. When a TypeDB upgrade makes this test
+/// fail, the engine answers it, and that refusal and its tests can go.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_comparison_of_two_constants_is_one_failed_query_and_not_a_crash() {
     let pool = MemoryTypedb::new().expect("a memory database").pool();
@@ -282,6 +285,78 @@ async fn a_comparison_of_two_constants_is_one_failed_query_and_not_a_crash() {
     let after = pool.begin(TransactionKind::Read).await.expect("begun");
     let answer = after.query(&Query::new("match entity $t;")).await;
     assert_eq!(answer.expect("the database still answers").into_rows(), []);
+}
+
+/// Whether the engine panics on `query`, asked in a transaction of its own.
+async fn panics(pool: &TypeqlPool, query: Query) -> bool {
+    let tx = pool.begin(TransactionKind::Read).await.expect("begun");
+    match tx.query(&query).await {
+        Err(TypeqlError::Server { detail, .. }) => detail.contains("num_input_variables > 0"),
+        Ok(_) => false,
+        Err(other) => panic!("{}: {other:?}", query.body()),
+    }
+}
+
+/// The shapes `typeql!` refuses are the ones the engine panics on: two bare literals, with any
+/// comparator, in any pattern. When an upgrade answers one of them, this fails, and the macro's
+/// refusal can be narrowed or dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_literals_compared_panic_the_engine_wherever_they_stand() {
+    let pool = MemoryTypedb::new().expect("a memory database").pool();
+
+    for text in [
+        "match 1 == 1;",
+        "match 1 != 0;",
+        "match 1 < 2;",
+        "match 1 >= 2;",
+        "match \"a\" like \"a\";",
+        "match \"ab\" contains \"a\";",
+        "match true == true;",
+        "match -1 == -1;",
+        "match let $x = 1; 1 == 1;",
+        "match let $x = 1; { 1 == 1; };",
+        "match not { 1 == 0; };",
+        "match { 1 == 1; } or { 1 == 0; };",
+        "match try { 1 == 1; };",
+        "match let $x = 1; match 1 == 1;",
+        "match let $x = 1; fetch { \"x\": [ match 1 == 1; fetch { \"n\": $x }; ] };",
+        "with fun f() -> integer: match 1 == 1; let $x = 1; return first $x; \
+         match let $y = f();",
+    ] {
+        assert!(panics(&pool, Query::new(text)).await, "{text}");
+    }
+}
+
+/// What `typeql!` lets through is answered: a variable on a side, a value bound by `given`
+/// included, as `typeql!` lowers `{a} == {b}`, or an expression on a side.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_with_a_variable_or_an_expression_on_a_side_is_answered() {
+    let pool = MemoryTypedb::new().expect("a memory database").pool();
+
+    for text in [
+        "match let $x = 1; $x == 0;",
+        "match let $x = 1; 1 == $x;",
+        "match (1) == 1;",
+        "match 1 == 1 + 1;",
+        "match abs(1) == 1;",
+        "match not { 1 + 0 == 0; };",
+        "with fun f($a: integer, $b: integer) -> integer: match $a == $b; return first $a; \
+         match let $y = f(1, 1);",
+    ] {
+        assert!(!panics(&pool, Query::new(text)).await, "{text}");
+    }
+    for text in [
+        "match $a == $b;",
+        "match $a == 1;",
+        "match not { $a == $b; };",
+        "match { $a == $b; } or { $a == 2; };",
+        "match try { $a == $b; };",
+    ] {
+        let query = Query::new(text)
+            .bind("a", Value::Integer(1))
+            .bind("b", Value::Integer(1));
+        assert!(!panics(&pool, query).await, "{text}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -27,6 +27,9 @@ pub struct Query {
 
 impl Query {
     /// A query of `body`, the TypeQL text without a `given` stage, and no bound value.
+    ///
+    /// The text is not checked here: a comparison of two literals (`match 1 == 0;`) crashes a
+    /// TypeDB 3.15.0 server, and only `typeql!` refuses one, so write a query with it.
     #[must_use]
     pub fn new(body: impl Into<String>) -> Self {
         Self {
