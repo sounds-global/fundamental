@@ -104,11 +104,13 @@ fundamental::migrate_main! {
     app = "main",
     migrations_dir = "apps/main/migrations",
     guard = MigrationGuard::unenforced(),
-    typeql = (connect_typedb(app).await?, my_app::graph::schema),
+    typeql = (fundamental::app::typeql_pool(app, "default").await?, my_app::graph::schema),
 }
 ```
 
-`typeql` takes a pool and the registry function. See
+`typeql` takes a pool and the registry function. `fundamental::app::typeql_pool` opens the
+pool the app's settings declare, as the app opens it when it serves: the same TLS posture,
+and a leased credential from the same vault. Any other `TypeqlPool` does as well. See
 [`migrate_main!`](macro@fundamental_macros::migrate_main).
 
 ## 5. Run

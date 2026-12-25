@@ -20,6 +20,7 @@ the engine is.
 | Inheritance | none | none | `#[entity(sub)]`: a subtype owns and plays all its supertype does |
 | Settings | `[database.sql]` | `[database.cql]` | `[database.typeql]` |
 | Pool | `SqlPool` | `CqlPool` | [`TypeqlPool`](crate::TypeqlPool) |
+| In a served app | opened by the app: `served.pool("default")`, `served.connections()` | not opened by the app, except as the sync server's store: connect it in the state | opened by the app: `served.typeql_pool("default")`, `served.typeql_connections()` |
 | Repository | `SqlRepository` | `CqlRepository` | [`TypeqlRepository`](crate::TypeqlRepository), [`TypeqlRelationRepository`](crate::TypeqlRelationRepository) |
 | Typed queries | `fundamental_db`'s `QueryBuilder` (`Filter`, `OrderBy`) | by partition and clustering key | [`EntityQuery`](crate::EntityQuery): filters, traversals, joins, aggregates |
 | By hand | SQL through `sqlx` | `Cql` statements | [`typeql!`](crate::typeql!), checked at compile time |

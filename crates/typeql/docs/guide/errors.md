@@ -58,6 +58,7 @@ These reach the caller of an API, as the status says.
 | `TYPEQL_007` | `SchemaLocked` | 503, retryable | The schema lock was not free in time (`TXN2`): a migration is running. Nothing ran. | Ask again shortly; `transaction` does. |
 | `TYPEQL_006` | `Timeout` | 503 | A transaction or a query outlived its limit (`TXN1`, `TSV17`). Not retryable: the limit says nothing of what ran. | Narrow the query, shorten the transaction, or raise the limit ([`operations`](crate::guide::operations)). |
 | `TYPEQL_008` | `Connection` | 503 | The server could not be reached, or the connection or the transaction was closed. Not retryable: a commit whose answer was lost may have been applied. | Check the server and the network; read back before writing again. After a refused write the transaction is closed: begin another. |
+| `TYPEQL_033` | `CredentialUnleased` | 503 | A connection leases its credential (`vault_dynamic`) and the vault could not be reached or refused the lease. Nothing was connected. Not retryable; the vault's own error is its source. A served app stops its start with `SERVE_011` over it. | Check the vault, and that the app's policy may read `<mount>/creds/<role>`. |
 
 # What is a defect
 

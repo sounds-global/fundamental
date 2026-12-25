@@ -31,7 +31,9 @@ let scrape: String = metrics.encode()?;
 [`PrometheusMetrics::in_registry`](crate::PrometheusMetrics::in_registry) registers the
 set in a registry the process already scrapes, and
 [`TypeqlConnections::with_metrics`](crate::TypeqlConnections::with_metrics) attaches one
-collector to every pool of an app. Each metric is the namespace, `typeql_`, and:
+collector to every pool of an app. A served app has done both: the pools it opens record
+in the process's registry under the namespace `fundamental`, and the admin port's `/metrics`
+renders them. Each metric is the namespace, `typeql_`, and:
 
 | Metric | Labels | Watch for |
 |---|---|---|
@@ -105,11 +107,22 @@ finishes on the connection it began on.
 [`TypeqlConnections::close`](crate::TypeqlConnections::close) closes the pools and revokes
 the leases.
 
+A served app leases from the vault session its surfaces share, and its start fails with
+`SERVE_011` when the vault gives no credential
+([`CredentialUnleased`](crate::TypeqlError::CredentialUnleased), `TYPEQL_033`, in its
+chain). Each rotation is two `info` events, `rotated vault db credential` and `connection
+reconnected and swapped after credential rotation`; a rotation that fails leaves the pool
+on the credential it has and is tried again on a backoff from five seconds to a minute,
+logged at `error`. No secrets engine ships a TypeDB plugin: the mount is one whose
+`creds/<role>` answers a username, a password and a lease, as Vault's database engine does.
+
 # Encryption keys
 
 An app whose models have [encrypted fields](crate::guide::modelling#encrypted-fields)
 attaches its key manager once, to the registry, and every pool taken out of it seals and
-opens with it. `with_key_manager` is there with the `encryption` feature.
+opens with it. `with_key_manager` is there with the `encryption` feature. A served app
+attaches it in its state, to the registry it is served with:
+`served.typeql_connections().clone().with_key_manager(keys)`.
 
 ```rust,no_run
 use fundamental_config::FundamentalConfig;
@@ -211,7 +224,10 @@ only.
 there. [`health_check`](crate::TypeqlPool::health_check) is the same as the engine-neutral
 [`HealthCheck`](fundamental_db::HealthCheck), and
 [`TypeqlConnections::health`](crate::TypeqlConnections::health) answers it for every
-declared connection, by name, for a readiness route. A pool holds one connection, so
+declared connection, by name, for a readiness route. A served app probes its default pool
+as the readiness probe `typeql` on its admin port; a probe for another domain is one line,
+`App::probe(|served| Ok(PoolProbe::new("graph", served.typeql_pool("graph")?)))`. A pool
+holds one connection, so
 [`status`](crate::TypeqlPool::status) has no pool to describe beyond it.
 
 # Administration

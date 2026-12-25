@@ -32,8 +32,8 @@ place for the framework's own bookkeeping, or for bulk rows nobody relates to an
 
 # The pages
 
-1. [`setup`]: the feature, the `[database.typeql]` settings, named connections, TLS and
-   credentials.
+1. [`setup`]: the feature, the app that opens its pools itself from the `[database.typeql]`
+   settings, named connections, connecting by hand, TLS and credentials.
 2. [`modelling`]: entities, attributes, keys, cardinality, constraints, relations and their
    roles, inheritance, typed ids, soft delete, encrypted fields, and what the compiler
    catches.

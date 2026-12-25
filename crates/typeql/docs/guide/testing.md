@@ -206,6 +206,11 @@ async fn a_hire_stores_the_person_and_the_employment() -> TypeqlResult<()> {
   the default connection and each named one a database of its own:
   `MemoryTypedb::connections(["graph"])?` is a
   [`TypeqlConnections`](crate::TypeqlConnections).
+- An app under test builds its state from a `fundamental::app::Served`, as it does when it
+  serves. A test hands that `Served` the memory connections in place of the ones a serve
+  opens, with `Served::with_typeql`, and calls the function the app gives to `App::state`:
+  `site(&Served::new(settings, sql, Vec::new()).with_typeql(MemoryTypedb::connections([])?))`.
+  Nothing is connected, and the state's repositories run on the engine in the test process.
 - Code that needs the seam under a pool takes `MemoryTypedb::backend()`, a `MemoryBackend`.
 - A clone of a `MemoryTypedb`, and every pool taken from it, is the same database. It is
   gone when the last of them, and the last transaction on it, is dropped.

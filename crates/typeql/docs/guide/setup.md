@@ -1,4 +1,5 @@
-Setup: the feature, the settings, connecting, TLS and credentials.
+Setup: the feature, an app that opens its pools itself, the settings, connecting by hand, TLS
+and credentials.
 
 # The feature
 
@@ -22,7 +23,7 @@ Identifier}`); `typeql!`, `TypeqlRow` and `#[typeql::function]` are under
 
 The `fun` commands write all of this: `fun new --db typeql` (or `fun add migrations --engine
 typeql` in a project that exists) writes the features, the `[apps.<app>.database.typeql]`
-settings and the migrate binary; `fun generate model Person --db typeql -f name:String` writes
+settings the app opens its pool from, and the migrate binary; `fun generate model Person --db typeql -f name:String` writes
 an entity, `--role employee:Person` makes it a relation, and each is listed in the schema its
 migrations are generated from; in a project that declares its `[local]` apexes, `fun local
 up` starts a local server holding the database the settings name. A model can as well be written by hand, as
@@ -31,9 +32,80 @@ up` starts a local server holding the database the settings name. A model can as
 The server is TypeDB 3. The driver and the grammar `typeql!` checks against are pinned to
 one version, 3.15.0: run that server.
 
-# Connecting
+# In an app
 
-A [`TypeqlConfig`](crate::TypeqlConfig) names one database on one server, and a
+An app built on `fundamental::App` opens its TypeDB pools itself, as it opens its SQL pools.
+With the umbrella's `app` and `typeql` features, declaring the database in the app's settings
+is all there is to do; nothing is connected by hand:
+
+```toml
+[apps.main.database.typeql]
+address = "typedb.internal:1729"
+database = "library"
+tls = "enabled"
+username = "app"
+password = "${secret:typedb/app}"
+```
+
+The app's state takes the pools from what the app is served with, `fundamental::app::Served`:
+
+```text
+// apps/main/src/lib.rs
+#[derive(Clone)]
+pub struct Site {
+    typedb: TypeqlConnections,
+}
+
+fn site(served: &Served) -> Result<Site, AnyError> {
+    // A clone shares the pools. `served.typeql_pool("default")?` is one pool by its domain.
+    Ok(Site { typedb: served.typeql_connections().clone() })
+}
+
+pub fn app() -> App<Site> {
+    fundamental::app!().pages(register_pages).state(site)
+}
+
+// In a handler, a job or a subscriber that holds the state:
+let books = ctx.state().typedb.repository::<Book>()?;   // routed by `Book`'s domain
+let lent = ctx.state().typedb.relations::<Loan>()?;
+```
+
+From the `[database.typeql]` section, and each `[database.typeql.<domain>]`, the app:
+
+- **connects every pool before the state is built**, and asks each server for its database,
+  so an app whose TypeDB is down or misnamed does not start: the start fails with the pool's
+  own error (`TYPEQL_008`, `TYPEQL_015`), logged once with its chain. An app that declares no
+  TypeDB section opens nothing, and one built without the `typeql` feature has none of this
+  code;
+- **applies the TLS rule** [below](#tls) to each connection;
+- **leases a credential** for a pool whose `credentials` name `vault_dynamic`, from the one
+  vault session all the app's surfaces share, logged in to only when a pool leases. The pool
+  is moved onto each new credential while the app serves, under every handle the state
+  holds. A vault that cannot be reached, or refuses the lease, stops the start with
+  `SERVE_011`, the lease's `TYPEQL_033` kept in its chain;
+- **records the pools' work** in the process's metrics registry, so the admin port's
+  `/metrics` shows the `fundamental_typeql_*` series of
+  [`PrometheusMetrics`](crate::PrometheusMetrics), with the slow-query threshold the settings
+  name;
+- **probes the default pool** as the readiness probe `typeql` on the admin port, beside
+  `sql`;
+- **checks without connecting**: `check-config`, which a deploy runs before it restarts,
+  refuses a section with no credentials, an address or a CA certificate that cannot be read,
+  or a leased credential, naming the connection, and hands a state the pools it would have
+  ([`TypeqlConnections::unconnected`](crate::TypeqlConnections::unconnected)).
+
+The app attaches no key manager to its pools, as it attaches none to its SQL pools: a state
+whose models hold encrypted fields keeps
+`served.typeql_connections().clone().with_key_manager(keys)`
+([`operations`](crate::guide::operations)). It does not migrate either, and does not look
+for pending migrations when it starts, as it does not for SQL: the app's migrate binary
+does, and it opens the same pool with `fundamental::app::typeql_pool(app, "default")`
+([`migrations`](crate::guide::migrations)).
+
+# Connecting by hand
+
+Outside an app (a library, a tool, a binary that is not served) the pool is connected by
+hand. A [`TypeqlConfig`](crate::TypeqlConfig) names one database on one server, and a
 [`TypeqlPool`](crate::TypeqlPool) is the handle on it. The database must exist: connecting
 to one that does not is refused as [`TypeqlError::Config`](crate::TypeqlError::Config).
 
@@ -85,8 +157,9 @@ is always stated there: `enabled`, or `terminated_upstream` behind a proxy that 
 
 # Settings
 
-In an app, connections are declared in its settings and read by `fundamental_config`. The
-unnamed connection is `[database.typeql]`; each named one is `[database.typeql.<domain>]`:
+Connections are declared in settings and read by `fundamental_config`. The unnamed
+connection is `[database.typeql]`; each named one is `[database.typeql.<domain>]`. An app
+writes both under its own name, `[apps.<app>.database.typeql]`:
 
 ```toml
 [database.typeql]
@@ -116,7 +189,8 @@ role = "app-typeql"
 An unknown key is refused when the settings load, not dropped.
 
 [`TypeqlConnections`](crate::TypeqlConnections) connects every declared database and routes
-each model to its own. A model that names no connection is stored through the unnamed one;
+each model to its own. A served app holds one already, `served.typeql_connections()`; the
+example below builds one by hand. A model that names no connection is stored through the unnamed one;
 `#[entity(domain = "graph")]` (or `#[relation(domain = "graph")]`) names another, and
 `#[entity(connection = Type)]` names it by a typed
 [`Connection`](fundamental_core::model::Connection), as the SQL and CQL derives do.
@@ -162,11 +236,15 @@ A model whose domain has no connection is refused when its pool is asked for, as
   the settings are serialized; a
   [`TypeqlConfig`](crate::TypeqlConfig) holds both as
   [`SecretString`](fundamental_core::secrets::SecretString)s, redacted in `Debug`.
-- **Leased**: `credentials.source = "vault_dynamic"` has Vault mint a user for the app, and
+- **Leased**: `credentials.source = "vault_dynamic"` has Vault mint a user for the app. A
+  served app leases it from its own vault session; by hand,
   [`TypeqlConnections::from_settings`](crate::TypeqlConnections::from_settings) needs the
-  Vault client. When the lease rotates, the pool reconnects under every handle already
+  Vault client. A vault that gives no credential is
+  [`TypeqlError::CredentialUnleased`](crate::TypeqlError::CredentialUnleased)
+  (`TYPEQL_033`). When the lease rotates, the pool reconnects under every handle already
   taken out of the registry: a repository held since start-up serves on the new credential,
   and a transaction open at that moment finishes on the old one. See [`operations`](crate::guide::operations).
 
 On shutdown, [`TypeqlConnections::close`](crate::TypeqlConnections::close) closes every
-pool and revokes the leases they ran on.
+pool and revokes the leases they ran on. A served app does not call it, as it does not close
+its SQL pools: its connections end with the process, and a leased credential with its lease.
