@@ -86,6 +86,7 @@ impl SqlMigrator {
         // Asked on every lease, so it costs no DDL.
         let rows = read_or_none(
             pool,
+            &ledger,
             format!("SELECT name FROM {ledger} ORDER BY applied_at, name"),
         )
         .await?;
@@ -109,12 +110,14 @@ impl SqlMigrator {
     ) -> Result<MigrationLedger, SqlError> {
         let tables = Tables::of(pool);
         let applied: BTreeMap<String, DateTime<Utc>> =
-            applied_rows(&read_or_none(pool, tables.select_applied()).await?)?
+            applied_rows(&read_or_none(pool, &tables.migrations, tables.select_applied()).await?)?
                 .into_iter()
                 .map(|(name, (at, _))| (name, at))
                 .collect();
-        let steps = step_rows(&read_or_none(pool, tables.select_steps()).await?)?;
-        let resolutions = resolution_rows(&read_or_none(pool, tables.select_resolutions()).await?)?;
+        let steps = step_rows(&read_or_none(pool, &tables.steps, tables.select_steps()).await?)?;
+        let resolutions = resolution_rows(
+            &read_or_none(pool, &tables.resolutions, tables.select_resolutions()).await?,
+        )?;
         Ok(MigrationLedger::read(
             migrations,
             &applied,
@@ -411,7 +414,7 @@ impl SqlMigrator {
     async fn applied_hashes(&self, pool: &SqlPool) -> Result<BTreeMap<String, String>, SqlError> {
         let tables = Tables::of(pool);
         Ok(
-            applied_rows(&read_or_none(pool, tables.select_applied()).await?)?
+            applied_rows(&read_or_none(pool, &tables.migrations, tables.select_applied()).await?)?
                 .into_iter()
                 .map(|(name, (_, hash))| (name, hash))
                 .collect(),
@@ -444,14 +447,31 @@ fn failed_step<'s>(steps: &'s [StepRecord], name: &str) -> Option<&'s StepRecord
         .find(|record| record.name == name && record.state == StepState::Failed)
 }
 
-/// The rows `sql` reads from a ledger table, or none when it does not exist, retried on the migrator's budget.
+/// The rows `sql` reads from the ledger table `table`, or none when it does not exist, retried on the migrator's budget.
+///
+/// The table is looked up first: the resolutions table is made by the first resolution, and
+/// selecting from a missing one would have the pool log an error for a state that is none.
 ///
 /// A `dyn Future`, as the concrete one exceeds the compiler's query depth in a migrate binary.
-fn read_or_none(
-    pool: &SqlPool,
+fn read_or_none<'a>(
+    pool: &'a SqlPool,
+    table: &'a str,
     sql: String,
-) -> Pin<Box<dyn Future<Output = Result<Vec<sqlx::postgres::PgRow>, SqlError>> + Send + '_>> {
+) -> Pin<Box<dyn Future<Output = Result<Vec<sqlx::postgres::PgRow>, SqlError>> + Send + 'a>> {
     Box::pin(async move {
+        let present = format!(
+            "SELECT 1 WHERE to_regclass('{}') IS NOT NULL",
+            table.replace('\'', "''")
+        );
+        let found = pool
+            .with_retry_budget(MIGRATION_ATTEMPTS, || async {
+                pool.fetch_all(&present).await
+            })
+            .await?;
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Dropped since the lookup: still none.
         match pool
             .with_retry_budget(MIGRATION_ATTEMPTS, || async { pool.fetch_all(&sql).await })
             .await
