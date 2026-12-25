@@ -89,6 +89,10 @@ impl TypeqlConfig {
     /// speaks plain text to the proxy that was declared to encrypt. `disabled` is honoured
     /// only in a debug build, in an environment that allows it; anywhere else the connection
     /// is encrypted all the same.
+    ///
+    /// Settings that declare no posture are `disabled`, as for SQL and CQL, so the default is
+    /// one rule here and in [`new`](Self::new): encrypted, except against a local server in a
+    /// debug build.
     #[must_use]
     pub fn from_settings(settings: &TypeqlSettings, environment: Environment) -> Self {
         let mut config = Self::new(settings.address.clone(), settings.database.clone());
@@ -293,6 +297,31 @@ mod tests {
         assert!(deployed.is_tls_enabled());
         let local = TypeqlConfig::from_settings(&settings, Environment::Development);
         assert_eq!(local.is_tls_enabled(), !cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn settings_that_declare_no_posture_are_plain_text_only_where_the_rule_allows_it() {
+        let settings: TypeqlSettings =
+            toml::from_str("database = \"library\"\n").expect("settings");
+        for environment in [Environment::Staging, Environment::Production] {
+            let deployed = TypeqlConfig::from_settings(&settings, environment);
+            assert_eq!(deployed.tls, TypeqlConfig::new("db:1729", "library").tls);
+        }
+        for environment in [Environment::Development, Environment::Test] {
+            let local = TypeqlConfig::from_settings(&settings, environment);
+            assert_eq!(local.is_tls_enabled(), !cfg!(debug_assertions), "{environment}");
+            assert_eq!(local.is_tls_enabled(), !plain_text_allowed(environment));
+        }
+    }
+
+    #[test]
+    fn an_undeclared_posture_that_is_encrypted_anyway_verifies_against_the_named_ca() {
+        let settings = TypeqlSettings {
+            tls_ca_cert_path: Some("/etc/ca.pem".to_owned()),
+            ..TypeqlSettings::default()
+        };
+        let config = TypeqlConfig::from_settings(&settings, Environment::Production);
+        assert_eq!(config.tls, TypeqlTls::RootCa(PathBuf::from("/etc/ca.pem")));
     }
 
     #[test]

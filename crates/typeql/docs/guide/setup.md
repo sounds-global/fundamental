@@ -65,6 +65,19 @@ verifies the server, against `tls_ca_cert_path` when one is named; `terminated_u
 speaks plain text to a proxy that was declared to encrypt; `disabled` is honoured only in a
 debug build, in an environment that allows it, and is encrypted all the same anywhere else.
 
+Settings that name no `tls` are `disabled`, the posture every SQL and CQL connection starts
+from too, so the default is one rule whichever way the configuration is built:
+
+| Built from | Local environment, debug build | Anywhere else |
+|---|---|---|
+| `TypeqlConfig::new` | encrypted | encrypted |
+| settings with no `tls` | plain text | encrypted, and a deployed load is refused first |
+| `TypeqlConfig::development` | plain text | plain text: never use it there |
+
+A deployed environment (staging, production) refuses to load settings whose TypeDB
+connection is `disabled`, naming the connection (`typeql`, `typeql.graph`), so the posture
+is always stated there: `enabled`, or `terminated_upstream` behind a proxy that encrypts.
+
 # Settings
 
 In an app, connections are declared in its settings and read by `fundamental_config`. The
@@ -74,7 +87,7 @@ unnamed connection is `[database.typeql]`; each named one is `[database.typeql.<
 [database.typeql]
 address = "typedb.internal:1729"   # default "localhost:1729"
 database = "people"                # default "app"
-tls = "enabled"                    # "enabled" | "terminated_upstream" | "disabled" (the default)
+tls = "enabled"                    # "enabled" | "terminated_upstream" | "disabled" (the default, local only)
 tls_ca_cert_path = "/etc/typedb/ca.pem"
 username = "app"
 password = "${secret:typedb/app}"

@@ -14,6 +14,11 @@ pub struct TypeqlSettings {
     /// The database every transaction opens on.
     pub database: String,
     /// How this connection's transport security is arranged.
+    ///
+    /// Absent, it is the posture every connection starts from, [`TlsPosture::Disabled`], as for
+    /// SQL and CQL: a local server works without a certificate, a deployed load is refused
+    /// until a posture is declared, and the connection built from it is encrypted all the
+    /// same outside a debug build in a local environment.
     pub tls: TlsPosture,
     /// Path to the CA certificate (PEM) that signs the server's certificate.
     #[serde(deserialize_with = "crate::settings::empty_as_none")]
@@ -42,7 +47,7 @@ impl Default for TypeqlSettings {
         Self {
             address: "localhost:1729".to_string(),
             database: "app".to_string(),
-            tls: TlsPosture::Disabled,
+            tls: TlsPosture::default(),
             tls_ca_cert_path: None,
             username: None,
             password: InMemorySecretString::default(), // absent
@@ -58,6 +63,31 @@ impl Default for TypeqlSettings {
 #[cfg(test)]
 mod tests {
     use super::TypeqlSettings;
+    use crate::settings::{CqlSettings, SqlSettings, TlsPosture};
+
+    #[test]
+    fn an_undeclared_posture_is_the_one_every_engine_starts_from() {
+        let settings: TypeqlSettings =
+            toml::from_str("database = \"library\"\n").expect("a section with one key");
+        assert_eq!(settings.tls, TlsPosture::default());
+        assert_eq!(settings.tls, CqlSettings::default().tls);
+        assert_eq!(settings.tls, SqlSettings::default().tls);
+        assert!(!settings.tls.is_encrypted_in_transit());
+    }
+
+    #[test]
+    fn a_declared_posture_is_read_in_each_of_its_spellings() {
+        for (written, posture) in [
+            ("\"enabled\"", TlsPosture::Enabled),
+            ("\"terminated_upstream\"", TlsPosture::TerminatedUpstream),
+            ("\"disabled\"", TlsPosture::Disabled),
+            ("true", TlsPosture::Enabled),
+        ] {
+            let settings: TypeqlSettings =
+                toml::from_str(&format!("tls = {written}\n")).expect("a posture");
+            assert_eq!(settings.tls, posture, "{written}");
+        }
+    }
 
     #[test]
     fn a_key_this_engine_cannot_read_refuses_rather_than_vanishing() {
