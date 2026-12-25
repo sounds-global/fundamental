@@ -180,6 +180,22 @@ The first public release.
 - Fixed: an app keeps renewing and rotating its pools' leased credentials for as long as it
   serves, including when its state holds only one pool (SQL and TypeDB). It dropped the pool
   registry once the runtime was assembled.
+- `fun keys stale` and `fun keys reseal` retire a key version for a whole app: they run the
+  app's migrate binary (`migrate stale`, `migrate reseal`) over every SQL, CQL and TypeDB
+  model that has an encrypted field, with the app's own key manager, and print one line per
+  model and a total. `stale` exits non-zero while any value is not under its field's current
+  key (`CLI_130`), so a pipeline can gate retiring a key on it; `reseal` exits non-zero unless
+  every model's run was clean (`CLI_131`), and names each key that is not held. `--model`,
+  `--engine`, `--batch-size`, `--max-batches`, and `--dry-run` for `reseal`.
+  `migrate_main!` takes `keys = <expr>`, the app's `SharedKeyManager`, for the two commands;
+  without it the key manager is built from the app's `[encryption]` settings
+  (`fundamental_db_migrator::key_manager`), and the commands refuse with `MIGRATE_KEYS_002`
+  when that yields none. `TypeqlSchema::sealed_models()` lists the registered entities and
+  relations that hold an encrypted field. **Breaking**: `MigrateCommand` has two more
+  variants, `Stale(KeysArgs)` and `Reseal(KeysArgs)`; a migrate binary exits `3` when `stale`
+  finds stale values or a `reseal` is not clean (`MIGRATE_KEYS_005`, `MIGRATE_KEYS_006`).
+  `fundamental_db_migrator`'s `sql`, `cql` and `typeql` features enable its new `keys`
+  feature, and `typeql` enables `fundamental_typeql/encryption`.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
