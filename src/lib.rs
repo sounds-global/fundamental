@@ -102,6 +102,11 @@ pub use fundamental_sql_memory as sql_memory;
 #[cfg_attr(docsrs, doc(cfg(feature = "cql")))]
 pub use fundamental_cql as cql;
 
+/// The graph adapter, over TypeDB's driver. See [`fundamental_typeql`].
+#[cfg(feature = "typeql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
+pub use fundamental_typeql as typeql;
+
 /// Offline SQLite storage (IndexedDB-backed on `wasm32`). See [`fundamental_offline`].
 #[cfg(feature = "offline")]
 #[cfg_attr(docsrs, doc(cfg(feature = "offline")))]
