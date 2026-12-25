@@ -77,15 +77,18 @@ const DEFAULT_DOMAIN: &str = "default";
 ///
 /// A pool on a leased credential is reconnected when the lease rotates, under every handle
 /// already taken out of the registry: a repository held since start-up serves on the new
-/// credential, and a transaction open at that moment finishes on the old one.
+/// credential, and a transaction open at that moment finishes on the old one. The pool keeps
+/// its lease renewed itself, so it goes on being rotated after the registry it was taken out
+/// of is dropped, for as long as the pool is held.
 #[derive(Clone)]
 pub struct TypeqlConnections {
     default: Option<TypeqlPool>,
     named: HashMap<String, TypeqlPool>,
     /// The collector every pool taken out of this registry records through.
     metrics: Option<Arc<dyn DatabaseMetrics>>,
-    /// Lease-renewal tasks, aborted when the last clone is dropped.
-    renewers: Arc<Vec<RenewerHandle>>,
+    /// Lease-renewal tasks, each shared with the pool it renews for: one is aborted when this
+    /// registry's last clone and its pool's last clone are both dropped.
+    renewers: Arc<Vec<Arc<RenewerHandle>>>,
     /// The key manager every pool taken out of this registry seals with, unless it has its own.
     sealer: Sealer,
 }
@@ -133,8 +136,12 @@ impl TypeqlConnections {
     /// The registry [`from_settings`](Self::from_settings) would build, every setting checked
     /// and nothing connected, so a deploy refuses a bad release before restarting.
     ///
-    /// Each pool it holds answers every transaction and health check with
-    /// [`TypeqlError::Connection`]: it is there to be handed out, not used.
+    /// Each pool it holds never connects, now or later: it answers every transaction, health
+    /// check and schema read with [`TypeqlError::Unconnected`] (`TYPEQL_034`), which says the
+    /// pool only checks configuration. It is there to be handed out, not used. This differs
+    /// from `SqlConnections::unconnected`, whose pools are lazy and connect on first use: a
+    /// TypeDB pool is one connection that is opened when the pool is, so there is no lazy one,
+    /// and a check that reached a server through it would not be a check.
     ///
     /// # Errors
     /// [`TypeqlError::Config`] naming the instance and what is refused: credentials that are
@@ -359,7 +366,7 @@ async fn connect_pool(
     settings: &TypeqlSettings,
     environment: Environment,
     vault: Option<&VaultClient>,
-    renewers: &mut Vec<RenewerHandle>,
+    renewers: &mut Vec<Arc<RenewerHandle>>,
 ) -> TypeqlResult<TypeqlPool> {
     let config = TypeqlConfig::from_settings(settings, environment);
     let CredentialSource::VaultDynamic { mount, role } = &settings.credentials else {
@@ -397,14 +404,19 @@ async fn connect_pool(
             Ok::<(), TypeqlError>(())
         }
     };
-    renewers.push(spawn_db_lease_renewer(
+    let renewer = Arc::new(spawn_db_lease_renewer(
         vault.clone(),
         mount.clone(),
         role.clone(),
         credential,
         rebuild,
     ));
-    Ok(TypeqlPool::from_backend(backend).configured(&config))
+    renewers.push(Arc::clone(&renewer));
+    // The pool keeps its renewal too, so one taken out of a registry that is then dropped is
+    // still rotated.
+    Ok(TypeqlPool::from_backend(backend)
+        .configured(&config)
+        .leased(renewer))
 }
 
 /// The pool of the instance `domain` as it would open, checked and never connected.
@@ -444,7 +456,7 @@ async fn connect_leased(
 }
 
 /// Revokes the leases taken so far, when a later instance could not be connected.
-async fn abandon(renewers: Vec<RenewerHandle>, failure: TypeqlError) -> TypeqlError {
+async fn abandon(renewers: Vec<Arc<RenewerHandle>>, failure: TypeqlError) -> TypeqlError {
     for renewer in &renewers {
         renewer.shutdown().await;
     }

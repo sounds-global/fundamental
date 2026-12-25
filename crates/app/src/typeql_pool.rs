@@ -28,8 +28,9 @@ use crate::open_typeql_pools::open_typeql_pools_erased;
 /// ```
 ///
 /// A served app never calls it: [`Served::typeql_pool`](crate::Served::typeql_pool) hands out
-/// the pool the app already opened. A credential leased here is not renewed once this returns,
-/// so the pool lasts as long as its lease: enough for a run of migrations, not for a server.
+/// the pool the app already opened. A credential leased here is renewed and rotated for as
+/// long as the pool, or a clone of it, is held, so a run that outlasts a lease goes on working;
+/// [`TypeqlPool::close`] revokes the lease when the run is over.
 ///
 /// # Errors
 /// [`AppError::CredentialSourceUnreachable`](crate::AppError::CredentialSourceUnreachable)

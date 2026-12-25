@@ -107,6 +107,12 @@ finishes on the connection it began on.
 [`TypeqlConnections::close`](crate::TypeqlConnections::close) closes the pools and revokes
 the leases.
 
+A pool keeps its own lease renewed: it is rotated for as long as it, a clone of it or a
+repository taken out of it is held, also after the registry it came from is dropped. So the
+pool a migrate binary opens with `fundamental::app::typeql_pool` outlasts its first lease,
+however long the run. When the last holder is dropped the renewal stops and the lease runs
+out at its TTL; [`TypeqlPool::close`](crate::TypeqlPool::close) revokes it at once.
+
 A served app leases from the vault session its surfaces share, and its start fails with
 `SERVE_011` when the vault gives no credential
 ([`CredentialUnleased`](crate::TypeqlError::CredentialUnleased), `TYPEQL_033`, in its

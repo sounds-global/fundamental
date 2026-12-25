@@ -1,6 +1,7 @@
 //! An app whose settings name Vault dynamic credentials for its TypeDB pool serves over a pool
 //! opened on a leased credential, moves it onto the next credential while it serves, and shows
-//! the pool's metrics on its admin port.
+//! the pool's metrics on its admin port. A pool a binary beside the app opens with `typeql_pool`
+//! is moved the same way for as long as it is held.
 //!
 //! Starts the shared TypeDB server, so it runs only under the release profile. No secrets
 //! engine mints a TypeDB user, so the vault here is a scripted one: it leases two logins made
@@ -12,7 +13,7 @@ use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fundamental_app::{App, Served};
+use fundamental_app::{App, Served, typeql_pool};
 use fundamental_config::AppSettings;
 use fundamental_core::secrets::SecretString;
 use fundamental_core::{AnyError, Environment, Error as _};
@@ -323,6 +324,51 @@ async fn served_through_a_rotation(fixture: &Fixture) -> String {
         .expect("the app's task ends")
         .unwrap_or_else(|error| panic!("{error:?}"));
     metrics
+}
+
+/// The pool a binary beside the app opens with `typeql_pool`, held with nothing else, through a
+/// rotation; then closed.
+async fn held_through_a_rotation(fixture: &Fixture) {
+    let settings = fixture.settings(free_port(), free_port());
+    let pool = typeql_pool(&settings, "default")
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let books = pool.repository::<Book>();
+    books
+        .insert(&book("Before"))
+        .await
+        .expect("a write on the first credential");
+
+    rotated(&fixture.script).await;
+    books
+        .insert(&book("After"))
+        .await
+        .expect("a write on the pool after its credential was rotated");
+    assert_eq!(books.count().await.expect("counted"), 2);
+    let refused = DriverBackend::connect(&fixture.first_login())
+        .await
+        .expect_err("the credential the rotation replaced is revoked");
+    assert_eq!(refused.error_code(), "TYPEQL_008", "{refused:?}");
+
+    pool.close().await;
+    assert_eq!(
+        fixture.script.revoked(),
+        [0, 1],
+        "closing the pool revokes the lease it ran on"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_opened_beside_the_app_is_rotated_for_as_long_as_it_is_held() {
+    let fixture = Arc::new(Fixture::up().await);
+
+    // On a task of its own, so the logins are deleted whether the case passes or panics.
+    let case = Arc::clone(&fixture);
+    let outcome = spawn(async move { held_through_a_rotation(&case).await }).await;
+    fixture.down().await;
+    outcome.unwrap_or_else(|panic| resume_unwind(panic.into_panic()));
+
+    assert_eq!(*fixture.script.leased.lock().expect("the lease count"), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

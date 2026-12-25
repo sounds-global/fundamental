@@ -12,6 +12,7 @@ use fundamental_db::{
 };
 #[cfg(feature = "encryption")]
 use fundamental_encryption::SharedKeyManager;
+use fundamental_secrets::RenewerHandle;
 use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
@@ -32,6 +33,12 @@ const CONFLICT_CODE: &str = "STC2";
 /// [`connect`](Self::connect) runs on the official driver, one built by
 /// [`from_backend`](Self::from_backend) on whatever engine it is given, and nothing above the
 /// pool can tell which.
+///
+/// A pool whose credential is leased from Vault keeps the lease with it: the credential is
+/// renewed and rotated for as long as the pool, a clone of it, or a repository taken out of it
+/// is held, whether or not the [`TypeqlConnections`](crate::TypeqlConnections) it came from
+/// still is. When the last of them is dropped the renewal stops, and the lease runs out at its
+/// TTL; [`close`](Self::close) revokes it at once.
 #[derive(Clone)]
 pub struct TypeqlPool {
     backend: Arc<dyn Backend>,
@@ -40,6 +47,8 @@ pub struct TypeqlPool {
     telemetry: Telemetry,
     /// The key manager the encrypted fields of its models are sealed and opened with.
     sealer: Sealer,
+    /// The renewal of the lease its credential runs on, stopped when the last holder is dropped.
+    lease: Option<Arc<RenewerHandle>>,
 }
 
 impl TypeqlPool {
@@ -76,7 +85,15 @@ impl TypeqlPool {
             retry: ConflictRetry::default(),
             telemetry: Telemetry::new(),
             sealer: Sealer::default(),
+            lease: None,
         }
+    }
+
+    /// This pool keeping `lease` renewed for as long as it, or a clone of it, is held.
+    #[must_use]
+    pub(crate) fn leased(mut self, lease: Arc<RenewerHandle>) -> Self {
+        self.lease = Some(lease);
+        self
     }
 
     /// Attaches the key manager the encrypted fields of this pool's models are sealed and
@@ -490,10 +507,14 @@ impl TypeqlPool {
         }
     }
 
-    /// Closes the connection every clone of this pool shares.
+    /// Closes the connection every clone of this pool shares, and revokes the leased
+    /// credential it ran on, if it leased one.
     pub async fn close(&self) {
-        debug!("closing the TypeDB pool");
+        debug!(leased = self.lease.is_some(), "closing the TypeDB pool");
         self.backend.close().await;
+        if let Some(lease) = &self.lease {
+            lease.shutdown().await;
+        }
     }
 }
 
@@ -502,6 +523,7 @@ impl std::fmt::Debug for TypeqlPool {
         f.debug_struct("TypeqlPool")
             .field("retry", &self.retry)
             .field("telemetry", &self.telemetry)
+            .field("leased", &self.lease.is_some())
             .finish_non_exhaustive()
     }
 }
