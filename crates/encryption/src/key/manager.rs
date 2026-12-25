@@ -287,6 +287,34 @@ impl KeyManager {
         )))
     }
 
+    /// The stored envelope `stored`, opened for the row binding `from` with the held key it
+    /// names and sealed again for `to`, under the current version of that same key: the
+    /// envelope to store in its place when what a row's ciphertexts are bound to changes.
+    ///
+    /// The plaintext is held only for the call, and wiped when it returns.
+    ///
+    /// # Errors
+    /// [`KeyError::Serialization`] when `stored` is no envelope; [`KeyError::KeyNotFound`] or
+    /// [`KeyError::KeyVersionNotFound`] when the key it names is not held;
+    /// [`KeyError::Decryption`] when it does not authenticate for `from`.
+    #[instrument(level = "debug", skip(self, stored, from, to))]
+    pub fn rebind(
+        &self,
+        stored: &str,
+        from: &RowBinding<'_>,
+        to: &RowBinding<'_>,
+    ) -> KeyResult<String> {
+        let sealed: EncryptedBytes = decode_envelope(stored)
+            .map_err(|error| KeyError::Serialization(format!("not an envelope: {error}")))?;
+        let plaintext =
+            Zeroizing::new(self.decrypt_raw(&sealed.ciphertext, &sealed.metadata, from)?);
+        let key_id = &sealed.metadata.key_id;
+        let (ciphertext, metadata) = self.encrypt_raw(key_id, &plaintext, to)?;
+        Ok(encode_envelope(&EncryptedBytes::from_encrypted(
+            ciphertext, metadata,
+        )))
+    }
+
     fn generate_iv(&self, algorithm: EncryptionAlgorithm) -> KeyResult<Vec<u8>> {
         use ring::rand::{SecureRandom, SystemRandom};
 
@@ -1514,6 +1542,31 @@ mod reseal_tests {
         let row = RowBinding::new("people", "ssn", &parts);
         let refused = only_records.reseal("records", &value, &row);
         assert!(matches!(refused, Err(KeyError::KeyNotFound(id)) if id == "pii"));
+    }
+
+    #[test]
+    fn a_value_is_rebound_to_another_row_binding_under_its_own_key() {
+        let keys = rotated();
+        let value = stored(&built(first()), "pii", "078-05-1120");
+        let parts = parts();
+        let from = RowBinding::new("people", "ssn", &parts);
+        let to = RowBinding::new("people", "ssn", &[]);
+
+        let rebound = keys.rebind(&value, &from, &to).expect("rebound");
+
+        let read: EncryptedString = decode_envelope(&rebound).expect("an envelope");
+        assert_eq!(
+            keys.decrypt_string(&read, &to).expect("opened"),
+            "078-05-1120"
+        );
+        assert!(keys.decrypt_string(&read, &from).is_err(), "not as before");
+        let marker = keys.current_marker("pii").expect("held");
+        assert!(
+            rebound.contains(&marker),
+            "under the key's current version: {rebound}"
+        );
+        let again = keys.rebind(&rebound, &from, &to);
+        assert!(matches!(again, Err(KeyError::Decryption(_))), "{again:?}");
     }
 
     #[test]

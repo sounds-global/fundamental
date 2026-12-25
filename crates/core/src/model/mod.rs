@@ -82,6 +82,13 @@ pub trait Model: Sized {
         &[]
     }
 
+    /// The id of the binding the rows are moving to while the model changes what its
+    /// encrypted fields are sealed to (`#[model(rebinding)]`), as
+    /// [`Rebinding::id`](sql::Rebinding::id) gives it; `None` for a model that is not.
+    fn rebinding() -> Option<&'static str> {
+        None
+    }
+
     /// The columns every encrypted field is sealed to, in column order.
     ///
     /// The SQL wire refuses a partial update of one of these unless it also erases every encrypted column.

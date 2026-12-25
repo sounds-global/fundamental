@@ -56,13 +56,19 @@ impl<'a> SealedColumn<'a> {
             .map(Self::new)
     }
 
-    /// Whether the check `name` is one the framework owns: a marker, or the check of a
-    /// column in transition. No model declares or retires one.
+    /// Whether the check `name` is one the framework owns: a marker, the check of a column
+    /// in transition, or that of a table whose binding is changing
+    /// ([`Rebinding`](super::Rebinding)). No model declares or retires one.
     #[must_use]
     pub fn reserves(name: &str) -> bool {
-        [Self::PREFIX, Self::SEALING_PREFIX, Self::UNSEALING_PREFIX]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+        [
+            Self::PREFIX,
+            Self::SEALING_PREFIX,
+            Self::UNSEALING_PREFIX,
+            super::Rebinding::PREFIX,
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
     }
 
     /// The name of the check the column carries while it is being sealed where it is.
