@@ -6,7 +6,10 @@ use fundamental_manifest::{KeyPath, Manifest};
 use serde::Deserialize;
 use tracing::{info, instrument};
 
-use crate::{ApexSet, ApexSource, DatabaseName, LocalError, LocalLogin, LocalOrigins, ProjectName};
+use crate::{
+    ApexSet, ApexSource, DatabaseName, LocalError, LocalLogin, LocalOrigins, ProjectName,
+    TypedbStore,
+};
 
 /// What a project declares about its local origins: its name, its apexes and its origins.
 #[derive(Debug, Clone)]
@@ -17,6 +20,7 @@ pub struct LocalProject {
     origins: LocalOrigins,
     databases: Vec<DatabaseName>,
     logins: Vec<LocalLogin>,
+    typedb: Vec<TypedbStore>,
 }
 
 /// `[local]` as written.
@@ -99,6 +103,7 @@ impl LocalProject {
         let origins = LocalOrigins::parse(&table.origins, manifest, &apexes)?;
         let databases = databases_of(&table.databases)?;
         let logins = logins_of(&table.logins)?;
+        let typedb = TypedbStore::of_manifest(manifest)?;
         info!(project = %name, apexes = %apexes.apexes(), origins = origins.iter().count(), "local project read");
         Ok(Self {
             root,
@@ -107,6 +112,7 @@ impl LocalProject {
             origins,
             databases,
             logins,
+            typedb,
         })
     }
 
@@ -114,6 +120,13 @@ impl LocalProject {
     #[must_use]
     pub fn logins(&self) -> &[LocalLogin] {
         &self.logins
+    }
+
+    /// The TypeDB databases the project's apps read on this machine, each app's
+    /// `[database.typeql]`; empty for a project that does not use TypeDB.
+    #[must_use]
+    pub fn typedb(&self) -> &[TypedbStore] {
+        &self.typedb
     }
 
     /// The databases the project's apps read, which the machine's local node holds.

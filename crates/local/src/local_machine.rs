@@ -14,9 +14,10 @@ use tracing::{info, info_span, instrument, warn};
 use crate::{
     Caddyfile, CertificatePem, CertificateProof, Checkout, Corefile, DnsAnswer, InstanceFacts,
     InstanceKey, InstanceLabel, InstanceLeaf, InstanceNames, LocalDatabase, LocalEdge, LocalError,
-    LocalOrigins, LocalProject, LocalState, LoopbackAddress, LoopbackPool, MachineOwner,
-    MachineResolver, Platform, Privileged, Probe, ProjectName, ProjectRoot, Registry,
-    RegistryStore, RootFingerprint, RootProfile, TrustPlan, TrustReport, TrustStore, UpReport,
+    LocalOrigins, LocalProject, LocalState, LocalTypedb, LoopbackAddress, LoopbackPool,
+    MachineOwner, MachineResolver, Platform, Privileged, Probe, ProjectName, ProjectRoot, Registry,
+    RegistryStore, RootFingerprint, RootProfile, TrustPlan, TrustReport, TrustStore, TypedbStore,
+    UpReport,
 };
 
 /// This machine's local origins, and the verbs that change them.
@@ -77,6 +78,16 @@ impl LocalMachine {
             edges: true,
             pool: LoopbackPool::TESTS,
         }
+    }
+
+    /// The TypeDB node holding `project`'s graph databases, started only for a project whose
+    /// apps name one on this machine; a test's machine starts none.
+    fn converge_typedb(&self, project: &LocalProject) -> Result<Vec<TypedbStore>, LocalError> {
+        if !self.managed || project.typedb().is_empty() {
+            return Ok(Vec::new());
+        }
+        LocalTypedb.ensure(project.typedb())?;
+        Ok(project.typedb().to_vec())
     }
 
     /// The edges of this machine's pool.
@@ -143,6 +154,7 @@ impl LocalMachine {
         })?;
         span.record("address", display(facts.address));
         converge_database(project)?;
+        let typedb = self.converge_typedb(project)?;
         let mut warnings = Vec::new();
         if self.managed {
             if !MachineResolver::routed(self.platform) {
@@ -167,14 +179,13 @@ impl LocalMachine {
                 Err(error) => warnings.push(error),
             }
         }
-        for warning in &warnings {
-            warn!(code = %warning.error_code(), %warning, "local.up: a browser cannot reach the instance yet");
-        }
+        log_unreachable(&warnings);
         info!(address = %facts.address, issued, minted, "local.up");
         Ok(UpReport {
             facts,
             issued,
             minted,
+            typedb,
             warnings,
         })
     }
@@ -666,6 +677,13 @@ fn probe_name(facts: &InstanceFacts) -> String {
         .first()
         .map(|(_, suffix)| suffix.name(Some(PROBE_HOST)))
         .unwrap_or_default()
+}
+
+/// Logs what a browser still lacks to reach the instance `up` claimed.
+fn log_unreachable(warnings: &[LocalError]) {
+    for warning in warnings {
+        warn!(code = %warning.error_code(), %warning, "local.up: a browser cannot reach the instance yet");
+    }
 }
 
 fn checkout_exists(checkout: &Path) -> bool {
