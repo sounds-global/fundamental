@@ -7,10 +7,14 @@ use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::{Ident, Path, PathArguments, Token, parenthesized};
 
+use super::plays_traversal::Declared;
+
 /// A role of a relation model, named by the relation's type and the field that declares it.
 pub(super) struct PlaysRole {
-    relation: Path,
-    role: Ident,
+    pub(super) relation: Path,
+    pub(super) role: Ident,
+    /// The name given with `as` to the handle's method that leads to the relation.
+    pub(super) alias: Option<Ident>,
 }
 
 impl PlaysRole {
@@ -18,15 +22,15 @@ impl PlaysRole {
     pub(super) fn parse_all(meta: &ParseNestedMeta<'_>) -> syn::Result<Vec<Self>> {
         let content;
         parenthesized!(content in meta.input);
-        let paths = Punctuated::<Path, Token![,]>::parse_terminated(&content)?;
-        if paths.is_empty() {
+        let declared = Punctuated::<Declared, Token![,]>::parse_terminated(&content)?;
+        if declared.is_empty() {
             return Err(meta.error("`plays(…)` names at least one role, as `Relation::role`"));
         }
-        paths.into_iter().map(Self::of).collect()
+        declared.into_iter().map(Declared::into_role).collect()
     }
 
     /// Splits `Relation::role` into the relation's type and the role's field.
-    fn of(path: Path) -> syn::Result<Self> {
+    pub(super) fn of(path: Path) -> syn::Result<Self> {
         Self::named(&path).ok_or_else(|| {
             syn::Error::new_spanned(
                 &path,
@@ -50,6 +54,7 @@ impl PlaysRole {
         Some(Self {
             relation,
             role: last.ident,
+            alias: None,
         })
     }
 

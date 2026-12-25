@@ -527,11 +527,29 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// the same id type whichever of them it names. A query on a supertype returns the instances of
 /// its subtypes: [`Subtypes`](macro@Subtypes) reads each as its own type.
 ///
+/// # The query handle
+///
+/// The derive also implements
+/// [`Queryable`](fundamental_core::model::typeql::query::Queryable), whose `Fields` is a
+/// generated handle a typed query's closures are handed: a field for each field of the struct,
+/// named and typed as it is, and a method for each role the entity plays, which leads to the
+/// relations it plays it in. The handle is as visible as the struct, its fields as the struct's
+/// fields, and it has no name outside the derive: it adds nothing to the module or to the
+/// struct.
+///
+/// The method for a role is named after the relation and the role, both as written in `plays`
+/// and in snake case: `plays(Employment::employee)` gives `employment_employee()`. That is
+/// never a guess at a plural and never clashes when an entity plays two roles of one relation.
+/// `plays(Employment::employee as employments)` names it `employments()` instead; two roles
+/// under one name do not compile.
+///
 /// # Attributes
 /// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
 /// - `#[entity(abstract)]` on the struct — the type has no instances of its own.
 /// - `#[entity(plays(Relation::role, …))]` on the struct — the roles the entity plays, written
 ///   into its type in the order declared. The attribute may be repeated.
+/// - `#[entity(plays(Relation::role as name))]` — the same, with the query handle's method for
+///   the role named `name`.
 /// - `#[entity(id)]` on one field — the entity's id, stored as its `@key`.
 /// - `#[entity(sub)]` on one field — the model of the supertype, embedded whole, instead of an
 ///   id.
@@ -643,6 +661,12 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// role the relation inherits; the narrowing role's player is that role's player or a subtype
 /// of it; and it holds no number of players that role does not (a required role cannot be
 /// narrowed by an `Option`).
+///
+/// # The query handle
+/// The derive also implements
+/// [`Queryable`](fundamental_core::model::typeql::query::Queryable), as [`Entity`](macro@Entity)
+/// does: its handle has a field for each owned field, and for each role a method named as the
+/// role's field, which leads to the role's players (`employment.employer()`).
 ///
 /// # Attributes
 /// - `#[relation(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.

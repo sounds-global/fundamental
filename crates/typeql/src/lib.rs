@@ -42,6 +42,12 @@
 //! # }
 //! ```
 //!
+//! # Typed queries
+//!
+//! [`TypeqlRepository::query`] starts an [`EntityQuery`]: filters, traversals through the
+//! relations an entity plays in, sorting, paging and aggregates, written against the model's
+//! fields and checked by the compiler, and lowered to one TypeQL query.
+//!
 //! # The backend seam
 //!
 //! Everything above is written against two object-safe traits, [`Backend`] and
@@ -107,6 +113,7 @@ mod otel;
 mod pool;
 mod prometheus_metrics;
 mod query;
+mod query_builder;
 mod query_operation;
 mod relation_ops;
 mod relation_players;
@@ -139,6 +146,7 @@ pub use otel::{create_query_span, create_transaction_span, record_outcome};
 pub use pool::TypeqlPool;
 pub use prometheus_metrics::PrometheusMetrics;
 pub use query::Query;
+pub use query_builder::{Aggregate, EntityQuery, Grouped, GroupedAggregate, Join, Selection};
 pub use relation_players::RelationPlayers;
 pub use relation_repository::TypeqlRelationRepository;
 pub use repository::TypeqlRepository;

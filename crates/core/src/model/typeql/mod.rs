@@ -13,6 +13,7 @@ mod owned_values;
 mod owns;
 mod player_id;
 mod plays;
+pub mod query;
 mod relation_type;
 mod role;
 mod role_player;

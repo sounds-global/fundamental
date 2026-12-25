@@ -20,6 +20,9 @@ use fundamental_typeql::{Query, Snapshot, TransactionKind, TypeqlError, TypeqlPo
 use tokio::sync::Barrier;
 use uuid::Uuid;
 
+mod queries;
+pub use queries::*;
+
 /// An address, as an attribute type any entity may own.
 #[derive(Attribute, Debug, Clone, PartialEq, Eq)]
 #[attribute(regex = "^.+@.+$")]
@@ -121,6 +124,26 @@ macro_rules! entity_cases {
             the_generic_transaction_traits_store_an_entity,
             the_generic_transaction_traits_read_and_delete_an_entity,
             the_health_check_answers_on_a_live_database,
+            a_typed_query_compares_numbers_and_text,
+            a_typed_query_compares_flags_ids_dates_and_shared_attributes,
+            a_typed_query_combines_conditions_with_and_or_and_not,
+            a_typed_query_asks_whether_an_optional_or_a_set_field_holds_a_value,
+            a_typed_query_searches_text_by_part_prefix_and_regex,
+            a_typed_query_sorts_its_answers,
+            a_typed_query_pages_its_answers,
+            a_typed_query_reads_whole_entities,
+            a_typed_query_with_no_answer_is_empty,
+            a_typed_query_of_nothing_counts_zero_and_reduces_to_none,
+            a_typed_query_binds_values_with_quotes_dollars_and_newlines,
+            a_typed_query_counts_and_sums,
+            a_typed_query_reduces_to_the_least_the_greatest_and_the_middle,
+            a_typed_query_groups_its_answers,
+            a_typed_query_keeps_the_groups_a_having_admits,
+            a_typed_query_filters_by_what_a_relation_leads_to,
+            a_typed_query_through_a_relation_counts_and_pages_each_entity_once,
+            a_typed_query_joins_what_a_relation_leads_to_into_tuples,
+            a_typed_query_reduces_and_filters_what_it_joined,
+            a_typed_query_inside_a_transaction_sees_what_it_wrote,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {

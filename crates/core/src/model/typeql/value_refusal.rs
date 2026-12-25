@@ -27,6 +27,8 @@ pub enum ValueRefusal {
         /// What the string should have been, such as `a UUID`.
         expected: &'static str,
     },
+    /// No value was answered where one always is, such as a count.
+    Missing,
 }
 
 impl fmt::Display for ValueRefusal {
@@ -39,6 +41,7 @@ impl fmt::Display for ValueRefusal {
                 write!(f, "the integer {value} does not fit a `{target}`")
             }
             Self::Malformed { expected } => write!(f, "the string is not {expected}"),
+            Self::Missing => f.write_str("no value was answered, and one always is"),
         }
     }
 }

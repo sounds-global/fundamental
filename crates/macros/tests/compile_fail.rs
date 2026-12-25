@@ -73,6 +73,19 @@ fn a_typedb_subtype_refuses_a_hierarchy_that_does_not_hold() {
     cases.compile_fail("tests/compile_fail/no_field_of_an_abstract_attribute_type.rs");
 }
 
+/// A typed query is checked against its model where it is written: a field the model does not
+/// have, a value of another type, an order on a type with none, and a role the entity does not
+/// play do not compile.
+#[test]
+fn a_typed_query_refuses_what_its_model_does_not_hold() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_query_on_a_field_the_model_does_not_have.rs");
+    cases.compile_fail("tests/compile_fail/no_query_comparing_a_field_with_another_type.rs");
+    cases.compile_fail("tests/compile_fail/no_query_ordering_a_type_that_has_no_order.rs");
+    cases.compile_fail("tests/compile_fail/no_query_through_a_role_the_entity_does_not_play.rs");
+    cases.compile_fail("tests/compile_fail/no_two_traversals_under_one_name.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

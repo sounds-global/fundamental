@@ -1,0 +1,263 @@
+//! [`EntityQuery`]: a typed query rooted at one entity.
+
+use std::marker::PhantomData;
+
+use fundamental_core::model::typeql::query::{
+    FieldHandle, GroupKey, Predicate, Queryable, Reduced, Reducer, SortKey, Traversal,
+};
+use tracing::{debug, instrument};
+
+use super::instances::{parts, selections};
+use super::plan::{Owned, Plan, Reduce};
+use super::query_scope::QueryScope;
+use super::reduced::reducing;
+use super::{Aggregate, Grouped, Join, Selection};
+use crate::{Query, TypeqlPool, TypeqlResult, TypeqlTransaction};
+
+/// A typed query of one entity: filtered, ordered and paged by its model's fields, which the
+/// compiler checks.
+///
+/// Made by [`TypeqlRepository::query`](crate::TypeqlRepository::query). Each method takes a
+/// closure that is handed the model's field handle, so a field that does not exist, a value
+/// of another type or an order on a type that has none does not compile.
+///
+/// ```no_run
+/// # use std::collections::BTreeSet;
+/// # use fundamental_macros::{Entity, Relation};
+/// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employee as employments))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+///     nickname: Option<String>,
+///     tags: BTreeSet<String>,
+///     age: Option<u8>,
+/// }
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employer))]
+/// struct Company {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+/// }
+///
+/// #[derive(Relation)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+///     #[relation(role(Company))]
+///     employer: String,
+///     since: i64,
+/// }
+///
+/// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+/// let people = pool.repository::<Person>();
+/// let adults: Vec<Person> = people
+///     .query()
+///     .filter(|p| p.age.gte(18) & p.name.starts_with("A"))
+///     .filter(|p| p.employments().any(|e| e.since.gt(2020)))
+///     .filter(|p| p.nickname.is_none() | !p.tags.contains("x"))
+///     .sort_by(|p| p.name.asc())
+///     .limit(20)
+///     .offset(40)
+///     .all()
+///     .await?;
+///
+/// // Each person with each of their employments and its employer.
+/// let employed: Vec<(Person, Employment, Company)> = people
+///     .query()
+///     .with(|p| p.employments())
+///     .with(|(_, employment)| employment.employer())
+///     .filter(|(_, _, company)| company.name.eq("Acme"))
+///     .all()
+///     .await?;
+/// # let _ = (adults, employed);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # One query, every value bound
+///
+/// Whatever is asked lowers to one TypeQL query, which [`to_query`](Self::to_query) shows:
+/// a `match` of the conditions, then `sort`, `offset` and `limit`, then a second `match` that
+/// reads what each answer owns. Every value is bound to a variable and travels beside the
+/// text. The same query always lowers to the same text.
+///
+/// # Subtypes are matched
+///
+/// The root is matched with `isa`, so instances of the entity type's subtypes are answers
+/// too, where [`TypeqlRepository`](crate::TypeqlRepository)'s own reads match `isa!`, the
+/// exact type. An answer is read as the root's model, so a subtype must own what the model
+/// holds.
+///
+/// # Conditions bind nothing for what follows
+///
+/// TypeQL asks that a variable used after an `or` is bound in every branch, and keeps a
+/// variable of a `not` inside it. A condition here cannot break either rule: the only
+/// variables it can name are the query's selected instances, bound before any condition, and
+/// those a traversal's `any` introduces, which are named afresh at each use and visible only
+/// inside it.
+#[must_use = "a query runs when `all`, `first`, `count` or an aggregate is awaited"]
+pub struct EntityQuery<'t, S> {
+    scope: QueryScope<'t>,
+    plan: Plan,
+    /// `fn() -> S`, so the selection cannot change the query's auto traits.
+    selected: PhantomData<fn() -> S>,
+}
+
+impl<'t, E: Queryable> EntityQuery<'t, (E,)> {
+    /// The query of every `E`, run in a read transaction of `pool`.
+    pub(crate) const fn on(pool: TypeqlPool) -> Self {
+        Self::of(QueryScope::Pool(pool), Plan::new(E::LABEL))
+    }
+
+    /// The query of every `E`, run inside `tx`.
+    pub(crate) const fn within(tx: &'t TypeqlTransaction) -> Self {
+        Self::of(QueryScope::Transaction(tx), Plan::new(E::LABEL))
+    }
+}
+
+impl<'t, S: Selection> EntityQuery<'t, S> {
+    const fn of(scope: QueryScope<'t>, plan: Plan) -> Self {
+        Self {
+            scope,
+            plan,
+            selected: PhantomData,
+        }
+    }
+
+    /// Keeps only the answers that meet `condition`. A second `filter` adds to the first.
+    ///
+    /// Conditions combine with `&`, `|` (TypeQL's `or`) and `!` (TypeQL's `not`).
+    pub fn filter(mut self, condition: impl FnOnce(&S::Handles) -> Predicate) -> Self {
+        self.plan.filter(condition(&S::handles()));
+        self
+    }
+
+    /// Orders the answers by `key`: `|p| p.name.asc()`. A second `sort_by` breaks the ties of
+    /// the first.
+    ///
+    /// TypeDB's sort is stable and compares strings byte for byte. An answer with no value of
+    /// an optional field comes first when ascending.
+    pub fn sort_by(mut self, key: impl FnOnce(&S::Handles) -> SortKey) -> Self {
+        self.plan.sort_by(key(&S::handles()));
+        self
+    }
+
+    /// Answers at most `answers`.
+    pub const fn limit(mut self, answers: u64) -> Self {
+        self.plan.limit(answers);
+        self
+    }
+
+    /// Skips the first `answers`.
+    pub const fn offset(mut self, answers: u64) -> Self {
+        self.plan.offset(answers);
+        self
+    }
+
+    /// Joins what `reach` leads to: each answer becomes one for every instance reached, and
+    /// holds that instance's model last.
+    ///
+    /// An entity with no instance to reach has no answer. To keep it, filter with
+    /// [`Traversal::any`] instead of joining.
+    pub fn with<H>(
+        mut self,
+        reach: impl for<'h> FnOnce(&'h S::Handles) -> Traversal<'h, H>,
+    ) -> EntityQuery<'t, S::Joined>
+    where
+        H: FieldHandle,
+        S: Join<H::Model>,
+    {
+        self.plan.join(reach(&S::handles()).into_var());
+        EntityQuery::of(self.scope, self.plan)
+    }
+
+    /// The one TypeQL query [`all`](Self::all) runs, with its bound values.
+    ///
+    /// # Errors
+    /// [`TypeqlError::InvalidModel`](crate::TypeqlError::InvalidModel) when a label of the
+    /// model is one TypeQL cannot name.
+    pub fn to_query(&self) -> TypeqlResult<Query> {
+        self.plan.read(&parts(&S::players()))
+    }
+
+    /// Runs the query and reads every answer.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Decode`](crate::TypeqlError::Decode) when what is stored is not the
+    /// model, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "query.all", entity = self.plan.entity()))]
+    pub async fn all(&self) -> TypeqlResult<Vec<S::Output>> {
+        self.answers(&self.plan).await
+    }
+
+    /// Runs the query for its first answer, or `None` when it has none.
+    ///
+    /// # Errors
+    /// As [`all`](Self::all).
+    #[instrument(level = "debug", skip_all, fields(op = "query.first", entity = self.plan.entity()))]
+    pub async fn first(&self) -> TypeqlResult<Option<S::Output>> {
+        let mut plan = self.plan.clone();
+        plan.limit(1);
+        Ok(self.answers(&plan).await?.into_iter().next())
+    }
+
+    /// Runs `plan` and reads its answers.
+    async fn answers(&self, plan: &Plan) -> TypeqlResult<Vec<S::Output>> {
+        let parts = parts(&S::players());
+        let rows = self.scope.rows(&plan.read(&parts)?).await?;
+        let read = selections(&rows, &parts, plan.slots())?;
+        debug!(
+            rows = rows.len(),
+            answers = read.len(),
+            "typed query answered"
+        );
+        read.into_iter()
+            .map(|instances| S::from_instances(&mut instances.into_iter()))
+            .collect()
+    }
+
+    /// How many answers the query has. Its sort, offset and limit do not apply.
+    pub fn count(&self) -> Aggregate<'t, u64> {
+        Aggregate::new(self.scope.clone(), self.plan.clone(), Reduce::default())
+    }
+
+    /// One value reduced from every answer, as `reducer` says: `|p| p.age.mean()`. The
+    /// query's sort, offset and limit do not apply.
+    pub fn aggregate<V: Reduced>(
+        &self,
+        reducer: impl FnOnce(&S::Handles) -> Reducer<V>,
+    ) -> Aggregate<'t, V> {
+        let reduce = reducing(Reduce::default(), reducer(&S::handles()));
+        Aggregate::new(self.scope.clone(), self.plan.clone(), reduce)
+    }
+
+    /// Groups the answers by a field: `|p| &p.city`. The query's sort, offset and limit do not
+    /// apply.
+    pub fn group_by<G: GroupKey>(
+        &self,
+        key: impl for<'h> FnOnce(&'h S::Handles) -> &'h G,
+    ) -> Grouped<'t, S, G::Key> {
+        let handles = S::handles();
+        let field = key(&handles);
+        let key = Owned {
+            owner: field.owner().clone(),
+            attribute: field.attribute(),
+            optional: G::OPTIONAL,
+        };
+        Grouped::new(self.scope.clone(), self.plan.clone(), key, G::key)
+    }
+}
+
+impl<S> std::fmt::Debug for EntityQuery<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntityQuery")
+            .field("entity", &self.plan.entity())
+            .field("scope", &self.scope.name())
+            .finish_non_exhaustive()
+    }
+}

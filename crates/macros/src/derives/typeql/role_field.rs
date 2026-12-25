@@ -19,7 +19,7 @@ pub(super) struct RoleField<'a> {
     pub(super) ident: &'a Ident,
     field: &'a Field,
     shape: FieldShape<'a>,
-    player: Path,
+    pub(super) player: Path,
     name: String,
     name_span: Span,
     /// Where `abstract` is written, when only a role that specialises this one takes players.

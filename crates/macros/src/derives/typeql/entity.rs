@@ -102,6 +102,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let sub_checks = identity
         .parent()
         .map(|parent| sub_checks(name, parent, &fields, attrs.is_abstract));
+    let handle = super::handle::entity(input, &fields, &attrs.plays, &core)?;
 
     Ok(quote! {
         impl #core::Model for #name {
@@ -119,6 +120,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#plays_checks)*
             #sub_checks
         };
+
+        #handle
     })
 }
 
@@ -265,7 +268,7 @@ impl EntityAttrs {
         } else {
             return Err(meta.error(
                 "unknown `#[entity(...)]` attribute; valid: name = \"…\", abstract, \
-                 plays(Relation::role, …)",
+                 plays(Relation::role, Relation::role as traversal, …)",
             ));
         }
         Ok(())

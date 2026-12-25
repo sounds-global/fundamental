@@ -1,0 +1,67 @@
+error[E0277]: a field that holds `bool` has no order to compare or sort by
+  --> tests/compile_fail/no_query_ordering_a_type_that_has_no_order.rs:18:35
+   |
+18 |     filter::<Person>(|p| p.active.gt(false));
+   |                                   ^^ `bool` is not ordered
+   |
+   = help: the trait `Ordered` is not implemented for `bool`
+   = note: Numbers, strings, ids and dates are ordered. A `#[derive(Attribute)]` newtype over one of them is once its author writes `impl Ordered for` it.
+   = note: `eq`, `ne` and `one_of` compare any field.
+   = help: the following other types implement trait `Ordered`:
+             DateTime<FixedOffset>
+             DateTime<Utc>
+             NaiveDate
+             NaiveDateTime
+             f64
+             fundamental::fundamental_sql::sqlx::types::Uuid
+             i16
+             i32
+           and $N others
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::gt`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn gt(&self, value: impl Operand<T>) -> Predicate
+   |                    -- required by a bound in this associated function
+   |             where
+   |                 T: Ordered,
+   |                    ^^^^^^^ required by this bound in `Field::<T>::gt`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a field that holds `bool` has no order to compare or sort by
+  --> tests/compile_fail/no_query_ordering_a_type_that_has_no_order.rs:19:36
+   |
+19 |     sort_by::<Person>(|p| p.active.asc());
+   |                                    ^^^ `bool` is not ordered
+   |
+   = help: the trait `Ordered` is not implemented for `bool`
+   = note: Numbers, strings, ids and dates are ordered. A `#[derive(Attribute)]` newtype over one of them is once its author writes `impl Ordered for` it.
+   = note: `eq`, `ne` and `one_of` compare any field.
+   = help: the following other types implement trait `Ordered`:
+             DateTime<FixedOffset>
+             DateTime<Utc>
+             NaiveDate
+             NaiveDateTime
+             f64
+             fundamental::fundamental_sql::sqlx::types::Uuid
+             i16
+             i32
+           and $N others
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::asc`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn asc(&self) -> SortKey
+   |                    --- required by a bound in this associated function
+   |             where
+   |                 T: Ordered,
+   |                    ^^^^^^^ required by this bound in `Field::<T>::asc`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)

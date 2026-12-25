@@ -91,6 +91,15 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- Typed TypeDB queries. `pool.repository::<E>().query()` (and the same inside a
+  `TypeqlTransaction`) starts an `EntityQuery`: filters (`eq`, `ne`, `gt`…, `one_of`, `contains`,
+  `starts_with`, `like`, `is_none`, set `contains`/`is_empty`, combined with `&`, `|`, `!`),
+  traversal through the relations an entity plays in (`p.employments().any(|e| …)`), joins into
+  tuples with `with`, `sort_by`/`limit`/`offset`, `count`, and aggregates (`sum`, `min`, `max`,
+  `mean`, `median`, `std`), grouped with `group_by` and filtered with `having`. Field names, value
+  types and roles are checked by the compiler through a handle that `#[derive(Entity)]` and
+  `#[derive(Relation)]` generate. Each query lowers to one TypeQL query with every value bound;
+  `to_query()` shows it. `#[entity(plays(Relation::role as name))]` names a role's traversal.
 - `fundamental_typeql`: operations for TypeDB connections. `TypeqlConnections` holds one pool per
   named connection, loaded from `[database.typeql]` and `[database.typeql.<name>]`, and hands each
   model the pool of its domain (`repository::<E>()`, `relations::<R>()`). Pools record queries,

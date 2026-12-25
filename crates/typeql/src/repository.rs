@@ -4,9 +4,10 @@ use std::marker::PhantomData;
 
 use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::OwnedField;
+use fundamental_core::model::typeql::query::Queryable;
 use tracing::instrument;
 
-use crate::{TypeqlPool, TypeqlResult, TypeqlTransaction, entity_ops};
+use crate::{EntityQuery, TypeqlPool, TypeqlResult, TypeqlTransaction, entity_ops};
 
 /// Stores and reads the entity `E` by its key.
 ///
@@ -162,6 +163,19 @@ where
     pub async fn count(&self) -> TypeqlResult<u64> {
         self.reading(async |tx| entity_ops::count::<E>(tx).await)
             .await
+    }
+}
+
+impl<'t, E: Queryable> TypeqlRepository<'t, E> {
+    /// A typed query of `E`, run where this repository's reads run: filtered, ordered, joined
+    /// and reduced by the model's fields. See [`EntityQuery`].
+    ///
+    /// Unlike the repository's own reads, it matches instances of `E`'s subtypes too.
+    pub fn query(&self) -> EntityQuery<'t, (E,)> {
+        match &self.scope {
+            Scope::Pool(pool) => EntityQuery::on(pool.clone()),
+            Scope::Transaction(tx) => EntityQuery::within(tx),
+        }
     }
 }
 

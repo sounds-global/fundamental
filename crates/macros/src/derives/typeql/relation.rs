@@ -82,6 +82,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .parent
         .as_ref()
         .map(|parent| sub_checks(name, parent, &parts, key, attrs.is_abstract));
+    let handle = super::handle::relation(input, &parts.roles, &parts.owned, &core);
 
     Ok(quote! {
         impl #core::Model for #name {
@@ -97,6 +98,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#owned_checks)*
             #sub_checks
         };
+
+        #handle
     })
 }
 
