@@ -340,12 +340,12 @@ pub fn derive_validate(input: TokenStream) -> TokenStream {
 /// - `#[model(encrypted)]` - Encrypt the field at rest (see `fundamental_encryption`). On
 ///   `sql` the column carries the check `fundamental_sealed_<column>`, which only an envelope
 ///   passes; a stored column that changes between plain and encrypted is refused
-/// - `#[model(sealing)]`, then `#[model(sealed_in_place)]` - Seal a stored plain `TEXT` column
-///   where it is: the `SecretString` field first reads either form and writes envelopes,
-///   `seal_stored` on its repository seals what is stored, then the column gains its marker
-/// - `#[model(unsealing)]`, then `#[model(unsealed_in_place)]` on the `String` it becomes -
-///   The other way, with `unseal_stored`. Both routes, and the one through a new column, are
-///   in `fundamental_db::migration::generate`
+/// - `#[model(sealing)]` - On a `SecretString` that was a `String`, on `sql`: its stored
+///   column is being sealed where it is. The field reads either form and writes envelopes,
+///   `seal_stored` on its repository seals what is stored, then `sealing` is removed
+/// - `#[model(unsealing)]` - On a `String` that was a `SecretString`, on `sql`: the other
+///   way, with `open_stored`. Both, and the route through a new column, are in
+///   `fundamental_db::migration::generate`
 /// - `#[model(was = "old")]` - The column's previous name
 ///
 /// # Example

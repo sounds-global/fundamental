@@ -281,7 +281,8 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             id_types.push(&field.ty);
         }
 
-        if attrs.encrypted && !FieldInfo::is_encrypted_column(&field.ty) {
+        if attrs.encrypted && attrs.in_place.is_none() && !FieldInfo::is_encrypted_column(&field.ty)
+        {
             return Err(syn::Error::new_spanned(
                 &field.ty,
                 format!(
@@ -306,10 +307,11 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
         });
     }
 
-    // Persisted `Secret` fields with their key ids; `InMemorySecret` fields are already `skip`.
+    // Persisted `Secret` fields with their key ids, and a `String` being unsealed in place,
+    // whose column still holds envelopes; `InMemorySecret` fields are already `skip`.
     let secret_fields: Vec<&FieldInfo> = field_infos
         .iter()
-        .filter(|f| !f.attrs.skip && FieldInfo::is_encrypted_column(f.ty))
+        .filter(|f| !f.attrs.skip && f.holds_envelopes())
         .collect();
     let secret_col_names: Vec<String> = secret_fields
         .iter()
@@ -329,7 +331,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
     // while that row's owner and freshness are unchanged.
     let bound_fields: Vec<&FieldInfo> = field_infos
         .iter()
-        .filter(|f| !f.attrs.skip && !FieldInfo::is_encrypted_column(f.ty) && !f.attrs.unbound)
+        .filter(|f| !f.attrs.skip && !f.holds_envelopes() && !f.attrs.unbound)
         .collect();
     let bound_col_names: Vec<String> = bound_fields
         .iter()
@@ -379,7 +381,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                  a key column and an encrypted column cannot be unbound",
             ));
         }
-        if is_key && !f.attrs.skip && FieldInfo::is_encrypted_column(f.ty) {
+        if is_key && !f.attrs.skip && f.holds_envelopes() {
             return Err(syn::Error::new_spanned(
                 f.ty,
                 "An encrypted `Secret` field cannot be a key column: it is sealed with a fresh nonce \
@@ -399,7 +401,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
         if is_key
             || f.attrs.skip
             || f.attrs.unbound
-            || FieldInfo::is_encrypted_column(f.ty)
+            || f.holds_envelopes()
             || option_inner(f.ty).is_none()
         {
             return Err(syn::Error::new_spanned(
@@ -430,7 +432,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             .map(|(_, column)| column)
             .collect()
     };
-    let sealing_col_names = columns_at(&[InPlace::Sealing, InPlace::Sealed]);
+    let sealing_col_names = columns_at(&[InPlace::Sealing]);
     let unsealing_col_names = columns_at(&[InPlace::Unsealing]);
     let secret_columns_method = if secret_fields.is_empty() {
         quote! {}
@@ -675,7 +677,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             // `*_encrypted`.
             let has_secret = field_infos
                 .iter()
-                .any(|f| !f.attrs.skip && FieldInfo::is_encrypted_column(f.ty));
+                .any(|f| !f.attrs.skip && f.holds_envelopes());
             // An outbox needs the key manager too, to seal each row it writes and check each it
             // reads.
             let is_outbox = struct_attrs.outbox;
@@ -788,7 +790,12 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
             // subtype; the key id is read from the envelope.
             let gen_secret_from_row_value = |f: &FieldInfo| -> proc_macro2::TokenStream {
                 {
-                    let optional = FieldInfo::optional_secret_inner(f.ty).is_some();
+                    let unsealing = f.attrs.in_place == Some(InPlace::Unsealing);
+                    let optional = if unsealing {
+                        option_inner(f.ty).is_some()
+                    } else {
+                        FieldInfo::optional_secret_inner(f.ty).is_some()
+                    };
                     let col_name = f
                         .attrs
                         .column
@@ -849,11 +856,17 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                                 })?;
                         }
                     };
+                    let key_manager = quote! {
+                        let __km = enc.ok_or_else(|| #sql::SqlError::Query(
+                            format!("secret column '{}' needs a key manager to decrypt", #col_name)))?;
+                    };
                     // A column converted in place holds envelopes and plain values at once: what
-                    // starts as an envelope does is opened, and anything else is the value.
-                    let decrypt = if f.reads_either() {
+                    // starts as an envelope does must open, and anything else is the value,
+                    // read with no key.
+                    let decrypt = if f.attrs.in_place.is_some() {
                         quote! {
-                            let __pt = if #enc::EncryptedEnvelope::starts(&__env) {
+                            let __pt = if #core::model::is_envelope(&__env) {
+                                #key_manager
                                 #decrypt
                                 __pt
                             } else {
@@ -861,7 +874,13 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             };
                         }
                     } else {
-                        decrypt
+                        quote! { #key_manager #decrypt }
+                    };
+                    // A `String` being unsealed is its text; a secret wraps it.
+                    let value = if unsealing {
+                        quote! { __pt }
+                    } else {
+                        quote! { #core::secrets::Secret::new(__pt) }
                     };
                     if optional {
                         // A NULL column is `None` with no key needed.
@@ -871,10 +890,8 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                                     #sql::sqlx::Row::try_get(row, #col_name)?;
                                 match __env {
                                     ::core::option::Option::Some(__env) => {
-                                        let __km = enc.ok_or_else(|| #sql::SqlError::Query(
-                                            format!("secret column '{}' needs a key manager to decrypt", #col_name)))?;
                                         #decrypt
-                                        ::core::option::Option::Some(#core::secrets::Secret::new(__pt))
+                                        ::core::option::Option::Some(#value)
                                     }
                                     ::core::option::Option::None => ::core::option::Option::None,
                                 }
@@ -883,11 +900,9 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         quote! {
                             {
-                                let __km = enc.ok_or_else(|| #sql::SqlError::Query(
-                                    format!("secret column '{}' needs a key manager to decrypt", #col_name)))?;
                                 let __env: String = #sql::sqlx::Row::try_get(row, #col_name)?;
                                 #decrypt
-                                #core::secrets::Secret::new(__pt)
+                                #value
                             }
                         }
                     }
@@ -899,7 +914,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 |f: &FieldInfo| Ident::new(&format!("__col_{}", f.ident), f.ident.span());
             let from_row_plain_locals: Vec<_> = field_infos
                 .iter()
-                .filter(|f| !f.attrs.skip && !FieldInfo::is_encrypted_column(f.ty))
+                .filter(|f| !f.attrs.skip && !f.holds_envelopes())
                 .map(|f| {
                     let local = local_of(f);
                     let value = gen_from_row_value(f);
@@ -918,7 +933,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 .collect();
             let from_row_secret_locals: Vec<_> = field_infos
                 .iter()
-                .filter(|f| !f.attrs.skip && FieldInfo::is_encrypted_column(f.ty))
+                .filter(|f| !f.attrs.skip && f.holds_envelopes())
                 .map(|f| {
                     let local = local_of(f);
                     let value = gen_secret_from_row_value(f);
@@ -1183,19 +1198,14 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         quote! { __km.encrypt_string(__secret.expose(), #key_id, &#enc::RowBinding::new(#row_table_name, #col, &__row_parts)) }
                     };
-                    let envelope = if f.attrs.in_place == Some(InPlace::Unsealing) {
-                        // A column being unsealed in place is written plain.
-                        quote! { ::std::string::String::clone(__secret.expose()) }
-                    } else {
-                        quote! {
-                            {
-                                let __km = enc.ok_or_else(|| #sql::SqlError::Config(
-                                    format!("model column '{}' is an encrypted Secret but no key manager was provided", #col)))?;
-                                let __ct = #encrypt
-                                    .map_err(|e| #sql::SqlError::Config(
-                                        format!("encrypt secret column '{}' failed: {}", #col, e)))?;
-                                #enc::encode_envelope(&__ct)
-                            }
+                    let envelope = quote! {
+                        {
+                            let __km = enc.ok_or_else(|| #sql::SqlError::Config(
+                                format!("model column '{}' is an encrypted Secret but no key manager was provided", #col)))?;
+                            let __ct = #encrypt
+                                .map_err(|e| #sql::SqlError::Config(
+                                    format!("encrypt secret column '{}' failed: {}", #col, e)))?;
+                            #enc::encode_envelope(&__ct)
                         }
                     };
                     if optional {
@@ -1754,23 +1764,17 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                         ),
                     ));
                 }
-                // A column in the middle of a conversion in place carries no marker.
+                // A column in the middle of a conversion in place carries the check that
+                // records it, which every value passes.
                 cr_index_adds.push(match field.attrs.in_place {
-                    Some(InPlace::Sealing) => continue,
-                    Some(InPlace::Unsealing) => quote! { __table.unsealing(#column); },
-                    Some(InPlace::Sealed) => quote! {
-                        __table.seal_column(#column);
-                        __table.seal_in_place(#column);
+                    Some(InPlace::Sealing) => quote! {
+                        __table.store_as(#column, #db::migration::StoredAs::Sealing);
                     },
-                    _ => quote! { __table.seal_column(#column); },
+                    Some(InPlace::Unsealing) => quote! {
+                        __table.store_as(#column, #db::migration::StoredAs::Unsealing);
+                    },
+                    None => quote! { __table.seal_column(#column); },
                 });
-            }
-            for field in &field_infos {
-                if field.attrs.in_place == Some(InPlace::Unsealed) {
-                    let column = field.attrs.column.clone();
-                    let column = column.unwrap_or_else(|| field.ident.to_string());
-                    cr_index_adds.push(quote! { __table.unseal_in_place(#column); });
-                }
             }
             for retired in &struct_attrs.retired.columns {
                 if cr_column_names.contains(&retired.value()) {

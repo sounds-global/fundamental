@@ -42,32 +42,18 @@ pub(super) struct FieldAttrs {
 /// A step of converting a stored `sql` column between plain and encrypted where it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InPlace {
-    /// `sealing`: a secret read as an envelope or a plain value, written sealed, unmarked.
+    /// `sealing`: a `SecretString` read as an envelope or a plain value, written sealed.
     Sealing,
-    /// `sealed_in_place`: a secret whose marker is added though the column was plain.
-    Sealed,
-    /// `unsealing`: a secret read as an envelope or a plain value, written plain, unmarked.
+    /// `unsealing`: a `String` read as an envelope or a plain value, written plain.
     Unsealing,
-    /// `unsealed_in_place`: a plain field whose column was encrypted.
-    Unsealed,
 }
 
 impl InPlace {
     /// The step `word` names in `#[model(...)]`.
     fn named(word: &syn::Path) -> Option<Self> {
-        [
-            ("sealing", Self::Sealing),
-            ("sealed_in_place", Self::Sealed),
-            ("unsealing", Self::Unsealing),
-            ("unsealed_in_place", Self::Unsealed),
-        ]
-        .into_iter()
-        .find_map(|(name, step)| word.is_ident(name).then_some(step))
-    }
-
-    /// Whether a stored value is read as an envelope or as a plain value.
-    pub fn reads_either(self) -> bool {
-        matches!(self, Self::Sealing | Self::Unsealing)
+        [("sealing", Self::Sealing), ("unsealing", Self::Unsealing)]
+            .into_iter()
+            .find_map(|(name, step)| word.is_ident(name).then_some(step))
     }
 }
 
@@ -147,8 +133,8 @@ impl FieldAttrs {
                 } else if let Some(step) = InPlace::named(&meta.path) {
                     if result.in_place.replace(step).is_some() {
                         return Err(meta.error(
-                            "a column is at one step of its conversion in place: `sealing`, then \
-                             `sealed_in_place`; or `unsealing`, then `unsealed_in_place`",
+                            "a column is converted in place one way at a time: `sealing` or \
+                             `unsealing`",
                         ));
                     }
                 } else if meta.path.is_ident("r#enum") || meta.path.is_ident("enum") {
@@ -188,8 +174,8 @@ impl FieldAttrs {
                          - clustering_key - YCQL clustering key\n  \
                          - indexed - Create database index\n  \
                          - encrypted / encrypted = \"key\" - Field-level encryption\n  \
-                         - sealing, then sealed_in_place - Seal a stored plain text column where it is (sql)\n  \
-                         - unsealing, then unsealed_in_place - Unseal a stored encrypted text column where it is (sql)\n  \
+                         - sealing - On a SecretString that was a String: its stored column is being sealed where it is (sql)\n  \
+                         - unsealing - On a String that was a SecretString: its stored column is being unsealed where it is (sql)\n  \
                          - column = \"name\" - Custom column name\n  \
                          - label = \"Name\" - Human-readable field label (i18n)\n  \
                          - skip - Skip in serialization\n  \

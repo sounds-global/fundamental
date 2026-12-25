@@ -3,11 +3,10 @@
 //! rewritten where they are.
 
 use fundamental_core::Model;
-use fundamental_core::model::{BoundTo, SqlDb, SqlModel};
+use fundamental_core::model::{BoundTo, ENVELOPE_PATTERN, SqlDb, SqlModel, is_envelope};
 use fundamental_db::{ResealOptions, ResealReport};
 use fundamental_encryption::{
-    EncryptedEnvelope, EncryptedString, KeyManager, RowBinding, RowParts, decode_envelope,
-    encode_envelope,
+    EncryptedString, KeyManager, RowBinding, RowParts, decode_envelope, encode_envelope,
 };
 use sqlx::Row;
 use sqlx::postgres::PgRow;
@@ -48,8 +47,8 @@ impl Direction {
     /// Whether `stored` is still to move.
     fn is_pending(self, stored: &str) -> bool {
         match self {
-            Self::Sealing => !EncryptedEnvelope::starts(stored),
-            Self::Unsealing => EncryptedEnvelope::starts(stored),
+            Self::Sealing => !is_envelope(stored),
+            Self::Unsealing => is_envelope(stored),
         }
     }
 }
@@ -62,19 +61,8 @@ struct Column {
 
 /// The columns of `M` in the transition `direction`, with the keys that move them; `None`
 /// when it has none.
-fn columns<M: Model + SqlModel>(
-    direction: Direction,
-    keys: Option<&KeyManager>,
-) -> SqlResult<Option<(&KeyManager, Vec<Column>)>> {
-    let Some(first) = direction.declared::<M>().first() else {
-        return Ok(None);
-    };
-    let keys = keys.ok_or(SqlError::ResealRefused {
-        table: M::TABLE,
-        column: first,
-        reason: "the repository has no key manager",
-    })?;
-    let columns = direction
+fn columns<M: Model + SqlModel>(direction: Direction) -> Vec<Column> {
+    direction
         .declared::<M>()
         .iter()
         .filter_map(|name| {
@@ -82,8 +70,19 @@ fn columns<M: Model + SqlModel>(
             let key_id = secrets.clone().find(|(column, _)| column == name)?.1;
             Some(Column { name, key_id })
         })
-        .collect();
-    Ok(Some((keys, columns)))
+        .collect()
+}
+
+/// The key manager a conversion of `columns` needs, which counting them does not.
+fn held<'k, M: SqlModel>(
+    keys: Option<&'k KeyManager>,
+    columns: &[Column],
+) -> SqlResult<&'k KeyManager> {
+    keys.ok_or_else(|| SqlError::ResealRefused {
+        table: M::TABLE,
+        column: columns.first().map_or("", |column| column.name),
+        reason: "the repository has no key manager",
+    })
 }
 
 /// What any value still to move matches.
@@ -192,17 +191,16 @@ where
 {
     /// How many rows hold a plain value in a column that is being sealed in place
     /// (`#[model(sealing)]`). Zero means [`seal_stored`](Self::seal_stored) has nothing left
-    /// to do, and the column can be declared `#[model(sealed_in_place)]`.
+    /// to do, and `sealing` can be removed.
     ///
-    /// One statement, answered by the engine with the pattern the column's marker checks.
-    /// Soft-deleted rows are counted.
+    /// One statement, answered by the engine with the pattern the column's marker checks:
+    /// nothing is decrypted, so it needs no key manager. Soft-deleted rows are counted.
     ///
     /// # Errors
     ///
-    /// [`SqlError::ResealRefused`] when `M` has such a column and the repository no key
-    /// manager; otherwise the engine's error.
+    /// The engine's error.
     #[instrument(level = "debug", skip(self), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
-    pub async fn unsealed(&self) -> SqlResult<u64> {
+    pub async fn stored_plain(&self) -> SqlResult<u64> {
         self.pending_rows(Direction::Sealing).await
     }
 
@@ -223,29 +221,31 @@ where
     ///
     /// Code deployed before the column was `sealing` still writes plain values, and takes an
     /// envelope it reads for the value. Run this once no such code is left; what it wrote
-    /// meanwhile is found by [`unsealed`](Self::unsealed) and by the migration that adds the
-    /// column's marker, which refuses while a plain value remains.
+    /// meanwhile is found by [`stored_plain`](Self::stored_plain) and by the migration that
+    /// adds the column's marker, which refuses while a plain value remains.
     ///
     /// A stored plain value that itself starts as an envelope does cannot be told from one:
-    /// it is left as it is, and refused when it is read.
+    /// it is left as it is, and refused when it is read. Write it again through the model.
     ///
     /// # Errors
     ///
-    /// As [`unsealed`](Self::unsealed). The batches committed before an error stay committed.
+    /// [`SqlError::ResealRefused`] when `M` has such a column and the repository no key
+    /// manager; otherwise the engine's error. The batches committed before an error stay
+    /// committed.
     #[instrument(level = "debug", skip(self, options), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
     pub async fn seal_stored(&self, options: &ResealOptions) -> SqlResult<ResealReport> {
         self.move_stored(Direction::Sealing, options).await
     }
 
     /// How many rows hold an envelope in a column that is being unsealed in place
-    /// (`#[model(unsealing)]`). Zero means [`unseal_stored`](Self::unseal_stored) has nothing
-    /// left to do, and the field can become plain, declared `#[model(unsealed_in_place)]`.
+    /// (`#[model(unsealing)]`). Zero means [`open_stored`](Self::open_stored) has nothing
+    /// left to do, and `unsealing` can be removed. It needs no key manager.
     ///
     /// # Errors
     ///
-    /// As [`unsealed`](Self::unsealed).
+    /// The engine's error.
     #[instrument(level = "debug", skip(self), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
-    pub async fn sealed(&self) -> SqlResult<u64> {
+    pub async fn stored_sealed(&self) -> SqlResult<u64> {
         self.pending_rows(Direction::Unsealing).await
     }
 
@@ -259,23 +259,24 @@ where
     ///
     /// # Errors
     ///
-    /// As [`unsealed`](Self::unsealed). The batches committed before an error stay committed.
+    /// As [`seal_stored`](Self::seal_stored).
     #[instrument(level = "debug", skip(self, options), fields(table = M::TABLE, model = M::TYPE_NAME), err(Debug))]
-    pub async fn unseal_stored(&self, options: &ResealOptions) -> SqlResult<ResealReport> {
+    pub async fn open_stored(&self, options: &ResealOptions) -> SqlResult<ResealReport> {
         self.move_stored(Direction::Unsealing, options).await
     }
 
     /// How many rows hold a value still to move in `direction`.
     async fn pending_rows(&self, direction: Direction) -> SqlResult<u64> {
-        let Some((_, columns)) = columns::<M>(direction, self.key_manager.as_deref())? else {
+        let columns = columns::<M>(direction);
+        if columns.is_empty() {
             return Ok(0);
-        };
+        }
         self.timed("in_place_pending", async {
             let table = self.schema.qualify(M::TABLE);
             let predicate = pending(direction, &columns);
             let count = format!("SELECT COUNT(*) FROM {table} WHERE {predicate}");
             let pending = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count))
-                .bind(EncryptedEnvelope::PATTERN)
+                .bind(ENVELOPE_PATTERN)
                 .fetch_one(&mut *self.connector.acquire().await?)
                 .await?;
             Ok(u64::try_from(pending).unwrap_or_default())
@@ -290,10 +291,12 @@ where
         options: &ResealOptions,
     ) -> SqlResult<ResealReport> {
         let mut report = ResealReport::new();
-        let Some((keys, columns)) = columns::<M>(direction, self.key_manager.as_deref())? else {
+        let columns = columns::<M>(direction);
+        if columns.is_empty() {
             report.mark_complete();
             return Ok(report);
-        };
+        }
+        let keys = held::<M>(self.key_manager.as_deref(), &columns)?;
         let pending = pending(direction, &columns);
         let mut after = None;
         while options.allows_another_batch(report.batches()) {
@@ -335,7 +338,7 @@ where
     ) -> SqlResult<Vec<PgRow>> {
         let table = self.schema.qualify(M::TABLE);
         let scan = scan_sql::<M>(&table, pending, after.is_some(), limit);
-        let mut query = pg_query(scan).bind(EncryptedEnvelope::PATTERN);
+        let mut query = pg_query(scan).bind(ENVELOPE_PATTERN);
         for value in after.into_iter().flatten() {
             query = query.bind(value.clone());
         }

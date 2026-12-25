@@ -25,6 +25,7 @@ mod has_handle;
 mod identifier;
 mod index_def;
 mod index_key;
+mod is_envelope;
 mod markers;
 mod opaque128;
 mod row_bound;
@@ -45,6 +46,7 @@ pub use has_handle::HasHandle;
 pub use identifier::{GeneratedId, Identifier};
 pub use index_def::IndexDef;
 pub use index_key::IndexKey;
+pub use is_envelope::is_envelope;
 pub use opaque128::{MalformedOpaque128, Opaque128};
 pub use row_bound::RowBound;
 pub use spelled::Spelled;
@@ -60,13 +62,16 @@ pub trait Model: Sized {
     const TYPE_NAME: &'static str;
 
     /// Columns backed by a [`Secret`](crate::secrets::Secret) family field, each with the `key_id` it is encrypted under.
+    ///
+    /// A `String` column being unsealed where it is (`#[model(unsealing)]`) is among them
+    /// while it still holds envelopes, under the default key id: each envelope opens under
+    /// the key it names.
     fn secret_columns() -> &'static [(&'static str, &'static str)] {
         &[]
     }
 
-    /// The [`secret_columns`](Self::secret_columns) that were stored plain and are sealed
-    /// where they are: those being sealed (`#[model(sealing)]`), read as an envelope or as a
-    /// plain value and written sealed, and those declared `#[model(sealed_in_place)]`.
+    /// The [`secret_columns`](Self::secret_columns) being sealed where they are
+    /// (`#[model(sealing)]`): read as an envelope or as a plain value, and written sealed.
     fn sealing_columns() -> &'static [&'static str] {
         &[]
     }

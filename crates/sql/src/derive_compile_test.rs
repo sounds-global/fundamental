@@ -497,7 +497,7 @@ fn every_encrypted_column_carries_its_marker_and_a_plain_one_none() {
     assert!(!Widget::create_table_sql().contains("fundamental_sealed_"));
 }
 
-/// A model with a column at each step of a conversion in place.
+/// A model with a column converted in place each way.
 #[derive(Clone, Model)]
 #[model(sql, table = "moving_rows")]
 struct MovingRow {
@@ -505,49 +505,42 @@ struct MovingRow {
     id: uuid::Uuid,
     #[model(encrypted = "pii", sealing, unbound)]
     being_sealed: SecretString,
-    #[model(encrypted = "pii", sealed_in_place, unbound)]
-    sealed_here: SecretString,
-    #[model(encrypted = "pii", unsealing, unbound)]
-    being_unsealed: Option<SecretString>,
-    #[model(unsealed_in_place, unbound)]
-    unsealed_here: String,
+    #[model(unsealing, unbound)]
+    being_unsealed: Option<String>,
+    #[model(encrypted = "pii")]
+    sealed: SecretString,
 }
 
 #[test]
-fn a_column_in_the_middle_of_a_conversion_in_place_carries_no_marker() {
+fn a_column_converted_in_place_carries_the_check_that_records_its_transition() {
     use fundamental_core::Model;
     use fundamental_core::model::SqlDb;
-    use fundamental_db::migration::{ModelSchema, TableCheckConstraint};
+    use fundamental_db::migration::{ModelSchema, StoredAs};
 
     let table = <MovingRow as ModelSchema<SqlDb>>::table_schema();
-    let marked: Vec<&str> = table
-        .check_constraints
-        .values()
-        .filter_map(TableCheckConstraint::sealed_column)
-        .collect();
-    assert_eq!(marked, ["sealed_here"]);
-    let named = |columns: &std::collections::BTreeSet<String>| -> Vec<String> {
-        columns.iter().cloned().collect()
-    };
-    assert_eq!(named(&table.in_place.sealed), ["sealed_here"]);
-    assert_eq!(named(&table.in_place.unsealing), ["being_unsealed"]);
-    assert_eq!(named(&table.in_place.unsealed), ["unsealed_here"]);
+    let stored =
+        |column: &str| StoredAs::of(column, |check| table.check_constraints.contains_key(check));
+    assert_eq!(stored("being_sealed"), StoredAs::Sealing);
+    assert_eq!(stored("being_unsealed"), StoredAs::Unsealing);
+    assert_eq!(stored("sealed"), StoredAs::Sealed);
+    assert_eq!(stored("id"), StoredAs::Plain);
+    assert_eq!(table.check_constraints.len(), 3, "{table:?}");
 
-    assert_eq!(
-        <MovingRow as Model>::sealing_columns(),
-        &["being_sealed", "sealed_here"]
-    );
+    assert_eq!(<MovingRow as Model>::sealing_columns(), &["being_sealed"]);
     assert_eq!(
         <MovingRow as Model>::unsealing_columns(),
         &["being_unsealed"]
     );
     assert_eq!(<MovingRow as Model>::row_bound_columns(), &["id"]);
     let ddl = MovingRow::create_table_sql();
-    assert_eq!(
-        ddl.matches("CONSTRAINT fundamental_sealed_").count(),
-        1,
-        "{ddl}"
-    );
+    for check in [
+        "CONSTRAINT fundamental_sealing_being_sealed CHECK (being_sealed ~ '^|fundamental-sealing')",
+        "CONSTRAINT fundamental_unsealing_being_unsealed CHECK (being_unsealed ~ \
+         '^|fundamental-unsealing')",
+        "CONSTRAINT fundamental_sealed_sealed CHECK (sealed ~ ",
+    ] {
+        assert!(ddl.contains(check), "{ddl}");
+    }
 }
 
 /// A customer whose code is unique per issuer, as a hand-written `CONSTRAINT … UNIQUE` made it.

@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fundamental_core::model::sql::{Lint, SealedColumn};
+use fundamental_core::model::sql::Lint;
 
 use crate::migration::ddl::column_renames;
-use crate::migration::{EmbeddedMigrations, TableSchema, split_statements};
+use crate::migration::{EmbeddedMigrations, StoredAs, TableSchema, split_statements};
 
 /// What each owner of embedded migrations declares it drops or renames, by its models and by
 /// naming files: the one acknowledgement the guard takes for a destructive statement in that
@@ -94,11 +94,19 @@ impl Declared {
             self.pass("DROP CONSTRAINT", format!("{name}.{index}"));
             self.pass("DROP INDEX", index.clone());
         }
-        // A column unsealed in place lets its marker go.
-        let unsealing = table.in_place.unsealing.iter();
-        for column in unsealing.chain(&table.in_place.unsealed) {
-            let marker = SealedColumn::new(column).check_name();
-            self.pass("DROP CONSTRAINT", format!("{name}.{marker}"));
+        // A column converted in place lets go of the checks of the states it left, and the
+        // files that did so keep passing once it is plain again: every check of the
+        // framework's but the one that says what the column holds now.
+        let has = |check: &str| table.check_constraints.contains_key(check);
+        for column in table.columns.keys() {
+            let stored = StoredAs::of(column, has);
+            let left = [StoredAs::Sealing, StoredAs::Sealed, StoredAs::Unsealing]
+                .into_iter()
+                .filter(|left| *left != stored)
+                .filter_map(|left| left.check(column));
+            for check in left {
+                self.pass("DROP CONSTRAINT", format!("{name}.{}", check.name));
+            }
         }
         for old in table.renamed.values() {
             self.pass("RENAME COLUMN", format!("{name}.{old}"));

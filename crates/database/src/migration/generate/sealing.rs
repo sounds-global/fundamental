@@ -1,30 +1,29 @@
 //! Encrypted columns in a generated migration: each carries its marker
-//! ([`SealedColumn`]), and a column that stays never changes whether it has one.
+//! ([`SealedColumn`]), and a column that stays goes between plain and encrypted only through
+//! a transition ([`StoredAs`]).
 
 use fundamental_core::model::sql::SealedColumn;
 
 use super::{Changes, SnapshotColumn, SnapshotTable};
+use crate::migration::StoredAs;
 
 impl SnapshotTable {
-    /// Whether `column` carries the marker of an encrypted column.
-    pub(super) fn seals(&self, column: &str) -> bool {
-        self.checks
-            .contains_key(&SealedColumn::new(column).check_name())
+    /// What `column` holds, as the framework's checks on it say.
+    pub(super) fn stored_as(&self, column: &str) -> StoredAs {
+        StoredAs::of(column, |check| self.checks.contains_key(check))
     }
 }
 
 impl Changes {
-    /// The markers of the columns `table` keeps from `was`, the table before any rename.
+    /// What the columns `table` keeps from `was`, the table before any rename, hold now.
     ///
-    /// A column that became encrypted, or stopped being encrypted, is refused: what is stored
-    /// in it is not what the models would read. So is an encrypted column renamed, whose
-    /// ciphertext is bound to its name. A snapshot written before markers (`marked` unset)
-    /// cannot say which columns were encrypted, so there each encrypted column is given its
-    /// marker, which the database refuses while a stored value is no envelope.
-    ///
-    /// A column the model converts where it is ([`InPlace`](crate::migration::InPlace)) is
-    /// let through under the name it had: sealed in place it gains its marker, and being
-    /// unsealed it loses it.
+    /// A column that became encrypted, or stopped being encrypted, in one step is refused:
+    /// what is stored in it is not what the models would read. Through a transition it may
+    /// ([`Self::converted`]). A column that holds ciphertext is not renamed, since a
+    /// ciphertext is bound to the name of its column. A snapshot written before markers
+    /// (`marked` unset) cannot say which columns were encrypted, so there each encrypted
+    /// column is given its marker, which the database refuses while a stored value is no
+    /// envelope.
     pub(super) fn sealing(
         &mut self,
         name: &str,
@@ -41,21 +40,26 @@ impl Changes {
                 continue;
             }
             let renamed = before != column.name;
-            let sealed_here = !renamed && table.in_place.sealed.contains(&column.name);
-            match (was.seals(before), table.seals(&column.name)) {
-                (false, true) if !marked => self.statements.push(mark(name, column)),
-                (false, true) if sealed_here => self.sealed_in_place(name, &column.name),
-                (false, true) => self.refuse_resealed(name, became_encrypted(column, before)),
-                (true, true) if renamed => self.refuse(name, bound_to_its_name(column, before)),
-                (true, true) => {}
-                (sealed, false) => self.unmarked(name, (column, before), sealed, (was, table)),
+            match (was.stored_as(before), table.stored_as(&column.name)) {
+                (had, has) if had == has && !(renamed && has != StoredAs::Plain) => {}
+                (StoredAs::Plain, StoredAs::Sealed) if !marked => {
+                    self.statements.push(mark(name, column));
+                }
+                (StoredAs::Plain, StoredAs::Sealed) => {
+                    self.refuse_resealed(name, became_encrypted(column, before));
+                }
+                (StoredAs::Sealed, StoredAs::Plain) => {
+                    self.refuse_resealed(name, no_longer_encrypted(column, before));
+                }
+                _ if renamed => self.refuse(name, bound_to_its_name(column, before)),
+                (had, has) => self.converted(name, &column.name, had, has),
             }
         }
     }
 }
 
 /// `column`, and the name it had before when it was renamed.
-pub(super) fn named(column: &SnapshotColumn, before: &str) -> String {
+fn named(column: &SnapshotColumn, before: &str) -> String {
     if before == column.name {
         format!("column `{}`", column.name)
     } else {
@@ -66,16 +70,20 @@ pub(super) fn named(column: &SnapshotColumn, before: &str) -> String {
 fn became_encrypted(column: &SnapshotColumn, before: &str) -> String {
     format!(
         "{} became encrypted, and what is stored in it is not ciphertext, so no stored value \
-         would be read. Keep the plain column, add the encrypted one under another name, move \
-         each value to it through a repository, then retire the plain one",
+         would be read. Convert it in place: mark the field `sealing`, migrate, seal what is \
+         stored with `seal_stored`, then remove `sealing`. Or keep the plain column, add the \
+         encrypted one under another name, move each value to it through a repository, then \
+         retire the plain one",
         named(column, before)
     )
 }
 
-pub(super) fn no_longer_encrypted(column: &SnapshotColumn, before: &str) -> String {
+fn no_longer_encrypted(column: &SnapshotColumn, before: &str) -> String {
     format!(
         "{} is no longer encrypted, and what is stored in it is ciphertext, which would be \
-         read as the value. Keep the encrypted column, add the plain one under another name, \
+         read as the value. Convert it in place: keep the field a `String` marked \
+         `unsealing`, migrate, open what is stored with `open_stored`, then remove \
+         `unsealing`. Or keep the encrypted column, add the plain one under another name, \
          move each value to it through a repository, then retire the encrypted one",
         named(column, before)
     )
@@ -215,8 +223,10 @@ mod tests {
         assert_eq!(
             resealed(plain(), secret()),
             "column `token` became encrypted, and what is stored in it is not ciphertext, so no \
-             stored value would be read. Keep the plain column, add the encrypted one under \
-             another name, move each value to it through a repository, then retire the plain one"
+             stored value would be read. Convert it in place: mark the field `sealing`, \
+             migrate, seal what is stored with `seal_stored`, then remove `sealing`. Or keep \
+             the plain column, add the encrypted one under another name, move each value to it \
+             through a repository, then retire the plain one"
         );
     }
 
@@ -225,9 +235,10 @@ mod tests {
         assert_eq!(
             resealed(secret(), plain()),
             "column `token` is no longer encrypted, and what is stored in it is ciphertext, \
-             which would be read as the value. Keep the encrypted column, add the plain one \
-             under another name, move each value to it through a repository, then retire the \
-             encrypted one"
+             which would be read as the value. Convert it in place: keep the field a `String` \
+             marked `unsealing`, migrate, open what is stored with `open_stored`, then remove \
+             `unsealing`. Or keep the encrypted column, add the plain one under another name, \
+             move each value to it through a repository, then retire the encrypted one"
         );
     }
 

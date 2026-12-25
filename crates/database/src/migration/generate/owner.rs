@@ -201,12 +201,12 @@ impl GenerateError {
     /// The code of [`Resealed`](Self::Resealed), as its message carries it.
     pub const RESEALED: &'static str = "MIGRATE_025";
 
-    /// The code a generated migration refuses with while a column sealed in place
-    /// (`#[model(sealed_in_place)]`) still holds a plain value.
+    /// The code the generated migration that ends a column's sealing in place
+    /// (`#[model(sealing)]` removed) refuses with while the column still holds a plain value.
     pub const STILL_PLAIN: &'static str = "MIGRATE_026";
 
-    /// The code a generated migration refuses with while a column unsealed in place
-    /// (`#[model(unsealed_in_place)]`) still holds an envelope.
+    /// The code the generated migration that ends a column's unsealing in place
+    /// (`#[model(unsealing)]` removed) refuses with while the column still holds an envelope.
     pub const STILL_SEALED: &'static str = "MIGRATE_027";
 
     /// What refuses `undeclared`: [`Resealed`](Self::Resealed) when each is a column that

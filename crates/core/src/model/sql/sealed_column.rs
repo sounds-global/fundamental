@@ -22,9 +22,25 @@ impl<'a> SealedColumn<'a> {
     /// declares may start with it.
     pub const PREFIX: &'static str = "fundamental_sealed_";
 
-    /// The longest name an encrypted column can have, in bytes: the engine cuts a constraint's
-    /// name at 63, and a marker cut short would not be found again.
-    pub const LONGEST_COLUMN: usize = 63 - Self::PREFIX.len();
+    /// What the name of the check starts with that a column carries while it is being sealed
+    /// where it is (`#[model(sealing)]`). Every value passes the check: it is there to say,
+    /// in the schema, that the column holds plain values and envelopes at once.
+    pub const SEALING_PREFIX: &'static str = "fundamental_sealing_";
+
+    /// What the name of the check starts with that a column carries while it is being
+    /// unsealed where it is (`#[model(unsealing)]`), which every value passes too.
+    pub const UNSEALING_PREFIX: &'static str = "fundamental_unsealing_";
+
+    /// The pattern of the sealing check. Every text matches it: its first branch is the start
+    /// of any text, and its second only says what the check is there for.
+    pub const SEALING_PATTERN: &'static str = "^|fundamental-sealing";
+
+    /// The pattern of the unsealing check, which every text matches too.
+    pub const UNSEALING_PATTERN: &'static str = "^|fundamental-unsealing";
+
+    /// The longest name an encrypted column, or one in transition, can have, in bytes: the
+    /// engine cuts a constraint's name at 63, and a marker cut short would not be found again.
+    pub const LONGEST_COLUMN: usize = 63 - Self::UNSEALING_PREFIX.len();
 
     /// The encrypted column `column`.
     #[must_use]
@@ -38,6 +54,39 @@ impl<'a> SealedColumn<'a> {
         name.strip_prefix(Self::PREFIX)
             .filter(|column| !column.is_empty())
             .map(Self::new)
+    }
+
+    /// Whether the check `name` is one the framework owns: a marker, or the check of a
+    /// column in transition. No model declares or retires one.
+    #[must_use]
+    pub fn reserves(name: &str) -> bool {
+        [Self::PREFIX, Self::SEALING_PREFIX, Self::UNSEALING_PREFIX]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    }
+
+    /// The name of the check the column carries while it is being sealed where it is.
+    #[must_use]
+    pub fn sealing_name(&self) -> String {
+        format!("{}{}", Self::SEALING_PREFIX, self.column)
+    }
+
+    /// The condition of the sealing check, which every value passes.
+    #[must_use]
+    pub fn sealing_expression(&self) -> String {
+        format!("{} ~ '{}'", self.column, Self::SEALING_PATTERN)
+    }
+
+    /// The name of the check the column carries while it is being unsealed where it is.
+    #[must_use]
+    pub fn unsealing_name(&self) -> String {
+        format!("{}{}", Self::UNSEALING_PREFIX, self.column)
+    }
+
+    /// The condition of the unsealing check, which every value passes.
+    #[must_use]
+    pub fn unsealing_expression(&self) -> String {
+        format!("{} ~ '{}'", self.column, Self::UNSEALING_PATTERN)
     }
 
     /// The column's name.
@@ -103,6 +152,31 @@ mod tests {
     #[test]
     fn the_longest_column_s_marker_is_a_name_the_engine_keeps_whole() {
         let column = "c".repeat(SealedColumn::LONGEST_COLUMN);
-        assert_eq!(SealedColumn::new(&column).check_name().len(), 63);
+        assert_eq!(SealedColumn::new(&column).unsealing_name().len(), 63);
+        assert!(SealedColumn::new(&column).check_name().len() < 63);
+    }
+
+    #[test]
+    fn a_column_in_transition_carries_a_check_that_names_its_state() {
+        let email = SealedColumn::new("email");
+        assert_eq!(email.sealing_name(), "fundamental_sealing_email");
+        assert_eq!(
+            email.sealing_expression(),
+            "email ~ '^|fundamental-sealing'"
+        );
+        assert_eq!(email.unsealing_name(), "fundamental_unsealing_email");
+        assert_eq!(
+            email.unsealing_expression(),
+            "email ~ '^|fundamental-unsealing'"
+        );
+        for name in [
+            email.check_name(),
+            email.sealing_name(),
+            email.unsealing_name(),
+        ] {
+            assert!(SealedColumn::reserves(&name), "{name}");
+        }
+        assert!(!SealedColumn::reserves("accounts_email"));
+        assert_eq!(SealedColumn::of_check(&email.sealing_name()), None);
     }
 }

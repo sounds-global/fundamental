@@ -94,10 +94,11 @@ fn secret_columns<M: Model + SqlModel>(
         reason,
     };
     let keys = keys.ok_or_else(|| refused(*first, "the repository has no key manager"))?;
-    // A column being unsealed in place is leaving its key: it is not sealed again.
+    // A column in transition holds plain values too, and is converted by its own run.
     let columns = M::secret_columns()
         .iter()
         .filter(|(name, _)| !M::unsealing_columns().contains(name))
+        .filter(|(name, _)| !M::sealing_columns().contains(name))
         .map(|(name, key_id)| {
             let marker = keys
                 .current_marker(key_id)

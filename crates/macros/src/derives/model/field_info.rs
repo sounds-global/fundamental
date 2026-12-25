@@ -92,20 +92,20 @@ impl<'a> FieldInfo<'a> {
         Self::last_type_ident(option_inner(ty).unwrap_or(ty)).as_deref() == Some("String")
     }
 
+    /// Whether the stored column holds envelopes, all or some: the field is encrypted, or is
+    /// a `String` being unsealed where it is.
+    pub fn holds_envelopes(&self) -> bool {
+        Self::is_encrypted_column(self.ty) || self.attrs.in_place == Some(InPlace::Unsealing)
+    }
+
     /// Whether the column carries the marker of an encrypted column: it is encrypted, and
     /// not in the middle of a conversion in place.
     pub fn is_marked(&self) -> bool {
-        Self::is_encrypted_column(self.ty) && !self.reads_either()
+        Self::is_encrypted_column(self.ty) && self.attrs.in_place.is_none()
     }
 
-    /// Whether a stored value is read as an envelope or as a plain value: the column is
-    /// being sealed or unsealed in place.
-    pub fn reads_either(&self) -> bool {
-        self.attrs.in_place.is_some_and(InPlace::reads_either)
-    }
-
-    /// Refuses a conversion in place this field cannot make. `others` says the model has
-    /// encrypted fields beside this one.
+    /// Refuses a conversion in place this field cannot make. `sql` says the model is stored
+    /// in SQL alone, and `others` that it has encrypted fields beside this one.
     pub fn check_in_place(&self, sql: bool, others: bool) -> syn::Result<()> {
         let Some(step) = self.attrs.in_place else {
             return Ok(());
@@ -113,28 +113,35 @@ impl<'a> FieldInfo<'a> {
         let refuse = |why: &str| Err(syn::Error::new_spanned(self.ident, why));
         if !sql {
             return refuse(
-                "a column is converted in place only on a `sql` model; on another backend add \
-                 the new column under another name, move each value to it through a repository, \
-                 then retire the old one",
+                "a column is converted in place only on a model stored in `sql` alone; on \
+                 another backend add the new column under another name, move each value to it \
+                 through a repository, then retire the old one",
             );
         }
-        let fits = match step {
-            InPlace::Unsealed => Self::is_string_type(self.ty),
-            _ => Self::is_secret_string_type(self.ty),
-        };
-        if !fits && step == InPlace::Unsealed {
-            return refuse(
-                "`unsealed_in_place` is for the `String` field a `SecretString` became once \
-                 `unseal_stored` left no envelope in its column",
-            );
-        }
-        if !fits {
-            return refuse(
-                "only a `SecretString` column is converted in place: its plain form is the same \
-                 TEXT. `SecretBytes` is plain as BYTEA and `SecretJson` as JSONB, so add the \
-                 encrypted column under another name, move each value to it through a \
-                 repository, then retire the plain one",
-            );
+        match step {
+            InPlace::Sealing if !Self::is_secret_string_type(self.ty) => {
+                return refuse(
+                    "`sealing` is for a field that was a `String` and is becoming encrypted: \
+                     give the field the type `SecretString`, or remove `sealing`. \
+                     `SecretBytes` is plain as BYTEA and `SecretJson` as JSONB, so for those \
+                     add the encrypted column under another name, move each value to it \
+                     through a repository, then retire the plain one",
+                );
+            }
+            InPlace::Unsealing if self.attrs.encrypted => {
+                return refuse(
+                    "`unsealing` is for a field that is no longer encrypted, and `encrypted` \
+                     says it is: remove one. An envelope still stored opens under the key it \
+                     names",
+                );
+            }
+            InPlace::Unsealing if !Self::is_string_type(self.ty) => {
+                return refuse(
+                    "`unsealing` is for a field that was a `SecretString` and is becoming \
+                     plain: give the field the type `String`, or remove `unsealing`",
+                );
+            }
+            _ => {}
         }
         if others && !self.attrs.unbound {
             return refuse(
@@ -861,8 +868,22 @@ impl<'a> FieldInfo<'a> {
             let Some(spec) = field.column_spec(SchemaBackend::Postgres) else {
                 continue;
             };
-            if field.is_marked() {
-                markers.push(SealedColumn::new(&spec.name).constraint());
+            let marker = SealedColumn::new(&spec.name);
+            let check = |name: String, expression: String| {
+                format!("CONSTRAINT {name} CHECK ({expression})")
+            };
+            match field.attrs.in_place {
+                Some(InPlace::Sealing) => {
+                    markers.push(check(marker.sealing_name(), marker.sealing_expression()));
+                }
+                Some(InPlace::Unsealing) => {
+                    markers.push(check(
+                        marker.unsealing_name(),
+                        marker.unsealing_expression(),
+                    ));
+                }
+                None if field.is_marked() => markers.push(marker.constraint()),
+                None => {}
             }
 
             let mut col_def = format!("{} {}", spec.name, spec.storage_type);
@@ -945,16 +966,13 @@ mod tests {
     }
 
     #[test]
-    fn a_text_secret_of_a_sql_model_is_converted_in_place() {
-        for step in ["sealing", "sealed_in_place", "unsealing"] {
-            let step = Ident::new(step, proc_macro2::Span::call_site());
-            for field_ty in ["SecretString", "Option<SecretString>"] {
-                let attrs = syn::parse_quote!(#[model(encrypted = "pii", #step)]);
-                assert_eq!(in_place(field_ty, attrs, true, false), "accepted");
-            }
+    fn a_text_column_of_a_sql_model_is_converted_in_place() {
+        for field_ty in ["SecretString", "Option<SecretString>"] {
+            let attrs = syn::parse_quote!(#[model(encrypted = "pii", sealing)]);
+            assert_eq!(in_place(field_ty, attrs, true, false), "accepted");
         }
         for field_ty in ["String", "Option<String>"] {
-            let attrs = syn::parse_quote!(#[model(unsealed_in_place)]);
+            let attrs = syn::parse_quote!(#[model(unsealing)]);
             assert_eq!(in_place(field_ty, attrs, true, false), "accepted");
         }
     }
@@ -968,30 +986,27 @@ mod tests {
         ] {
             let attrs = syn::parse_quote!(#[model(encrypted, sealing)]);
             let refused = in_place(field_ty, attrs, true, false);
-            assert!(
-                refused.contains("only a `SecretString` column"),
-                "{refused}"
-            );
+            assert!(refused.contains("the type `SecretString`"), "{refused}");
             assert!(refused.contains("under another name"), "{refused}");
         }
         let refused = in_place("String", syn::parse_quote!(#[model(sealing)]), true, false);
-        assert!(
-            refused.contains("only a `SecretString` column"),
-            "{refused}"
-        );
-        let attrs = syn::parse_quote!(#[model(encrypted, unsealed_in_place)]);
+        assert!(refused.contains("the type `SecretString`"), "{refused}");
+        let attrs = syn::parse_quote!(#[model(encrypted, unsealing)]);
+        let refused = in_place("String", attrs, true, false);
+        assert!(refused.contains("remove one"), "{refused}");
+        let attrs = syn::parse_quote!(#[model(unsealing)]);
         let refused = in_place("SecretString", attrs, true, false);
-        assert!(refused.contains("is for the `String` field"), "{refused}");
+        assert!(refused.contains("the type `String`"), "{refused}");
     }
 
     #[test]
     fn a_conversion_in_place_is_for_a_sql_model_and_one_step_at_a_time() {
         let attrs = syn::parse_quote!(#[model(encrypted, sealing)]);
         let refused = in_place("SecretString", attrs, false, false);
-        assert!(refused.contains("only on a `sql` model"), "{refused}");
+        assert!(refused.contains("stored in `sql` alone"), "{refused}");
         let both: syn::Attribute = syn::parse_quote!(#[model(encrypted, sealing, unsealing)]);
         let refused = FieldAttrs::from_attrs(&[both]).expect_err("refused");
-        assert!(refused.to_string().contains("one step of its conversion"));
+        assert!(refused.to_string().contains("one way at a time"));
     }
 
     #[test]
@@ -999,7 +1014,7 @@ mod tests {
         let attrs = syn::parse_quote!(#[model(encrypted, sealing)]);
         let refused = in_place("SecretString", attrs, true, true);
         assert!(refused.contains("say so here with `unbound`"), "{refused}");
-        let attrs = syn::parse_quote!(#[model(unsealed_in_place)]);
+        let attrs = syn::parse_quote!(#[model(unsealing)]);
         let refused = in_place("String", attrs, true, true);
         assert!(refused.contains("say so here with `unbound`"), "{refused}");
         let attrs = syn::parse_quote!(#[model(encrypted, sealing, unbound)]);

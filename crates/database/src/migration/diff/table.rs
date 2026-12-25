@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::migration::{
-    InPlace, KeyPart, MigrationDatabase, Retired, TableCheckConstraint, TableColumn,
+    KeyPart, MigrationDatabase, Retired, StoredAs, TableCheckConstraint, TableColumn,
     TableForeignKey, TableIndex,
 };
 
@@ -39,8 +39,6 @@ pub struct TableSchema {
     pub renamed: HashMap<String, String>,
     /// What the model retired, for the next migration to drop.
     pub retired: Retired,
-    /// The columns the model converts between plain and encrypted where they are.
-    pub in_place: InPlace,
     /// The roles that may read the table, each with the rows it sees, as SQL; a reader writes
     /// nothing.
     pub readers: BTreeMap<String, String>,
@@ -73,7 +71,6 @@ impl TableSchema {
             table_options: None,
             renamed: HashMap::new(),
             retired: Retired::default(),
-            in_place: InPlace::default(),
             readers: BTreeMap::new(),
             writers: BTreeSet::new(),
             colocated: None,
@@ -139,22 +136,13 @@ impl TableSchema {
         self.add_check_constraint(TableCheckConstraint::sealed(column));
     }
 
-    /// Says the encrypted `column` was stored plain and its values were sealed where they
-    /// are: the next migration gives it its marker, and refuses while a plain value remains.
-    pub fn seal_in_place(&mut self, column: impl Into<String>) {
-        self.in_place.sealed.insert(column.into());
-    }
-
-    /// Says the encrypted `column` is being unsealed where it is: it carries no marker, and
-    /// the next migration drops the one it had.
-    pub fn unsealing(&mut self, column: impl Into<String>) {
-        self.in_place.unsealing.insert(column.into());
-    }
-
-    /// Says the plain `column` was encrypted and its values were opened where they are: the
-    /// next migration refuses while an envelope remains.
-    pub fn unseal_in_place(&mut self, column: impl Into<String>) {
-        self.in_place.unsealed.insert(column.into());
+    /// Says what `column` holds while it is converted where it is ([`StoredAs::Sealing`],
+    /// [`StoredAs::Unsealing`]): the table carries the check that records it, which every
+    /// value passes.
+    pub fn store_as(&mut self, column: &str, stored: StoredAs) {
+        if let Some(check) = stored.check(column) {
+            self.add_check_constraint(check);
+        }
     }
 
     /// Sets the primary key.

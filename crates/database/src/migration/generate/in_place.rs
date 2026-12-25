@@ -1,108 +1,109 @@
-//! A stored column converted between plain and encrypted where it is
-//! ([`InPlace`](crate::migration::InPlace)): the statements that end each conversion, each
-//! refusing, with what to run, while a stored value is still in its old form.
+//! A stored column converted between plain and encrypted where it is: the step into a
+//! transition ([`StoredAs::Sealing`], [`StoredAs::Unsealing`]), which every stored value
+//! passes, and the step out of one, which refuses, with what to run, while a stored value is
+//! still in its old form.
 
 use fundamental_core::model::ENVELOPE_PATTERN;
-use fundamental_core::model::sql::SealedColumn;
 
-use super::sealing::{named, no_longer_encrypted};
-use super::{Changes, GenerateError, SnapshotColumn, SnapshotTable};
+use super::{Changes, GenerateError};
+use crate::migration::StoredAs;
 
 impl Changes {
-    /// The marker of `column`, declared sealed in place: a statement that refuses while a
-    /// plain value remains, then the marker.
-    pub(super) fn sealed_in_place(&mut self, table: &str, column: &str) {
-        self.statements.push(format!(
-            "-- {column} was sealed in place. This refuses, changing nothing, while a stored \
-             value is still\n-- plain; the marker after it lets only the envelope of a \
-             ciphertext in.\n{}",
-            refusing(
-                table,
-                &format!("{column} IS NOT NULL AND {column} !~ '{ENVELOPE_PATTERN}'"),
-                &format!(
-                    "{}: {table}.{column} still holds plain values. Seal them with \
-                     seal_stored on the repository of its model, then apply this migration again",
-                    GenerateError::STILL_PLAIN
-                ),
-            )
-        ));
-        self.statements.push(format!(
-            "ALTER TABLE {table} ADD {};",
-            SealedColumn::new(column).constraint()
-        ));
-    }
-
-    /// A stored `column` that carries no marker now, and carried one before when `sealed`.
+    /// The statements that take `column` of `table` from holding `had` to holding `has`,
+    /// one of which is a transition.
     ///
-    /// Being unsealed in place it loses its marker; declared unsealed in place after that,
-    /// one statement refuses while an envelope remains. Anything else that takes a marker
-    /// away, or ends an unsealing without saying so, is refused.
-    pub(super) fn unmarked(
-        &mut self,
-        name: &str,
-        (column, before): (&SnapshotColumn, &str),
-        sealed: bool,
-        (was, table): (&SnapshotTable, &SnapshotTable),
-    ) {
-        let here = before == column.name;
-        let was_unsealing = was.unsealing.contains(before);
-        if here && table.in_place.unsealing.contains(&column.name) {
-            if sealed || !was_unsealing {
-                self.statements.push(unmark(name, &column.name));
-            }
-        } else if sealed {
-            self.refuse_resealed(name, no_longer_encrypted(column, before));
-        } else if was_unsealing && here && table.in_place.unsealed.contains(&column.name) {
-            self.statements.push(unsealed_in_place(name, &column.name));
-        } else if was_unsealing {
-            self.refuse_resealed(name, still_unsealing(column, before));
+    /// The column gets the check that says what it holds now and loses the one it had. A
+    /// step that ends at envelopes only refuses first while a plain value remains, and one
+    /// that ends at plain values while an envelope remains: neither changes anything then,
+    /// so the failed migration is retried once the values are converted.
+    pub(super) fn converted(&mut self, table: &str, column: &str, had: StoredAs, has: StoredAs) {
+        let mut step = vec![format!("-- {column}: {}.", said(has))];
+        match has {
+            StoredAs::Sealed => step.push(still_plain(table, column)),
+            StoredAs::Plain => step.push(still_sealed(table, column)),
+            StoredAs::Sealing | StoredAs::Unsealing => {}
+        }
+        if let Some(check) = has.check(column) {
+            step.push(format!(
+                "ALTER TABLE {table} ADD CONSTRAINT {} CHECK ({});",
+                check.name, check.expression
+            ));
+        }
+        if let Some(check) = had.check(column) {
+            step.push(format!(
+                "ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {};",
+                check.name
+            ));
+        }
+        // The comment heads the first statement, and each of the others stands alone.
+        let first = step.drain(..2).collect::<Vec<_>>().join("\n");
+        self.statements.push(first);
+        self.statements.extend(step);
+    }
+}
+
+/// What the step that ends at `has` does, for the comment above it.
+fn said(has: StoredAs) -> &'static str {
+    match has {
+        StoredAs::Sealing => {
+            "being sealed where it is, it holds plain values and envelopes until `seal_stored` \
+             has sealed what is stored. Every value passes this check"
+        }
+        StoredAs::Unsealing => {
+            "being unsealed where it is, it holds envelopes and plain values until \
+             `open_stored` has opened what is stored. Every value passes this check"
+        }
+        StoredAs::Sealed => {
+            "its values were sealed where they are. This refuses, changing nothing, while one \
+             is still plain; the marker after it lets only the envelope of a ciphertext in"
+        }
+        StoredAs::Plain => {
+            "its values were opened where they are. This refuses, changing nothing, while one \
+             is still an envelope"
         }
     }
 }
 
-/// One statement that refuses with `message` while a row of `table` matches `condition`,
-/// and changes nothing either way, so it can be run again.
+/// One statement that counts the rows of `table` matching `condition` and refuses with
+/// `message`, whose `%` is the count, when there is one. It changes nothing either way, so
+/// it can be run again.
 fn refusing(table: &str, condition: &str, message: &str) -> String {
     format!(
-        "DO $$ BEGIN\n    IF EXISTS (SELECT 1 FROM {table} WHERE {condition}) THEN\n        \
-         RAISE EXCEPTION '{message}' USING ERRCODE = 'check_violation';\n    END IF;\nEND $$;"
+        "DO $$ DECLARE remaining bigint; BEGIN\n    SELECT count(*) INTO remaining FROM {table} \
+         WHERE {condition};\n    IF remaining > 0 THEN\n        RAISE EXCEPTION '{message}', \
+         remaining USING ERRCODE = 'check_violation';\n    END IF;\nEND $$;"
     )
 }
 
-/// The statement that takes the marker of `column`, which is being unsealed in place.
-fn unmark(table: &str, column: &str) -> String {
-    format!(
-        "-- {column} is being unsealed in place: from here on it takes plain values too.\n\
-         ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {};",
-        SealedColumn::new(column).check_name()
+/// The statement that refuses while `column` still holds a plain value.
+fn still_plain(table: &str, column: &str) -> String {
+    refusing(
+        table,
+        &format!("{column} IS NOT NULL AND {column} !~ '{ENVELOPE_PATTERN}'"),
+        &format!(
+            "{}: % value(s) stored in {table}.{column} are still plain text, so the column \
+             cannot become an encrypted one. Seal what is stored with seal_stored on the \
+             repository of its model, until stored_plain answers zero, then retry this \
+             migration (migrate resolve --retry). Code that still declares the field a plain \
+             String keeps writing plain text: it must be gone first",
+            GenerateError::STILL_PLAIN
+        ),
     )
 }
 
-/// The statement that ends the unsealing of `column`: it refuses while an envelope remains.
-fn unsealed_in_place(table: &str, column: &str) -> String {
-    format!(
-        "-- {column} was unsealed in place. This refuses, changing nothing, while a stored \
-         value is still\n-- an envelope.\n{}",
-        refusing(
-            table,
-            &format!("{column} ~ '{ENVELOPE_PATTERN}'"),
-            &format!(
-                "{}: {table}.{column} still holds envelopes. Open them with \
-                 unseal_stored on the repository of its model while the field is unsealing, \
-                 then apply this migration again",
-                GenerateError::STILL_SEALED
-            ),
-        )
-    )
-}
-
-fn still_unsealing(column: &SnapshotColumn, before: &str) -> String {
-    format!(
-        "{} was being unsealed in place, and the models no longer say so while it may still \
-         hold ciphertext, which would be read as the value. Keep the field \
-         `#[model(unsealing)]` until `unseal_stored` leaves no envelope, then make it plain \
-         and declare it `#[model(unsealed_in_place)]`",
-        named(column, before)
+/// The statement that refuses while `column` still holds an envelope.
+fn still_sealed(table: &str, column: &str) -> String {
+    refusing(
+        table,
+        &format!("{column} ~ '{ENVELOPE_PATTERN}'"),
+        &format!(
+            "{}: % value(s) stored in {table}.{column} are still ciphertext, which a plain \
+             field would read as the value. Open what is stored with open_stored on the \
+             repository of its model, until stored_sealed answers zero, then retry this \
+             migration (migrate resolve --retry). Code that still declares the field \
+             encrypted keeps writing ciphertext: it must be gone first",
+            GenerateError::STILL_SEALED
+        ),
     )
 }
 
@@ -114,8 +115,8 @@ mod tests {
         Snapshot, UndeclaredChange, check, next_statements, write_baseline, write_next,
     };
     use crate::migration::{
-        EmbeddedMigration, EmbeddedMigrations, KeyPart, Lints, MigrationGuard, TableColumn,
-        TableSchema,
+        EmbeddedMigration, EmbeddedMigrations, KeyPart, Lints, MigrationGuard, StoredAs,
+        TableColumn, TableSchema,
     };
 
     const PATTERN: &str = "'^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"'";
@@ -137,7 +138,6 @@ mod tests {
         table
     }
 
-    /// The token stored plain, as a `String` field and as one that is `sealing`.
     fn plain() -> TableSchema {
         accounts(|_| {})
     }
@@ -146,19 +146,12 @@ mod tests {
         accounts(|table| table.seal_column("token"))
     }
 
-    fn sealed_in_place() -> TableSchema {
-        accounts(|table| {
-            table.seal_column("token");
-            table.seal_in_place("token");
-        })
+    fn sealing() -> TableSchema {
+        accounts(|table| table.store_as("token", StoredAs::Sealing))
     }
 
     fn unsealing() -> TableSchema {
-        accounts(|table| table.unsealing("token"))
-    }
-
-    fn unsealed_in_place() -> TableSchema {
-        accounts(|table| table.unseal_in_place("token"))
+        accounts(|table| table.store_as("token", StoredAs::Unsealing))
     }
 
     fn snapshot(table: TableSchema) -> Snapshot {
@@ -173,109 +166,142 @@ mod tests {
     }
 
     #[test]
-    fn a_column_being_sealed_is_a_plain_column_to_its_migrations() {
-        assert_eq!(next(plain(), plain()), Ok(Vec::new()));
+    fn a_column_entering_a_transition_gets_a_check_every_value_passes() {
+        assert_eq!(
+            next(plain(), sealing()).expect("written"),
+            [
+                "-- token: being sealed where it is, it holds plain values and envelopes until \
+                 `seal_stored` has sealed what is stored. Every value passes this check.\n\
+                 ALTER TABLE accounts ADD CONSTRAINT fundamental_sealing_token CHECK (token ~ \
+                 '^|fundamental-sealing');"
+            ]
+        );
+        assert_eq!(
+            next(secret(), unsealing()).expect("written"),
+            [
+                "-- token: being unsealed where it is, it holds envelopes and plain values \
+                 until `open_stored` has opened what is stored. Every value passes this \
+                 check.\nALTER TABLE accounts ADD CONSTRAINT fundamental_unsealing_token CHECK \
+                 (token ~ '^|fundamental-unsealing');",
+                "ALTER TABLE accounts DROP CONSTRAINT IF EXISTS fundamental_sealed_token;"
+            ]
+        );
+        for state in [sealing, unsealing] {
+            assert_eq!(next(state(), state()), Ok(Vec::new()));
+            let file = snapshot(state()).to_file();
+            let read = Snapshot::from_file(&file).expect("a snapshot");
+            assert_eq!(
+                next_statements(&read, &snapshot(state()), &Lints::default()),
+                Ok(Vec::new()),
+                "the snapshot records the transition: {file}"
+            );
+        }
     }
 
     #[test]
-    fn a_column_sealed_in_place_gains_its_marker_behind_a_statement_that_refuses_plain_values() {
-        let written = next(plain(), sealed_in_place()).expect("written");
+    fn a_sealing_ends_with_the_marker_behind_a_statement_that_counts_plain_values() {
+        let written = next(sealing(), secret()).expect("written");
         assert_eq!(
             written,
             [
                 format!(
-                    "-- token was sealed in place. This refuses, changing nothing, while a \
-                     stored value is still\n-- plain; the marker after it lets only the \
-                     envelope of a ciphertext in.\nDO $$ BEGIN\n    IF EXISTS (SELECT 1 FROM \
-                     accounts WHERE token IS NOT NULL AND token !~ {PATTERN}) THEN\n        \
-                     RAISE EXCEPTION 'MIGRATE_026: accounts.token still holds plain values. \
-                     Seal them with seal_stored on the repository of its model, then apply \
-                     this migration again' USING ERRCODE = 'check_violation';\n    END IF;\n\
-                     END $$;"
+                    "-- token: its values were sealed where they are. This refuses, changing \
+                     nothing, while one is still plain; the marker after it lets only the \
+                     envelope of a ciphertext in.\nDO $$ DECLARE remaining bigint; BEGIN\n    \
+                     SELECT count(*) INTO remaining FROM accounts WHERE token IS NOT NULL AND \
+                     token !~ {PATTERN};\n    IF remaining > 0 THEN\n        RAISE EXCEPTION \
+                     'MIGRATE_026: % value(s) stored in accounts.token are still plain text, \
+                     so the column cannot become an encrypted one. Seal what is stored with \
+                     seal_stored on the repository of its model, until stored_plain answers \
+                     zero, then retry this migration (migrate resolve --retry). Code that \
+                     still declares the field a plain String keeps writing plain text: it \
+                     must be gone first', \
+                     remaining USING ERRCODE = 'check_violation';\n    END IF;\nEND $$;"
                 ),
                 format!(
                     "ALTER TABLE accounts ADD CONSTRAINT fundamental_sealed_token CHECK (token \
                      ~ {PATTERN});"
                 ),
+                "ALTER TABLE accounts DROP CONSTRAINT IF EXISTS fundamental_sealing_token;"
+                    .to_owned(),
             ]
         );
         MigrationGuard::new(1_000, Lints::default(), &[])
-            .inspect_sql(&[("0002_token_sealed", written.join("\n\n").as_str())])
-            .expect("the guard accepts both statements");
-        assert_eq!(
-            next(sealed_in_place(), sealed_in_place()),
-            Ok(Vec::new()),
-            "the declaration stays and does nothing once the marker is there"
-        );
-        assert_eq!(next(sealed_in_place(), secret()), Ok(Vec::new()));
+            .inspect_sql(&[("0003_token_sealed", written[..2].join("\n\n").as_str())])
+            .expect("the guard accepts the count and the marker");
     }
 
     #[test]
-    fn a_column_being_unsealed_loses_its_marker_once() {
-        let written = next(secret(), unsealing()).expect("written");
+    fn an_unsealing_ends_behind_a_statement_that_counts_envelopes() {
+        let written = next(unsealing(), plain()).expect("written");
         assert_eq!(
             written,
             [
-                "-- token is being unsealed in place: from here on it takes plain values too.\n\
-              ALTER TABLE accounts DROP CONSTRAINT IF EXISTS fundamental_sealed_token;"
+                format!(
+                    "-- token: its values were opened where they are. This refuses, changing \
+                     nothing, while one is still an envelope.\nDO $$ DECLARE remaining bigint; \
+                     BEGIN\n    SELECT count(*) INTO remaining FROM accounts WHERE token ~ \
+                     {PATTERN};\n    IF remaining > 0 THEN\n        RAISE EXCEPTION \
+                     'MIGRATE_027: % value(s) stored in accounts.token are still ciphertext, \
+                     which a plain field would read as the value. Open what is stored with \
+                     open_stored on the repository of its model, until stored_sealed answers \
+                     zero, then retry this migration (migrate resolve --retry). Code that \
+                     still declares the field encrypted keeps writing ciphertext: it must be \
+                     gone first', \
+                     remaining USING ERRCODE = 'check_violation';\n    END IF;\nEND $$;"
+                ),
+                "ALTER TABLE accounts DROP CONSTRAINT IF EXISTS fundamental_unsealing_token;"
+                    .to_owned(),
             ]
         );
-        let file = snapshot(unsealing()).to_file();
-        assert!(
-            file.contains("\"unsealing\": [\n        \"token\""),
-            "{file}"
-        );
-        let read = Snapshot::from_file(&file).expect("a snapshot");
-        let again = next_statements(&read, &snapshot(unsealing()), &Lints::default());
-        assert_eq!(again, Ok(Vec::new()));
     }
 
     #[test]
-    fn a_column_unsealed_in_place_is_checked_for_envelopes_once() {
-        let written = next(unsealing(), unsealed_in_place()).expect("written");
-        assert_eq!(
-            written,
-            [format!(
-                "-- token was unsealed in place. This refuses, changing nothing, while a \
-                 stored value is still\n-- an envelope.\nDO $$ BEGIN\n    IF EXISTS (SELECT 1 \
-                 FROM accounts WHERE token ~ {PATTERN}) THEN\n        RAISE EXCEPTION \
-                 'MIGRATE_027: accounts.token still holds envelopes. Open them with \
-                 unseal_stored on the repository of its model while the field is unsealing, \
-                 then apply this migration again' USING ERRCODE = 'check_violation';\n    END \
-                 IF;\nEND $$;"
-            )]
-        );
-        MigrationGuard::new(1_000, Lints::default(), &[])
-            .inspect_sql(&[("0003_token_unsealed", written.join("\n\n").as_str())])
-            .expect("the guard accepts the statement");
-        assert_eq!(
-            next(unsealed_in_place(), unsealed_in_place()),
-            Ok(Vec::new())
-        );
-        assert_eq!(next(plain(), unsealed_in_place()), Ok(Vec::new()));
-    }
-
-    #[test]
-    fn a_conversion_that_skips_a_step_is_refused() {
-        for (before, models, said) in [
-            (plain(), secret(), "became encrypted"),
-            (secret(), plain(), "is no longer encrypted"),
-            (secret(), unsealed_in_place(), "is no longer encrypted"),
-            (unsealing(), plain(), "was being unsealed in place"),
-            (unsealing(), secret(), "became encrypted"),
+    fn only_a_direct_change_between_plain_and_encrypted_is_refused_and_it_names_both_routes() {
+        for (before, models, said, route) in [
+            (plain(), secret(), "became encrypted", "`sealing`"),
+            (secret(), plain(), "is no longer encrypted", "`unsealing`"),
         ] {
             let refused = next(before, models).expect_err("refused");
             assert_eq!(refused.len(), 1, "{refused:?}");
             assert!(refused[0].resealed, "{refused:?}");
-            assert!(refused[0].reason.contains(said), "{refused:?}");
+            let reason = &refused[0].reason;
+            assert!(reason.contains(said), "{reason}");
+            assert!(reason.contains("Convert it in place"), "{reason}");
+            assert!(reason.contains(route), "{reason}");
+            assert!(reason.contains("under another name"), "{reason}");
         }
     }
 
     #[test]
-    fn an_unsealing_turned_back_is_sealed_in_place_again() {
-        let written = next(unsealing(), sealed_in_place()).expect("written");
-        assert_eq!(written.len(), 2, "{written:?}");
-        assert!(written[1].contains("ADD CONSTRAINT fundamental_sealed_token"));
+    fn a_transition_turns_back_under_the_same_guards() {
+        let back = next(sealing(), plain()).expect("written");
+        assert!(back[0].contains("MIGRATE_027"), "{back:?}");
+        assert_eq!(
+            back[1],
+            "ALTER TABLE accounts DROP CONSTRAINT IF EXISTS fundamental_sealing_token;"
+        );
+        let turned = next(sealing(), unsealing()).expect("written");
+        assert_eq!(turned.len(), 2, "{turned:?}");
+        assert!(!turned[0].contains("DO $$"), "{turned:?}");
+        assert!(turned[0].contains("ADD CONSTRAINT fundamental_unsealing_token"));
+        assert!(turned[1].contains("DROP CONSTRAINT IF EXISTS fundamental_sealing_token"));
+        let resealed = next(unsealing(), secret()).expect("written");
+        assert!(resealed[0].contains("MIGRATE_026"), "{resealed:?}");
+        assert!(resealed[1].contains("ADD CONSTRAINT fundamental_sealed_token"));
+        assert!(resealed[2].contains("DROP CONSTRAINT IF EXISTS fundamental_unsealing_token"));
+    }
+
+    #[test]
+    fn a_new_column_in_transition_is_added_with_its_check() {
+        let none = accounts(|table| table.columns.retain(|name, _| name != "token"));
+        assert_eq!(
+            next(none, sealing()).expect("written"),
+            [
+                "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS token TEXT CONSTRAINT \
+                 fundamental_sealing_token CHECK (token ~ '^|fundamental-sealing');"
+            ]
+        );
     }
 
     type Tables = &'static [fn() -> TableSchema];
@@ -299,29 +325,41 @@ mod tests {
             .generated(leak(snapshot), leak(dir.display().to_string()))
     }
 
-    #[test]
-    fn an_unsealing_is_written_file_by_file_and_its_drop_is_the_models_own() {
+    /// Writes each of `steps` as the next migration after a baseline at `start`, checks the
+    /// models against their files after each, and gives the last file written.
+    fn written(start: Tables, steps: [(&'static str, Tables); 2]) -> String {
         let dir = tempfile::tempdir().expect("a directory");
         std::fs::create_dir_all(dir.path().join("migrations")).expect("migrations");
         let mut files = vec![("0001_accounts", "CREATE TABLE accounts (...);".to_owned())];
-        write_baseline(&set(dir.path(), &files, &[secret])).expect("a baseline");
-
-        let steps: [(&str, Tables); 2] = [
-            ("0002_token_unsealing", &[unsealing]),
-            ("0003_token_unsealed", &[unsealed_in_place]),
-        ];
+        write_baseline(&set(dir.path(), &files, start)).expect("a baseline");
         for (name, tables) in steps {
             let written = write_next(&set(dir.path(), &files, tables), &name[5..]);
             let written = written.expect("written");
             assert!(written.ends_with(format!("{name}.up.sql")), "{written:?}");
             files.push((name, std::fs::read_to_string(&written).expect("the file")));
-            check(&set(dir.path(), &files, tables)).expect("the models are their migrations");
+            check(&set(dir.path(), &files, tables))
+                .expect("the models are their migrations, and the guard passes their drops");
         }
-        assert!(
-            files[1]
-                .1
-                .contains("DROP CONSTRAINT IF EXISTS fundamental_sealed_token")
+        files.remove(2).1
+    }
+
+    #[test]
+    fn each_conversion_is_written_file_by_file_and_its_drops_are_the_models_own() {
+        let sealed = written(
+            &[plain],
+            [
+                ("0002_token_sealing", &[sealing]),
+                ("0003_token_sealed", &[secret]),
+            ],
         );
-        assert!(files[2].1.contains("MIGRATE_027"));
+        assert!(sealed.contains("MIGRATE_026"), "{sealed}");
+        let opened = written(
+            &[secret],
+            [
+                ("0002_token_unsealing", &[unsealing]),
+                ("0003_token_plain", &[plain]),
+            ],
+        );
+        assert!(opened.contains("MIGRATE_027"), "{opened}");
     }
 }
