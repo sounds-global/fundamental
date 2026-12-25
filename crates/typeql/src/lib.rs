@@ -56,6 +56,12 @@
 //! A value never becomes query text. A [`Query`] carries its values beside its text, and the
 //! backend sends them as the rows of a `given` stage.
 //!
+//! # Migrations
+//!
+//! The models are the schema. [`migration`] collects them into one schema, generates the
+//! forward-only TypeQL files that turn the last recorded schema into it, and applies the
+//! files a database has not run, each exactly once.
+//!
 //! # Errors
 //!
 //! [`TypeqlError`] classifies a server refusal by its stable code: a taken key is
@@ -76,6 +82,7 @@ mod conflict_retry;
 mod driver_backend;
 mod entity_ops;
 mod error;
+pub mod migration;
 mod pool;
 mod query;
 mod relation_ops;

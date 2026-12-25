@@ -4053,6 +4053,7 @@ name = "fundamental_typeql"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "chrono",
  "fundamental_core",
  "fundamental_db",
@@ -4061,6 +4062,7 @@ dependencies = [
  "fundamental_typeql",
  "futures",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "typedb-driver",

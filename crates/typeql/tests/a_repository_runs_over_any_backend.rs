@@ -52,6 +52,10 @@ impl Backend for Memory {
     async fn ping(&self) -> TypeqlResult<()> {
         Ok(())
     }
+
+    async fn schema(&self) -> TypeqlResult<String> {
+        Ok(String::new())
+    }
 }
 
 #[async_trait]

@@ -21,6 +21,8 @@ fundamental_db.workspace = true
 fundamental_core = { workspace = true, features = ["chrono"] }
 fundamental_macros.workspace = true
 typedb-driver.workspace = true
+typeql.workspace = true
+blake3.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
@@ -38,3 +40,4 @@ fundamental_test_containers = { workspace = true, features = ["typeql"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 typeql.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+tempfile.workspace = true

@@ -265,6 +265,21 @@ impl TypeqlPool {
         self.backend.ping().await
     }
 
+    /// The database's whole schema as TypeQL text, as last committed: one `define` query, or
+    /// an empty string when nothing is declared.
+    ///
+    /// # Errors
+    /// The backend's error when the database cannot be asked.
+    #[instrument(
+        level = "debug",
+        skip(self),
+        fields(op = "schema"),
+        err(level = "debug", Debug)
+    )]
+    pub async fn schema(&self) -> TypeqlResult<String> {
+        self.backend.schema().await
+    }
+
     /// Whether the database can be reached right now, as a readiness probe asks it.
     ///
     /// # Errors
@@ -438,6 +453,10 @@ mod tests {
                 });
             }
             Ok(())
+        }
+
+        async fn schema(&self) -> TypeqlResult<String> {
+            Ok(String::new())
         }
 
         async fn close(&self) {

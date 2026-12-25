@@ -29,6 +29,17 @@ pub trait Backend: Send + Sync + 'static {
     /// A [`TypeqlError`](crate::TypeqlError) when it does not.
     async fn ping(&self) -> TypeqlResult<()>;
 
+    /// The database's whole schema as TypeQL text: one `define` query declaring every type
+    /// and every function, or an empty string when nothing is declared.
+    ///
+    /// The text is read outside any transaction, so it is the schema as last committed. It is
+    /// what [`live_schema`](crate::migration::live_schema) parses, so an engine may write it
+    /// in any layout the TypeQL grammar accepts.
+    ///
+    /// # Errors
+    /// A [`TypeqlError`](crate::TypeqlError) when the database cannot be asked.
+    async fn schema(&self) -> TypeqlResult<String>;
+
     /// Releases what the backend holds. Transactions begun afterwards fail. The default does
     /// nothing, for an engine that holds nothing to release.
     async fn close(&self) {}

@@ -154,6 +154,16 @@ impl Backend for DriverBackend {
         }
     }
 
+    async fn schema(&self) -> TypeqlResult<String> {
+        let database = self
+            .driver
+            .databases()
+            .get(self.database.as_str())
+            .await
+            .map_err(classify)?;
+        database.schema().await.map_err(classify)
+    }
+
     async fn close(&self) {
         if let Err(error) = self.driver.force_close() {
             warn!(%error, database = %self.database, "closing the TypeDB connection failed");
