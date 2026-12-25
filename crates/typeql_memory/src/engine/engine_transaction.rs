@@ -156,6 +156,17 @@ impl EngineTransaction {
         ended.map_or(Ok(()), |refusal| Err(self.end(refusal)))
     }
 
+    /// Ends a transaction that is not to be committed, as closing one does on a server: a
+    /// read transaction ends with no refusal, and any other loses its writes.
+    #[instrument(level = "debug", skip_all)]
+    pub(crate) fn close(&mut self) -> TypeqlResult<()> {
+        if matches!(self.state, State::Read(_)) {
+            self.state = State::Ended(None);
+            return Ok(());
+        }
+        self.rollback()
+    }
+
     /// Ends the transaction as its timeout does on a server: with no refusal, its writes gone.
     pub(crate) fn expire(&mut self) {
         if !matches!(self.state, State::Ended(_)) {

@@ -559,8 +559,8 @@ impl Transactional<TypeqlDb> for TypeqlPool {
     }
 }
 
-/// Rolls back a transaction that will not be committed. Its work's outcome is the one that
-/// matters, so a failed rollback is only reported.
+/// Rolls back a transaction that will not be committed; a read one, which wrote nothing, is
+/// closed. Its work's outcome is the one that matters, so a failed rollback is only reported.
 async fn discard(tx: TypeqlTransaction) {
     if let Err(error) = tx.rollback().await {
         // By its codes: the server's own account can quote a value.
@@ -697,6 +697,11 @@ mod tests {
             self.0.record("rollback");
             Ok(())
         }
+
+        async fn close(self: Box<Self>) -> TypeqlResult<()> {
+            self.0.record("closed");
+            Ok(())
+        }
     }
 
     fn pool(script: Script) -> (TypeqlPool, Arc<Script>) {
@@ -815,7 +820,7 @@ mod tests {
         pool.read(async |tx| tx.query(&Query::new("match")).await)
             .await
             .expect("read");
-        assert_eq!(script.events(), ["begin read", "match", "rollback"]);
+        assert_eq!(script.events(), ["begin read", "match", "closed"]);
     }
 
     #[tokio::test]
@@ -861,7 +866,7 @@ mod tests {
                 "begin schema within 2000ms lock 250ms",
                 "rollback",
                 "begin read",
-                "rollback"
+                "closed"
             ]
         );
     }

@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use chrono::{DateTime, NaiveDate, Utc};
 use fundamental_core::Error as _;
 use fundamental_db::{
-    KeyedRepositoryTransaction, RepositoryTransaction, Transaction, Transactional,
+    KeyedRepositoryTransaction, RepositoryTransaction, Transaction, TransactionOptions,
+    Transactional,
 };
 use fundamental_macros::{Attribute, Entity};
 use fundamental_typeql::{Query, Snapshot, TransactionKind, TypeqlError, TypeqlPool, TypeqlResult};
@@ -132,6 +133,8 @@ macro_rules! entity_cases {
             the_generic_transaction_traits_store_an_entity,
             the_generic_transaction_traits_read_and_delete_an_entity,
             the_health_check_answers_on_a_live_database,
+            every_read_of_a_pool_ends_without_a_refusal,
+            a_transaction_dropped_before_its_end_writes_nothing,
             a_typed_query_compares_numbers_and_text,
             a_typed_query_compares_flags_ids_dates_and_shared_attributes,
             a_typed_query_combines_conditions_with_and_or_and_not,
@@ -607,6 +610,68 @@ pub async fn the_generic_transaction_traits_read_and_delete_an_entity(pool: Type
 
     let kept = people.exists(&ada.id).await.expect("asked");
     assert!(kept, "the delete was rolled back");
+}
+
+/// Every way a pool reads on its own, each in a read transaction that is then closed: a
+/// repository's reads, a typed query, a written query, and a read transaction ended by hand.
+///
+/// A binary also runs it under a log capture, to hold that none of them is refused.
+pub async fn every_read_of_a_pool_ends_without_a_refusal(pool: TypeqlPool) {
+    defined(&pool).await;
+    let people = pool.repository::<Person>();
+    let ada = ada();
+    people.insert(&ada).await.expect("stored");
+
+    assert_eq!(people.find(&ada.id).await.expect("read"), Some(ada.clone()));
+    assert!(people.exists(&ada.id).await.expect("asked"));
+    assert_eq!(people.count().await.expect("counted"), 1);
+    assert_eq!(people.all().await.expect("read"), [ada.clone()]);
+    let named = people.query().filter(|p| p.name.eq("Ada")).all().await;
+    assert_eq!(named.expect("queried"), [ada]);
+    let written = Query::new("match $p isa person; reduce $c = count;");
+    pool.query(&written).await.expect("answered");
+
+    let tx = pool.begin(TransactionKind::Read).await.expect("begun");
+    tx.query(&written).await.expect("answered");
+    tx.rollback()
+        .await
+        .expect("a read transaction is closed, not refused");
+    let generic = pool
+        .begin_with(TransactionOptions::new(Snapshot).read_only())
+        .await
+        .expect("begun");
+    Transaction::rollback(generic).await.expect("closed");
+}
+
+/// What the captured log `lines` of [`every_read_of_a_pool_ends_without_a_refusal`] must not
+/// hold: a warning or an error of this crate, or an operation the engine refused.
+pub fn no_read_was_refused(lines: &[&str]) -> Result<(), String> {
+    let refused = lines.iter().find(|line| {
+        let loud = line.contains(" WARN ") || line.contains(" ERROR ");
+        (loud && line.contains("fundamental_typeql"))
+            || line.contains("TypeDB refused the operation")
+            || line.contains("TSV3")
+    });
+    refused.map_or(Ok(()), |line| Err(format!("a read logged: {line}")))
+}
+
+pub async fn a_transaction_dropped_before_its_end_writes_nothing(pool: TypeqlPool) {
+    defined(&pool).await;
+    let ada = ada();
+
+    let tx = pool.begin(TransactionKind::Write).await.expect("begun");
+    tx.repository::<Person>()
+        .insert(&ada)
+        .await
+        .expect("written");
+    drop(tx);
+
+    let people = pool.repository::<Person>();
+    assert!(!people.exists(&ada.id).await.expect("asked"));
+    people
+        .insert(&ada)
+        .await
+        .expect("the dropped transaction holds nothing back");
 }
 
 pub async fn the_health_check_answers_on_a_live_database(pool: TypeqlPool) {

@@ -8,6 +8,7 @@ mod support;
 
 use fundamental_test_containers::typeql::{TypedbServer, TypeqlDatabase};
 use fundamental_typeql::{DriverBackend, TypeqlPool};
+use tracing_test::traced_test;
 
 /// Runs `case` on an empty database of its own, deleted when the case ends.
 async fn on_typedb<C: AsyncFnOnce(TypeqlPool)>(case: C) {
@@ -17,6 +18,14 @@ async fn on_typedb<C: AsyncFnOnce(TypeqlPool)>(case: C) {
 }
 
 support::entity_cases!(on_typedb);
+
+#[traced_test]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_pool_logs_no_warning_and_no_refusal() {
+    on_typedb(support::every_read_of_a_pool_ends_without_a_refusal).await;
+
+    logs_assert(support::no_read_was_refused);
+}
 
 /// The cases of a relation repository, in a module of their own beside the entity's.
 mod a_relation_is_stored_in_typedb {

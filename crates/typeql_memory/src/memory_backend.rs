@@ -173,6 +173,10 @@ impl BackendTransaction for MemoryTransaction {
     async fn rollback(self: Box<Self>) -> TypeqlResult<()> {
         self.run(EngineTransaction::rollback).await
     }
+
+    async fn close(self: Box<Self>) -> TypeqlResult<()> {
+        self.run(EngineTransaction::close).await
+    }
 }
 
 /// Ends the transaction once `timeout` has passed, if it is still held.

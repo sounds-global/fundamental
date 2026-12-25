@@ -31,4 +31,16 @@ pub trait BackendTransaction: Send {
     /// # Errors
     /// A [`TypeqlError`](crate::TypeqlError) when the engine could not be told.
     async fn rollback(self: Box<Self>) -> TypeqlResult<()>;
+
+    /// Ends a transaction that wrote nothing and is not to be committed: a read one.
+    ///
+    /// TypeDB refuses to roll a read transaction back (`TSV3`), since there is nothing to
+    /// discard, so one is closed instead. The default drops the transaction, which ends it;
+    /// an engine that can be told overrides it.
+    ///
+    /// # Errors
+    /// A [`TypeqlError`](crate::TypeqlError) when the engine could not be told.
+    async fn close(self: Box<Self>) -> TypeqlResult<()> {
+        Ok(())
+    }
 }

@@ -302,8 +302,10 @@ again.
 
 [`begin`](crate::TypeqlPool::begin) opens a transaction that is the caller's to end, of a
 [`TransactionKind`](crate::TransactionKind): `Read`, `Write` or `Schema`. Dropped without
-`commit`, it is rolled back. [`BeginOptions`](crate::BeginOptions) sets one transaction's
-limits over the pool's.
+`commit`, it is rolled back. A `Read` transaction has nothing to commit or roll back, and
+TypeDB refuses both: [`rollback`](crate::TypeqlTransaction::rollback) closes it, which is
+how every read a pool runs on its own ends, with no refusal and nothing logged.
+[`BeginOptions`](crate::BeginOptions) sets one transaction's limits over the pool's.
 
 ```rust,no_run
 # mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }

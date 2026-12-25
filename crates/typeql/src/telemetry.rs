@@ -101,7 +101,7 @@ impl Telemetry {
     }
 
     /// A transaction of `kind` was opened. A read transaction is not counted: it has nothing
-    /// to commit, and is always closed by a rollback.
+    /// to commit or to roll back, and is only ever closed.
     pub(crate) fn began(&self, kind: TransactionKind) {
         if let (Some(metrics), false) = (&self.metrics, kind == TransactionKind::Read) {
             metrics.record_transaction_start();

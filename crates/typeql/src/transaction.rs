@@ -205,11 +205,22 @@ impl TypeqlTransaction {
 
     /// Discards what the transaction wrote, and ends it.
     ///
+    /// A [`Read`](TransactionKind::Read) transaction wrote nothing, and TypeDB refuses to
+    /// roll one back (`TSV3`): it is closed instead, which is not a refusal.
+    ///
     /// # Errors
     /// The backend's error when it could not be told.
     #[instrument(level = "debug", skip_all, fields(op = "rollback", kind = %self.kind), err(level = "trace", Debug))]
     pub async fn rollback(self) -> TypeqlResult<()> {
-        let rollback = self.inner.into_inner().rollback();
+        let inner = self.inner.into_inner();
+        let kind = self.kind;
+        let rollback = async move {
+            if kind == TransactionKind::Read {
+                inner.close().await
+            } else {
+                inner.rollback().await
+            }
+        };
         let outcome = self.telemetry.step("rollback", rollback).await;
         self.telemetry.ended(self.kind, false, self.began.elapsed());
         outcome

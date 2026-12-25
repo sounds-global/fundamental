@@ -8,6 +8,7 @@ mod support;
 
 use fundamental_typeql::TypeqlPool;
 use fundamental_typeql_memory::MemoryTypedb;
+use tracing_test::traced_test;
 
 /// Runs `case` on an empty memory database of its own, gone when the case ends.
 async fn in_memory<C: AsyncFnOnce(TypeqlPool)>(case: C) {
@@ -16,6 +17,14 @@ async fn in_memory<C: AsyncFnOnce(TypeqlPool)>(case: C) {
 }
 
 support::entity_cases!(in_memory);
+
+#[traced_test]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_pool_logs_no_warning_and_no_refusal() {
+    in_memory(support::every_read_of_a_pool_ends_without_a_refusal).await;
+
+    logs_assert(support::no_read_was_refused);
+}
 
 /// The cases of a relation repository, in a module of their own beside the entity's.
 mod a_relation_is_stored_in_memory {

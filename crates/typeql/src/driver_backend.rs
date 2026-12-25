@@ -304,6 +304,14 @@ impl BackendTransaction for DriverTransaction {
         self.transaction.rollback().await.map_err(classify)?;
         self.transaction.close().await.map_err(classify)
     }
+
+    async fn close(self: Box<Self>) -> TypeqlResult<()> {
+        if !self.transaction.is_open() {
+            debug!("the transaction was already closed; nothing to close");
+            return Ok(());
+        }
+        self.transaction.close().await.map_err(classify)
+    }
 }
 
 /// A connection to the server at `endpoint` (its address, its TLS posture and the time a
