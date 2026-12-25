@@ -42,6 +42,17 @@ The first public release.
   `RolePlayer`), `KEY`, `each_player`, `each_owned` and `from_parts`, which reads a relation back
   from `RolePlayers` and `OwnedValues`; `DecodeRefusal` gains `NoPlayer`, `TooManyPlayers` and
   `PlayerId`.
+- `fundamental_typeql`: a TypeDB adapter over the official driver (`typedb-driver` 3.15.0).
+  `TypeqlPool` connects to one database; `TypeqlRepository` stores, reads, updates, deletes, lists
+  and counts a `#[derive(Entity)]` model by its key, on the pool or inside a `TypeqlTransaction`;
+  `pool.transaction` runs work again when it conflicts with a concurrent commit;
+  `pool.define::<E>()` declares a model's types for tests and first runs. Values are always bound,
+  never written into query text. `TypeqlError` classifies server refusals by code (unique,
+  cardinality, value constraint, conflict, timeout, schema lock). Everything runs through the
+  object-safe `Backend` / `BackendTransaction` seam, so another engine can stand in through
+  `TypeqlPool::from_backend`.
+- `fundamental_test_containers`: a `typeql` feature with `TypedbServer` and a per-test
+  `TypeqlDatabase`.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no
