@@ -357,6 +357,19 @@ pub enum TypeqlError {
         /// The server's own account, which names the functions of the cycle.
         detail: String,
     },
+
+    /// A soft delete, a restore or a read of only the deleted was asked of a model that is not
+    /// declared `soft_delete`, so it has no marker to set or to ask for.
+    #[error(
+        code = "TYPEQL_030",
+        message = "Something went wrong while executing the query.",
+        developer_message = "`{entity}` is not declared `soft_delete`: delete it, or declare it soft-deletable",
+        status = 500
+    )]
+    NotSoftDeletable {
+        /// The label of the entity or relation type.
+        entity: &'static str,
+    },
 }
 
 impl TypeqlError {

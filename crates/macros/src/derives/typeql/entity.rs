@@ -9,7 +9,8 @@ use syn::{DeriveInput, LitStr, parse_macro_input};
 use super::declared::Declared;
 use super::entity_field::EntityField;
 use super::handle::Lineage;
-use super::label::{checked_label, to_kebab_case};
+use super::label::type_label;
+use super::marker::{Marker, soft_delete_const};
 use super::owner::Owner;
 use super::plays_role::PlaysRole;
 use super::super_field::SuperField;
@@ -74,15 +75,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let named = Owner::Entity.named_fields(input)?;
 
     let attrs = parse_attrs(input)?;
-    let label = match &attrs.name {
-        Some(given) => given.value(),
-        None => to_kebab_case(&name.to_string()),
-    };
-    let label_span = attrs
-        .name
-        .as_ref()
-        .map_or_else(|| name.span(), LitStr::span);
-    checked_label(&label, label_span)?;
+    let label = type_label(name, attrs.name.as_ref())?;
 
     let (parent, own) = SuperField::split(named, Owner::Entity)?;
     let fields = own
@@ -90,11 +83,20 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .map(|field| EntityField::parse(field, &label, Owner::Entity))
         .collect::<syn::Result<Vec<_>>>()?;
     let identity = the_identity(input, parent, &fields)?;
+    let marker = attrs
+        .soft_delete
+        .map(|span| Marker::of(&label, span, &fields, Owner::Entity))
+        .transpose()?;
 
     let core = core_path();
     let type_name = name.to_string();
     let id_type = identity.id_type(&core);
-    let entity = entity_impl(name, &label, &fields, &identity, &attrs);
+    let declared = Shape {
+        label: &label,
+        fields: &fields,
+        marker: marker.as_ref(),
+    };
+    let entity = entity_impl(name, &declared, &identity, &attrs);
     let checks = fields.iter().map(|field| field.checks(&core, name));
     let plays_checks = attrs
         .plays
@@ -104,6 +106,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let sub_checks = identity
         .parent()
         .map(|parent| sub_checks(name, parent, &fields, attrs.is_abstract));
+    let marker_check = identity
+        .parent()
+        .zip(marker.as_ref())
+        .map(|(parent, marker)| marker.sub_check(&core, name, parent));
     let lineage = Lineage {
         parent: identity.parent(),
         is_abstract: attrs.is_abstract.is_some(),
@@ -125,6 +131,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             #(#checks)*
             #(#plays_checks)*
             #sub_checks
+            #marker_check
         };
 
         #handle
@@ -163,15 +170,27 @@ fn sub_checks(
     quote!(#abstract_check #(#inherited)*)
 }
 
+/// What an entity type declares of its own: its label, its fields, and its soft-delete marker.
+#[derive(Clone, Copy)]
+struct Shape<'s, 'a> {
+    label: &'s str,
+    fields: &'s [EntityField<'a>],
+    marker: Option<&'s Marker>,
+}
+
 /// The `TypeqlEntity` impl of `name`: its type, and its values out and back in.
 fn entity_impl(
     name: &syn::Ident,
-    label: &str,
-    fields: &[EntityField<'_>],
+    declared: &Shape<'_, '_>,
     identity: &Identity<'_, '_>,
     attrs: &EntityAttrs,
 ) -> proc_macro2::TokenStream {
     let core = &core_path();
+    let Shape {
+        label,
+        fields,
+        marker,
+    } = *declared;
     let typeql = quote!(#core::model::typeql);
     let id_type = identity.id_type(core);
     let id = identity.id(core);
@@ -179,14 +198,23 @@ fn entity_impl(
     let sub = SuperField::sub(parent, core);
     let ancestors = parent.map(|parent| parent.ancestors(core));
     let is_abstract = attrs.is_abstract.is_some();
-    let owns = fields.iter().map(|field| field.owns(core));
+    // The marker is declared after the fields, so a field's place among them is its index.
+    let owns = fields
+        .iter()
+        .map(|field| field.owns(core))
+        .chain(marker.map(|marker| marker.owns(core)));
     let played = attrs.plays.iter().map(|role| role.plays(core, name));
-    let attributes = fields.iter().map(|field| field.attribute_type(core));
+    let attributes = fields
+        .iter()
+        .map(|field| field.attribute_type(core))
+        .chain(marker.map(|marker| marker.attribute_type(core)));
     let attribute_ancestors = fields.iter().map(|field| field.attribute_ancestors(core));
     let were: Vec<_> = fields
         .iter()
         .map(|field| field.attribute_was(core))
+        .chain(marker.map(|_| quote!(::core::option::Option::None)))
         .collect();
+    let soft_delete = soft_delete_const(core, marker, &[], parent);
     let changes = attrs.declared.changes(core, &were, &[]);
     let domain = attrs.declared.domain(core);
     let values = values_impl(fields, parent, core);
@@ -215,6 +243,8 @@ fn entity_impl(
                 &[#(#attribute_ancestors),*];
 
             #changes
+
+            #soft_delete
 
             #domain
 
@@ -272,6 +302,8 @@ struct EntityAttrs {
     plays: Vec<PlaysRole>,
     /// Where `abstract` is written, when the type has no instances of its own.
     is_abstract: Option<Span>,
+    /// Where `soft_delete` is written, when an instance is deleted by marking it.
+    soft_delete: Option<Span>,
     /// The connection it is stored through, and what was renamed or retired.
     declared: Declared,
 }
@@ -282,6 +314,8 @@ impl EntityAttrs {
             self.name = Some(meta.value()?.parse()?);
         } else if meta.path.is_ident("abstract") {
             self.is_abstract = Some(meta.path.span());
+        } else if meta.path.is_ident("soft_delete") {
+            self.soft_delete = Some(meta.path.span());
         } else if meta.path.is_ident("plays") {
             for role in PlaysRole::parse_all(meta)? {
                 role.refuse_among(&self.plays)?;
@@ -290,8 +324,8 @@ impl EntityAttrs {
         } else if !self.declared.take(meta, Owner::Entity)? {
             return Err(meta.error(
                 "unknown `#[entity(...)]` attribute; valid: name = \"…\", abstract, \
-                 plays(Relation::role, Relation::role as traversal, …), domain = \"…\", \
-                 connection = Type, was = \"…\", retired(owns = […])",
+                 soft_delete, plays(Relation::role, Relation::role as traversal, …), \
+                 domain = \"…\", connection = Type, was = \"…\", retired(owns = […])",
             ));
         }
         Ok(())

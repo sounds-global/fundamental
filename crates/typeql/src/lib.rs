@@ -157,6 +157,15 @@
 //! # }
 //! ```
 //!
+//! # Soft delete
+//!
+//! A model declared `#[entity(soft_delete)]` or `#[relation(soft_delete)]` is deleted by
+//! marking it: `soft_delete` sets its `<label>-deleted-at` attribute to the moment of the call
+//! and `restore` takes it away. Every read leaves the deleted out, and with them the relations
+//! a deleted entity plays in; `with_deleted()` and `only_deleted()`, on a repository or on a
+//! typed query, read them. `delete` stays a removal. See [`TypeqlRepository`] and
+//! [`TypeqlRelationRepository`].
+//!
 //! # The backend seam
 //!
 //! Everything above is written against two object-safe traits, [`Backend`] and
@@ -221,6 +230,7 @@ mod config;
 mod conflict_retry;
 mod connections;
 mod definition;
+mod deleted;
 mod driver_backend;
 mod entity_ops;
 mod error;

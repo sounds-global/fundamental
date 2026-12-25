@@ -3,15 +3,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use chrono::Utc;
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::{TypeqlDb, TypeqlEntity, TypeqlRelation};
 use fundamental_db::{
-    DatabaseError, DatabaseResult, KeyedRepositoryTransaction, RepositoryTransaction, Transaction,
-    TransactionScope,
+    DatabaseError, DatabaseResult, KeyedRepositoryTransaction, RepositoryTransaction,
+    RepositoryTransactionSoftDelete, Transaction, TransactionScope,
 };
 use tokio::sync::Mutex;
 use tracing::instrument;
 
+use crate::deleted::Deleted;
 use crate::telemetry::Telemetry;
 use crate::{
     Answer, AsQuery, BackendTransaction, PendingQuery, Query, TransactionKind, TypeqlError,
@@ -223,21 +225,23 @@ where
     }
 
     async fn update(&mut self, model: &E) -> DatabaseResult<E> {
-        entity_ops::update(self, model).await?;
+        entity_ops::update(self, model, Deleted::Hidden).await?;
         Ok(model.clone())
     }
 
+    // A soft-deleted entity still holds its key: it is updated, and stays deleted.
     async fn upsert(&mut self, model: &E) -> DatabaseResult<E> {
-        if entity_ops::exists::<E>(self, model.id()).await? {
-            entity_ops::update(self, model).await?;
+        if entity_ops::exists::<E>(self, model.id(), Deleted::Included).await? {
+            entity_ops::update(self, model, Deleted::Included).await?;
         } else {
             entity_ops::insert(self, model).await?;
         }
         Ok(model.clone())
     }
 
+    // A soft-deleted entity still holds its key, so it is not absent.
     async fn insert_if_absent(&mut self, model: &E) -> DatabaseResult<Option<E>> {
-        if entity_ops::exists::<E>(self, model.id()).await? {
+        if entity_ops::exists::<E>(self, model.id(), Deleted::Included).await? {
             return Ok(None);
         }
         entity_ops::insert(self, model).await?;
@@ -251,11 +255,12 @@ where
     E::Id: OwnedField + Send + Sync,
 {
     async fn find(&mut self, id: &E::Id) -> DatabaseResult<Option<E>> {
-        Ok(entity_ops::find::<E>(self, id).await?)
+        Ok(entity_ops::find::<E>(self, id, Deleted::Hidden).await?)
     }
 
     async fn find_required(&mut self, id: &E::Id) -> DatabaseResult<E> {
-        entity_ops::find::<E>(self, id).await?.ok_or_else(|| {
+        let found = entity_ops::find::<E>(self, id, Deleted::Hidden).await?;
+        found.ok_or_else(|| {
             DatabaseError::from(TypeqlError::NotFound {
                 entity: E::TYPE.label,
             })
@@ -263,10 +268,34 @@ where
     }
 
     async fn exists(&mut self, id: &E::Id) -> DatabaseResult<bool> {
-        Ok(entity_ops::exists::<E>(self, id).await?)
+        Ok(entity_ops::exists::<E>(self, id, Deleted::Hidden).await?)
     }
 
     async fn delete(&mut self, id: &E::Id) -> DatabaseResult<bool> {
+        Ok(entity_ops::delete::<E>(self, id).await?)
+    }
+}
+
+/// Soft delete, for a model declared `#[entity(soft_delete)]`; for any other, `soft_delete`
+/// and `restore` are refused with [`TypeqlError::NotSoftDeletable`].
+impl<E> RepositoryTransactionSoftDelete<E, TypeqlDb> for TypeqlTransaction
+where
+    E: TypeqlEntity + Clone + Send + Sync,
+    E::Id: OwnedField + Send + Sync,
+{
+    async fn soft_delete(&mut self, id: &E::Id) -> DatabaseResult<bool> {
+        Ok(entity_ops::soft_delete::<E>(self, id, Utc::now()).await?)
+    }
+
+    async fn restore(&mut self, id: &E::Id) -> DatabaseResult<bool> {
+        Ok(entity_ops::restore::<E>(self, id).await?)
+    }
+
+    async fn find_with_deleted(&mut self, id: &E::Id) -> DatabaseResult<Option<E>> {
+        Ok(entity_ops::find::<E>(self, id, Deleted::Included).await?)
+    }
+
+    async fn purge(&mut self, id: &E::Id) -> DatabaseResult<bool> {
         Ok(entity_ops::delete::<E>(self, id).await?)
     }
 }

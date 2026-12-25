@@ -127,6 +127,16 @@ fn a_typedb_function_refuses_a_signature_its_body_and_typeql_do_not_hold() {
     cases.compile_fail("tests/compile_fail/no_function_whose_return_is_not_its_signature.rs");
 }
 
+/// `soft_delete` declares one marker for a type and its subtypes: a field stored under the
+/// marker's label, and a subtype that declares the marker again, do not compile.
+#[test]
+fn a_soft_deletable_typedb_model_declares_its_marker_once() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_field_under_the_soft_delete_marker.rs");
+    cases
+        .compile_fail("tests/compile_fail/no_soft_delete_on_a_subtype_of_a_soft_deletable_type.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

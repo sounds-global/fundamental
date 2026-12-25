@@ -4,7 +4,7 @@ use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
     AttributeType, DecodeRefusal, EntityType, OwnedValues, RelationType, RolePlayer, RolePlayers,
-    TypeChanges, Value,
+    SoftDelete, TypeChanges, Value,
 };
 
 /// Extension trait for models stored as TypeDB relations.
@@ -59,6 +59,12 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// What the model says was renamed or retired, for the next migration: `was = "…"` on the
     /// struct, a field or a role, and `retired(owns = [...], roles = [...])`.
     const CHANGES: TypeChanges = TypeChanges::NONE;
+
+    /// How an instance is soft-deleted, and which of its players' deletion hides it: the marker
+    /// attribute `#[relation(soft_delete)]` declares, or the one a supertype does, and the
+    /// marker of each soft-deletable entity that plays one of its roles. A default read leaves
+    /// out a relation that owns its marker, and one any of whose players owns its own.
+    const SOFT_DELETE: SoftDelete = SoftDelete::NONE;
 
     /// The name of the model's field that declares each role, in the order of
     /// [`TYPE`](Self::TYPE)'s roles. An entity names a role it plays by this field.

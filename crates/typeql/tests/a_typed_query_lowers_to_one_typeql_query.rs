@@ -721,3 +721,163 @@ async fn a_query_inside_a_transaction_runs_in_it() {
     assert_eq!(asked.len(), 1, "one query for the whole read");
     assert_eq!(asked[0].bindings(), [("v0".to_owned(), string("Ada"))]);
 }
+
+/// Models that are deleted by marking them, and one that is not.
+mod soft_deleted {
+    use fundamental_core::Error as _;
+    use fundamental_macros::{Entity, Relation};
+    use fundamental_typeql::{TypeqlPool, TypeqlRepository};
+
+    use super::{Canned, parsed};
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[entity(soft_delete, plays(Authorship::author))]
+    struct Author {
+        #[entity(id)]
+        id: String,
+        name: String,
+    }
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[entity(plays(Authorship::book))]
+    struct Book {
+        #[entity(id)]
+        id: String,
+        title: String,
+    }
+
+    #[derive(Relation, Debug, Clone, PartialEq)]
+    #[relation(soft_delete)]
+    struct Authorship {
+        #[relation(role(Author))]
+        author: String,
+        #[relation(role(Book))]
+        book: String,
+        share: i64,
+    }
+
+    fn authors() -> TypeqlRepository<'static, Author> {
+        TypeqlPool::from_backend(Canned::default()).repository::<Author>()
+    }
+
+    fn books() -> TypeqlRepository<'static, Book> {
+        TypeqlPool::from_backend(Canned::default()).repository::<Book>()
+    }
+
+    const LIVE_AUTHORSHIP: &str = "not { $t0 has authorship-deleted-at $_; }; \
+         not { $t0 links ($d_t0); $d_t0 has author-deleted-at $_; };";
+
+    #[test]
+    fn a_query_of_a_soft_deletable_model_denies_the_marker_of_its_root() {
+        let query = parsed(
+            authors()
+                .query()
+                .filter(|a| a.name.eq("Ada"))
+                .count()
+                .to_query(),
+        );
+
+        assert_eq!(
+            query.body(),
+            "match\n  $e isa author;\n  not { $e has author-deleted-at $_; };\n  \
+             $e has author-name == $v0;\nreduce $n = count;"
+        );
+    }
+
+    #[test]
+    fn a_traversal_denies_a_deleted_relation_any_deleted_player_and_a_deleted_entity() {
+        let written_by_ada = books().query().filter(|b| {
+            b.authorship_book()
+                .any(|w| w.author().any(|a| a.name.eq("Ada")))
+        });
+        let query = parsed(written_by_ada.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            format!(
+                "match\n  $e isa book;\n  \
+                 $t0 isa authorship, links (book: $e); {LIVE_AUTHORSHIP}\n  \
+                 $t0 links (author: $t1); not {{ $t1 has author-deleted-at $_; }};\n  \
+                 $t1 has author-name == $v0;\nselect $e;\ndistinct;\nreduce $n = count;"
+            )
+        );
+    }
+
+    #[test]
+    fn a_denied_traversal_keeps_its_denials_inside_the_not() {
+        let unwritten = books().query().filter(|b| !b.authorship_book().exists());
+        let query = parsed(unwritten.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            format!(
+                "match\n  $e isa book;\n  \
+                 not {{ $t0 isa authorship, links (book: $e); {LIVE_AUTHORSHIP} }};\n\
+                 reduce $n = count;"
+            )
+        );
+    }
+
+    #[test]
+    fn a_join_denies_what_a_traversal_does() {
+        let joined = books()
+            .query()
+            .with(|b| b.authorship_book())
+            .with(|(_, w)| w.author());
+        let query = parsed(joined.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            "match\n  $e isa book;\n  \
+             $j1 isa authorship, links (book: $e); not { $j1 has authorship-deleted-at $_; }; \
+             not { $j1 links ($d_j1); $d_j1 has author-deleted-at $_; };\n  \
+             $j1 links (author: $j2); not { $j2 has author-deleted-at $_; };\n\
+             reduce $n = count;"
+        );
+    }
+
+    #[test]
+    fn a_query_with_the_deleted_denies_nothing() {
+        let joined = authors()
+            .query()
+            .with_deleted()
+            .with(|a| a.authorship_author());
+        let query = parsed(joined.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            "match\n  $e isa author;\n  $j1 isa authorship, links (author: $e);\n\
+             reduce $n = count;"
+        );
+        let from_repository = authors().with_deleted().query().count();
+        assert_eq!(
+            parsed(from_repository.to_query()).body(),
+            "match\n  $e isa author;\nreduce $n = count;"
+        );
+    }
+
+    #[test]
+    fn a_query_of_only_the_deleted_asks_the_root_for_its_marker_and_reads_the_rest_whole() {
+        let joined = authors()
+            .query()
+            .only_deleted()
+            .with(|a| a.authorship_author());
+        let query = parsed(joined.count().to_query());
+
+        assert_eq!(
+            query.body(),
+            "match\n  $e isa author;\n  $e has author-deleted-at $_;\n  \
+             $j1 isa authorship, links (author: $e);\nreduce $n = count;"
+        );
+    }
+
+    #[test]
+    fn only_the_deleted_of_a_model_that_is_not_soft_deletable_is_refused() {
+        let refused = books().query().only_deleted().to_query();
+
+        let refused = refused.expect_err("no marker");
+        assert_eq!(refused.error_code(), "TYPEQL_030", "{refused:?}");
+        let plain = parsed(books().query().with_deleted().count().to_query());
+        assert_eq!(plain.body(), "match\n  $e isa book;\nreduce $n = count;");
+    }
+}

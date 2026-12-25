@@ -14,6 +14,7 @@ use super::plan::{Owned, Part, Plan, Reduce};
 use super::query_scope::QueryScope;
 use super::reduced::reducing;
 use super::{Aggregate, Grouped, Join, Selection};
+use crate::deleted::Deleted;
 use crate::{Query, TypeqlError, TypeqlPool, TypeqlResult, TypeqlTransaction};
 
 /// A typed query of one entity: filtered, ordered and paged by its model's fields, which the
@@ -99,6 +100,17 @@ use crate::{Query, TypeqlError, TypeqlPool, TypeqlResult, TypeqlTransaction};
 /// A subtype's handle has what it inherits: `|post| post.title.eq("Notes")` names a field of
 /// the supertype `post` embeds, as `|post| post.content.title` does.
 ///
+/// # Soft-deleted instances are left out
+///
+/// A query leaves out every soft-deleted instance: of the root, of what a filter traverses
+/// to and of what is joined, and with a relation's players the relation itself, so a deleted
+/// entity is reached through nothing. Counts, aggregates and groups are of what is left.
+/// [`with_deleted`](Self::with_deleted) reads everything, and
+/// [`only_deleted`](Self::only_deleted) the deleted instances of the root alone.
+///
+/// A subtype that is soft-deletable where the root is not is not left out of a query rooted
+/// above it: declare `soft_delete` on the supertype a query starts from.
+///
 /// # Conditions bind nothing for what follows
 ///
 /// TypeQL asks that a variable used after an `or` is bound in every branch, and keeps a
@@ -115,14 +127,16 @@ pub struct EntityQuery<'t, S> {
 }
 
 impl<'t, E: Queryable> EntityQuery<'t, (E,)> {
-    /// The query of every `E`, run in a read transaction of `pool`.
-    pub(crate) const fn on(pool: TypeqlPool) -> Self {
-        Self::of(QueryScope::Pool(pool), Plan::new(E::LABEL))
+    /// The query of every `E` a read of `deleted` sees, run in a read transaction of `pool`.
+    pub(crate) const fn on(pool: TypeqlPool, deleted: Deleted) -> Self {
+        let plan = Plan::new(E::LABEL, E::SOFT_DELETE, deleted);
+        Self::of(QueryScope::Pool(pool), plan)
     }
 
-    /// The query of every `E`, run inside `tx`.
-    pub(crate) const fn within(tx: &'t TypeqlTransaction) -> Self {
-        Self::of(QueryScope::Transaction(tx), Plan::new(E::LABEL))
+    /// The query of every `E` a read of `deleted` sees, run inside `tx`.
+    pub(crate) const fn within(tx: &'t TypeqlTransaction, deleted: Deleted) -> Self {
+        let plan = Plan::new(E::LABEL, E::SOFT_DELETE, deleted);
+        Self::of(QueryScope::Transaction(tx), plan)
     }
 
     /// Runs the query and reads every answer as the variant of `A` its exact type is: an
@@ -233,6 +247,25 @@ impl<'t, S: Selection> EntityQuery<'t, S> {
     /// an optional field comes first when ascending.
     pub fn sort_by(mut self, key: impl FnOnce(&S::Handles) -> SortKey) -> Self {
         self.plan.sort_by(key(&S::handles()));
+        self
+    }
+
+    /// Reads the soft-deleted instances too: of the root, and of everything a filter or a
+    /// join reaches, with the relations a deleted entity plays in.
+    pub const fn with_deleted(mut self) -> Self {
+        self.plan.see(Deleted::Included);
+        self
+    }
+
+    /// Reads only the soft-deleted instances of the root. What a filter or a join reaches
+    /// from them is read whole, deleted or not: a deleted entity's relations are otherwise
+    /// hidden with it.
+    ///
+    /// Running the query is refused with
+    /// [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable) when the root's model is not
+    /// declared `soft_delete`.
+    pub const fn only_deleted(mut self) -> Self {
+        self.plan.see(Deleted::Only);
         self
     }
 

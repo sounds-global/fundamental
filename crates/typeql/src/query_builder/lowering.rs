@@ -3,6 +3,7 @@
 use fundamental_core::model::typeql::query::{Comparator, Hop, Predicate, Subject, Var};
 use fundamental_core::model::typeql::{StringLiteral, Value, check_label};
 
+use crate::deleted::Deleted;
 use crate::{Query, TypeqlError, TypeqlResult};
 
 /// The variable a `reduce` stage assigns, which a `having` condition compares.
@@ -32,6 +33,8 @@ pub(crate) struct Lowering {
     /// Whether a condition named a variable outside every `not`: one match may then answer
     /// several rows for one selection.
     repeats: bool,
+    /// Which soft-deleted instances the query sees.
+    deleted: Deleted,
 }
 
 impl Lowering {
@@ -47,7 +50,14 @@ impl Lowering {
             compared: 0,
             negated: 0,
             repeats: false,
+            deleted: Deleted::Hidden,
         }
+    }
+
+    /// This lowering, of a query that sees the soft-deleted instances `deleted` says.
+    pub(crate) const fn seeing(mut self, deleted: Deleted) -> Self {
+        self.deleted = deleted;
+        self
     }
 
     /// The names of the selected instances' variables, in slot order.
@@ -122,12 +132,26 @@ impl Lowering {
     }
 
     /// The statement that reaches the instance `var` stands for, from the one before its last
-    /// hop, and names it `to`.
+    /// hop, and names it `to`. Unless the query sees the soft-deleted, it is followed by the
+    /// statements that leave out a deleted instance, and a relation a deleted entity plays in.
     pub(crate) fn reach(&self, var: &Var, to: &str) -> TypeqlResult<String> {
         let Some((before, hop)) = var.reached() else {
             return Err(self.refusal("a traversal leads nowhere".to_owned()));
         };
         let from = self.name(&before)?;
+        // Only the root is asked to be deleted: what it leads to is then read whole.
+        let seen = match (self.deleted, var.soft_delete()) {
+            (Deleted::Hidden, Some(soft_delete)) => {
+                Deleted::Hidden.suffix(to, &soft_delete, self.entity)?
+            }
+            _ => String::new(),
+        };
+        let reached = self.hop(hop, from, to)?;
+        Ok(format!("{reached}{seen}"))
+    }
+
+    /// The statement that says `to` is one `hop` away from `from`.
+    fn hop(&self, hop: Hop, from: &str, to: &str) -> TypeqlResult<String> {
         Ok(match hop {
             Hop::Relation { relation, role } => format!(
                 "${to} isa {}, links ({}: ${from});",

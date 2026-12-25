@@ -3,7 +3,7 @@
 use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
-    AttributeType, DecodeRefusal, EntityType, OwnedValues, TypeChanges, Value,
+    AttributeType, DecodeRefusal, EntityType, OwnedValues, SoftDelete, TypeChanges, Value,
 };
 
 /// Extension trait for models stored as TypeDB entities.
@@ -52,6 +52,12 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
     /// What the model says was renamed or retired, for the next migration: `was = "…"` on the
     /// struct or a field, and `retired(owns = [...])`.
     const CHANGES: TypeChanges = TypeChanges::NONE;
+
+    /// How an instance is soft-deleted: the marker attribute `#[entity(soft_delete)]` declares,
+    /// or the one a supertype does. A default read leaves out an instance that owns it; the
+    /// marker is among [`TYPE`](Self::TYPE)'s `owns` and [`ATTRIBUTES`](Self::ATTRIBUTES), after
+    /// the fields, and is no field of the model.
+    const SOFT_DELETE: SoftDelete = SoftDelete::NONE;
 
     /// Calls `visit` with every attribute value this entity owns, each under its attribute
     /// type's label: one per required field, none or one per `Option`, one per member of a set.

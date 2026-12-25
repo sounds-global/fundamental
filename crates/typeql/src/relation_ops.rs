@@ -10,16 +10,21 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Utc};
 use fundamental_core::model::typeql::query::Queryable;
 use fundamental_core::model::typeql::{OwnedValues, RolePlayer, RolePlayers, Value, check_label};
 use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
 use tracing::debug;
 
+use crate::deleted::Deleted;
 use crate::entity_ops::{attribute_of, count_of};
 use crate::{Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
 /// The variable a key, or the id of the one player asked about, is bound to.
 const ID: &str = "id";
+
+/// The variable the moment of a soft delete is bound to.
+const AT: &str = "at";
 
 /// One player to match: the role it plays, the entity it is, and the id it is found by.
 pub(crate) type Player = (RolePlayer, Value);
@@ -189,45 +194,72 @@ fn exactly<R: TypeqlRelation>(variable: &str, players: &[Player]) -> TypeqlResul
     Ok(pattern)
 }
 
-/// Every `R`.
-fn everything<R: TypeqlRelation>() -> TypeqlResult<Selector> {
+/// The label of the attribute type that marks an `R` as deleted.
+fn marker<R: TypeqlRelation>() -> TypeqlResult<&'static str> {
+    let marker = R::SOFT_DELETE
+        .marker()
+        .ok_or(TypeqlError::NotSoftDeletable {
+            entity: R::TYPE.label,
+        })?;
+    checked::<R>(marker)
+}
+
+/// What follows a pattern of `$r` to keep the `R`s a read of `deleted` is about: unless it
+/// sees the deleted, not one that is deleted, nor one any of whose players is.
+fn seen<R: TypeqlRelation>(deleted: Deleted) -> TypeqlResult<String> {
+    deleted.suffix("r", &R::SOFT_DELETE, R::TYPE.label)
+}
+
+/// Every `R` a read of `deleted` sees.
+fn everything<R: TypeqlRelation>(deleted: Deleted) -> TypeqlResult<Selector> {
     Ok(Selector {
-        pattern: format!("$r isa! {};", type_label::<R>()?),
+        pattern: format!("$r isa! {};{}", type_label::<R>()?, seen::<R>(deleted)?),
         bindings: Vec::new(),
     })
 }
 
-/// The one `R` keyed `id`.
-fn by_key<R: TypeqlRelation>(id: &Value) -> TypeqlResult<Selector> {
+/// The one `R` keyed `id`, if a read of `deleted` sees it.
+fn by_key<R: TypeqlRelation>(id: &Value, deleted: Deleted) -> TypeqlResult<Selector> {
     Ok(Selector {
         pattern: format!(
-            "$r isa! {}, has {} == ${ID};",
+            "$r isa! {}, has {} == ${ID};{}",
             type_label::<R>()?,
-            key_label::<R>()?
+            key_label::<R>()?,
+            seen::<R>(deleted)?
         ),
         bindings: vec![(ID.to_owned(), id.clone())],
     })
 }
 
-/// Every `R` in which the entity with `id` plays `role`.
-fn by_player<R: TypeqlRelation>(role: &str, id: &Value) -> TypeqlResult<Selector> {
+/// Every `R` a read of `deleted` sees in which the entity with `id` plays `role`.
+fn by_player<R: TypeqlRelation>(
+    role: &str,
+    id: &Value,
+    deleted: Deleted,
+) -> TypeqlResult<Selector> {
     let player = role_player::<R>(role)?;
     Ok(Selector {
         pattern: format!(
-            "$q isa {}, has {} == ${ID}; $r isa! {}, links ({}: $q);",
+            "$q isa {}, has {} == ${ID}; $r isa! {}, links ({}: $q);{}",
             player.entity,
             player.key,
             type_label::<R>()?,
-            player.role
+            player.role,
+            seen::<R>(deleted)?
         ),
         bindings: vec![(ID.to_owned(), id.clone())],
     })
 }
 
-/// The `R` whose players are exactly `players`.
-fn by_players<R: TypeqlRelation>(players: &[Player]) -> TypeqlResult<Selector> {
+/// The `R` whose players are exactly `players`, if a read of `deleted` sees it.
+fn by_players<R: TypeqlRelation>(players: &[Player], deleted: Deleted) -> TypeqlResult<Selector> {
     Ok(Selector {
-        pattern: format!("{} {}", matching(players), exactly::<R>("r", players)?),
+        pattern: format!(
+            "{} {}{}",
+            matching(players),
+            exactly::<R>("r", players)?,
+            seen::<R>(deleted)?
+        ),
         bindings: ids(players).collect(),
     })
 }
@@ -245,12 +277,13 @@ fn key_of<R: TypeqlRelation>(relation: &R) -> TypeqlResult<Value> {
         })
 }
 
-/// The stored relation `relation` is: by its key when it has one, otherwise by its players.
-fn identity<R: TypeqlRelation>(relation: &R) -> TypeqlResult<Selector> {
+/// The stored relation `relation` is, if a read of `deleted` sees it: by its key when it has
+/// one, otherwise by its players.
+fn identity<R: TypeqlRelation>(relation: &R, deleted: Deleted) -> TypeqlResult<Selector> {
     if R::KEY.is_some() {
-        by_key::<R>(&key_of(relation)?)
+        by_key::<R>(&key_of(relation)?, deleted)
     } else {
-        by_players::<R>(&players_named::<R>(&pairs_of(relation))?)
+        by_players::<R>(&players_named::<R>(&pairs_of(relation))?, deleted)
     }
 }
 
@@ -372,12 +405,16 @@ fn delete_query(selector: &Selector) -> Query {
     selector.query("delete $r;")
 }
 
-/// Takes from the relations `selector` names everything they own but their key.
+/// Takes from the relations `selector` names everything they own but their key and the marker
+/// of their deletion.
 fn disown_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> {
-    let kept = match R::KEY {
+    let mut kept = match R::KEY {
         Some(_) => format!(" not {{ $a isa {}; }};", key_label::<R>()?),
         None => String::new(),
     };
+    if let Some(marker) = R::SOFT_DELETE.marker() {
+        kept.push_str(&format!(" not {{ $a isa {}; }};", checked::<R>(marker)?));
+    }
     Ok(selector.query(&format!("$r has $a;{kept} delete has $a of $r;")))
 }
 
@@ -391,6 +428,29 @@ fn own_query<R: TypeqlRelation>(
         selector.query(&format!("insert $r {has};")),
         values(owned),
     ))
+}
+
+/// Of the relations `selector` names, those that are not deleted themselves.
+fn unmarked_of<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Selector> {
+    let marker = marker::<R>()?;
+    Ok(Selector {
+        pattern: format!("{} not {{ $r has {marker} $_; }};", selector.pattern),
+        bindings: selector.bindings.clone(),
+    })
+}
+
+/// Marks the relations `selector` names as deleted at `at`.
+fn mark_query<R: TypeqlRelation>(selector: &Selector, at: DateTime<Utc>) -> TypeqlResult<Query> {
+    let marker = marker::<R>()?;
+    Ok(selector
+        .query(&format!("insert $r has {marker} == ${AT};"))
+        .bind(AT, Value::DatetimeTz(at.fixed_offset())))
+}
+
+/// Takes the marker of their deletion from the relations `selector` names.
+fn unmark_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> {
+    let marker = marker::<R>()?;
+    Ok(selector.query(&format!("$r has {marker} $d; delete has $d of $r;")))
 }
 
 /// Takes every player out of the relations `selector` names.
@@ -487,22 +547,22 @@ fn exact_types(rows: &[Row]) -> TypeqlResult<HashMap<String, String>> {
         .collect()
 }
 
-/// Every `R` and every instance of a subtype of it.
-fn everything_under<R: TypeqlRelation>() -> TypeqlResult<Selector> {
+/// Every `R` and every instance of a subtype of it that a read of `deleted` sees.
+fn everything_under<R: TypeqlRelation>(deleted: Deleted) -> TypeqlResult<Selector> {
     Ok(Selector {
-        pattern: format!("$r isa {};", type_label::<R>()?),
+        pattern: format!("$r isa {};{}", type_label::<R>()?, seen::<R>(deleted)?),
         bindings: Vec::new(),
     })
 }
 
-/// Reads every `R` and every instance of a subtype of it, each as the variant of `S` its exact
-/// type is.
-pub(crate) async fn all_as<R, S>(tx: &TypeqlTransaction) -> TypeqlResult<Vec<S>>
+/// Reads every `R` and every instance of a subtype of it that a read of `deleted` sees, each
+/// as the variant of `S` its exact type is.
+pub(crate) async fn all_as<R, S>(tx: &TypeqlTransaction, deleted: Deleted) -> TypeqlResult<Vec<S>>
 where
     R: TypeqlRelation,
     S: TypeqlSubtypes,
 {
-    let selector = everything_under::<R>()?;
+    let selector = everything_under::<R>(deleted)?;
     let types = selector.query("$r isa! $t; select $r, $t;");
     let types = exact_types(&tx.query(&types).await?.into_rows())?;
     if types.is_empty() {
@@ -631,24 +691,30 @@ pub(crate) async fn insert<R: TypeqlRelation>(
     Err(unwritten::<R>(tx, &players, otherwise).await)
 }
 
-/// Reads the `R` keyed `id`, if one is stored.
+/// Reads the `R` keyed `id`, if one a read of `deleted` sees is stored.
 pub(crate) async fn find<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     id: &Value,
+    deleted: Deleted,
 ) -> TypeqlResult<Option<R>> {
-    Ok(read::<R>(tx, &by_key::<R>(id)?).await?.pop())
+    Ok(read::<R>(tx, &by_key::<R>(id, deleted)?).await?.pop())
 }
 
-/// Whether an `R` keyed `id` is stored.
+/// Whether an `R` keyed `id` that a read of `deleted` sees is stored.
 pub(crate) async fn exists<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     id: &Value,
+    deleted: Deleted,
 ) -> TypeqlResult<bool> {
-    Ok(counted(tx, &by_key::<R>(id)?).await? > 0)
+    Ok(counted(tx, &by_key::<R>(id, deleted)?).await? > 0)
 }
 
-/// The selector of the keyless `R` whose players are exactly `pairs`.
-fn keyless_by_players<R: TypeqlRelation>(pairs: &[(String, Value)]) -> TypeqlResult<Selector> {
+/// The selector of the keyless `R` whose players are exactly `pairs`, if a read of `deleted`
+/// sees it.
+fn keyless_by_players<R: TypeqlRelation>(
+    pairs: &[(String, Value)],
+    deleted: Deleted,
+) -> TypeqlResult<Selector> {
     if R::KEY.is_some() {
         return Err(TypeqlError::InvalidModel {
             entity: R::TYPE.label,
@@ -657,34 +723,107 @@ fn keyless_by_players<R: TypeqlRelation>(pairs: &[(String, Value)]) -> TypeqlRes
                 .to_owned(),
         });
     }
-    by_players::<R>(&players_named::<R>(pairs)?)
+    by_players::<R>(&players_named::<R>(pairs)?, deleted)
 }
 
-/// Reads the `R` whose players are exactly `pairs`, if one is stored.
+/// Reads the `R` whose players are exactly `pairs`, if one a read of `deleted` sees is stored.
 pub(crate) async fn find_by_players<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     pairs: &[(String, Value)],
+    deleted: Deleted,
 ) -> TypeqlResult<Option<R>> {
-    Ok(read::<R>(tx, &keyless_by_players::<R>(pairs)?).await?.pop())
+    let selector = keyless_by_players::<R>(pairs, deleted)?;
+    Ok(read::<R>(tx, &selector).await?.pop())
 }
 
-/// Reads every `R` in which the entity with `id` plays `role`.
+/// Reads every `R` a read of `deleted` sees in which the entity with `id` plays `role`.
 pub(crate) async fn of_player<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
-    role: &str,
-    id: &Value,
+    (role, id): (&str, &Value),
+    deleted: Deleted,
 ) -> TypeqlResult<Vec<R>> {
-    read::<R>(tx, &by_player::<R>(role, id)?).await
+    read::<R>(tx, &by_player::<R>(role, id, deleted)?).await
 }
 
-/// Reads every `R`, in the order the engine first answers for each.
-pub(crate) async fn all<R: TypeqlRelation>(tx: &TypeqlTransaction) -> TypeqlResult<Vec<R>> {
-    read::<R>(tx, &everything::<R>()?).await
+/// Reads every `R` a read of `deleted` sees, in the order the engine first answers for each.
+pub(crate) async fn all<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    deleted: Deleted,
+) -> TypeqlResult<Vec<R>> {
+    read::<R>(tx, &everything::<R>(deleted)?).await
 }
 
-/// How many `R`s are stored.
-pub(crate) async fn count<R: TypeqlRelation>(tx: &TypeqlTransaction) -> TypeqlResult<u64> {
-    counted(tx, &everything::<R>()?).await
+/// How many `R`s a read of `deleted` sees.
+pub(crate) async fn count<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    deleted: Deleted,
+) -> TypeqlResult<u64> {
+    counted(tx, &everything::<R>(deleted)?).await
+}
+
+/// Marks the relations `selector` names as deleted at `at`, and says whether this call deleted
+/// one.
+async fn marked<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    selector: &Selector,
+    at: DateTime<Utc>,
+) -> TypeqlResult<bool> {
+    let live = unmarked_of::<R>(selector)?;
+    if counted(tx, &live).await? == 0 {
+        return Ok(false);
+    }
+    tx.query(&mark_query::<R>(&live, at)?).await?;
+    Ok(true)
+}
+
+/// Takes the marker of its deletion from what `selector` names, and says whether anything it
+/// names is stored, deleted or not.
+async fn unmarked<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    selector: &Selector,
+) -> TypeqlResult<bool> {
+    let unmark = unmark_query::<R>(selector)?;
+    if counted(tx, selector).await? == 0 {
+        return Ok(false);
+    }
+    tx.query(&unmark).await?;
+    Ok(true)
+}
+
+/// Marks the `R` keyed `id` as deleted at `at`, and says whether this call deleted it.
+pub(crate) async fn soft_delete<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    id: &Value,
+    at: DateTime<Utc>,
+) -> TypeqlResult<bool> {
+    marked::<R>(tx, &by_key::<R>(id, Deleted::Included)?, at).await
+}
+
+/// Marks the `R` whose players are exactly `pairs` as deleted at `at`, and says whether this
+/// call deleted it.
+pub(crate) async fn soft_delete_by_players<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    pairs: &[(String, Value)],
+    at: DateTime<Utc>,
+) -> TypeqlResult<bool> {
+    let selector = keyless_by_players::<R>(pairs, Deleted::Included)?;
+    marked::<R>(tx, &selector, at).await
+}
+
+/// Makes the `R` keyed `id` live again, and says whether one is stored.
+pub(crate) async fn restore<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    id: &Value,
+) -> TypeqlResult<bool> {
+    unmarked::<R>(tx, &by_key::<R>(id, Deleted::Included)?).await
+}
+
+/// Makes the `R` whose players are exactly `pairs` live again, and says whether one is stored.
+pub(crate) async fn restore_by_players<R: TypeqlRelation>(
+    tx: &TypeqlTransaction,
+    pairs: &[(String, Value)],
+) -> TypeqlResult<bool> {
+    unmarked::<R>(tx, &keyless_by_players::<R>(pairs, Deleted::Included)?).await
 }
 
 /// Removes what `selector` names, and says whether anything was stored.
@@ -693,28 +832,29 @@ async fn deleted(tx: &TypeqlTransaction, selector: &Selector) -> TypeqlResult<bo
     Ok(!removed.is_empty())
 }
 
-/// Removes the `R` keyed `id`, and says whether one was stored.
+/// Removes the `R` keyed `id`, deleted or not, and says whether one was stored.
 pub(crate) async fn delete<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     id: &Value,
 ) -> TypeqlResult<bool> {
-    deleted(tx, &by_key::<R>(id)?).await
+    deleted(tx, &by_key::<R>(id, Deleted::Included)?).await
 }
 
-/// Removes the `R` whose players are exactly `pairs`, and says whether one was stored.
+/// Removes the `R` whose players are exactly `pairs`, deleted or not, and says whether one was
+/// stored.
 pub(crate) async fn delete_by_players<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     pairs: &[(String, Value)],
 ) -> TypeqlResult<bool> {
-    deleted(tx, &keyless_by_players::<R>(pairs)?).await
+    deleted(tx, &keyless_by_players::<R>(pairs, Deleted::Included)?).await
 }
 
-/// Removes the stored `R` that `relation` is, and says whether one was stored.
+/// Removes the stored `R` that `relation` is, deleted or not, and says whether one was stored.
 pub(crate) async fn remove<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     relation: &R,
 ) -> TypeqlResult<bool> {
-    deleted(tx, &identity(relation)?).await
+    deleted(tx, &identity(relation, Deleted::Included)?).await
 }
 
 /// Replaces what the stored `R` that `relation` is owns with what `relation` owns, and for a
@@ -722,18 +862,21 @@ pub(crate) async fn remove<R: TypeqlRelation>(
 ///
 /// Everything but the key is disowned and given again, and every player unlinked and linked
 /// again, in this one transaction: what a relation must own and who must play its roles is
-/// counted when it commits, so the moments between the queries break nothing.
+/// counted when it commits, so the moments between the queries break nothing. The marker of a
+/// deletion is kept, and a relation a read of `seeing` does not see is not found.
 pub(crate) async fn update<R: TypeqlRelation>(
     tx: &TypeqlTransaction,
     relation: &R,
+    seeing: Deleted,
 ) -> TypeqlResult<()> {
     let players = players_named::<R>(&pairs_of(relation))?;
-    let selector = identity(relation)?;
-    if counted(tx, &selector).await? == 0 {
+    if counted(tx, &identity(relation, seeing)?).await? == 0 {
         return Err(TypeqlError::NotFound {
             entity: R::TYPE.label,
         });
     }
+    // Found: from here it is addressed whole, so a player written back is not read as hidden.
+    let selector = identity(relation, Deleted::Included)?;
     tx.query(&disown_query::<R>(&selector)?).await?;
     let mut owned = owned_by(relation);
     if let Some(key) = R::KEY {
@@ -907,7 +1050,7 @@ mod tests {
 
     #[test]
     fn a_relation_is_read_as_its_players_keys_and_then_what_it_owns() {
-        let every = everything::<Employment>().expect("selectable");
+        let every = everything::<Employment>(Deleted::Hidden).expect("selectable");
         assert_eq!(
             body(&players_query::<Employment>(&every).expect("readable")),
             "match $r isa! employment; select $r; match $r links ($role: $p); $p has $k; \
@@ -927,7 +1070,7 @@ mod tests {
 
     #[test]
     fn a_relation_of_one_role_is_read_without_a_disjunction() {
-        let one = by_key::<Marriage>(&text("m1")).expect("selectable");
+        let one = by_key::<Marriage>(&text("m1"), Deleted::Hidden).expect("selectable");
         let query = players_query::<Marriage>(&one).expect("readable");
         assert_eq!(
             body(&query),
@@ -940,8 +1083,9 @@ mod tests {
 
     #[test]
     fn relations_are_listed_by_a_role_named_as_typeql_or_as_the_field() {
-        let by_role = by_player::<Employment>("hirer", &text("acme")).expect("a role");
-        let by_field = by_player::<Employment>("employer", &text("acme")).expect("a field");
+        let hidden = Deleted::Hidden;
+        let by_role = by_player::<Employment>("hirer", &text("acme"), hidden).expect("a role");
+        let by_field = by_player::<Employment>("employer", &text("acme"), hidden).expect("a field");
         assert_eq!(by_role, by_field);
         assert_eq!(
             body(&owned_query(&by_role)),
@@ -953,7 +1097,8 @@ mod tests {
 
     #[test]
     fn a_role_the_relation_does_not_relate_is_refused_with_its_roles() {
-        let refused = by_player::<Employment>("boss", &text("acme")).expect_err("no such role");
+        let refused = by_player::<Employment>("boss", &text("acme"), Deleted::Hidden)
+            .expect_err("no such role");
         assert!(
             matches!(
                 &refused,
@@ -970,7 +1115,8 @@ mod tests {
             ("employee".to_owned(), text("ada")),
             ("employer".to_owned(), text("acme")),
         ];
-        let selector = keyless_by_players::<Employment>(&pairs).expect("selectable");
+        let selector =
+            keyless_by_players::<Employment>(&pairs, Deleted::Hidden).expect("selectable");
         assert_eq!(
             body(&delete_query(&selector)),
             "match $p0 isa person, has person-id == $i0; $p1 isa company, has company-id == $i1; \
@@ -991,7 +1137,7 @@ mod tests {
     #[test]
     fn a_keyless_update_addresses_the_relation_by_all_its_players() {
         let employment = employment();
-        let selector = identity(&employment).expect("identified");
+        let selector = identity(&employment, Deleted::Hidden).expect("identified");
         let exactly = EXACTLY_ADA_AT_ACME_BEFORE_BOB.replace("$VAR", "$r");
         assert_eq!(
             body(&disown_query::<Employment>(&selector).expect("updatable")),
@@ -1015,7 +1161,7 @@ mod tests {
     #[test]
     fn a_keyed_update_keeps_the_key_and_links_the_players_again() {
         let marriage = marriage();
-        let selector = identity(&marriage).expect("identified");
+        let selector = identity(&marriage, Deleted::Hidden).expect("identified");
         assert_eq!(
             body(&disown_query::<Marriage>(&selector).expect("updatable")),
             "match $r isa! marriage, has marriage-id == $id; $r has $a; \
@@ -1073,7 +1219,7 @@ mod tests {
 
     #[test]
     fn each_identity_refuses_the_relation_that_has_the_other() {
-        let by_key = by_key::<Employment>(&text("e1")).expect_err("no key");
+        let by_key = by_key::<Employment>(&text("e1"), Deleted::Hidden).expect_err("no key");
         assert!(
             matches!(
                 &by_key,
@@ -1085,7 +1231,8 @@ mod tests {
             "{by_key:?}"
         );
         let pairs = [("spouses".to_owned(), text("ada"))];
-        let by_players = keyless_by_players::<Marriage>(&pairs).expect_err("keyed");
+        let by_players =
+            keyless_by_players::<Marriage>(&pairs, Deleted::Hidden).expect_err("keyed");
         assert!(
             matches!(
                 &by_players,
@@ -1095,6 +1242,165 @@ mod tests {
                 }
             ),
             "{by_players:?}"
+        );
+    }
+
+    /// A soft-deletable entity.
+    #[derive(Entity)]
+    #[entity(soft_delete, plays(Membership::member, Sponsorship::sponsored))]
+    struct Member {
+        #[entity(id)]
+        id: String,
+    }
+
+    /// An entity that is only ever removed.
+    #[derive(Entity)]
+    #[entity(plays(Membership::club, Sponsorship::sponsor))]
+    struct Club {
+        #[entity(id)]
+        id: String,
+    }
+
+    /// Not soft-deletable itself, with a player that is.
+    #[derive(Relation)]
+    struct Sponsorship {
+        #[relation(role(Member))]
+        sponsored: String,
+        #[relation(role(Club))]
+        sponsor: String,
+    }
+
+    /// A soft-deletable relation, one of whose players is soft-deletable too.
+    #[derive(Relation, Debug, PartialEq)]
+    #[relation(soft_delete)]
+    struct Membership {
+        #[relation(id)]
+        id: String,
+        #[relation(role(Member))]
+        member: String,
+        #[relation(role(Club))]
+        club: String,
+        rank: Option<i64>,
+    }
+
+    const LIVE_MEMBERSHIP: &str = "not { $r has membership-deleted-at $_; }; \
+         not { $r links ($d_r); $d_r has member-deleted-at $_; };";
+
+    #[test]
+    fn a_soft_deletable_relation_declares_its_marker_after_what_it_owns() {
+        let query = define_query::<Membership>().expect("definable");
+        assert_eq!(
+            body(&query),
+            "define\n\
+             attribute membership-id, value string;\n\
+             attribute membership-rank, value integer;\n\
+             attribute membership-deleted-at, value datetime-tz;\n\
+             relation membership, relates member @card(1..1), relates club @card(1..1), \
+             owns membership-id @key, owns membership-rank @card(0..1), \
+             owns membership-deleted-at @card(0..1);"
+        );
+        assert_eq!(
+            <Membership as TypeqlRelation>::SOFT_DELETE.player_markers(),
+            ["member-deleted-at"]
+        );
+    }
+
+    #[test]
+    fn a_default_read_leaves_out_a_deleted_relation_and_one_a_deleted_entity_plays_in() {
+        let every = everything::<Membership>(Deleted::Hidden).expect("selectable");
+        assert_eq!(
+            body(&count_query(&every)),
+            format!("match $r isa! membership; {LIVE_MEMBERSHIP} reduce $c = count;")
+        );
+        let one = by_key::<Membership>(&text("m1"), Deleted::Hidden).expect("selectable");
+        assert_eq!(
+            body(&owned_query(&one)),
+            format!(
+                "match $r isa! membership, has membership-id == $id; {LIVE_MEMBERSHIP} \
+                 $r has $a; select $r, $a;"
+            )
+        );
+        let of = by_player::<Membership>("member", &text("ada"), Deleted::Hidden).expect("a role");
+        assert_eq!(
+            body(&count_query(&of)),
+            format!(
+                "match $q isa member, has member-id == $id; $r isa! membership, \
+                 links (member: $q); {LIVE_MEMBERSHIP} reduce $c = count;"
+            )
+        );
+    }
+
+    #[test]
+    fn a_relation_whose_player_alone_is_soft_deletable_is_hidden_with_it() {
+        let every = everything::<Sponsorship>(Deleted::Hidden).expect("selectable");
+        assert_eq!(
+            body(&count_query(&every)),
+            "match $r isa! sponsorship; \
+             not { $r links ($d_r); $d_r has member-deleted-at $_; }; reduce $c = count;"
+        );
+        let refused = everything::<Sponsorship>(Deleted::Only).expect_err("no marker");
+        assert!(
+            matches!(
+                refused,
+                TypeqlError::NotSoftDeletable {
+                    entity: "sponsorship"
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_with_or_of_only_the_deleted_relations_says_so() {
+        let with = everything::<Membership>(Deleted::Included).expect("selectable");
+        assert_eq!(
+            body(&count_query(&with)),
+            "match $r isa! membership; reduce $c = count;"
+        );
+        let only = everything::<Membership>(Deleted::Only).expect("selectable");
+        assert_eq!(
+            body(&count_query(&only)),
+            "match $r isa! membership; $r has membership-deleted-at $_; reduce $c = count;"
+        );
+    }
+
+    #[test]
+    fn a_relation_is_soft_deleted_once_and_restored_by_taking_its_marker() {
+        let at = DateTime::from_timestamp(1_700_000_000, 0).expect("a moment");
+        let one = by_key::<Membership>(&text("m1"), Deleted::Included).expect("selectable");
+        let live = unmarked_of::<Membership>(&one).expect("soft-deletable");
+        let mark = mark_query::<Membership>(&live, at).expect("markable");
+        assert_eq!(
+            body(&mark),
+            "match $r isa! membership, has membership-id == $id; \
+             not { $r has membership-deleted-at $_; }; \
+             insert $r has membership-deleted-at == $at;"
+        );
+        assert_eq!(
+            mark.bindings(),
+            [
+                ("id".to_owned(), text("m1")),
+                ("at".to_owned(), Value::DatetimeTz(at.fixed_offset())),
+            ]
+        );
+        assert_eq!(
+            body(&unmark_query::<Membership>(&one).expect("restorable")),
+            "match $r isa! membership, has membership-id == $id; \
+             $r has membership-deleted-at $d; delete has $d of $r;"
+        );
+        assert_eq!(
+            body(&disown_query::<Membership>(&one).expect("updatable")),
+            "match $r isa! membership, has membership-id == $id; $r has $a; \
+             not { $a isa membership-id; }; not { $a isa membership-deleted-at; }; \
+             delete has $a of $r;"
+        );
+        let refused = unmark_query::<Marriage>(&one).expect_err("no marker");
+        assert!(
+            matches!(
+                refused,
+                TypeqlError::NotSoftDeletable { entity: "marriage" }
+            ),
+            "{refused:?}"
         );
     }
 

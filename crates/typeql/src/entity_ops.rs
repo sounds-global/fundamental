@@ -5,13 +5,18 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::{OwnedField, OwnedValues, Value, check_label};
 
+use crate::deleted::Deleted;
 use crate::{Concept, Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
 /// The variable an entity's key is bound to.
 const ID: &str = "id";
+
+/// The variable the moment of a soft delete is bound to.
+const AT: &str = "at";
 
 /// `label`, once it is known to be one TypeQL can name: it is about to be written into text.
 fn checked<E: TypeqlEntity>(label: &'static str) -> TypeqlResult<&'static str> {
@@ -39,12 +44,29 @@ fn key_label<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
     checked::<E>(key)
 }
 
-/// The pattern matching the one `E` whose key is bound to `$id`.
-fn by_key<E: TypeqlEntity>() -> TypeqlResult<String> {
+/// The label of the attribute type that marks an `E` as deleted.
+fn marker<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
+    let marker = E::SOFT_DELETE
+        .marker()
+        .ok_or(TypeqlError::NotSoftDeletable {
+            entity: E::TYPE.label,
+        })?;
+    checked::<E>(marker)
+}
+
+/// What follows a pattern of `$e` to keep the `E`s a read of `deleted` is about.
+fn seen<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<String> {
+    deleted.suffix("e", &E::SOFT_DELETE, E::TYPE.label)
+}
+
+/// The pattern matching the one `E` whose key is bound to `$id`, if a read of `deleted` sees
+/// it.
+fn by_key<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<String> {
     Ok(format!(
-        "$e isa! {}, has {} == ${ID};",
+        "$e isa! {}, has {} == ${ID};{}",
         type_label::<E>()?,
-        key_label::<E>()?
+        key_label::<E>()?,
+        seen::<E>(deleted)?
     ))
 }
 
@@ -97,50 +119,81 @@ pub(crate) fn insert_query<E: TypeqlEntity>(entity: &E) -> TypeqlResult<Query> {
 }
 
 /// The read of every attribute the `E` keyed `id` owns, one row each.
-fn find_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
-    Ok(Query::new(format!("match {} $e has $a; select $a;", by_key::<E>()?)).bind(ID, id))
+fn find_query<E: TypeqlEntity>(id: Value, deleted: Deleted) -> TypeqlResult<Query> {
+    let by_key = by_key::<E>(deleted)?;
+    Ok(Query::new(format!("match {by_key} $e has $a; select $a;")).bind(ID, id))
 }
 
 /// The count of the `E`s keyed `id`: one or none.
-fn exists_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
-    Ok(Query::new(format!("match {} reduce $c = count;", by_key::<E>()?)).bind(ID, id))
+fn exists_query<E: TypeqlEntity>(id: Value, deleted: Deleted) -> TypeqlResult<Query> {
+    let by_key = by_key::<E>(deleted)?;
+    Ok(Query::new(format!("match {by_key} reduce $c = count;")).bind(ID, id))
 }
 
 /// The count of every `E`.
-fn count_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
+fn count_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
     Ok(Query::new(format!(
-        "match $e isa! {}; reduce $c = count;",
-        type_label::<E>()?
+        "match $e isa! {};{} reduce $c = count;",
+        type_label::<E>()?,
+        seen::<E>(deleted)?
     )))
 }
 
 /// The read of every `E`'s attributes, one row each, beside its owner's key.
-fn all_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
+fn all_query<E: TypeqlEntity>(deleted: Deleted) -> TypeqlResult<Query> {
     Ok(Query::new(format!(
-        "match $e isa! {}, has {} $k; $e has $a; select $k, $a;",
+        "match $e isa! {}, has {} $k;{} $e has $a; select $k, $a;",
         type_label::<E>()?,
-        key_label::<E>()?
+        key_label::<E>()?,
+        seen::<E>(deleted)?
     )))
 }
 
-/// The delete of the `E` keyed `id`.
+/// The delete of the `E` keyed `id`, deleted or not.
 fn delete_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
-    Ok(Query::new(format!("match {} delete $e;", by_key::<E>()?)).bind(ID, id))
+    let by_key = by_key::<E>(Deleted::Included)?;
+    Ok(Query::new(format!("match {by_key} delete $e;")).bind(ID, id))
 }
 
-/// The removal of everything the `E` keyed `id` owns but its key.
+/// The removal of everything the `E` keyed `id` owns but its key and the marker of its
+/// deletion.
 fn disown_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    let kept_marker = match E::SOFT_DELETE.marker() {
+        Some(marker) => format!(" not {{ $a isa {}; }};", checked::<E>(marker)?),
+        None => String::new(),
+    };
     Ok(Query::new(format!(
-        "match {} $e has $a; not {{ $a isa {}; }}; delete has $a of $e;",
-        by_key::<E>()?,
+        "match {} $e has $a; not {{ $a isa {}; }};{kept_marker} delete has $a of $e;",
+        by_key::<E>(Deleted::Included)?,
         key_label::<E>()?
+    ))
+    .bind(ID, id))
+}
+
+/// The marking of the `E` keyed `id` as deleted at `at`.
+fn mark_query<E: TypeqlEntity>(id: Value, at: DateTime<Utc>) -> TypeqlResult<Query> {
+    Ok(Query::new(format!(
+        "match {} insert $e has {} == ${AT};",
+        by_key::<E>(Deleted::Included)?,
+        marker::<E>()?
+    ))
+    .bind(ID, id)
+    .bind(AT, Value::DatetimeTz(at.fixed_offset())))
+}
+
+/// The removal of the marker from the `E` keyed `id`.
+fn unmark_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    Ok(Query::new(format!(
+        "match {} $e has {} $d; delete has $d of $e;",
+        by_key::<E>(Deleted::Included)?,
+        marker::<E>()?
     ))
     .bind(ID, id))
 }
 
 /// The giving of `owned`, which holds no key, to the `E` keyed `id`.
 fn own_query<E: TypeqlEntity>(id: Value, owned: Vec<(&'static str, Value)>) -> TypeqlResult<Query> {
-    let by_key = by_key::<E>()?;
+    let by_key = by_key::<E>(Deleted::Included)?;
     Ok(having::<E>(owned, |has| {
         Query::new(format!("match {by_key} insert $e {has};"))
     })?
@@ -188,14 +241,18 @@ pub(crate) async fn insert<E: TypeqlEntity>(
     Ok(())
 }
 
-/// Reads the `E` keyed `id`, if one is stored.
-pub(crate) async fn find<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<Option<E>>
+/// Reads the `E` keyed `id`, if one a read of `deleted` sees is stored.
+pub(crate) async fn find<E>(
+    tx: &TypeqlTransaction,
+    id: &E::Id,
+    deleted: Deleted,
+) -> TypeqlResult<Option<E>>
 where
     E: TypeqlEntity,
     E::Id: OwnedField,
 {
     let rows = tx
-        .query(&find_query::<E>(id.to_value())?)
+        .query(&find_query::<E>(id.to_value(), deleted)?)
         .await?
         .into_rows();
     if rows.is_empty() {
@@ -208,28 +265,38 @@ where
     decoded(owned).map(Some)
 }
 
-/// Whether an `E` keyed `id` is stored.
-pub(crate) async fn exists<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<bool>
+/// Whether an `E` keyed `id` that a read of `deleted` sees is stored.
+pub(crate) async fn exists<E>(
+    tx: &TypeqlTransaction,
+    id: &E::Id,
+    deleted: Deleted,
+) -> TypeqlResult<bool>
 where
     E: TypeqlEntity,
     E::Id: OwnedField,
 {
     let rows = tx
-        .query(&exists_query::<E>(id.to_value())?)
+        .query(&exists_query::<E>(id.to_value(), deleted)?)
         .await?
         .into_rows();
     Ok(count_of(&rows)? > 0)
 }
 
-/// How many `E`s are stored.
-pub(crate) async fn count<E: TypeqlEntity>(tx: &TypeqlTransaction) -> TypeqlResult<u64> {
-    let rows = tx.query(&count_query::<E>()?).await?.into_rows();
+/// How many `E`s a read of `deleted` sees.
+pub(crate) async fn count<E: TypeqlEntity>(
+    tx: &TypeqlTransaction,
+    deleted: Deleted,
+) -> TypeqlResult<u64> {
+    let rows = tx.query(&count_query::<E>(deleted)?).await?.into_rows();
     count_of(&rows)
 }
 
-/// Reads every `E`, in the order the engine first answers for each.
-pub(crate) async fn all<E: TypeqlEntity>(tx: &TypeqlTransaction) -> TypeqlResult<Vec<E>> {
-    let rows = tx.query(&all_query::<E>()?).await?.into_rows();
+/// Reads every `E` a read of `deleted` sees, in the order the engine first answers for each.
+pub(crate) async fn all<E: TypeqlEntity>(
+    tx: &TypeqlTransaction,
+    deleted: Deleted,
+) -> TypeqlResult<Vec<E>> {
+    let rows = tx.query(&all_query::<E>(deleted)?).await?.into_rows();
     // A key is a boolean, an integer, a string or a date, so its `Debug` tells two keys apart.
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut instances: Vec<Vec<(String, Value)>> = Vec::new();
@@ -244,30 +311,69 @@ pub(crate) async fn all<E: TypeqlEntity>(tx: &TypeqlTransaction) -> TypeqlResult
     instances.into_iter().map(decoded).collect()
 }
 
-/// Removes the `E` keyed `id`, and says whether one was stored.
+/// Removes the `E` keyed `id`, deleted or not, and says whether one was stored.
 pub(crate) async fn delete<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<bool>
 where
     E: TypeqlEntity,
     E::Id: OwnedField,
 {
-    if !exists::<E>(tx, id).await? {
+    if !exists::<E>(tx, id, Deleted::Included).await? {
         return Ok(false);
     }
     tx.query(&delete_query::<E>(id.to_value())?).await?;
     Ok(true)
 }
 
+/// Marks the `E` keyed `id` as deleted at `at`, and says whether this call deleted it: `false`
+/// when none is stored, or it is deleted already.
+pub(crate) async fn soft_delete<E>(
+    tx: &TypeqlTransaction,
+    id: &E::Id,
+    at: DateTime<Utc>,
+) -> TypeqlResult<bool>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    let mark = mark_query::<E>(id.to_value(), at)?;
+    if !exists::<E>(tx, id, Deleted::Hidden).await? {
+        return Ok(false);
+    }
+    tx.query(&mark).await?;
+    Ok(true)
+}
+
+/// Takes the marker of its deletion from the `E` keyed `id`, and says whether one is stored,
+/// deleted or not.
+pub(crate) async fn restore<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<bool>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    let unmark = unmark_query::<E>(id.to_value())?;
+    if !exists::<E>(tx, id, Deleted::Included).await? {
+        return Ok(false);
+    }
+    tx.query(&unmark).await?;
+    Ok(true)
+}
+
 /// Replaces what the stored `E` of `entity`'s key owns with what `entity` owns.
 ///
 /// Everything but the key is disowned and given again, in this one transaction: a required
-/// value is counted when it commits, so the moment between the two queries breaks nothing.
-pub(crate) async fn update<E>(tx: &TypeqlTransaction, entity: &E) -> TypeqlResult<()>
+/// value is counted when it commits, so the moment between the two queries breaks nothing. The
+/// marker of a deletion is kept, and an entity a read of `deleted` does not see is not found.
+pub(crate) async fn update<E>(
+    tx: &TypeqlTransaction,
+    entity: &E,
+    deleted: Deleted,
+) -> TypeqlResult<()>
 where
     E: TypeqlEntity,
     E::Id: OwnedField,
 {
     let id = entity.id();
-    if !exists::<E>(tx, id).await? {
+    if !exists::<E>(tx, id, deleted).await? {
         return Err(TypeqlError::NotFound {
             entity: E::TYPE.label,
         });
@@ -423,7 +529,7 @@ mod tests {
 
     #[test]
     fn a_read_by_key_matches_the_exact_type_and_binds_the_key() {
-        let query = find_query::<Note>(id()).expect("readable");
+        let query = find_query::<Note>(id(), Deleted::Hidden).expect("readable");
         assert_eq!(
             query.to_typeql(),
             "given $id: string;\nmatch $e isa! note, has note-id == $id; $e has $a; select $a;"
@@ -434,15 +540,19 @@ mod tests {
     #[test]
     fn the_counting_and_listing_queries_name_the_type_and_its_key() {
         assert_eq!(
-            exists_query::<Note>(id()).expect("countable").body(),
+            exists_query::<Note>(id(), Deleted::Hidden)
+                .expect("countable")
+                .body(),
             "match $e isa! note, has note-id == $id; reduce $c = count;"
         );
         assert_eq!(
-            count_query::<Note>().expect("countable").body(),
+            count_query::<Note>(Deleted::Hidden)
+                .expect("countable")
+                .body(),
             "match $e isa! note; reduce $c = count;"
         );
         assert_eq!(
-            all_query::<Note>().expect("listable").body(),
+            all_query::<Note>(Deleted::Hidden).expect("listable").body(),
             "match $e isa! note, has note-id $k; $e has $a; select $k, $a;"
         );
     }
@@ -535,7 +645,7 @@ mod tests {
     #[test]
     fn a_label_typeql_cannot_name_is_refused_before_any_text_is_built() {
         for refused in [
-            count_query::<Hostile>(),
+            count_query::<Hostile>(Deleted::Hidden),
             define_query::<Hostile>(),
             insert_query(&Hostile),
         ] {
@@ -582,10 +692,123 @@ mod tests {
             }
         }
 
-        let refused = find_query::<Keyless>(id()).expect_err("no key");
+        let refused = find_query::<Keyless>(id(), Deleted::Hidden).expect_err("no key");
         assert!(
             matches!(&refused, TypeqlError::InvalidModel { entity: "keyless", reason } if reason.contains("@key")),
             "{refused:?}"
         );
+    }
+
+    /// A soft-deletable model.
+    #[derive(fundamental_macros::Entity)]
+    #[entity(soft_delete)]
+    struct Draft {
+        #[entity(id)]
+        id: String,
+        title: Option<String>,
+    }
+
+    /// `query`'s text, once the grammar accepts it.
+    fn parsed(query: &Query) -> String {
+        if let Err(error) = typeql::parse_query(query.body()) {
+            panic!("the grammar refuses:\n{}\n{error}", query.body());
+        }
+        query.body().to_owned()
+    }
+
+    #[test]
+    fn a_soft_deletable_model_declares_its_marker_after_its_fields() {
+        let query = define_query::<Draft>().expect("definable");
+        assert_eq!(
+            parsed(&query),
+            "define\n\
+             attribute draft-id, value string;\n\
+             attribute draft-title, value string;\n\
+             attribute draft-deleted-at, value datetime-tz;\n\
+             entity draft, owns draft-id @key, owns draft-title @card(0..1), \
+             owns draft-deleted-at @card(0..1);"
+        );
+    }
+
+    #[test]
+    fn a_default_read_of_a_soft_deletable_model_leaves_the_deleted_out() {
+        assert_eq!(
+            parsed(&find_query::<Draft>(id(), Deleted::Hidden).expect("readable")),
+            "match $e isa! draft, has draft-id == $id; not { $e has draft-deleted-at $_; }; \
+             $e has $a; select $a;"
+        );
+        assert_eq!(
+            parsed(&exists_query::<Draft>(id(), Deleted::Hidden).expect("countable")),
+            "match $e isa! draft, has draft-id == $id; not { $e has draft-deleted-at $_; }; \
+             reduce $c = count;"
+        );
+        assert_eq!(
+            parsed(&count_query::<Draft>(Deleted::Hidden).expect("countable")),
+            "match $e isa! draft; not { $e has draft-deleted-at $_; }; reduce $c = count;"
+        );
+        assert_eq!(
+            parsed(&all_query::<Draft>(Deleted::Hidden).expect("listable")),
+            "match $e isa! draft, has draft-id $k; not { $e has draft-deleted-at $_; }; \
+             $e has $a; select $k, $a;"
+        );
+    }
+
+    #[test]
+    fn a_read_with_or_of_only_the_deleted_says_so() {
+        assert_eq!(
+            parsed(&find_query::<Draft>(id(), Deleted::Included).expect("readable")),
+            "match $e isa! draft, has draft-id == $id; $e has $a; select $a;"
+        );
+        assert_eq!(
+            parsed(&count_query::<Draft>(Deleted::Only).expect("countable")),
+            "match $e isa! draft; $e has draft-deleted-at $_; reduce $c = count;"
+        );
+    }
+
+    #[test]
+    fn a_soft_delete_binds_the_moment_and_a_restore_takes_the_marker_away() {
+        let at = DateTime::from_timestamp(1_700_000_000, 0).expect("a moment");
+        let mark = mark_query::<Draft>(id(), at).expect("markable");
+        assert_eq!(
+            parsed(&mark),
+            "match $e isa! draft, has draft-id == $id; insert $e has draft-deleted-at == $at;"
+        );
+        assert_eq!(
+            mark.bindings(),
+            [
+                ("id".to_owned(), id()),
+                ("at".to_owned(), Value::DatetimeTz(at.fixed_offset())),
+            ]
+        );
+        assert_eq!(
+            parsed(&unmark_query::<Draft>(id()).expect("restorable")),
+            "match $e isa! draft, has draft-id == $id; $e has draft-deleted-at $d; \
+             delete has $d of $e;"
+        );
+    }
+
+    #[test]
+    fn a_hard_delete_and_an_update_reach_a_deleted_instance_and_keep_its_marker() {
+        assert_eq!(
+            parsed(&delete_query::<Draft>(id()).expect("deletable")),
+            "match $e isa! draft, has draft-id == $id; delete $e;"
+        );
+        assert_eq!(
+            parsed(&disown_query::<Draft>(id()).expect("updatable")),
+            "match $e isa! draft, has draft-id == $id; $e has $a; not { $a isa draft-id; }; \
+             not { $a isa draft-deleted-at; }; delete has $a of $e;"
+        );
+    }
+
+    #[test]
+    fn a_model_that_is_not_soft_deletable_has_no_marker_to_set() {
+        let at = DateTime::from_timestamp(0, 0).expect("a moment");
+        for refused in [mark_query::<Note>(id(), at), unmark_query::<Note>(id())] {
+            let refused = refused.expect_err("no marker");
+            assert!(
+                matches!(refused, TypeqlError::NotSoftDeletable { entity: "note" }),
+                "{refused:?}"
+            );
+        }
     }
 }

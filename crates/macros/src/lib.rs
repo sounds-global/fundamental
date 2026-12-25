@@ -537,6 +537,38 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// the same id type whichever of them it names. A query on a supertype returns the instances of
 /// its subtypes: [`Subtypes`](macro@Subtypes) reads each as its own type.
 ///
+/// # Soft delete
+/// `#[entity(soft_delete)]` makes the entity one that is deleted by marking it. The type owns
+/// one more attribute, `<label>-deleted-at`, a `datetime-tz` it holds none or one of, declared
+/// after the fields: it is part of [`TYPE`](fundamental_core::model::TypeqlEntity::TYPE) and
+/// [`ATTRIBUTES`](fundamental_core::model::TypeqlEntity::ATTRIBUTES), so a definition and a
+/// migration carry it, and no field holds it. A field stored under that label does not compile.
+/// [`SOFT_DELETE`](fundamental_core::model::TypeqlEntity::SOFT_DELETE) names the marker; the
+/// adapter sets it, takes it away, and leaves the instances that own it out of every read
+/// unless asked. A subtype is deleted by its supertype's marker, and repeating `soft_delete`
+/// on it does not compile.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// #[entity(soft_delete)]
+/// struct Draft {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// assert_eq!(
+///     Draft::TYPE.to_string(),
+///     "entity draft, owns draft-id @key, owns draft-deleted-at @card(0..1);"
+/// );
+/// assert_eq!(
+///     <Draft as TypeqlEntity>::SOFT_DELETE.marker(),
+///     Some("draft-deleted-at")
+/// );
+/// ```
+///
 /// # The query handle
 ///
 /// The derive also implements
@@ -559,6 +591,8 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// # Attributes
 /// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
 /// - `#[entity(abstract)]` on the struct — the type has no instances of its own.
+/// - `#[entity(soft_delete)]` on the struct — the entity is deleted by marking it with a
+///   `<label>-deleted-at` attribute the type then owns.
 /// - `#[entity(domain = "…")]` or `#[entity(connection = Type)]` on the struct — the named
 ///   connection the model is stored through, as the SQL and CQL derives name it; not both.
 /// - `#[entity(was = "…")]` on the struct — the label the type had before it was renamed.
@@ -691,6 +725,14 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// of it; and it holds no number of players that role does not (a required role cannot be
 /// narrowed by an `Option`).
 ///
+/// # Soft delete
+/// `#[relation(soft_delete)]` makes the relation one that is deleted by marking it, as
+/// `#[entity(soft_delete)]` does an entity: the type owns one more attribute,
+/// `<label>-deleted-at`, declared after what it owns. Its
+/// [`SOFT_DELETE`](fundamental_core::model::TypeqlRelation::SOFT_DELETE) also names the
+/// marker of each player that is soft-deletable, whether the relation is or not: a relation is
+/// left out of a read while any of its players is deleted.
+///
 /// # The query handle
 /// The derive also implements
 /// [`Queryable`](fundamental_core::model::typeql::query::Queryable), as [`Entity`](macro@Entity)
@@ -700,6 +742,8 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// # Attributes
 /// - `#[relation(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
 /// - `#[relation(abstract)]` on the struct — the type has no instances of its own.
+/// - `#[relation(soft_delete)]` on the struct — the relation is deleted by marking it with a
+///   `<label>-deleted-at` attribute the type then owns.
 /// - `#[relation(domain = "…")]` or `#[relation(connection = Type)]` on the struct — the named
 ///   connection the model is stored through; not both.
 /// - `#[relation(was = "…")]` on the struct — the label the type had before it was renamed.

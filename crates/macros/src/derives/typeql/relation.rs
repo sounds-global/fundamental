@@ -9,7 +9,8 @@ use syn::{DeriveInput, LitStr, parse_macro_input};
 use super::declared::Declared;
 use super::entity_field::EntityField;
 use super::handle::Lineage;
-use super::label::{checked_label, to_kebab_case};
+use super::label::type_label;
+use super::marker::{Marker, soft_delete_const};
 use super::owner::Owner;
 use super::role_field::RoleField;
 use super::super_field::SuperField;
@@ -29,6 +30,8 @@ struct Parts<'a> {
     parent: Option<SuperField<'a>>,
     roles: Vec<RoleField<'a>>,
     owned: Vec<EntityField<'a>>,
+    /// The soft-delete marker the relation declares, after what it owns.
+    marker: Option<Marker>,
 }
 
 /// What `#[relation(...)]` says on the struct.
@@ -38,6 +41,8 @@ struct RelationAttrs {
     name: Option<LitStr>,
     /// Where `abstract` is written, when the type has no instances of its own.
     is_abstract: Option<Span>,
+    /// Where `soft_delete` is written, when an instance is deleted by marking it.
+    soft_delete: Option<Span>,
     /// The connection it is stored through, and what was renamed or retired.
     declared: Declared,
 }
@@ -47,21 +52,14 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let named = Owner::Relation.named_fields(input)?;
 
     let attrs = parse_attrs(input)?;
-    let label = match &attrs.name {
-        Some(given) => given.value(),
-        None => to_kebab_case(&name.to_string()),
-    };
-    let label_span = attrs
-        .name
-        .as_ref()
-        .map_or_else(|| name.span(), LitStr::span);
-    checked_label(&label, label_span)?;
+    let label = type_label(name, attrs.name.as_ref())?;
 
     let (parent, own) = SuperField::split(named, Owner::Relation)?;
     let mut parts = Parts {
         parent,
         roles: Vec::new(),
         owned: Vec::new(),
+        marker: None,
     };
     for field in own {
         if RoleField::is_role(field) {
@@ -73,6 +71,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     }
     check_roles(input, &parts)?;
     let key = the_key(&parts.owned)?;
+    parts.marker = attrs
+        .soft_delete
+        .map(|span| Marker::of(&label, span, &parts.owned, Owner::Relation))
+        .transpose()?;
 
     let core = core_path();
     let type_name = name.to_string();
@@ -155,7 +157,11 @@ fn sub_checks(
         .iter()
         .enumerate()
         .filter_map(|(index, role)| role.specialising_checks(core, name, parent, index));
-    quote!(#abstract_check #one_key #(#own_names)* #(#specialising)*)
+    let one_marker = parts
+        .marker
+        .as_ref()
+        .map(|marker| marker.sub_check(core, name, parent));
+    quote!(#abstract_check #one_key #one_marker #(#own_names)* #(#specialising)*)
 }
 
 /// The key of the relation and how one instance is identified: its own `#[relation(id)]`
@@ -260,7 +266,23 @@ fn declared_tokens(
         .owned
         .iter()
         .map(|field| field.attribute_was(core))
+        .chain(
+            parts
+                .marker
+                .as_ref()
+                .map(|_| quote!(::core::option::Option::None)),
+        )
         .collect();
+    let players: Vec<_> = parts
+        .roles
+        .iter()
+        .map(|role| {
+            let player = &role.player;
+            quote!(<#player as #core::model::TypeqlEntity>::SOFT_DELETE.marker())
+        })
+        .collect();
+    let soft_delete =
+        soft_delete_const(core, parts.marker.as_ref(), &players, parts.parent.as_ref());
     let roles_were: Vec<_> = parts.roles.iter().filter_map(RoleField::renamed).collect();
     let changes = attrs.declared.changes(core, &were, &roles_were);
     let domain = attrs.declared.domain(core);
@@ -269,6 +291,8 @@ fn declared_tokens(
             &[#(#attribute_ancestors),*];
 
         #changes
+
+        #soft_delete
 
         #domain
     }
@@ -288,7 +312,16 @@ fn relation_impl(
     let typeql = quote!(#core::model::typeql);
     let relation_type = type_tokens(name, label, parts, attrs.is_abstract.is_some());
     let ancestors = parts.parent.as_ref().map(|parent| parent.ancestors(core));
-    let attributes = parts.owned.iter().map(|field| field.attribute_type(core));
+    let attributes = parts
+        .owned
+        .iter()
+        .map(|field| field.attribute_type(core))
+        .chain(
+            parts
+                .marker
+                .as_ref()
+                .map(|marker| marker.attribute_type(core)),
+        );
     let role_fields = parts.roles.iter().map(RoleField::field_name);
     let players = players_tokens(name, label, parts);
     let player_ancestors = parts.roles.iter().map(|role| role.player_ancestors(core));
@@ -361,7 +394,11 @@ fn type_tokens(
     let core = &core_path();
     let sub = SuperField::sub(parts.parent.as_ref(), core);
     let relates = parts.roles.iter().map(|role| role.role(core, name));
-    let owns = parts.owned.iter().map(|field| field.owns(core));
+    let owns = parts
+        .owned
+        .iter()
+        .map(|field| field.owns(core))
+        .chain(parts.marker.as_ref().map(|marker| marker.owns(core)));
     quote! {
         #core::model::typeql::RelationType {
             label: #label,
@@ -494,10 +531,12 @@ fn parse_attrs(input: &DeriveInput) -> syn::Result<RelationAttrs> {
                 attrs.name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("abstract") {
                 attrs.is_abstract = Some(meta.path.span());
+            } else if meta.path.is_ident("soft_delete") {
+                attrs.soft_delete = Some(meta.path.span());
             } else if !attrs.declared.take(&meta, Owner::Relation)? {
                 return Err(meta.error(
                     "unknown `#[relation(...)]` attribute; valid: name = \"…\", abstract, \
-                     domain = \"…\", connection = Type, was = \"…\", \
+                     soft_delete, domain = \"…\", connection = Type, was = \"…\", \
                      retired(owns = […], roles = […])",
                 ));
             }

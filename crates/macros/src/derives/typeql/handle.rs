@@ -157,6 +157,9 @@ fn handle(
 
                 const IS_ABSTRACT: bool = #is_abstract;
 
+                const SOFT_DELETE: #core::model::typeql::SoftDelete =
+                    <#name as #model>::SOFT_DELETE;
+
                 #supertypes
 
                 #read
@@ -258,10 +261,13 @@ fn relation_traversal(
     quote_spanned! {role.role.span()=>
         #[doc = #doc]
         #vis fn #method(&self) -> #query::Traversal<'_, <#relation as #query::Queryable>::Fields> {
-            #query::Traversal::new(self.__var.hop(#query::Hop::Relation {
-                relation: <#relation as #core::model::TypeqlRelation>::TYPE.label,
-                role: <#name as #core::model::TypeqlEntity>::TYPE.plays[#index].role,
-            }))
+            #query::Traversal::new(self.__var.hop_to(
+                #query::Hop::Relation {
+                    relation: <#relation as #core::model::TypeqlRelation>::TYPE.label,
+                    role: <#name as #core::model::TypeqlEntity>::TYPE.plays[#index].role,
+                },
+                <#relation as #core::model::TypeqlRelation>::SOFT_DELETE,
+            ))
         }
     }
 }
@@ -283,9 +289,12 @@ fn player_traversal(
     quote_spanned! {role.ident.span()=>
         #[doc = #doc]
         #vis fn #method(&self) -> #query::Traversal<'_, <#player as #query::Queryable>::Fields> {
-            #query::Traversal::new(self.__var.hop(#query::Hop::Player {
-                role: <#name as #core::model::TypeqlRelation>::TYPE.relates[#index].name,
-            }))
+            #query::Traversal::new(self.__var.hop_to(
+                #query::Hop::Player {
+                    role: <#name as #core::model::TypeqlRelation>::TYPE.relates[#index].name,
+                },
+                <#player as #core::model::TypeqlEntity>::SOFT_DELETE,
+            ))
         }
     }
 }

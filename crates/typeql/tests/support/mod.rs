@@ -3,11 +3,13 @@
 //! Each body is handed a pool on an empty database of its own. A test binary supplies the
 //! pool and lists the cases once, with [`entity_cases`]; [`relations`] holds the cases of a
 //! relation repository, [`inheritance`] those of models that inherit, [`raw`] those of
-//! hand-written TypeQL, and [`timeouts`] those of the limits a transaction is opened with.
+//! hand-written TypeQL, [`soft_delete`] those of models that are deleted by marking them, and
+//! [`timeouts`] those of the limits a transaction is opened with.
 
 pub mod inheritance;
 pub mod raw;
 pub mod relations;
+pub mod soft_delete;
 pub mod timeouts;
 
 use std::collections::BTreeSet;

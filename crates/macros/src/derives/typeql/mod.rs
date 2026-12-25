@@ -9,6 +9,7 @@ mod entity_field;
 mod field_shape;
 mod handle;
 mod label;
+mod marker;
 mod owner;
 mod plays_role;
 mod plays_traversal;

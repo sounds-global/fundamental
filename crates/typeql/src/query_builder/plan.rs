@@ -1,9 +1,10 @@
 //! [`Plan`]: what a typed query asks for, and the one TypeQL query it lowers to.
 
-use fundamental_core::model::typeql::RolePlayer;
 use fundamental_core::model::typeql::query::{Predicate, ReductionKind, SortKey, Var};
+use fundamental_core::model::typeql::{RolePlayer, SoftDelete};
 
 use super::lowering::{Lowering, REDUCED};
+use crate::deleted::Deleted;
 use crate::{Query, TypeqlResult};
 
 /// The variable an owned attribute is read into, one row each.
@@ -35,6 +36,10 @@ pub(crate) struct Plan {
     limit: Option<u64>,
     /// Whether the exact type of each root instance is read beside it.
     typed: bool,
+    /// How a root instance is soft-deleted.
+    soft_delete: SoftDelete,
+    /// Which soft-deleted instances the query sees.
+    deleted: Deleted,
 }
 
 /// One part of what is read for a selection: what an instance owns, or the ids of the players
@@ -68,10 +73,17 @@ pub(crate) struct Reduce {
 }
 
 impl Plan {
-    /// The plan that reads every instance of the entity type labelled `entity`.
-    pub(crate) const fn new(entity: &'static str) -> Self {
+    /// The plan that reads every instance of the entity type labelled `entity`, soft-deleted
+    /// as `soft_delete` says, that a read of `deleted` sees.
+    pub(crate) const fn new(
+        entity: &'static str,
+        soft_delete: SoftDelete,
+        deleted: Deleted,
+    ) -> Self {
         Self {
             entity,
+            soft_delete,
+            deleted,
             joins: Vec::new(),
             filters: Vec::new(),
             sort: Vec::new(),
@@ -89,6 +101,16 @@ impl Plan {
 
     pub(crate) const fn entity(&self) -> &'static str {
         self.entity
+    }
+
+    /// Sets which soft-deleted instances the query sees.
+    pub(crate) const fn see(&mut self, deleted: Deleted) {
+        self.deleted = deleted;
+    }
+
+    /// The lowering of this plan's one query.
+    fn lowering(&self) -> Lowering {
+        Lowering::new(self.entity, self.slots()).seeing(self.deleted)
     }
 
     pub(crate) fn filter(&mut self, condition: Predicate) {
@@ -119,6 +141,10 @@ impl Plan {
     /// The statements of the first `match`: the root, each join, then each filter.
     fn matched(&self, lowering: &mut Lowering) -> TypeqlResult<Vec<String>> {
         let mut statements = vec![format!("$e isa {};", lowering.label(self.entity)?)];
+        statements.extend(
+            self.deleted
+                .statements("e", &self.soft_delete, self.entity)?,
+        );
         for (join, slot) in self.joins.iter().zip(lowering.slots().iter().skip(1)) {
             statements.push(lowering.reach(join, slot)?);
         }
@@ -131,7 +157,7 @@ impl Plan {
     /// The query that reads `parts` of every selection, one attribute a row, beside the
     /// selection's identity.
     pub(crate) fn read(&self, parts: &[Part]) -> TypeqlResult<Query> {
-        let mut lowering = Lowering::new(self.entity, self.slots());
+        let mut lowering = self.lowering();
         let mut statements = self.matched(&mut lowering)?;
         let mut sorted = Vec::with_capacity(self.sort.len());
         let mut order = Vec::with_capacity(self.sort.len());
@@ -168,7 +194,7 @@ impl Plan {
 
     /// The query that reduces the selections: to one row, or to one a group.
     pub(crate) fn reduce(&self, reduce: &Reduce) -> TypeqlResult<Query> {
-        let mut lowering = Lowering::new(self.entity, self.slots());
+        let mut lowering = self.lowering();
         let mut statements = self.matched(&mut lowering)?;
         // What the `reduce` groups by, and what it reads: both must outlive a `distinct`.
         let mut groups = Vec::new();

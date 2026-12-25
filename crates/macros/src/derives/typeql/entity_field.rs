@@ -118,6 +118,12 @@ impl<'a> EntityField<'a> {
         Ok(())
     }
 
+    /// The label of the attribute type the owner declares for the field, when its type is a
+    /// plain value.
+    pub(super) fn label(&self) -> &str {
+        &self.label
+    }
+
     fn owned_field(&self, core: &TokenStream) -> TokenStream {
         let value = self.shape.value();
         quote!(<#value as #core::model::typeql::OwnedField>)

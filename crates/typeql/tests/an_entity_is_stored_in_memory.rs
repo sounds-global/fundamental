@@ -38,6 +38,13 @@ mod a_query_is_written_by_hand_in_memory {
     crate::support::raw::raw_cases!(in_memory);
 }
 
+/// The cases of models that are deleted by marking them, in a module of their own.
+mod a_model_is_soft_deleted_in_memory {
+    use super::in_memory;
+
+    crate::support::soft_delete::soft_delete_cases!(in_memory);
+}
+
 /// The cases of the limits a transaction is opened with, in a module of their own.
 mod a_transaction_is_limited_in_memory {
     use super::in_memory;

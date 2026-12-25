@@ -2,11 +2,13 @@
 
 use std::marker::PhantomData;
 
+use chrono::{DateTime, Utc};
 use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::typeql::query::Queryable;
 use tracing::instrument;
 
+use crate::deleted::Deleted;
 use crate::{EntityQuery, TypeqlPool, TypeqlResult, TypeqlTransaction, entity_ops};
 
 /// Stores and reads the entity `E` by its key.
@@ -18,8 +20,49 @@ use crate::{EntityQuery, TypeqlPool, TypeqlResult, TypeqlTransaction, entity_ops
 ///
 /// Only instances of exactly `E`'s type are read, not those of its subtypes. Every value is
 /// bound to its query, never written into it.
+///
+/// # Soft delete
+///
+/// A model declared `#[entity(soft_delete)]` owns one more attribute, `<label>-deleted-at`,
+/// which no field of it holds. [`soft_delete`](Self::soft_delete) sets it to the moment of the
+/// call, by this process's clock, in UTC; [`restore`](Self::restore) takes it away. An entity
+/// that owns it is deleted: it stays stored, with everything it owns and every relation it
+/// plays in, and it still holds its key and its unique values, so inserting another under
+/// them is a [`UniqueViolation`](crate::TypeqlError::UniqueViolation).
+///
+/// Every read leaves the deleted out: [`find`](Self::find), [`exists`](Self::exists),
+/// [`all`](Self::all), [`count`](Self::count), [`query`](Self::query), and an
+/// [`update`](Self::update), which does not find one. [`with_deleted`](Self::with_deleted)
+/// gives a repository that sees them too, and [`only_deleted`](Self::only_deleted) one that
+/// sees nothing else. [`delete`](Self::delete) stays a removal, of a deleted entity as of any
+/// other; [`purge`](Self::purge) is its name beside a soft delete.
+///
+/// ```no_run
+/// # use fundamental_macros::Entity;
+/// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(soft_delete)]
+/// struct Draft {
+///     #[entity(id)]
+///     id: String,
+///     title: String,
+/// }
+///
+/// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+/// let drafts = pool.repository::<Draft>();
+/// let id = "notes".to_owned();
+/// assert!(drafts.soft_delete(&id).await?);
+/// assert_eq!(drafts.find(&id).await?, None);
+/// assert!(drafts.find_with_deleted(&id).await?.is_some());
+/// assert_eq!(drafts.only_deleted().count().await?, 1);
+/// assert!(drafts.restore(&id).await?);
+/// # Ok(())
+/// # }
+/// ```
 pub struct TypeqlRepository<'t, E> {
     scope: Scope<'t>,
+    /// Which soft-deleted entities its reads see.
+    deleted: Deleted,
     /// `fn() -> E`, so the entity's type cannot change the repository's auto traits.
     entity: PhantomData<fn() -> E>,
 }
@@ -41,6 +84,7 @@ where
     pub(crate) const fn on(pool: TypeqlPool) -> TypeqlRepository<'static, E> {
         TypeqlRepository {
             scope: Scope::Pool(pool),
+            deleted: Deleted::Hidden,
             entity: PhantomData,
         }
     }
@@ -49,8 +93,37 @@ where
     pub(crate) const fn within(tx: &'t TypeqlTransaction) -> Self {
         Self {
             scope: Scope::Transaction(tx),
+            deleted: Deleted::Hidden,
             entity: PhantomData,
         }
+    }
+
+    /// A repository in this one's place that sees the soft-deleted entities `deleted` says.
+    fn seeing(&self, deleted: Deleted) -> Self {
+        let scope = match &self.scope {
+            Scope::Pool(pool) => Scope::Pool(pool.clone()),
+            Scope::Transaction(tx) => Scope::Transaction(tx),
+        };
+        Self {
+            scope,
+            deleted,
+            entity: PhantomData,
+        }
+    }
+
+    /// A repository like this one that reads the soft-deleted entities too. A model that is
+    /// not soft-deletable has none, and reads as before.
+    #[must_use]
+    pub fn with_deleted(&self) -> Self {
+        self.seeing(Deleted::Included)
+    }
+
+    /// A repository like this one that reads the soft-deleted entities and no other. Each read
+    /// is refused with [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable) for a model
+    /// that is not declared `soft_delete`.
+    #[must_use]
+    pub fn only_deleted(&self) -> Self {
+        self.seeing(Deleted::Only)
     }
 
     /// Runs a read: inside the repository's transaction, or in a read transaction of its own.
@@ -110,7 +183,18 @@ where
     /// model, or the backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "find", entity = E::TYPE.label))]
     pub async fn find(&self, id: &E::Id) -> TypeqlResult<Option<E>> {
-        self.reading(async |tx| entity_ops::find::<E>(tx, id).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| entity_ops::find::<E>(tx, id, deleted).await)
+            .await
+    }
+
+    /// Reads the entity keyed `id`, soft-deleted or not, or `None` when none is stored.
+    ///
+    /// # Errors
+    /// As [`find`](Self::find).
+    #[instrument(level = "debug", skip_all, fields(op = "find_with_deleted", entity = E::TYPE.label))]
+    pub async fn find_with_deleted(&self, id: &E::Id) -> TypeqlResult<Option<E>> {
+        self.reading(async |tx| entity_ops::find::<E>(tx, id, Deleted::Included).await)
             .await
     }
 
@@ -120,22 +204,25 @@ where
     /// The backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "exists", entity = E::TYPE.label))]
     pub async fn exists(&self, id: &E::Id) -> TypeqlResult<bool> {
-        self.reading(async |tx| entity_ops::exists::<E>(tx, id).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| entity_ops::exists::<E>(tx, id, deleted).await)
             .await
     }
 
-    /// Replaces what the stored entity of `entity`'s key owns with what `entity` owns.
+    /// Replaces what the stored entity of `entity`'s key owns with what `entity` owns. A
+    /// soft-deleted entity stays deleted.
     ///
     /// # Errors
-    /// [`TypeqlError::NotFound`](crate::TypeqlError::NotFound) when no entity has that key,
-    /// otherwise as [`insert`](Self::insert).
+    /// [`TypeqlError::NotFound`](crate::TypeqlError::NotFound) when no entity this repository
+    /// reads has that key, otherwise as [`insert`](Self::insert).
     #[instrument(level = "debug", skip_all, fields(op = "update", entity = E::TYPE.label))]
     pub async fn update(&self, entity: &E) -> TypeqlResult<()> {
-        self.writing(async |tx| entity_ops::update(tx, entity).await)
+        let deleted = self.deleted;
+        self.writing(async |tx| entity_ops::update(tx, entity, deleted).await)
             .await
     }
 
-    /// Removes the entity keyed `id`. `true` when one was stored.
+    /// Removes the entity keyed `id`, soft-deleted or not. `true` when one was stored.
     ///
     /// # Errors
     /// The backend's error.
@@ -145,13 +232,59 @@ where
             .await
     }
 
+    /// Removes the entity keyed `id` for good, soft-deleted or not: [`delete`](Self::delete),
+    /// under the name it has beside a soft delete. `true` when one was stored.
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "purge", entity = E::TYPE.label))]
+    pub async fn purge(&self, id: &E::Id) -> TypeqlResult<bool> {
+        self.writing(async |tx| entity_ops::delete::<E>(tx, id).await)
+            .await
+    }
+
+    /// Marks the entity keyed `id` as deleted now, by this process's clock, without removing
+    /// it. `true` when this call deleted it; `false` when none is stored, or it was deleted
+    /// already.
+    ///
+    /// # Errors
+    /// [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable) when `E` is not declared
+    /// `soft_delete`, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete", entity = E::TYPE.label))]
+    pub async fn soft_delete(&self, id: &E::Id) -> TypeqlResult<bool> {
+        self.soft_delete_at(id, Utc::now()).await
+    }
+
+    /// As [`soft_delete`](Self::soft_delete), deleted at `at`: for a caller that holds the
+    /// moment already, and for a test.
+    ///
+    /// # Errors
+    /// As [`soft_delete`](Self::soft_delete).
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete_at", entity = E::TYPE.label, %at))]
+    pub async fn soft_delete_at(&self, id: &E::Id, at: DateTime<Utc>) -> TypeqlResult<bool> {
+        self.writing(async |tx| entity_ops::soft_delete::<E>(tx, id, at).await)
+            .await
+    }
+
+    /// Makes the soft-deleted entity keyed `id` live again. `true` when one is stored, deleted
+    /// or not.
+    ///
+    /// # Errors
+    /// As [`soft_delete`](Self::soft_delete).
+    #[instrument(level = "debug", skip_all, fields(op = "restore", entity = E::TYPE.label))]
+    pub async fn restore(&self, id: &E::Id) -> TypeqlResult<bool> {
+        self.writing(async |tx| entity_ops::restore::<E>(tx, id).await)
+            .await
+    }
+
     /// Reads every stored entity, in no promised order.
     ///
     /// # Errors
     /// As [`find`](Self::find).
     #[instrument(level = "debug", skip_all, fields(op = "all", entity = E::TYPE.label))]
     pub async fn all(&self) -> TypeqlResult<Vec<E>> {
-        self.reading(async |tx| entity_ops::all::<E>(tx).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| entity_ops::all::<E>(tx, deleted).await)
             .await
     }
 
@@ -161,7 +294,8 @@ where
     /// The backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "count", entity = E::TYPE.label))]
     pub async fn count(&self) -> TypeqlResult<u64> {
-        self.reading(async |tx| entity_ops::count::<E>(tx).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| entity_ops::count::<E>(tx, deleted).await)
             .await
     }
 }
@@ -170,11 +304,14 @@ impl<'t, E: Queryable> TypeqlRepository<'t, E> {
     /// A typed query of `E`, run where this repository's reads run: filtered, ordered, joined
     /// and reduced by the model's fields. See [`EntityQuery`].
     ///
-    /// Unlike the repository's own reads, it matches instances of `E`'s subtypes too.
+    /// Unlike the repository's own reads, it matches instances of `E`'s subtypes too. It sees
+    /// the soft-deleted instances this repository does, and
+    /// [`with_deleted`](EntityQuery::with_deleted) or
+    /// [`only_deleted`](EntityQuery::only_deleted) on the query says otherwise.
     pub fn query(&self) -> EntityQuery<'t, (E,)> {
         match &self.scope {
-            Scope::Pool(pool) => EntityQuery::on(pool.clone()),
-            Scope::Transaction(tx) => EntityQuery::within(tx),
+            Scope::Pool(pool) => EntityQuery::on(pool.clone(), self.deleted),
+            Scope::Transaction(tx) => EntityQuery::within(tx, self.deleted),
         }
     }
 }

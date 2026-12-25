@@ -21,6 +21,17 @@ pub(super) fn checked_label(label: &str, span: Span) -> syn::Result<()> {
     })
 }
 
+/// The label of the type the struct `name` declares: the one `given`, or its name in kebab
+/// case, once TypeQL takes it.
+pub(super) fn type_label(name: &syn::Ident, given: Option<&syn::LitStr>) -> syn::Result<String> {
+    let (label, span) = match given {
+        Some(given) => (given.value(), given.span()),
+        None => (to_kebab_case(&name.to_string()), name.span()),
+    };
+    checked_label(&label, span)?;
+    Ok(label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

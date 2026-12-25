@@ -42,6 +42,7 @@ macro_rules! migration_cases {
             every_kind_of_change_is_a_statement_the_server_accepts,
             a_function_is_defined_redefined_and_undefined_by_migrations,
             a_function_that_recurses_through_a_negation_fails_the_migration_at_commit,
+            declaring_a_model_soft_deletable_migrates_its_marker_in_beside_the_data_stored,
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -864,6 +865,96 @@ pub async fn every_kind_of_change_is_a_statement_the_server_accepts(pool: Typeql
         "{statements:?}"
     );
     assert_eq!(applied_names(pool).await.len(), 4);
+}
+
+/// The models of [`derived`], once a person and an employment are deleted by marking them.
+mod soft_deletable {
+    use super::*;
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[entity(soft_delete, plays(Employment::employee))]
+    pub struct Person {
+        #[entity(id)]
+        pub id: Uuid,
+        pub name: String,
+        pub nickname: Option<String>,
+    }
+
+    #[derive(Entity, Debug, Clone, PartialEq)]
+    #[entity(plays(Employment::employer))]
+    pub struct Company {
+        #[entity(id)]
+        pub id: String,
+    }
+
+    #[derive(Relation, Debug, PartialEq)]
+    #[relation(soft_delete)]
+    pub struct Employment {
+        #[relation(role(Person))]
+        pub employee: Uuid,
+        #[relation(role(Company))]
+        pub employer: String,
+        pub since: i64,
+    }
+}
+
+/// The statements of the `index`th migration file, without its comments.
+fn statements_of(migrations: &TypeqlMigrations, index: usize) -> Vec<String> {
+    let files = migrations.files().expect("files");
+    files[index]
+        .text()
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub async fn declaring_a_model_soft_deletable_migrates_its_marker_in_beside_the_data_stored(
+    pool: TypeqlPool,
+) {
+    let pool = &pool;
+    let dir = TempDir::new().expect("a directory");
+    generate_and_apply(pool, derived_models(), dir.path(), "init").await;
+    let ada = derived::Person {
+        id: Uuid::new_v4(),
+        name: "Ada".to_owned(),
+        nickname: None,
+    };
+    let stored = pool.repository::<derived::Person>().insert(&ada).await;
+    stored.expect("stored");
+    let schema = TypeqlSchema::new()
+        .entity::<soft_deletable::Person>()
+        .entity::<soft_deletable::Company>()
+        .relation::<soft_deletable::Employment>();
+    let migrations = TypeqlMigrations::new(schema.clone(), dir.path());
+
+    let written = migrations.generate("soft_delete").expect("generated");
+    assert_eq!(
+        written,
+        Some(dir.path().join("typeql/0002_soft_delete.up.tql"))
+    );
+    assert_eq!(
+        statements_of(&migrations, 1),
+        [
+            "define attribute employment-deleted-at, value datetime-tz;",
+            "define attribute person-deleted-at, value datetime-tz;",
+            "define employment owns employment-deleted-at @card(0..1);",
+            "define person owns person-deleted-at @card(0..1);",
+        ]
+    );
+    let applied = migrations.apply(pool).await.expect("applied");
+
+    assert_eq!(applied, ["0002_soft_delete"]);
+    assert_eq!(
+        live_schema(pool).await.expect("read"),
+        schema.model().expect("one schema")
+    );
+    assert!(migrations.drift(pool).await.expect("compared").is_empty());
+    let people = pool.repository::<soft_deletable::Person>();
+    assert!(people.soft_delete(&ada.id).await.expect("soft-deleted"));
+    assert_eq!(people.find(&ada.id).await.expect("read"), None);
+    let kept = people.find_with_deleted(&ada.id).await.expect("read");
+    assert_eq!(kept.map(|person| person.name), Some(ada.name));
 }
 
 mod functions {

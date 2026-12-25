@@ -1,7 +1,7 @@
 //! [`Queryable`]: a model a typed query can filter by and read.
 
 use super::FieldHandle;
-use crate::model::typeql::{DecodeRefusal, OwnedValues, RolePlayer, RolePlayers};
+use crate::model::typeql::{DecodeRefusal, OwnedValues, RolePlayer, RolePlayers, SoftDelete};
 
 /// A TypeDB model with a typed [`FieldHandle`] on its fields: what a query filters by, traverses and
 /// reads.
@@ -28,6 +28,9 @@ pub trait Queryable: Sized {
 
     /// The labels of the types the model's type is a subtype of, nearest first.
     const SUPERTYPES: &'static [&'static str] = &[];
+
+    /// How an instance of the model is soft-deleted, which a query hides it by.
+    const SOFT_DELETE: SoftDelete = SoftDelete::NONE;
 
     /// The model of the players and the attribute values read for one instance.
     ///

@@ -2,10 +2,12 @@
 
 use std::marker::PhantomData;
 
+use chrono::{DateTime, Utc};
 use fundamental_core::model::typeql::{KeyIdentity, OwnedField, PlayerIdentity, RoleHandle};
 use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
 use tracing::instrument;
 
+use crate::deleted::Deleted;
 use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relation_ops};
 
 /// Stores and reads the relation `R`.
@@ -56,6 +58,24 @@ use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relati
 /// [`all_as`](Self::all_as) reads those too, each as the variant of its exact type. Every value
 /// is bound to its query, never written into it.
 ///
+/// # Soft delete
+///
+/// A relation declared `#[relation(soft_delete)]` owns one more attribute,
+/// `<label>-deleted-at`, which no field of it holds: [`soft_delete`](Self::soft_delete) and
+/// [`soft_delete_by_players`](Self::soft_delete_by_players) set it to the moment of the call,
+/// by this process's clock, in UTC, and [`restore`](Self::restore) and
+/// [`restore_by_players`](Self::restore_by_players) take it away. A deleted relation stays
+/// stored and still holds its identity: its key, or without one its players, so storing
+/// another with them is refused as before.
+///
+/// Every read leaves out a deleted relation, and a relation any of whose players is a
+/// soft-deleted entity, whether the relation is soft-deletable or not: so does
+/// [`update`](Self::update), which does not find one.
+/// [`with_deleted`](Self::with_deleted) gives a repository that sees them all, and
+/// [`only_deleted`](Self::only_deleted) one that sees only the relations deleted themselves.
+/// [`delete`](Self::delete), [`delete_by_players`](Self::delete_by_players) and
+/// [`remove`](Self::remove) stay removals, of a deleted relation as of any other.
+///
 /// ```no_run
 /// # use fundamental_macros::{Entity, Relation};
 /// # use fundamental_typeql::{RelationPlayers, TypeqlError, TypeqlPool};
@@ -96,6 +116,8 @@ use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relati
 /// ```
 pub struct TypeqlRelationRepository<'t, R> {
     scope: Scope<'t>,
+    /// Which soft-deleted relations its reads see.
+    deleted: Deleted,
     /// `fn() -> R`, so the relation's type cannot change the repository's auto traits.
     relation: PhantomData<fn() -> R>,
 }
@@ -113,6 +135,7 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     pub(crate) const fn on(pool: TypeqlPool) -> TypeqlRelationRepository<'static, R> {
         TypeqlRelationRepository {
             scope: Scope::Pool(pool),
+            deleted: Deleted::Hidden,
             relation: PhantomData,
         }
     }
@@ -121,8 +144,38 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     pub(crate) const fn within(tx: &'t TypeqlTransaction) -> Self {
         Self {
             scope: Scope::Transaction(tx),
+            deleted: Deleted::Hidden,
             relation: PhantomData,
         }
+    }
+
+    /// A repository in this one's place that sees the soft-deleted relations `deleted` says.
+    fn seeing(&self, deleted: Deleted) -> Self {
+        let scope = match &self.scope {
+            Scope::Pool(pool) => Scope::Pool(pool.clone()),
+            Scope::Transaction(tx) => Scope::Transaction(tx),
+        };
+        Self {
+            scope,
+            deleted,
+            relation: PhantomData,
+        }
+    }
+
+    /// A repository like this one that reads the soft-deleted relations too, and those a
+    /// soft-deleted entity plays in.
+    #[must_use]
+    pub fn with_deleted(&self) -> Self {
+        self.seeing(Deleted::Included)
+    }
+
+    /// A repository like this one that reads the relations that are soft-deleted themselves
+    /// and no other. Each read is refused with
+    /// [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable) for a relation that is not
+    /// declared `soft_delete`.
+    #[must_use]
+    pub fn only_deleted(&self) -> Self {
+        self.seeing(Deleted::Only)
     }
 
     /// Runs a read: inside the repository's transaction, or in a read transaction of its own.
@@ -190,8 +243,25 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     where
         R::Identity: KeyIdentity,
     {
+        let (id, deleted) = (id.to_value(), self.deleted);
+        self.reading(async |tx| relation_ops::find::<R>(tx, &id, deleted).await)
+            .await
+    }
+
+    /// Reads the relation keyed `id`, soft-deleted or not, or `None` when none is stored.
+    ///
+    /// # Errors
+    /// As [`find`](Self::find).
+    #[instrument(level = "debug", skip_all, fields(op = "find_with_deleted", relation = R::TYPE.label))]
+    pub async fn find_with_deleted(
+        &self,
+        id: &<R::Identity as KeyIdentity>::Id,
+    ) -> TypeqlResult<Option<R>>
+    where
+        R::Identity: KeyIdentity,
+    {
         let id = id.to_value();
-        self.reading(async |tx| relation_ops::find::<R>(tx, &id).await)
+        self.reading(async |tx| relation_ops::find::<R>(tx, &id, Deleted::Included).await)
             .await
     }
 
@@ -204,8 +274,8 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     where
         R::Identity: KeyIdentity,
     {
-        let id = id.to_value();
-        self.reading(async |tx| relation_ops::exists::<R>(tx, &id).await)
+        let (id, deleted) = (id.to_value(), self.deleted);
+        self.reading(async |tx| relation_ops::exists::<R>(tx, &id, deleted).await)
             .await
     }
 
@@ -220,8 +290,11 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     where
         R::Identity: PlayerIdentity,
     {
-        self.reading(async |tx| relation_ops::find_by_players::<R>(tx, players.pairs()).await)
-            .await
+        let deleted = self.deleted;
+        self.reading(async |tx| {
+            relation_ops::find_by_players::<R>(tx, players.pairs(), deleted).await
+        })
+        .await
     }
 
     /// Reads every relation in which the entity with `id` plays the role `role` picks of the
@@ -237,8 +310,8 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
         id: &Id,
     ) -> TypeqlResult<Vec<R>> {
         let role = role(&R::Roles::default()).player().role;
-        let id = id.to_value();
-        self.reading(async |tx| relation_ops::of_player::<R>(tx, role, &id).await)
+        let (id, deleted) = (id.to_value(), self.deleted);
+        self.reading(async |tx| relation_ops::of_player::<R>(tx, (role, &id), deleted).await)
             .await
     }
 
@@ -249,7 +322,8 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "all", relation = R::TYPE.label))]
     pub async fn all(&self) -> TypeqlResult<Vec<R>> {
-        self.reading(async |tx| relation_ops::all::<R>(tx).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| relation_ops::all::<R>(tx, deleted).await)
             .await
     }
 
@@ -261,7 +335,8 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// lists, or what is stored is not the variant's model; or the backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "all_as", relation = R::TYPE.label))]
     pub async fn all_as<S: TypeqlSubtypes<Of = R>>(&self) -> TypeqlResult<Vec<S>> {
-        self.reading(async |tx| relation_ops::all_as::<R, S>(tx).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| relation_ops::all_as::<R, S>(tx, deleted).await)
             .await
     }
 
@@ -271,7 +346,8 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// The backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "count", relation = R::TYPE.label))]
     pub async fn count(&self) -> TypeqlResult<u64> {
-        self.reading(async |tx| relation_ops::count::<R>(tx).await)
+        let deleted = self.deleted;
+        self.reading(async |tx| relation_ops::count::<R>(tx, deleted).await)
             .await
     }
 
@@ -283,11 +359,138 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// [`insert`](Self::insert) another.
     ///
     /// # Errors
-    /// [`NotFound`](crate::TypeqlError::NotFound) when no such relation is stored, otherwise
-    /// as [`insert`](Self::insert).
+    /// [`NotFound`](crate::TypeqlError::NotFound) when no such relation this repository reads
+    /// is stored, otherwise as [`insert`](Self::insert).
     #[instrument(level = "debug", skip_all, fields(op = "update", relation = R::TYPE.label))]
     pub async fn update(&self, relation: &R) -> TypeqlResult<()> {
-        self.writing(async |tx| relation_ops::update(tx, relation).await)
+        let deleted = self.deleted;
+        self.writing(async |tx| relation_ops::update(tx, relation, deleted).await)
+            .await
+    }
+
+    /// Marks the relation keyed `id` as deleted now, by this process's clock, without removing
+    /// it. `true` when this call deleted it; `false` when none is stored, or it was deleted
+    /// already.
+    ///
+    /// # Errors
+    /// [`NotSoftDeletable`](crate::TypeqlError::NotSoftDeletable) when `R` is not declared
+    /// `soft_delete`, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete", relation = R::TYPE.label))]
+    pub async fn soft_delete(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
+        self.soft_delete_at(id, Utc::now()).await
+    }
+
+    /// As [`soft_delete`](Self::soft_delete), deleted at `at`: for a caller that holds the
+    /// moment already, and for a test.
+    ///
+    /// # Errors
+    /// As [`soft_delete`](Self::soft_delete).
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete_at", relation = R::TYPE.label, %at))]
+    pub async fn soft_delete_at(
+        &self,
+        id: &<R::Identity as KeyIdentity>::Id,
+        at: DateTime<Utc>,
+    ) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
+        let id = id.to_value();
+        self.writing(async |tx| relation_ops::soft_delete::<R>(tx, &id, at).await)
+            .await
+    }
+
+    /// Marks the relation whose players are exactly `players` as deleted now, without removing
+    /// it. `true` when this call deleted it.
+    ///
+    /// # Errors
+    /// As [`soft_delete`](Self::soft_delete), and
+    /// [`NoPlayers`](crate::TypeqlError::NoPlayers) when `players` is empty.
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete_by_players", relation = R::TYPE.label))]
+    pub async fn soft_delete_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<bool>
+    where
+        R::Identity: PlayerIdentity,
+    {
+        self.soft_delete_by_players_at(players, Utc::now()).await
+    }
+
+    /// As [`soft_delete_by_players`](Self::soft_delete_by_players), deleted at `at`.
+    ///
+    /// # Errors
+    /// As [`soft_delete_by_players`](Self::soft_delete_by_players).
+    #[instrument(level = "debug", skip_all, fields(op = "soft_delete_by_players_at", relation = R::TYPE.label, %at))]
+    pub async fn soft_delete_by_players_at(
+        &self,
+        players: &RelationPlayers<R>,
+        at: DateTime<Utc>,
+    ) -> TypeqlResult<bool>
+    where
+        R::Identity: PlayerIdentity,
+    {
+        self.writing(async |tx| {
+            relation_ops::soft_delete_by_players::<R>(tx, players.pairs(), at).await
+        })
+        .await
+    }
+
+    /// Makes the soft-deleted relation keyed `id` live again. `true` when one is stored,
+    /// deleted or not.
+    ///
+    /// # Errors
+    /// As [`soft_delete`](Self::soft_delete).
+    #[instrument(level = "debug", skip_all, fields(op = "restore", relation = R::TYPE.label))]
+    pub async fn restore(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
+        let id = id.to_value();
+        self.writing(async |tx| relation_ops::restore::<R>(tx, &id).await)
+            .await
+    }
+
+    /// Makes the soft-deleted relation whose players are exactly `players` live again. `true`
+    /// when one is stored, deleted or not.
+    ///
+    /// # Errors
+    /// As [`soft_delete_by_players`](Self::soft_delete_by_players).
+    #[instrument(level = "debug", skip_all, fields(op = "restore_by_players", relation = R::TYPE.label))]
+    pub async fn restore_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<bool>
+    where
+        R::Identity: PlayerIdentity,
+    {
+        self.writing(async |tx| relation_ops::restore_by_players::<R>(tx, players.pairs()).await)
+            .await
+    }
+
+    /// Removes the relation keyed `id` for good, soft-deleted or not: [`delete`](Self::delete),
+    /// under the name it has beside a soft delete. `true` when one was stored.
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "purge", relation = R::TYPE.label))]
+    pub async fn purge(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
+        let id = id.to_value();
+        self.writing(async |tx| relation_ops::delete::<R>(tx, &id).await)
+            .await
+    }
+
+    /// Removes the relation whose players are exactly `players` for good, soft-deleted or not:
+    /// [`delete_by_players`](Self::delete_by_players), under the name it has beside a soft
+    /// delete. `true` when one was stored.
+    ///
+    /// # Errors
+    /// As [`delete_by_players`](Self::delete_by_players).
+    #[instrument(level = "debug", skip_all, fields(op = "purge_by_players", relation = R::TYPE.label))]
+    pub async fn purge_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<bool>
+    where
+        R::Identity: PlayerIdentity,
+    {
+        self.writing(async |tx| relation_ops::delete_by_players::<R>(tx, players.pairs()).await)
             .await
     }
 
