@@ -267,7 +267,11 @@ The first public release.
   either calls `fundamental::typeql::install_tls_provider()` at the top of `main`. One TLS
   provider in every build without TypeDB is now held against cargo's own resolution: no
   feature set of `fundamental` without `typeql` compiles ring into rustls, and in a build
-  with TypeDB nothing but TypeDB's driver and test engine does.
+  with TypeDB nothing but TypeDB's driver and test engine does. The WebSocket client names
+  aws-lc-rs for a `wss://` socket itself, with the same roots and protocol versions as
+  before, so a device-side binary that links TypeDB connects whether or not a provider was
+  installed, and `MemoryTypedb::new` installs the provider as opening a connection to a
+  server does.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
