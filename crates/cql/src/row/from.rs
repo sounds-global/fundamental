@@ -123,4 +123,15 @@ pub trait FromRow: Sized {
         let _ = columns;
         Ok(Vec::new())
     }
+
+    /// What the `Secret` columns of a row were bound to before, while the model changes it
+    /// (`#[model(rebinding)]`): what a rebind opens a stored envelope with. For a model that
+    /// is not rebinding, [`row_bound_parts`](Self::row_bound_parts).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a column of the binding before cannot be read.
+    fn row_bound_parts_before(columns: &[Option<CqlValue>]) -> CqlResult<RowParts> {
+        Self::row_bound_parts(columns)
+    }
 }

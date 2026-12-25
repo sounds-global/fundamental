@@ -12,7 +12,9 @@ use fundamental_core::model::cql::ClusteringOrder;
 use tracing::field::Empty;
 use tracing::{Span, debug, instrument, warn};
 
+use super::SealRecords;
 use crate::pool::CqlPool;
+use crate::runner::migration_lease::LOCK_TABLE;
 use crate::{CqlError, CqlValue, cql};
 
 /// The most `system_schema.columns` rows one keyspace may have before
@@ -32,9 +34,11 @@ impl SchemaIntrospector for CqlIntrospector {
     }
 }
 
-/// Whether a table is the migration ledger's own; a model's `<table>_i18n` companion is not.
+/// Whether a table is the migrator's own: the ledger's, its lock, or its records of what
+/// tables encrypt. No model declares one, so none is drift; a model's `<table>_i18n`
+/// companion is not the migrator's.
 fn is_framework_table(name: &str) -> bool {
-    is_ledger_table(name)
+    is_ledger_table(name) || name == LOCK_TABLE || name == SealRecords::TABLE
 }
 
 /// One column as reported by `system_schema.columns`.

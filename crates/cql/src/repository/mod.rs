@@ -3,8 +3,10 @@
 mod abstract_impl;
 mod counter;
 mod cql_ext;
+mod in_place;
 mod rate_limit;
 mod rate_limit_decision;
+mod rebind;
 mod reseal;
 mod wrapper;
 

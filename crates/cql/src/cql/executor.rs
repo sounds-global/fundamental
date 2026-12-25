@@ -250,6 +250,52 @@ impl CqlExecutor {
         .await
     }
 
+    /// Reads every row `statement` selects, a page at a time and holding none, and says how
+    /// many `counts` says yes to: a count the store cannot make itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`fetch_paged`](Self::fetch_paged), without its bound.
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(op = "count", keyspace = %self.keyspace, rows = Empty, counted = Empty),
+        err(Debug)
+    )]
+    pub(crate) async fn count_rows<R>(
+        &self,
+        statement: &Cql,
+        counts: impl Fn(&R) -> bool,
+    ) -> CqlResult<u64>
+    where
+        R: for<'frame, 'metadata> DeserializeRow<'frame, 'metadata>,
+    {
+        self.timed("count", async {
+            let prepared = self.prepare(statement, self.read_consistency).await?;
+            let pager = self
+                .session
+                .inner()
+                .execute_iter(prepared, statement.values())
+                .await
+                .map_err(pager_error)?;
+            let mut stream = pager
+                .rows_stream::<R>()
+                .map_err(|e| CqlError::row_conversion(e.to_string()))?;
+            let (mut rows, mut counted) = (0_u64, 0_u64);
+            while let Some(row) = stream.next().await {
+                rows += 1;
+                if counts(&row.map_err(next_row_error)?) {
+                    counted += 1;
+                }
+            }
+            let span = Span::current();
+            span.record("rows", rows);
+            span.record("counted", counted);
+            Ok(counted)
+        })
+        .await
+    }
+
     /// Reads exactly one row.
     ///
     /// # Errors

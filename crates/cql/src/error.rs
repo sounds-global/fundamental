@@ -251,6 +251,34 @@ pub enum CqlError {
         reason: &'static str,
     },
 
+    /// The record the migrator keeps of a table's encrypted columns could not be read back:
+    /// it was not written by the migrator, or was edited since. Nothing was applied.
+    #[error(
+        code = "CQL_022",
+        message = "The encryption record of {table} is unreadable: {reason}",
+        status = 500
+    )]
+    SealRecordUnreadable {
+        /// The table the record is of.
+        table: String,
+        /// Why it does not read.
+        reason: String,
+    },
+
+    /// The record the migrator keeps of a table's encrypted columns changed between this
+    /// migrator reading it and writing it: another migrator ran beside this one. Retryable:
+    /// the next run reads the record the other left.
+    #[error(
+        code = "CQL_023",
+        message = "The encryption record of {table} changed while this migrator ran",
+        status = 503,
+        retryable
+    )]
+    SealRecordChanged {
+        /// The table the record is of.
+        table: String,
+    },
+
     /// The migration guard refused the set before any of it ran.
     ///
     /// Transparent, so the line the guard names reaches the reader.
@@ -276,6 +304,7 @@ impl CqlError {
             Self::LwtUnconfirmed { .. } => true,
             Self::MigrationLockHeld { .. } => true,
             Self::MigrationLockLost { .. } => true,
+            Self::SealRecordChanged { .. } => true,
             // The two arms that also answer through `dyn Error`, because the field each reads
             // is `#[overrides]` and the derive consults an override before its own literal.
             Self::MigrationFailed { cause, .. } => cause.is_retryable(),

@@ -19,7 +19,7 @@ use fundamental_db::migration::{
 use tracing::field::Empty;
 use tracing::{Span, debug, error, info, instrument};
 
-mod migration_lease;
+pub(crate) mod migration_lease;
 mod step_ledger;
 
 use migration_lease::MigrationLease;

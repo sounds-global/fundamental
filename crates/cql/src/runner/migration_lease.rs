@@ -9,7 +9,7 @@ use crate::retry::calculate_delay;
 use crate::{CqlError, CqlIdent, CqlValue, RetryConfig, cql, ddl};
 
 /// The lock table, beside the ledger in the keyspace it guards.
-const LOCK_TABLE: &str = "_fundamental_migration_lock";
+pub(crate) const LOCK_TABLE: &str = "_fundamental_migration_lock";
 
 /// The one row every migrator of a keyspace contends for.
 const LOCK_ROW: &str = "ledger";

@@ -1,4 +1,34 @@
 //! The wide-column adapter, over the Cassandra wire.
+//!
+//! # Encrypted columns
+//!
+//! A `Secret` field is stored as the envelope of its ciphertext in a `text` column, sealed
+//! to its table, its column and every bound column of its row. YCQL has no check constraint
+//! and no table metadata a client can write, so what a table encrypts is kept by the
+//! migrator, in a record of its own ([`migration::SealRecords`]), and every migrate run
+//! holds the models to it:
+//!
+//! - a stored column goes between plain and encrypted only in place
+//!   (`#[model(sealing)]`, `#[model(unsealing)]`, with
+//!   [`seal_stored`](CqlRepository::seal_stored) and
+//!   [`open_stored`](CqlRepository::open_stored)) or through a new column;
+//! - what a table's ciphertexts are sealed to changes only by a rebinding
+//!   (`#[model(rebinding)]`, with [`rebind`](CqlRepository::rebind));
+//! - a key is retired with [`reseal`](CqlRepository::reseal), which leaves a column in
+//!   transition and a model that is rebinding to their own runs.
+//!
+//! Each of these runs, and each count beside it
+//! ([`stored_plain`](CqlRepository::stored_plain),
+//! [`stored_sealed`](CqlRepository::stored_sealed),
+//! [`rebind_pending`](CqlRepository::rebind_pending), [`stale`](CqlRepository::stale)),
+//! reads the whole table a page at a time: YCQL matches no pattern, so the rows are judged
+//! here. Each value is written by one conditional write on the value that was read, so a
+//! run is safe beside the application's writes and can be stopped and run again.
+//!
+//! Nothing in the store refuses a write the record forbids. The record binds the migrate
+//! run, not a statement run beside it, and not code from before a transition that is still
+//! deployed after it ended. The steps, the refusals and these limits are set out in
+//! `fundamental_db::migration::generate`.
 
 // `migration::introspector::introspect()`'s nested futures exceed rustc's default layout depth
 // under some feature graphs.
@@ -15,7 +45,8 @@ extern crate self as fundamental_cql;
 #[doc(hidden)]
 pub use scylla;
 
-/// Reading a live keyspace back, for the advisory half of `fun migrate check`.
+/// Reading a live keyspace back, for the advisory half of `fun migrate check`, and the
+/// records of what its tables encrypt.
 pub mod migration;
 
 /// Migration runner: applies migrations and tracks them in `_fundamental_migrations`.
