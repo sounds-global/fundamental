@@ -1,6 +1,6 @@
 //! [`Constraints`]: the value constraints of an attribute type or of one ownership.
 
-use fundamental_core::model::typeql::{StringLiteral, ValueConstraint};
+use fundamental_core::model::typeql::{SealedField, StringLiteral, ValueConstraint};
 
 /// The value constraints in force at one place, at most one of each category, as TypeDB
 /// holds them.
@@ -73,6 +73,12 @@ impl Constraints {
             .fold(String::new(), |written, annotation| {
                 written + " " + &annotation
             })
+    }
+
+    /// Whether these are the constraints of an encrypted field's attribute type: its values
+    /// are held to be ciphertext envelopes ([`SealedField::MARKER`]).
+    pub(crate) fn seals(&self) -> bool {
+        self.regex.as_deref() == Some(SealedField::ENVELOPE)
     }
 
     /// Whether there is no constraint.

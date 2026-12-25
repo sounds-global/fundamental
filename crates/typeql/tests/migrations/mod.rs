@@ -20,6 +20,15 @@ use fundamental_typeql::{Query, TypeqlError, TypeqlPool};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+mod sealing;
+
+pub use sealing::{
+    a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_is_marked,
+    a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
+    a_stored_field_that_became_encrypted_is_refused_and_moves_through_a_new_field,
+    a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
+};
+
 /// Lists every case once, as a test that runs it with the pool `$with_pool` hands it.
 ///
 /// `$with_pool` is an `async fn(impl AsyncFnOnce(TypeqlPool))`: it gives the case a pool on
@@ -43,6 +52,10 @@ macro_rules! migration_cases {
             a_function_is_defined_redefined_and_undefined_by_migrations,
             a_function_that_recurses_through_a_negation_fails_the_migration_at_commit,
             declaring_a_model_soft_deletable_migrates_its_marker_in_beside_the_data_stored,
+            a_stored_field_that_became_encrypted_is_refused_and_moves_through_a_new_field,
+            a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
+            a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
+            a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_is_marked,
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -66,9 +79,15 @@ pub(crate) use migration_cases;
 
 /// Runs `query` in a write transaction of its own.
 async fn write(pool: &TypeqlPool, query: &'static str) {
+    try_write(pool, query)
+        .await
+        .unwrap_or_else(|error| panic!("`{query}` failed: {error:?}"));
+}
+
+/// Runs the write `query` in a transaction of its own, and answers what refused it.
+async fn try_write(pool: &TypeqlPool, query: &'static str) -> Result<(), TypeqlError> {
     pool.transaction(async |tx| tx.query(&Query::new(query)).await.map(|_| ()))
         .await
-        .unwrap_or_else(|error: TypeqlError| panic!("`{query}` failed: {error:?}"));
 }
 
 /// How many answers `pattern` has.

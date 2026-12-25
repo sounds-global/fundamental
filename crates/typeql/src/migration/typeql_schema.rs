@@ -10,6 +10,7 @@ use super::declarations::Declarations;
 use super::diff::diff;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
+use super::resealing::Resealing;
 use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
 use crate::TypeqlFunction;
 
@@ -363,12 +364,31 @@ impl TypeqlSchema {
     /// # Errors
     /// What [`model`](Self::model) refuses, and [`TypeqlMigrationError::Refused`] when
     /// `current` holds a type, an ownership, a role or a function the models no longer
-    /// declare and the registry neither retires it nor says what it was renamed to.
+    /// declare and the registry neither retires it nor says what it was renamed to, and
+    /// [`TypeqlMigrationError::Resealed`] when a field `current` stores became encrypted, or
+    /// stopped being encrypted, under the label it had.
     pub fn steps_from(
         &self,
         current: &SchemaModel,
     ) -> Result<Vec<MigrationStep>, TypeqlMigrationError> {
-        diff(current, &self.model()?, &self.declared)
+        diff(current, &self.model()?, &self.declared, Resealing::Refused)
+    }
+
+    /// What `current`, the schema a database holds, is short of the models: the steps of
+    /// [`steps_from`](Self::steps_from), to be shown and never run as they stand.
+    ///
+    /// Where `steps_from` refuses a field that changed whether it is encrypted, this reports
+    /// it, as the step that gives its attribute type the marker of an encrypted field (a
+    /// `@regex` only a ciphertext envelope matches) or takes it away.
+    ///
+    /// # Errors
+    /// What [`steps_from`](Self::steps_from) refuses, apart from
+    /// [`TypeqlMigrationError::Resealed`].
+    pub fn drift_from(
+        &self,
+        current: &SchemaModel,
+    ) -> Result<Vec<MigrationStep>, TypeqlMigrationError> {
+        diff(current, &self.model()?, &self.declared, Resealing::Reported)
     }
 
     fn declarations_hold(&self, model: &SchemaModel) -> Result<(), TypeqlMigrationError> {

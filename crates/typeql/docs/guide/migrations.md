@@ -263,12 +263,119 @@ server refuses to drop the ownership while a deleted instance still owns the mar
 restore or purge those first.
 
 **Encrypted fields.** To TypeDB an encrypted field is a `string` attribute the type owns,
-and it is migrated as one. Generating and applying need no key manager: a migration moves
-no secret. Changing the key a field names (`encrypted = "…"`) changes nothing in the
-schema and generates no migration. Making a plain field encrypted, or the reverse, keeps
-the label and the value type when the field was a `String`, so the generator sees no
-change: the stored values are then not what the model reads, and must be rewritten through
-a repository, or the field given a new name.
+whose attribute type carries the marker of an encrypted field: a `@regex` only the envelope
+of a ciphertext matches. A new one is migrated in like any other field, both statements
+safe:
+
+```text
+define attribute patient-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");
+
+define patient owns patient-diagnosis @card(0..1);
+```
+
+Generating and applying need no key manager: a migration moves no secret. Changing the key
+a field names (`encrypted = "…"`) changes nothing in the schema and generates no migration.
+Once applied, the server refuses plain text written under the field by hand (`CNT6`).
+
+# Making a stored field encrypted
+
+A `String` field and a `SecretString` field are both strings to TypeDB, under the same
+label. Turn one into the other and every stored value stays what it was: plain text that no
+read opens, or, the other way round, ciphertext handed out as the value. The marker makes
+that change visible, and the generator refuses it (`TYPEQL_MIG_012`), naming the attribute
+type. Nothing is written.
+
+```rust
+use fundamental_macros::Entity;
+use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema};
+
+mod before {
+    #[derive(fundamental_macros::Entity)]
+    pub struct Patient {
+        #[entity(id)]
+        pub id: String,
+        pub diagnosis: String,
+    }
+}
+
+/// The same field, now a secret.
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    diagnosis: fundamental_core::secrets::SecretString,
+}
+
+let stored = TypeqlSchema::new().entity::<before::Patient>().model()?;
+let refused = TypeqlSchema::new().entity::<Patient>().steps_from(&stored);
+assert!(matches!(refused, Err(TypeqlMigrationError::Resealed { .. })));
+# Ok::<(), TypeqlMigrationError>(())
+```
+
+The values move through a new field, in two migrations with the move between them. It is
+what an SQL model does for a column whose type changes: add a new one and move to it.
+
+1. **Add the encrypted field beside the plain one**, under another name and optional, and
+   make the plain field optional so that it can be emptied. Generate and apply.
+
+   ```text
+   define attribute patient-sealed-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");
+
+   redefine patient owns patient-diagnosis @card(0..1);
+
+   define patient owns patient-sealed-diagnosis @card(0..1);
+   ```
+
+2. **Move the values** through a repository of a pool that has the key manager. Each update
+   seals the value and takes the plain one away, so the loop can be stopped and run again:
+   an instance already moved holds no plain value.
+
+   ```rust,no_run
+   use fundamental_core::secrets::SecretString;
+   use fundamental_macros::Entity;
+   use fundamental_typeql::{TypeqlError, TypeqlPool};
+
+   #[derive(Entity)]
+   struct Patient {
+       #[entity(id)]
+       id: String,
+       diagnosis: Option<String>,
+       sealed_diagnosis: Option<SecretString>,
+   }
+
+   # async fn sample(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+   let patients = pool.repository::<Patient>();
+   for mut patient in patients.all().await? {
+       if let Some(diagnosis) = patient.diagnosis.take() {
+           patient.sealed_diagnosis = Some(SecretString::new(diagnosis));
+           patients.update(&patient).await?;
+       }
+   }
+   # Ok(())
+   # }
+   ```
+
+3. **Retire the plain field** once none is left: remove it from the model, say
+   `retired(owns = ["patient-diagnosis"])` on the struct and
+   [`retired("patient-diagnosis")`](crate::migration::TypeqlSchema::retired) in the
+   registry, and make the encrypted field required if it is. Generate and apply. The Rust
+   field can take the old name back with `#[entity(name = "patient-sealed-diagnosis")]`:
+   the stored label is what a ciphertext is bound to, and it stays.
+
+Making an encrypted field plain again is the same move with the two types swapped: read
+each secret through the repository and write it to a new plain field.
+
+A database that already holds the field without its marker, or with a marker the models no
+longer have, shows in `fun migrate check` and in
+[`drift`](crate::migration::TypeqlMigrations::drift) as the statement that gives or takes
+it, for review:
+
+```text
+define attribute patient-diagnosis value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");
+```
+
+The server gives the marker only when every value stored under the attribute type is an
+envelope, and refuses the statement otherwise (`CNT6`).
 
 # What the server will not do
 

@@ -229,7 +229,15 @@
 //! so that an old key can be retired: see
 //! [the guide](guide::operations#retiring-a-key-stale-and-reseal). Hand-written TypeQL opens
 //! a model it reads whole, as a repository does, and answers the stored envelope for an
-//! attribute it selects by itself. See
+//! attribute it selects by itself.
+//!
+//! The attribute type of an encrypted field carries a marker, a `@regex` only an envelope
+//! matches, so the schema tells it from a plain `string`: TypeDB refuses plain text written
+//! there, and a stored field that becomes encrypted, or plain again, under the label it has
+//! is refused when its migration is generated
+//! ([`TypeqlMigrationError::Resealed`](migration::TypeqlMigrationError::Resealed)), since
+//! what is stored would not be what the model reads. The values move through a new field:
+//! see [the migrations guide](guide::migrations#making-a-stored-field-encrypted). See
 //! [the guide](guide::modelling#encrypted-fields).
 //!
 //! # The backend seam

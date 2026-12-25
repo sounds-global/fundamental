@@ -135,6 +135,8 @@ impl TypeqlMigrations {
     /// - [`TypeqlMigrationError::Pending`]: the models declare what no file makes; the error
     ///   lists the statements the next migration would hold.
     /// - [`TypeqlMigrationError::Refused`]: the models drop something without retiring it.
+    /// - [`TypeqlMigrationError::Resealed`]: a stored field became encrypted, or stopped
+    ///   being encrypted, under the label it had.
     /// - [`TypeqlMigrationError::Stale`]: the snapshot is not the schema after the last
     ///   file (a file was added or edited by hand, or a merge brought another's in).
     /// - What [`TypeqlSchema::model`] and [`files`](Self::files) refuse.
@@ -210,13 +212,16 @@ impl TypeqlMigrations {
     /// The steps that would turn the schema `pool`'s database holds into the models: empty
     /// when the database is what the models declare.
     ///
+    /// An attribute type that holds an encrypted field's ciphertext without the marker of
+    /// one, or the reverse, is among them, as the step that gives or takes the marker.
+    ///
     /// # Errors
-    /// What [`live_schema`] and [`TypeqlSchema::steps_from`] refuse.
+    /// What [`live_schema`] and [`TypeqlSchema::drift_from`] refuse.
     pub async fn drift(
         &self,
         pool: &TypeqlPool,
     ) -> Result<Vec<MigrationStep>, TypeqlMigrationError> {
-        self.schema.steps_from(&live_schema(pool).await?)
+        self.schema.drift_from(&live_schema(pool).await?)
     }
 
     /// A crate's migration test: [`check`](Self::check)s that its models are its migrations,

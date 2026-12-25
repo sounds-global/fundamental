@@ -103,6 +103,19 @@
 //! instances cannot be removed (`SVL46`), nor an ownership or a played role that is in use
 //! (`SVL51`), nor can an attribute type's value type change (`SVL50`): the data goes first,
 //! in a migration written by hand.
+//!
+//! # Encrypted fields
+//!
+//! The attribute type of an encrypted field carries a marker, a `@regex` only the envelope
+//! of a ciphertext matches
+//! ([`SealedField::MARKER`](fundamental_core::model::typeql::SealedField::MARKER)), so a
+//! schema tells it from a plain `string`. A stored field that becomes encrypted, or plain
+//! again, under the label it has is refused by the generator
+//! ([`TypeqlMigrationError::Resealed`]): what is stored would not be what the model reads.
+//! Add the new field under another name, move each value through a repository, and retire
+//! the old one. [`TypeqlMigrations::drift`] reports a database that holds such an attribute
+//! type without its marker, as the statement that gives it, which the server refuses while
+//! a stored value is no envelope (`CNT6`).
 
 mod applied_migration;
 mod attribute_model;
@@ -116,6 +129,7 @@ mod object_kind;
 mod object_model;
 mod owns_model;
 mod parse_schema;
+mod resealing;
 mod reserved_prefix;
 mod role_model;
 mod schema_model;

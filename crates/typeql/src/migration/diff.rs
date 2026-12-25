@@ -31,6 +31,7 @@ use super::declarations::Declarations;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::owns_model::OwnsModel;
+use super::resealing::Resealing;
 use super::role_model::RoleModel;
 use super::{MigrationStep, SchemaModel, TypeqlMigrationError};
 
@@ -39,15 +40,20 @@ use super::{MigrationStep, SchemaModel, TypeqlMigrationError};
 /// # Errors
 /// [`TypeqlMigrationError::Refused`] when a type, an ownership, a role or a function of
 /// `current` is gone from `desired` and `declared` does not retire it, or a label changes
-/// what kind of type it is.
+/// what kind of type it is; [`TypeqlMigrationError::Resealed`] when an attribute type that
+/// stays changes whether it holds ciphertext and `resealing` refuses that.
 pub(crate) fn diff(
     current: &SchemaModel,
     desired: &SchemaModel,
     declared: &Declarations,
+    resealing: Resealing,
 ) -> Result<Vec<MigrationStep>, TypeqlMigrationError> {
     let mut steps = Vec::new();
     let current = renamed(current, desired, declared, &mut steps);
     refuse_undeclared(&current, desired, declared)?;
+    if resealing == Resealing::Refused {
+        refuse_resealed(&current, desired)?;
+    }
     added_types(&current, desired, &mut steps);
     changed_attributes(&current, desired, &mut steps);
     changed_heads(&current, desired, &mut steps);
@@ -251,6 +257,42 @@ fn refuse_undeclared(
     }
 }
 
+/// Refuses an attribute type that stays and changes whether its values are ciphertext: the
+/// values stored under it are then not what the models read.
+fn refuse_resealed(
+    current: &SchemaModel,
+    desired: &SchemaModel,
+) -> Result<(), TypeqlMigrationError> {
+    let report: String = desired
+        .attributes
+        .iter()
+        .filter_map(|(label, want)| {
+            let have = current.attributes.get(label)?;
+            let line = match (have.constraints.seals(), want.constraints.seals()) {
+                (false, true) => format!(
+                    "\n  {label}: the field became encrypted, and what is stored under it is \
+                     not ciphertext, so no stored value would be read. Keep the plain field, \
+                     add the encrypted one under another name, move each value to it through \
+                     a repository, then retire the plain one"
+                ),
+                (true, false) => format!(
+                    "\n  {label}: the field is no longer encrypted, and what is stored under \
+                     it is ciphertext, which would be read as the value. Keep the encrypted \
+                     field, add the plain one under another name, move each value to it \
+                     through a repository, then retire the encrypted one"
+                ),
+                _ => return None,
+            };
+            Some(line)
+        })
+        .collect();
+    if report.is_empty() {
+        Ok(())
+    } else {
+        Err(TypeqlMigrationError::Resealed { report })
+    }
+}
+
 /// The lines of a refusal's report for the functions that are gone and not retired.
 fn gone_functions(current: &SchemaModel, desired: &SchemaModel, declared: &Declarations) -> String {
     current
@@ -361,6 +403,10 @@ fn constraint_steps(
             (Some(old), Some(new)) if old != new => steps.push(MigrationStep::review(format!(
                 "redefine {declared_as} {new};"
             ))),
+            // Without the marker of an encrypted field, ciphertext is read as the value.
+            (Some(_), None) if category == "@regex" && have.seals() => steps.push(
+                MigrationStep::review(format!("undefine {category} from {named_as};")),
+            ),
             (Some(_), None) => steps.push(MigrationStep::safe(format!(
                 "undefine {category} from {named_as};"
             ))),
@@ -744,9 +790,19 @@ fn removed_types(current: &SchemaModel, desired: &SchemaModel, steps: &mut Vec<M
 
 #[cfg(test)]
 mod tests {
+    use fundamental_core::model::typeql::SealedField;
     use fundamental_db::migration::SafetyTier::{self, Destructive, Review, Safe};
 
     use super::*;
+
+    /// The steps for a migration: a resealing is refused.
+    fn diff(
+        current: &SchemaModel,
+        desired: &SchemaModel,
+        declared: &Declarations,
+    ) -> Result<Vec<MigrationStep>, TypeqlMigrationError> {
+        super::diff(current, desired, declared, Resealing::Refused)
+    }
 
     const BASE: &str = "define
         attribute pid, value string;
@@ -1343,6 +1399,105 @@ mod tests {
                 ("undefine fun people;", Review),
                 ("undefine age;", Destructive),
             ],
+        );
+    }
+
+    /// `nick`, declared as the attribute type of an encrypted field.
+    fn sealed_nick() -> String {
+        let marker = SealedField::MARKER;
+        format!("attribute nick, value string {marker};")
+    }
+
+    /// The report of the refusal to turn `current` into `desired`, when it is a resealing.
+    fn resealed(current: &str, desired: &str) -> String {
+        let refused = diff(&model(current), &model(desired), &Declarations::default());
+        let refused = refused.expect_err("refused");
+        assert_eq!(
+            fundamental_core::Error::error_code(&refused),
+            "TYPEQL_MIG_012"
+        );
+        match refused {
+            TypeqlMigrationError::Resealed { report } => report,
+            other => panic!("not refused as a resealing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stored_field_that_became_encrypted_is_refused_by_its_label() {
+        let sealed = base_with("attribute nick, value string;", &sealed_nick());
+        let report = resealed(BASE, &sealed);
+        assert!(
+            report.contains("\n  nick: the field became encrypted, and what is stored"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_stored_field_that_is_no_longer_encrypted_is_refused_by_its_label() {
+        let sealed = base_with("attribute nick, value string;", &sealed_nick());
+        let report = resealed(&sealed, BASE);
+        assert!(
+            report.contains("\n  nick: the field is no longer encrypted, and what is stored"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_renamed_field_that_is_no_longer_encrypted_is_refused_under_its_new_label() {
+        let sealed = base_with("attribute nick, value string;", &sealed_nick());
+        let renamed = BASE.replace("nick", "alias");
+        let mut declared = Declarations::default();
+        declared
+            .renamed
+            .push(("nick".to_owned(), "alias".to_owned()));
+        let refused = diff(&model(&sealed), &model(&renamed), &declared).expect_err("refused");
+        assert!(
+            matches!(
+                &refused,
+                TypeqlMigrationError::Resealed { report }
+                    if report.contains("\n  alias: the field is no longer encrypted")
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_encrypted_field_is_defined_with_its_marker_and_one_that_stays_changes_nothing() {
+        let without =
+            base_with("attribute nick, value string;", "").replace(", owns nick @card(0..1)", "");
+        let sealed = base_with("attribute nick, value string;", &sealed_nick());
+        let define = format!("define {}", sealed_nick());
+        expect(
+            &steps(&without, &sealed),
+            &[
+                (define.as_str(), Safe),
+                ("define person owns nick @card(0..1);", Safe),
+            ],
+        );
+        assert!(steps(&sealed, &sealed).is_empty());
+    }
+
+    #[test]
+    fn drift_reports_a_marker_that_is_missing_or_left_over_for_review() {
+        let sealed = base_with("attribute nick, value string;", &sealed_nick());
+        let drifted = |current: &str, desired: &str| {
+            let declared = Declarations::default();
+            super::diff(
+                &model(current),
+                &model(desired),
+                &declared,
+                Resealing::Reported,
+            )
+            .expect("reported")
+            .iter()
+            .map(|step| (step.statement().to_owned(), step.safety()))
+            .collect::<Vec<_>>()
+        };
+        let give = format!("define {}", sealed_nick().replace("nick,", "nick"));
+        expect(&drifted(BASE, &sealed), &[(give.as_str(), Review)]);
+        expect(
+            &drifted(&sealed, BASE),
+            &[("undefine @regex from nick value string;", Review)],
         );
     }
 }

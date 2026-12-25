@@ -15,7 +15,7 @@ use crate::TypeqlPool;
 /// # use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema, live_schema};
 /// # async fn example(pool: &fundamental_typeql::TypeqlPool, schema: &TypeqlSchema) -> Result<(), TypeqlMigrationError> {
 /// // Nothing to do turns the live schema into the models: they agree.
-/// assert!(schema.steps_from(&live_schema(pool).await?)?.is_empty());
+/// assert!(schema.drift_from(&live_schema(pool).await?)?.is_empty());
 /// # Ok(())
 /// # }
 /// ```

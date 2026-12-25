@@ -172,4 +172,18 @@ pub enum TypeqlMigrationError {
         #[source]
         cause: Box<TypeqlError>,
     },
+
+    /// A field that is stored became encrypted, or stopped being encrypted, under the label
+    /// it had: what is stored under it is not what the models would read. Nothing is
+    /// generated.
+    #[error(
+        code = "TYPEQL_MIG_012",
+        message = "The TypeDB models change whether a stored field is encrypted.",
+        developer_message = "the models change whether a stored field is encrypted:{report}",
+        status = 409
+    )]
+    Resealed {
+        /// One line per attribute type, each starting with a line break.
+        report: String,
+    },
 }

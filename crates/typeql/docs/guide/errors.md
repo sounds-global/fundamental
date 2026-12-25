@@ -100,6 +100,7 @@ the runner:
 | `TYPEQL_MIG_009` | `MigrationChanged` (409) | A file was edited after a database ran it. Nothing ran. | Restore the file, and put the change in a new one. |
 | `TYPEQL_MIG_010` | `MigrationFailed` | A statement or the commit of a migration was refused; names the migration, the step and the statement. Nothing of it was applied. | Read the server's code below; fix the data or the file, and apply again. |
 | `TYPEQL_MIG_011` | `LockHeld` (503, retryable) | The schema lock stayed held for the whole wait. | Another migration or a long write is running: apply again. |
+| `TYPEQL_MIG_012` | `Resealed` (409) | A field that is stored became encrypted, or stopped being encrypted, under the label it had; one line for each attribute type. What is stored would not be what the model reads. Nothing is generated. | Keep the field as it was, add the new one under another name, move each value through a repository, then retire the old one: see [`migrations`](crate::guide::migrations#making-a-stored-field-encrypted). |
 
 A refusal outside any one migration (reading the ledger or the schema, opening a
 transaction) is the `Database` variant, and carries the [`TypeqlError`](crate::TypeqlError)
@@ -113,6 +114,7 @@ The server's codes a failed migration most often carries:
 | `SVL51` | An ownership or a played role in use cannot be removed. | Remove the values or the links first. |
 | `SVL50` | An attribute type's value type cannot change. | Add a new attribute type, copy the values, retire the old one. |
 | `CNT5` | A cardinality was tightened below what an instance has. | Fix the data first, or loosen the model. |
+| `CNT6` | A `regex` was given to an attribute type that holds a value it does not match. For the marker of an encrypted field: plain text is stored where only ciphertext may be. | Fix or move the values first. |
 | `FUN5` | A hand-written migration defines a function that exists. | Write `redefine fun …` for a function that is already there. Generated migrations and `definition()` choose between `define` and `redefine` themselves. |
 
 From the `fun migrate` commands themselves:
