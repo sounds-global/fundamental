@@ -259,6 +259,10 @@ where
     /// page at a time, and reads each envelope's header here: nothing is decrypted, but every
     /// row crosses the wire. Soft-deleted rows are counted.
     ///
+    /// `fun keys stale` asks it of every model an app's migrate binary lists, and
+    /// `fun keys reseal` runs [`reseal`](Self::reseal) over them, with the app's key manager:
+    /// that is the way to retire a key, and this the call behind it.
+    ///
     /// # Errors
     ///
     /// [`CqlError::ResealRefused`] when `M` has a `Secret` column and the repository no key

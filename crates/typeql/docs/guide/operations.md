@@ -163,8 +163,60 @@ is. An envelope names the key and the version that sealed it:
 ## Retiring a key: `stale` and `reseal`
 
 A value is **stale** when its envelope names another key than its field names today, or
-another version than the newest the key manager holds. A repository counts the instances
-that hold one and rewrites them, with the `encryption` feature:
+another version than the newest the key manager holds. Two commands count the stale values
+and move them, for every model of the app at once:
+
+```text
+$ fun keys stale
+typeql patient (Patient): 2 stale instance(s)
+typeql inpatient (Inpatient): 1 stale instance(s)
+total: 3 stale in 2 of 2 model(s)
+migrate stale [MIGRATE_KEYS_005]: 2 model(s) hold values that are not under their field's current key, …
+
+$ fun keys reseal --batch-size 200
+typeql patient (Patient): 2 rewritten, 0 skipped, 0 failed
+typeql inpatient (Inpatient): 2 rewritten, 0 skipped, 0 failed
+total: 4 rewritten, 0 skipped, 0 failed in 2 model(s), 0 not clean
+```
+
+They run the app's migrate binary (`migrate stale`, `migrate reseal`), chosen as
+`fun migrate apply` chooses it (`--app`, `--bin`), because that is where the models, the
+connection and the app's configuration already meet. Nothing is listed twice:
+
+- **The models** are the entities and relations of the schema the binary registers,
+  `typeql = (<connection>, <schema fn>)`, that hold an encrypted field of their own or an
+  inherited one ([`TypeqlSchema::sealed_models`](crate::migration::TypeqlSchema::sealed_models)).
+  The SQL and CQL models the same binary lists are covered by the same run, under `sql`
+  and `cql`. A type registered by hand (`entity_type`) has no Rust model and is not
+  covered.
+- **The keys** are the app's: the key manager its `[encryption]` settings describe, built
+  as above, or the one `migrate_main!` is given as `keys = <expr>`. An app whose keys are
+  configuration values declares their purposes in code, and gives its own. With no key
+  manager the commands refuse (`MIGRATE_KEYS_002`) and read nothing.
+- **A subtype is a model of its own.** Each model is read as its repository reads it, the
+  instances of exactly its type, so an inpatient's values, the diagnosis it inherits among
+  them, are counted and rewritten once, under `inpatient`, and never under `patient`.
+
+| Flag | Meaning |
+|---|---|
+| `--model <name>` | Only this model, by its label or its Rust type; repeatable. A name that is no model with an encrypted field is refused (`MIGRATE_KEYS_003`). |
+| `--engine <sql \| cql \| typeql>` | Only this engine's models; the others are not connected to. |
+| `--batch-size <n>` | `reseal`: the values one batch rewrites (500). |
+| `--max-batches <n>` | `reseal`: stop each model after this many batches; the run is then not clean, and a later one goes on. |
+| `--dry-run` | `reseal`: write nothing, and count as `stale` does. |
+
+The exit status is what a pipeline gates on:
+
+| `fun keys stale` | `fun keys reseal` | Exit |
+|---|---|---|
+| No model holds a stale value: every older version can be retired. | Every model's run was clean. | 0 |
+| A model holds a stale value (`CLI_130`; the binary exits 3, `MIGRATE_KEYS_005`). | A value was left stale: its key is not held, it does not open, or `--max-batches` stopped the run (`CLI_131`; the binary exits 3, `MIGRATE_KEYS_006`). The model's line says which: `; not held: pii v1 (2)`. | not 0 |
+| The command could not run (`CLI_132`; the binary exits 1 with its own code). | The same. | not 0 |
+
+### From code
+
+The commands call what a repository offers, with the `encryption` feature, and a program
+of the app's own may call it too, for one model:
 
 ```rust,no_run
 use fundamental_core::secrets::SecretString;
@@ -217,8 +269,9 @@ if report.is_clean() && patients.stale().await? == 0 {
   through its relation repository.
 
 To retire a version, or a key a field no longer names: give every process the new one,
-`reseal` every model that names the key, see `stale()` at 0 for each and every report
-`is_clean()`, then take the old one out of the key manager.
+run `fun keys reseal`, see `fun keys stale` exit 0, then take the old one out of the key
+manager. From code, that is every report `is_clean()` and `stale()` at 0 for every model
+that names the key.
 
 Neither a secret nor an envelope is in a log, a span or a metric label: an encrypted value
 is bound to its query like any other value, and a refusal names the type and the attribute

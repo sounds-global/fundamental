@@ -127,6 +127,18 @@ From the `fun migrate` commands themselves:
 | `MIGRATE_TYPEQL_002` | `fun migrate resolve` was asked of a TypeDB migration. | Nothing to resolve: a failed migration applied nothing. Fix it and `apply`. |
 | `MIGRATE_008` | `fun migrate check` found files the database has not run. | `fun migrate apply`. |
 
+From `fun keys stale` and `fun keys reseal`, which run the same binary
+([retiring a key](crate::guide::operations#retiring-a-key-stale-and-reseal)):
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `MIGRATE_KEYS_001` | The binary has no SQL, CQL or TypeDB backend. | Nothing to reseal there. |
+| `MIGRATE_KEYS_002` | No key manager could be built from the app's `[encryption]` settings. | Configure the keys the models name, or give `migrate_main!` `keys = <expr>`. |
+| `MIGRATE_KEYS_003` | `--model` named no model with an encrypted field. | The message lists the models there are. |
+| `MIGRATE_KEYS_004` | `--engine` named a backend the binary does not have. | Name one it has, or none. |
+| `MIGRATE_KEYS_005` | `stale` counted a stale value. The binary exits 3; `fun keys stale` fails with `CLI_130`. | `fun keys reseal`. |
+| `MIGRATE_KEYS_006` | A reseal left a value stale. The binary exits 3; `fun keys reseal` fails with `CLI_131`. | Hold every key its lines name, and run it again. |
+
 # Errors the compiler gives instead
 
 Most mistakes never become one of these. A model that is no TypeDB type, a typed query on
