@@ -11,6 +11,7 @@ use std::{
 use fundamental_core::model::{BoundTo, CqlDb, CqlModel};
 use fundamental_db::{ConnectionPool, DatabaseMetrics, DatabaseResult, PoolStatus};
 use fundamental_encryption::SharedKeyManager;
+use fundamental_secrets::RenewerHandle;
 use scylla::client::session::Session;
 use scylla::deserialize::row::DeserializeRow;
 use tokio::time::sleep;
@@ -24,6 +25,12 @@ use crate::{
 };
 
 /// YCQL connection pool.
+///
+/// A pool taken out of [`CqlConnections`](crate::CqlConnections) whose credential is leased
+/// from Vault keeps the lease with it: the credential is renewed and rotated for as long as the
+/// pool, a clone of it, or a repository taken out of it is held, whether or not the registry
+/// still is. When the last of them is dropped the renewal stops and the lease runs out at its
+/// TTL; [`close`](Self::close) revokes it at once.
 #[derive(Clone)]
 pub struct CqlPool {
     session: CqlSession,
@@ -37,6 +44,8 @@ pub struct CqlPool {
     key_manager: Option<SharedKeyManager>,
     /// Where this pool's query timings are recorded.
     metrics: Option<Arc<dyn DatabaseMetrics>>,
+    /// The renewal of the lease its credential runs on, stopped when the last holder is dropped.
+    lease: Option<Arc<RenewerHandle>>,
 }
 
 /// The narrow "can it be reached" view a readiness probe needs.
@@ -106,7 +115,17 @@ impl CqlPool {
             in_flight,
             key_manager: None,
             metrics: None,
+            lease: None,
         })
+    }
+
+    /// This pool keeping `lease` renewed for as long as it, or a clone of it, is held.
+    ///
+    /// Never given to the pool a renewer rotates through: the renewer would then hold itself.
+    #[must_use]
+    pub(crate) fn leased(mut self, lease: Arc<RenewerHandle>) -> Self {
+        self.lease = Some(lease);
+        self
     }
 
     /// Enables circuit breaker with the given configuration.
@@ -425,11 +444,14 @@ impl CqlPool {
         }
     }
 
-    /// Closes the pool.
+    /// Closes the pool, revoking the leased credential it ran on, if one was leased.
     ///
     /// The driver session has no close; connections close when it is dropped.
     pub async fn close(&self) {
-        debug!("Closing YCQL pool");
+        debug!(leased = self.lease.is_some(), "Closing YCQL pool");
+        if let Some(lease) = &self.lease {
+            lease.shutdown().await;
+        }
     }
 
     /// Performs a graceful shutdown: refuses new operations and waits up to `timeout` for in-flight
@@ -602,6 +624,7 @@ impl std::fmt::Debug for CqlPool {
             .field("has_circuit_breaker", &self.circuit_breaker.is_some())
             .field("has_key_manager", &self.key_manager.is_some())
             .field("has_metrics", &self.metrics.is_some())
+            .field("leased", &self.lease.is_some())
             .field("in_flight", &self.in_flight.load(Ordering::Relaxed))
             .finish()
     }
