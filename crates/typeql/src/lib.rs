@@ -9,6 +9,9 @@
 //! type, by its key or by its players; a [`TypeqlDefinition`] defines relations and the entities
 //! that play their roles together.
 //!
+//! The [`guide`] walks through all of it, from a first model to a migrated, observed
+//! database, with a worked example (`examples/people_and_companies`).
+//!
 //! ```no_run
 //! use fundamental_macros::Entity;
 //! use fundamental_typeql::{TypeqlConfig, TypeqlError, TypeqlPool};
@@ -222,6 +225,7 @@ mod driver_backend;
 mod entity_ops;
 mod error;
 mod function;
+pub mod guide;
 mod metrics;
 pub mod migration;
 mod otel;

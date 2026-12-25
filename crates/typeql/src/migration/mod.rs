@@ -28,7 +28,9 @@
 //!
 //!    [`renamed_role`](TypeqlSchema::renamed_role), [`retired_owns`](TypeqlSchema::retired_owns)
 //!    and [`retired_role`](TypeqlSchema::retired_role) say the same of a role and an ownership.
-//!    A declaration stays until every database has run its file.
+//!    A model says it beside what changed instead, with `was = "…"` and `retired(…)` on its
+//!    derive, and the registry reads it from there. A declaration stays until every database
+//!    has run its file.
 //! 2. Hold one test, `tests/migrations.rs`, named `the_models_are_their_migrations`, calling
 //!    [`TypeqlMigrations::the_models_are_their_migrations`]. In CI it fails while the models
 //!    declare what no file makes.

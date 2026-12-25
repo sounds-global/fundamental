@@ -1,0 +1,25 @@
+# The TypeDB schema after the last migration. Written by `fun migrate generate`; do not edit.
+# parent: 7d097ee45b07035ac28e0b87de0bb347ac5a603c6ee72863ecb9dcae5173d278
+
+define
+  attribute company-id, value string;
+  attribute company-name, value string;
+  attribute contract-number, value string;
+  attribute contract-salary, value integer;
+  attribute email, value string @regex("^.+@.+$");
+  attribute employment-since, value integer;
+  attribute employment-title, value string;
+  attribute person-age, value integer;
+  attribute person-id, value string;
+  attribute person-name, value string;
+  attribute person-nickname, value string;
+  attribute person-skills, value string;
+  attribute startup-founded, value integer;
+  entity company, owns company-id @key, owns company-name @card(1..1), owns email @card(0..1), plays contract:employer, plays employment:employer;
+  entity person, owns email @unique @card(1..1), owns person-age @card(0..1) @range(0..150), owns person-id @key, owns person-name @card(1..1), owns person-nickname @card(0..1), owns person-skills @card(0..), plays contract:employee, plays contract:witnesses, plays employment:employee;
+  entity startup, sub company, owns startup-founded @card(1..1);
+  relation contract, relates employee @card(1..1), relates employer @card(1..1), relates witnesses @card(0..), owns contract-number @key, owns contract-salary @card(1..1);
+  relation employment, relates employee @card(1..1), relates employer @card(1..1), owns employment-since @card(1..1), owns employment-title @card(0..1);
+  fun colleagues($person: person) -> { person }: match $mine isa employment, links (employee: $person, employer: $c); $theirs isa employment, links (employee: $other, employer: $c); not { $other is $person; 
+}; return { $other };
+  fun head_count($company: company) -> integer: match $e isa employment, links (employer: $company); return count;

@@ -1,0 +1,234 @@
+Migrations: the models are the schema.
+
+The Rust models are the source of truth. A registry collects them into one schema; the
+generator diffs it against the snapshot of the last migration and writes the next
+forward-only file; the runner applies the files a database has not run, each exactly once.
+The reference is [`fundamental_typeql::migration`](crate::migration).
+
+TypeDB has no migration tool of its own, and `define` only adds. Fundamental writes the
+`redefine` and `undefine` a change needs, and refuses to guess: nothing is dropped or
+renamed on the evidence of a diff alone.
+
+# The workflow
+
+## 1. Register the models
+
+One function lists every model and function once. The crate's migration test and its
+migrate binary share it. This is the worked example's:
+
+```rust
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema};
+
+fn schema() -> TypeqlSchema {
+    TypeqlSchema::new()
+        .entity::<Person>()
+        .entity::<Company>()
+        .entity::<Startup>()
+        .relation::<Employment>()
+        .relation::<Contract>()
+        .function::<colleagues>()
+        .function::<head_count>()
+}
+
+// An entity or a relation brings the attribute types of its fields with it.
+let model = schema().model()?;
+assert!(model.labels().any(|label| label == "email"));
+# Ok::<(), TypeqlMigrationError>(())
+```
+
+## 2. Hold one test
+
+`tests/migrations.rs` holds a test named `the_models_are_their_migrations`. In CI it fails
+while the models declare what no file makes; `fun migrate generate` runs the same test to
+write the next file.
+
+```rust,no_run
+use fundamental_typeql::migration::{TypeqlMigrations, TypeqlSchema};
+
+# fn schema() -> TypeqlSchema { TypeqlSchema::new() }
+fn migrations() -> TypeqlMigrations {
+    TypeqlMigrations::new(schema(), concat!(env!("CARGO_MANIFEST_DIR"), "/migrations"))
+}
+
+// #[test]
+fn the_models_are_their_migrations() {
+    migrations().the_models_are_their_migrations();
+}
+```
+
+## 3. Generate
+
+After changing a model:
+
+```sh
+fun migrate generate add_nickname
+```
+
+It needs no database: the models are diffed against the snapshot. Two files change, and
+both are committed:
+
+```text
+migrations/
+  schema.tql                    the schema after the last file, and that file's checksum
+  typeql/
+    0001_init.up.tql            forward-only, one schema query a statement
+    0002_add_nickname.up.tql
+```
+
+A generated file is plain TypeQL, one statement a change, in an order the server accepts
+(attribute types, then relations and entities, then what they own and play, then
+functions). An excerpt of the example's `0001_init.up.tql`:
+
+```text
+# Generated from the models by `fun migrate generate`.
+
+define attribute email, value string @regex("^.+@.+$");
+
+define relation employment, relates employee @card(1..1), relates employer @card(1..1);
+
+define entity startup, sub company;
+
+define person owns email @unique @card(1..1);
+
+define person plays employment:employee;
+```
+
+## 4. Declare the database in the migrate binary
+
+Beside any other engine, in `src/bin/migrate.rs`:
+
+```text
+fundamental::migrator::migrate_main! {
+    app = "main",
+    migrations_dir = "apps/main/migrations",
+    guard = MigrationGuard::unenforced(),
+    typeql = (connect_typedb(app).await?, my_app::graph::schema),
+}
+```
+
+`typeql` takes a pool and the registry function. See
+[`migrate_main!`](macro@fundamental_macros::migrate_main).
+
+## 5. Run
+
+| Command | For TypeDB |
+|---|---|
+| `fun migrate generate <name>` | Writes the next file and the snapshot from the models. |
+| `fun migrate apply` | Runs the files the database's ledger does not name, in order. Running it again runs nothing. |
+| `fun migrate status` | Lists each migration: `applied`, with its time and checksum, or `pending`. |
+| `fun migrate check` | Refuses models no file makes (`TYPEQL_MIG_005`, listing the statements) and files not applied (`MIGRATE_008`); reports the statements the live schema is short of. |
+| `fun migrate verify` | Checks that the models, the snapshot and the files agree. Nothing is replayed. |
+| `fun migrate list` | Lists the files, under the engine `typeql`. |
+| `fun migrate create <name> --engine typeql` | Writes an empty, numbered file to fill in by hand. |
+
+An app can also apply its files itself when it starts:
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::TypeqlPool;
+# use fundamental_typeql::migration::TypeqlMigrationError;
+# async fn sample(pool: &TypeqlPool) -> Result<(), TypeqlMigrationError> {
+let applied: Vec<String> = migrations().apply(pool).await?;
+// What would still turn the database into the models: empty when it is what they declare.
+let drift = migrations().drift(pool).await?;
+assert!(drift.is_empty());
+# let _ = applied;
+# Ok(())
+# }
+```
+
+# What does not apply to TypeDB
+
+| Command | Why |
+|---|---|
+| `fun migrate resolve <name>` | Refused (`MIGRATE_TYPEQL_002`). A file's statements and its ledger row commit in one transaction, so a failed migration applied nothing and there is nothing to settle: fix what refused it and run `apply` again. |
+| `fun migrate regenerate`, `fun migrate rebase` | Rewrite SQL files only. The TypeDB test says so and checks the models against the files as they are; a TypeDB change goes in a new file. |
+| down migrations | There are none. A file is forward-only; undo a change with a new migration. |
+
+# How a file is applied
+
+Every statement of a file and the ledger row that records it are one schema transaction:
+both commit, or neither. The ledger is a `fundamental-migration` entity in the database
+itself, and labels starting with `fundamental-` are the framework's own
+(`TYPEQL_MIG_002`).
+
+- **Exactly once.** TypeDB gives one schema transaction at a time the schema lock. An
+  instance that finds it held waits (ten minutes by default,
+  [`lock_wait`](crate::migration::TypeqlMigrator::lock_wait)), then reads the ledger again
+  under the lock. Several instances starting at once apply each file once.
+- **A file never changes.** Each applied file's checksum is recorded, and a file edited
+  after it ran refuses the whole run (`TYPEQL_MIG_009`). Put the change in a new file.
+- **A failure leaves nothing.** A refused statement or commit names the migration, the
+  step and the statement (`TYPEQL_MIG_010`); the schema and the ledger are as they were.
+
+# Safety tiers
+
+Every statement has a [`SafetyTier`](crate::migration::SafetyTier), and a generated file
+says it in a comment above each statement that is not safe. Read those before applying.
+
+| Tier | What | Examples |
+|---|---|---|
+| **safe** | adds something nothing stored can contradict | a new type, an optional ownership, a new role |
+| **review** | the stored data may refuse it, or queries must follow it | a cardinality or a constraint tightened, a rename |
+| **destructive** | an `undefine` | a type, an ownership or a role that was retired |
+
+A review step is checked against the data by the server: a cardinality tightened below
+what an instance owns refuses the commit, and nothing of the file is applied. A
+destructive step is generated only for what was declared retired, and the server refuses
+it while instances exist.
+
+# Renames and retirements
+
+A diff cannot tell a rename from a drop and an add, so a label that disappears from the
+models is never dropped on that evidence. The generator refuses (`TYPEQL_MIG_004`) until
+the models say what happened, beside what changed:
+
+```rust
+use fundamental_macros::Entity;
+use fundamental_typeql::migration::{SchemaModel, TypeqlMigrationError, TypeqlSchema};
+
+/// Was `user`, with a `user-id`; it gave up its fax number on purpose.
+#[derive(Entity)]
+#[entity(was = "user", retired(owns = ["user-fax"]))]
+struct Person {
+    #[entity(id, was = "user-id")]
+    id: String,
+}
+
+let schema = TypeqlSchema::new().entity::<Person>();
+assert!(schema.model().is_ok());
+# Ok::<(), TypeqlMigrationError>(())
+```
+
+| Said with | Meaning | The migration |
+|---|---|---|
+| `#[entity(was = "…")]`, `#[relation(was = "…")]` on the struct | the type had this label | renames it; its instances keep their data |
+| `was = "…"` on a field | the field's own attribute type had this label | renames it |
+| `#[attribute(was = "…")]` | a shared attribute type had this label | renames it, for every owner |
+| `#[relation(role(Player), was = "…")]` | the role had this name | renames it |
+| `retired(owns = ["label", …])` on the struct | the type no longer owns these, on purpose | drops the ownership |
+| `#[relation(retired(roles = ["role", …]))]` | the relation no longer relates these | drops the role |
+| [`TypeqlSchema::retired`](crate::migration::TypeqlSchema::retired) in the registry | a whole type is gone, with no model left to say so | drops the type |
+| [`TypeqlSchema::retired_function`](crate::migration::TypeqlSchema::retired_function) | a function is gone | undefines it |
+
+A declaration stays after its migration is written. It does nothing once the snapshot has
+caught up, and keeps a database that is several migrations behind explained.
+
+# What the server will not do
+
+Some changes need the data to move first, in a migration written by hand
+(`fun migrate create <name> --engine typeql`, then `fun migrate generate baseline` to
+record the snapshot once the files make the models' schema):
+
+- a type with instances cannot be removed (`SVL46`);
+- an ownership or a played role that is in use cannot be removed (`SVL51`);
+- an attribute type's value type cannot change (`SVL50`).
+
+# In a test
+
+A test needs no files: [`TypeqlPool::definition`](crate::TypeqlPool::definition) declares
+the models directly, as [`repositories`](crate::guide::repositories) shows. It is not a migration
+and never changes or removes a type.

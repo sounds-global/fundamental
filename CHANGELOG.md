@@ -91,6 +91,20 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- `fundamental_typeql_memory` (umbrella feature `typeql-memory`, for `[dev-dependencies]`):
+  TypeDB 3.15.0's own engine run inside the test process as a `Backend`.
+  `MemoryTypedb::new()?.pool()` is a `TypeqlPool` on an empty database of its own. Repositories,
+  relations, typed queries, hand-written TypeQL, functions, transactions and migrations run on it
+  with no server, with the server's error codes, conflicts, schema lock and timeouts.
+  `MemoryTypedb::connections` builds `TypeqlConnections` for named domains. The TypeDB suites run
+  every case on both the memory backend and the pinned container; a differential test replays
+  generated sequences on both and compares every answer and error code; a version test fails
+  when the engine, the driver and the container image are not one version.
+- `rustls-pemfile` (RUSTSEC-2025-0134) is permitted in the lockfile only where TypeDB's driver or
+  engine brings it; builds without the `typeql` feature still link none.
+- `fundamental_typeql::guide`: the TypeDB guide as rustdoc pages (setup, modelling, repositories,
+  typed queries, hand-written TypeQL, migrations, operations, testing, errors, coming from SQL
+  and CQL), with a worked example in `crates/typeql/examples/people_and_companies`.
 - Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
   compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
   and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot

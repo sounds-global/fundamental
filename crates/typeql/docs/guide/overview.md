@@ -1,0 +1,52 @@
+The guide to TypeDB in Fundamental: from a first model to a migrated, observed database.
+
+The reference is the rustdoc of each item; this guide is the path through it. Every sample
+is compiled with the crate's doctests, and is an excerpt of one worked example,
+`crates/typeql/examples/people_and_companies`, whose tour runs against a real server in
+`crates/typeql/tests/the_guide_examples_hold.rs`:
+
+```sh
+docker run -d -p 1729:1729 typedb/typedb:3.15.0
+cargo run --example people_and_companies -p fundamental_typeql
+```
+
+# When to choose TypeDB
+
+Fundamental stores models in three engines, and an app may use all of them at once: each
+model names its engine by the derive it carries.
+
+| Choose | When the data is | Because |
+|---|---|---|
+| SQL (`#[derive(Model)]`, `#[model(sql)]`) | rows that change together: accounts, orders, ledgers | distributed relational transactions over tables |
+| CQL (`#[derive(Model)]`, `#[model(cql)]`) | written fast and read by a known key: events, time series, counters | wide-column partitions, tunable consistency, no joins |
+| TypeDB (`#[derive(Entity)]`, `#[derive(Relation)]`) | things and what ties them: who works where, who may see what, what depends on what | relations are first-class, with named roles and any number of players; types inherit; a query follows relations to any depth, and a function may recurse |
+
+TypeDB is the engine for a domain whose questions are about connections. Its schema says
+more than a table can: a role is played only by the types that declare it, a cardinality
+is held at every commit, and a subtype is everything its supertype is. What it is not is a
+place for the framework's own bookkeeping, or for bulk rows nobody relates to anything.
+
+# The pages
+
+1. [`setup`]: the feature, the `[database.typeql]` settings, named connections, TLS and
+   credentials.
+2. [`modelling`]: entities, attributes, keys, cardinality, constraints, relations and their
+   roles, inheritance, typed ids, and what the compiler catches.
+3. [`repositories`]: storing and reading entities and relations, and transactions.
+4. [`queries`]: typed queries: filters, traversals, joins, sorting, paging, aggregates and
+   groups.
+5. [`hand_written`]: TypeQL written by hand with `typeql!`, typed answers, and functions.
+6. [`migrations`]: the models as the schema: generating, applying and checking migrations.
+7. [`operations`]: metrics, slow queries, tracing, timeouts, credential rotation and health.
+8. [`testing`]: a real server for tests, one database a test.
+9. [`errors`]: every error code, what it means and what to do.
+10. [`coming_from_sql_and_cql`]: what maps to what, and what is different on purpose.
+
+# Coming in this release
+
+Three parts of TypeDB support are still being built, and are not described yet. Each has a
+marked placeholder where it will be documented:
+
+- the in-process test backend, in [`testing`];
+- encrypted fields, in [`modelling`];
+- soft delete, in [`repositories`].

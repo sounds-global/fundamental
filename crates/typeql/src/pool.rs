@@ -371,7 +371,7 @@ impl TypeqlPool {
     /// As [`define`](Self::define) for an entity: safe to repeat, and not a migration. A
     /// relation needs nothing of the entities that play its roles, while an entity that plays
     /// a role needs the relation: define the relation first, or everything together with
-    /// [`schema`](Self::schema).
+    /// [`definition`](Self::definition).
     ///
     /// # Errors
     /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a

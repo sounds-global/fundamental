@@ -7,7 +7,8 @@
 
 A developer-friendly Rust framework for building production systems. Fundamental
 gives you one consistent way to define domain models, typed identifiers, errors,
-and validation; to persist them across YugabyteDB (its YSQL and YCQL APIs) and offline SQLite;
+and validation; to persist them across YugabyteDB (its YSQL and YCQL APIs), TypeDB and
+offline SQLite;
 and to connect everything with configuration, localization, field-level
 encryption, secrets, and NATS messaging. Each is a first-class, observable building
 block rather than a bolt-on.
@@ -100,6 +101,7 @@ door; the building blocks live in focused crates you can also depend on directly
 | [`fundamental_db`] | Abstract, compile-time-safe database traits (repositories, transactions, migrations) |
 | [`fundamental_sql`] | YugabyteDB YSQL adapter (distributed, PostgreSQL-compatible SQL) |
 | [`fundamental_cql`] | YugabyteDB YCQL adapter (wide-column, Cassandra-compatible, high throughput) |
+| [`fundamental_typeql`] | TypeDB adapter (entities, relations and their roles, inheritance; typed queries, checked TypeQL and functions). Start at its `guide` module |
 | [`fundamental_offline`] | Offline SQLite: native everywhere, IndexedDB-backed on `wasm32` |
 | [`fundamental_config`] | Type-safe, multi-source configuration |
 | [`fundamental_encryption`] | Field-level encryption with key rotation |
@@ -135,6 +137,7 @@ door; the building blocks live in focused crates you can also depend on directly
 [`fundamental_db`]: crates/database
 [`fundamental_sql`]: crates/sql
 [`fundamental_cql`]: crates/cql
+[`fundamental_typeql`]: crates/typeql
 [`fundamental_offline`]: crates/offline
 [`fundamental_config`]: crates/config
 [`fundamental_encryption`]: crates/encryption

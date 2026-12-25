@@ -1,0 +1,312 @@
+Hand-written TypeQL: `typeql!`, typed answers, and functions.
+
+What the typed builder cannot say is written as TypeQL, and stays checked.
+[`typeql!`](crate::typeql!) holds a query to TypeDB's grammar while the crate compiles,
+takes every label from the models, and binds every value.
+[`TypeqlPool::query`](crate::TypeqlPool::query) and
+[`TypeqlTransaction::query`](crate::TypeqlTransaction::query) run it, and read the answer
+into types.
+
+# A query
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::{TypeqlPool, TypeqlResult};
+use fundamental_typeql::{TypeqlRow, typeql};
+
+/// A person with one of their employments, as the query selects them.
+#[derive(TypeqlRow, Debug, PartialEq)]
+struct Employed {
+    p: Person,
+    since: i64,
+    title: Option<String>,
+}
+
+# async fn sample(pool: &TypeqlPool) -> TypeqlResult<()> {
+let from = 2020_i64;
+let query = typeql! {
+    match
+        $p isa {Person};
+        $e isa {Employment}, links ({Employment::employee}: $p), has {Employment::since} $since;
+        $since >= {from};
+        try { $e has {Employment::title} $title; };
+    select $p, $since, $title;
+    sort $since;
+};
+let rows: Vec<Employed> = pool.query(&query).rows().await?;
+# let _ = rows;
+# Ok(())
+# }
+```
+
+## What `{…}` means
+
+A `{…}` holding Rust is read by where it stands:
+
+| Where | It is | Example | Becomes |
+|---|---|---|---|
+| after `isa`, `has`, `sub`, `owns`, `label`, and the `.` of a fetched attribute | a **label** | `{Person}`, `{Email}`, `{Person::name}` | `person`, `email`, `person-name` |
+| before a `:`, and after `relates` | a **role** | `{Employment::employee}` | `employee` |
+| before a `(` | a **function** | `{colleagues}` | `colleagues` |
+| everywhere else | a **value**, bound | `{from}`, `{age + 1}` | `$bound_0` |
+
+A label follows its model: rename a field, and the query follows or stops compiling. A
+value is any Rust expression of a type a model field can be, or a `&str`. It never becomes
+query text: it travels beside the query, and
+[`to_typeql`](crate::TypedQuery) shows the text as it is sent, with a `given` stage that
+declares each bound variable.
+
+## What is checked
+
+While the crate compiles:
+
+- the syntax, by the grammar of the pinned TypeDB, with the parser's own message;
+- every path: `{Persn}` is an unknown type, `{Person::nmae}` an unknown field;
+- every value: a type TypeDB cannot hold does not compile;
+- that it is no schema query: `define`, `redefine` and `undefine` belong to
+  [`migrations`](crate::guide::migrations);
+- the variables of the last `select` or `reduce`, which the query's type keeps, so a row
+  struct that reads another does not compile.
+
+What is not checked until the query runs is what only the database knows: that a variable
+holds what its field reads it as. A row that does not fit is refused as
+[`TypeqlError::Column`](crate::TypeqlError::Column), naming the variable.
+
+## What cannot be written in tokens
+
+The query is lexed by Rust first, so a `'single-quoted'` string, a `#` comment (write
+`//`) and a string escape Rust refuses cannot be written. Hand such a query over as a
+string, with its values by name; it is checked by the grammar all the same, and its labels
+are written out:
+
+```rust
+use fundamental_typeql::typeql;
+
+let part = "b";
+let query = typeql!(
+    "match $p isa person, has email $mail; $mail like '^[a-z]+@'; $mail contains $part; # one
+     select $p;",
+    part = part,
+);
+assert_eq!(query.bindings().len(), 1);
+```
+
+## A caution: no bare constant comparison
+
+> TypeDB 3.15.0 crashes on a query that contains a bare comparison of constants, such as
+> `1 == 0;`: a statement that compares two literals and names no variable. The server goes
+> down, and every connection to it with it. Never send one, by hand or built at run time.
+> To match nothing, compare a variable (`$p has {Person::id} == {id}` with an id nobody
+> has), or do not run the query at all.
+
+# Reading the answer
+
+A pending query is awaited for its whole [`Answer`](crate::Answer), or read into types:
+
+| Method | Reads | Into |
+|---|---|---|
+| [`rows`](crate::PendingQuery::rows) | each answer row, by variable name | a `#[derive(TypeqlRow)]` struct |
+| [`tuples`](crate::PendingQuery::tuples) | each answer row, in the order the query selects | a tuple |
+| [`documents`](crate::PendingQuery::documents) | each document of a `fetch` | any `serde::Deserialize` type |
+
+A field or a tuple element is a value (`String`, `i64`, a `#[derive(Attribute)]`
+newtype, …) for a variable that holds an attribute or a value, an entity or relation model
+for one that holds an instance, or an `Option` of either for a variable a `try` may leave
+unbound. A row field is read from the variable of its name;
+`#[row(variable = "…")]` names another.
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::{TypeqlPool, TypeqlResult, typeql};
+# async fn sample(pool: &TypeqlPool) -> TypeqlResult<()> {
+let query = typeql! {
+    match $p isa {Person}, has {Person::name} $n, has {Email} $mail;
+    select $n, $mail;
+    sort $n;
+    limit 2;
+};
+let named: Vec<(String, Email)> = pool.query(&query).tuples().await?;
+# let _ = named;
+# Ok(())
+# }
+```
+
+## A nested fetch
+
+A `fetch` shapes each answer as a document, and a subquery in it nests a list. The
+document is read into any type that deserializes from it; one that does not fit is refused
+as [`TypeqlError::Document`](crate::TypeqlError::Document), naming the path that failed
+(`jobs[0].since`).
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::{TypeqlPool, TypeqlResult, typeql};
+use serde::Deserialize;
+
+/// A person with their employments, as the `fetch` shapes them.
+#[derive(Deserialize, Debug, PartialEq)]
+struct Profile {
+    name: String,
+    age: Option<i64>,
+    jobs: Vec<Job>,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Job {
+    company: String,
+    since: i64,
+}
+
+# async fn sample(pool: &TypeqlPool) -> TypeqlResult<()> {
+let query = typeql! {
+    match $p isa {Person}, has {Person::name} $n;
+    sort $n;
+    fetch {
+        "name": $n,
+        "age": $p.{Person::age},
+        "jobs": [
+            match
+                $e isa {Employment}, links ({Employment::employee}: $p, {Employment::employer}: $c);
+                $e has {Employment::since} $s;
+                $c has {Company::name} $cn;
+            sort $s;
+            fetch { "company": $cn, "since": $s };
+        ],
+    };
+};
+let profiles: Vec<Profile> = pool.query(&query).documents().await?;
+# let _ = profiles;
+# Ok(())
+# }
+```
+
+# Writes
+
+A query whose stages insert, put, update or delete runs in a write transaction. On a pool
+that is a transaction of its own, committed, and run again on a conflict; inside a
+transaction it joins it.
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::{TypeqlPool, TypeqlResult, typeql};
+# async fn sample(pool: &TypeqlPool) -> TypeqlResult<()> {
+let (who, age) = ("cy", 29_i64);
+let aged = typeql! {
+    match $p isa {Person}, has {Person::id} == {who};
+    insert $p has {Person::age} {age};
+};
+pool.query(&aged).await?;
+# Ok(())
+# }
+```
+
+After `has` and its attribute type, a value is what the attribute holds:
+`has {Person::age} {age}` is sent as `has person-age == $bound_1`.
+
+A [`Query`](crate::Query) is the unchecked form: TypeQL text built at run time, with
+values bound by name (`Query::new("…").bind("name", value)`). Prefer `typeql!`; a `Query`
+is for text that is only known when the program runs. A schema query handed to a pool is
+refused either way ([`SchemaQuery`](crate::TypeqlError::SchemaQuery)).
+
+# Functions
+
+A TypeDB function is a query with a name, arguments and a return, stored in the schema,
+and it may call itself. In Fundamental it is a Rust signature with a `typeql!` body,
+declared with `#[typeql::function]` (the attribute is
+[`fundamental_typeql::function`](macro@crate::function)). The domain declares two:
+`colleagues`, which answers a stream of people, and `head_count`, which answers one
+number.
+
+```rust
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+use fundamental_typeql::TypeqlFunction;
+
+assert_eq!(
+    head_count::definition(),
+    "fun head_count($company: company) -> integer:\n\
+     match $e isa employment, links (employer: $company);\n\
+     return count;"
+);
+```
+
+Each argument is a variable of the body (`$company`). An argument and a returned type is a
+value, a `#[derive(Attribute)]` newtype or a model, and the return type says how many
+answers there are:
+
+| Return type | In TypeQL | The body ends in |
+|---|---|---|
+| `Stream<T>` | `-> { T }` | `return { $x };` |
+| `T`, `Option<T>` | `-> T` | `return first $x;`, `return last $x;`, or a reduction such as `return count;` |
+| `bool` | `-> boolean` | `return check;` |
+| a tuple, `Stream<(A, B)>` | several values an answer | `return { $a, $b };` |
+
+The body is checked as `typeql!` checks a query, and its `return` is held to the
+signature. It binds no value: what it needs, it takes as an argument.
+
+## One name, three uses
+
+The function's name is three things:
+
+1. **A schema object.** Register it with
+   [`TypeqlSchema::function`](crate::migration::TypeqlSchema::function), and migrations
+   define it, redefine it when its signature or body changes, and undefine it once it is
+   retired.
+2. **An `async fn`** that calls it on a pool or in a transaction, its arguments bound. A
+   `Stream` answers a `Vec`.
+3. **`{name}` inside `typeql!`**, for a query that calls it.
+
+```rust,no_run
+# mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }
+# use domain::*;
+# use fundamental_typeql::{TypeqlPool, TypeqlResult, typeql};
+# async fn sample(pool: &TypeqlPool, ada: Person, acme: Company) -> TypeqlResult<()> {
+let mates: Vec<Person> = colleagues(pool, &ada).await?;
+let employed: i64 = head_count(pool, &acme).await?;
+
+// In a transaction, a function sees what the transaction wrote.
+let hired = Employment {
+    employee: PersonId("cy".to_owned()),
+    employer: acme.id.clone(),
+    since: 2025,
+    title: None,
+};
+let counted = pool
+    .transaction(async |tx| {
+        tx.relations::<Employment>().insert(&hired).await?;
+        head_count(tx, &acme).await
+    })
+    .await?;
+
+// Called inside a query: the names of everyone who works with Bob.
+let who = "bob";
+let query = typeql! {
+    match
+        $p isa {Person}, has {Person::id} == {who};
+        let $mate in {colleagues}($p);
+        $mate has {Person::name} $n;
+    select $n;
+    sort $n;
+};
+let names: Vec<(String,)> = pool.query(&query).tuples().await?;
+# let _ = (mates, employed, counted, names);
+# Ok(())
+# }
+```
+
+A function that recurses through a negation, a reduction or a single return cannot be
+stratified, and the schema that holds it is refused when its transaction commits
+([`FunctionRecursion`](crate::TypeqlError::FunctionRecursion)).
+
+# What the compiler catches
+
+- a query that is not TypeQL, with the parser's message;
+- a label no model declares, and a value TypeDB cannot hold;
+- a schema query written by hand;
+- a row struct that reads a variable the query does not select;
+- a function whose `return` is not its signature, or whose signature names a type TypeQL
+  cannot.
