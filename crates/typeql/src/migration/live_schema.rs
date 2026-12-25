@@ -9,7 +9,8 @@ use crate::TypeqlPool;
 /// (the migration ledger): what the application's models are compared with.
 ///
 /// It is read through [`Backend::schema`](crate::Backend::schema) as TypeQL text and parsed
-/// by the official TypeQL parser.
+/// by the official TypeQL parser, with each value a constraint names read as the server
+/// prints it ([`SchemaModel::parse_live`]).
 ///
 /// ```no_run
 /// # use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema, live_schema};
@@ -26,5 +27,5 @@ use crate::TypeqlPool;
 #[instrument(level = "debug", skip(pool), err(level = "debug", Debug))]
 pub async fn live_schema(pool: &TypeqlPool) -> Result<SchemaModel, TypeqlMigrationError> {
     let text = pool.schema().await?;
-    Ok(SchemaModel::parse(&text)?.without_reserved())
+    Ok(SchemaModel::parse_live(&text)?.without_reserved())
 }

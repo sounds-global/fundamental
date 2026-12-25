@@ -231,7 +231,7 @@ impl TypeqlDefinition {
     /// defined as new and the server refuses the ones it has.
     async fn live_functions(&self) -> TypeqlResult<BTreeMap<String, String>> {
         let text = self.pool.schema().await?;
-        match SchemaModel::parse(&text) {
+        match SchemaModel::parse_live(&text) {
             Ok(model) => Ok(model.functions),
             Err(unread) => {
                 // By its code: the refusal quotes schema text.

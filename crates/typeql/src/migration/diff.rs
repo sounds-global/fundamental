@@ -878,7 +878,7 @@ mod tests {
             &[
                 ("define attribute id @abstract, value string;", Safe),
                 (
-                    "define attribute since @independent, value datetime @range(2000-01-01T00:00:00..);",
+                    "define attribute since @independent, value datetime @range(2000-01-01T00:00:00.000000000..);",
                     Safe,
                 ),
                 ("define attribute page-id, sub id;", Safe),

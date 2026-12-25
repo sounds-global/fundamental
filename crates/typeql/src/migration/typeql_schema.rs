@@ -292,7 +292,8 @@ impl TypeqlSchema {
     /// # Errors
     /// [`TypeqlMigrationError::Reserved`] for a label under
     /// [`RESERVED_PREFIX`], and [`TypeqlMigrationError::InvalidSchema`] when a label cannot
-    /// be one, one label is declared two ways, a `@regex` is one its literal cannot hold, a type names one that is not registered (its
+    /// be one, one label is declared two ways, a `@regex` is one its literal cannot hold, a string a `@values` or a `@range` names is
+    /// one TypeDB cannot print back, a type names one that is not registered (its
     /// supertype, an attribute it owns, a role it plays or specialises), supertypes form a
     /// cycle, a relation has no role, a label is both declared and retired or renamed
     /// away, a label ciphertexts are bound to is renamed, or a function's definition is not TypeQL, is registered twice under one name, or
@@ -947,6 +948,26 @@ mod tests {
         assert_eq!(label, "code");
         assert!(
             reason.starts_with("it declares a `@regex` that cannot be written"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_listed_value_registered_by_hand_that_typedb_cannot_print_back_is_refused() {
+        let trailing = AttributeType {
+            label: "code",
+            constraints: &[ValueConstraint::Values(&[r#""C:\\""#])],
+            ..NAME
+        };
+        let refused = schema()
+            .attribute_type(trailing)
+            .model()
+            .expect_err("refused");
+        assert_eq!(refused.error_code(), "TYPEQL_MIG_001");
+        let (label, reason) = invalid_in(&schema().attribute_type(trailing));
+        assert_eq!(label, "code");
+        assert!(
+            reason.starts_with(r#"it declares the value "C:\\": "#),
             "{reason}"
         );
     }

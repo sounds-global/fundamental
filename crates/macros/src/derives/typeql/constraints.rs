@@ -112,7 +112,13 @@ impl Parse for Literal {
         };
         let literal: Lit = input.parse()?;
         let written = match &literal {
-            Lit::Str(text) if sign.is_empty() => StringLiteral(&text.value()).to_string(),
+            Lit::Str(text) if sign.is_empty() => {
+                let value = text.value();
+                // What TypeDB would print as text it cannot read back is refused here.
+                StringLiteral::check(&value)
+                    .map_err(|refusal| syn::Error::new_spanned(text, refusal))?;
+                StringLiteral(&value).to_string()
+            }
             Lit::Int(number) => format!("{sign}{}", number.base10_digits()),
             Lit::Float(number) => format!("{sign}{}", number.base10_digits()),
             Lit::Bool(flag) if sign.is_empty() => flag.value.to_string(),
@@ -166,6 +172,23 @@ mod tests {
     fn values_are_written_as_typeql_literals() {
         let tokens = written(&parse_quote!(#[entity(values("draft", 3, true))])).expect("parsed");
         assert!(tokens.contains(r#""\"draft\"" , "3" , "true""#), "{tokens}");
+    }
+
+    #[test]
+    fn a_value_keeps_a_backslash_and_one_before_a_quote_or_at_the_end_is_refused() {
+        let tokens =
+            written(&parse_quote!(#[entity(values(r"C:\temp", r#"a\\"b"#))])).expect("parsed");
+        assert!(tokens.contains(r#""\"C:\\\\temp\"""#), "{tokens}");
+        let refused = written(&parse_quote!(#[entity(values(r#"a\"b"#))])).expect_err("refused");
+        assert!(
+            refused.to_string().contains("before a double quote"),
+            "{refused}"
+        );
+        let refused = written(&parse_quote!(#[entity(range(max = r"z\"))])).expect_err("refused");
+        assert!(
+            refused.to_string().contains("cannot end in one backslash"),
+            "{refused}"
+        );
     }
 
     #[test]

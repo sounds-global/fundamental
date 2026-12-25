@@ -12,6 +12,7 @@ use typeql::{Definable, Label, TypeRef, TypeRefAny};
 
 use super::attribute_model::AttributeModel;
 use super::constraints::Constraints;
+use super::dialect::Dialect;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::owns_model::OwnsModel;
@@ -33,9 +34,15 @@ const VALUE_TYPES: [ValueType; 9] = [
 
 type Parsed<T> = Result<T, TypeqlMigrationError>;
 
-/// The model of the `define` query `text`. See [`SchemaModel::parse`].
-pub(crate) fn parse_schema(text: &str) -> Parsed<SchemaModel> {
-    let body = without_comments(text);
+/// The model of the `define` query `text`, whose literals are spelled in `dialect`. See
+/// [`SchemaModel::parse`] and [`SchemaModel::parse_live`].
+pub(crate) fn parse_schema(text: &str, dialect: Dialect) -> Parsed<SchemaModel> {
+    let body = match dialect {
+        Dialect::Written => without_comments(text),
+        // The server prints no comment, and prints a line break of a string as one: a line
+        // that starts with `#` may be the rest of a value.
+        Dialect::Printed => text.to_owned(),
+    };
     if body.trim().is_empty() {
         return Ok(SchemaModel::default());
     }
@@ -57,7 +64,25 @@ pub(crate) fn parse_schema(text: &str) -> Parsed<SchemaModel> {
             other => return Err(unparsable(format!("`{other}` declares no type"))),
         }
     }
-    Ok(model)
+    Ok(spelled(model, dialect))
+}
+
+/// `model`, read from `dialect` text, with each constraint's literals in the one spelling a
+/// model holds.
+fn spelled(mut model: SchemaModel, dialect: Dialect) -> SchemaModel {
+    let of_attributes = model
+        .attributes
+        .values_mut()
+        .map(|attribute| &mut attribute.constraints);
+    let of_ownerships = model
+        .objects
+        .values_mut()
+        .flat_map(|object| object.owns.values_mut())
+        .map(|owned| &mut owned.constraints);
+    for constraints in of_attributes.chain(of_ownerships) {
+        *constraints = std::mem::take(constraints).read(dialect);
+    }
+    model
 }
 
 /// `text` without its `#` comment lines.
@@ -306,6 +331,45 @@ fn value_type(named: &NamedType, label: &str) -> Parsed<ValueType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model of `text`, written for TypeDB to read.
+    fn parse_schema(text: &str) -> Parsed<SchemaModel> {
+        super::parse_schema(text, Dialect::Written)
+    }
+
+    #[test]
+    fn a_value_is_read_as_its_dialect_spells_it_and_held_in_one_spelling() {
+        // The value `C:\temp`, a quote, a line break whose next line looks like a comment,
+        // and numbers the developer spelled their own way.
+        let written = "define attribute path, value string \
+            @values(\"C:\\\\temp\", \"q\\\"t\", \"a\\n# b\");\n\
+            # a comment\n\
+            attribute ratio, value double @range(0.50..1e3);";
+        let printed = "define\n\nattribute path,\n value string \
+            @values(\"C:\\temp\", \"q\\\"t\", \"a\n# b\");\n\
+            attribute ratio,\n value double @range(0.5..1000.0);";
+        let model = parse_schema(written).expect("parsed");
+        assert_eq!(
+            super::parse_schema(printed, Dialect::Printed).expect("parsed"),
+            model
+        );
+        assert_eq!(
+            model.attributes["path"].constraints.values.as_deref(),
+            Some(
+                &[
+                    r#""C:\\temp""#.to_owned(),
+                    r#""q\"t""#.to_owned(),
+                    r#""a\n# b""#.to_owned()
+                ][..]
+            )
+        );
+        let range = Some((Some("0.5".to_owned()), Some("1000.0".to_owned())));
+        assert_eq!(model.attributes["ratio"].constraints.range, range);
+        assert_eq!(
+            parse_schema(&model.to_string()).expect("parsed again"),
+            model
+        );
+    }
 
     /// A schema as TypeDB 3.15 answers it, layout included.
     const FROM_THE_SERVER: &str = r#"define

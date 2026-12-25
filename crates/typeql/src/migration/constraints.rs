@@ -1,6 +1,8 @@
 //! [`Constraints`]: the value constraints of an attribute type or of one ownership.
 
-use fundamental_core::model::typeql::{RegexLiteral, SealedField, ValueConstraint};
+use fundamental_core::model::typeql::{RegexLiteral, SealedField, StringLiteral, ValueConstraint};
+
+use super::dialect::Dialect;
 
 /// The value constraints in force at one place, at most one of each category, as TypeDB
 /// holds them.
@@ -8,9 +10,9 @@ use fundamental_core::model::typeql::{RegexLiteral, SealedField, ValueConstraint
 pub(crate) struct Constraints {
     /// The `@regex` pattern, as the regex engine reads it.
     pub(crate) regex: Option<String>,
-    /// The `@values` literals, each as TypeQL writes it.
+    /// The `@values` literals, each in the one spelling [`Dialect::literal`] gives it.
     pub(crate) values: Option<Vec<String>>,
-    /// The `@range` bounds, each a TypeQL literal; a missing one is open.
+    /// The `@range` bounds, each a literal spelled as a value is; a missing one is open.
     pub(crate) range: Option<(Option<String>, Option<String>)>,
 }
 
@@ -18,8 +20,9 @@ impl Constraints {
     /// The constraints a model declares.
     ///
     /// Refused, by what is wrong as it follows the name of what declares them, when one
-    /// category is declared twice (TypeDB holds one annotation of each) or the literal of a
-    /// `@regex` cannot hold the pattern.
+    /// category is declared twice (TypeDB holds one annotation of each), the literal of a
+    /// `@regex` cannot hold the pattern, or a string of a `@values` or a `@range` is one
+    /// TypeDB cannot print back.
     pub(crate) fn of(declared: &[ValueConstraint]) -> Result<Self, String> {
         let mut constraints = Self::default();
         for constraint in declared {
@@ -47,7 +50,40 @@ impl Constraints {
                 "declares a `@regex` that cannot be written: {refusal}"
             ));
         }
-        Ok(constraints)
+        constraints.printable()?;
+        Ok(constraints.read(Dialect::Written))
+    }
+
+    /// The same constraints with each literal of `dialect` text in the one spelling a model
+    /// holds.
+    pub(crate) fn read(mut self, dialect: Dialect) -> Self {
+        for literal in self.literals_mut() {
+            *literal = dialect.literal(literal);
+        }
+        self
+    }
+
+    /// Every literal of the `@values` and the `@range`.
+    fn literals_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let values = self.values.iter_mut().flatten();
+        let bounds = self
+            .range
+            .iter_mut()
+            .flat_map(|(from, to)| from.iter_mut().chain(to.iter_mut()));
+        values.chain(bounds)
+    }
+
+    /// Refuses a string, as the developer wrote it, that TypeDB would print as text it
+    /// cannot read back.
+    fn printable(&mut self) -> Result<(), String> {
+        for literal in self.literals_mut() {
+            let Some(Some(value)) = Dialect::Written.string(literal) else {
+                continue;
+            };
+            StringLiteral::check(&value)
+                .map_err(|refusal| format!("declares the value {literal}: {refusal}"))?;
+        }
+        Ok(())
     }
 
     /// Each category's name and its annotation as TypeQL writes it, `None` where there is none,
@@ -134,6 +170,50 @@ mod tests {
         );
         assert!(refused.contains("Write the quote bare"), "{refused}");
         assert!(Constraints::of(&[ValueConstraint::Regex("")]).is_err());
+    }
+
+    #[test]
+    fn a_declared_literal_is_held_as_the_server_prints_it() {
+        let constraints = Constraints::of(&[
+            ValueConstraint::Values(&["'draft'", r#""a\\b""#, "1e3"]),
+            ValueConstraint::Range {
+                from: Some("0.50"),
+                to: None,
+            },
+        ])
+        .expect("read");
+        assert_eq!(
+            constraints.written(),
+            r#" @values("draft", "a\\b", 1000.0) @range(0.5..)"#
+        );
+        let printed = Constraints {
+            values: Some(vec![r#""a\b""#.to_owned(), "1000.0".to_owned()]),
+            ..Constraints::default()
+        };
+        assert_eq!(
+            printed.read(Dialect::Printed).values,
+            Some(vec![r#""a\\b""#.to_owned(), "1000.0".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_string_typedb_cannot_print_back_is_refused_with_the_reason() {
+        let before_a_quote = [ValueConstraint::Values(&[r#""a\\\"b""#])];
+        let refused = Constraints::of(&before_a_quote).expect_err("refused");
+        assert!(
+            refused.starts_with(r#"declares the value "a\\\"b": "#),
+            "{refused}"
+        );
+        assert!(refused.contains("before a double quote"), "{refused}");
+        let at_the_end = [ValueConstraint::Range {
+            from: None,
+            to: Some(r#""z\\""#),
+        }];
+        let refused = Constraints::of(&at_the_end).expect_err("refused");
+        assert!(refused.contains("cannot end in one backslash"), "{refused}");
+        // Two backslashes are read back as two.
+        let even = [ValueConstraint::Values(&[r#""a\\\\\"b""#, r#""z\\\\""#])];
+        assert!(Constraints::of(&even).is_ok());
     }
 
     #[test]

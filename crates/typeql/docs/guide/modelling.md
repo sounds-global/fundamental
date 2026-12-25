@@ -64,6 +64,12 @@ and `$`. A double quote is written bare (`r#"^"\w+"$"#`); a backslash before one
 (`\"`) does not compile, because TypeDB reads `\"` in a `@regex` as the quote alone, and
 neither does an empty pattern or one that ends in a lone backslash.
 
+A value of `values` or `range` is the value itself: `values(r"C:\temp", "it's")` lists a
+path with one backslash. Two strings do not compile, because TypeDB prints the schema that
+holds them as text it cannot read back: one with a single backslash (or three, any odd run)
+right before a double quote, and one that ends in such a run. A number is compared as the
+server spells it, so `values(0.10, 1e3)` and `values(0.1, 1000.0)` are the same list.
+
 # Shared attribute types
 
 A field of a plain type is stored under a type of its owner's own. A newtype that derives
@@ -523,7 +529,8 @@ envelope for an attribute it selects by itself: see
 A model that cannot be a TypeDB type does not compile, and the error says why:
 
 - **Entities**: no id, two ids or an optional id; a `Vec` field, or a type TypeDB cannot
-  hold; `unique` on an `f64`; `regex` on a number, or one a `@regex` cannot hold; a reserved word as a label; both
+  hold; `unique` on an `f64`; `regex` on a number, or one a `@regex` cannot hold; a listed value TypeDB cannot print
+  back; a reserved word as a label; both
   `domain` and `connection`.
 - **Attributes**: a field of an abstract attribute type; a subtype that holds another
   value type than its supertype; an owner's own name for a shared type.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::attribute_model::AttributeModel;
+use super::dialect::Dialect;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::parse_schema::parse_schema;
@@ -14,8 +15,8 @@ use super::{RESERVED_PREFIX, TypeqlMigrationError};
 ///
 /// The same value is built three ways, so the three can be compared and diffed: from the
 /// registered models ([`TypeqlSchema::model`](super::TypeqlSchema::model)), from schema text
-/// ([`parse`](Self::parse): the snapshot file, or what the database answers), and from the
-/// live database ([`live_schema`](super::live_schema)).
+/// ([`parse`](Self::parse): the snapshot file; [`parse_live`](Self::parse_live): what a
+/// database answers), and from the live database ([`live_schema`](super::live_schema)).
 ///
 /// Its [`Display`](fmt::Display) is one `define` query declaring all of it, which
 /// [`parse`](Self::parse) reads back to an equal model:
@@ -42,17 +43,45 @@ pub struct SchemaModel {
 }
 
 impl SchemaModel {
-    /// The model of schema `text`: one `define` query, as the snapshot file holds it and the
-    /// database answers it. Lines starting with `#` are comments; empty text is the empty
+    /// The model of schema `text`: one `define` query written for TypeDB to read, as the
+    /// snapshot file holds it. Lines starting with `#` are comments; empty text is the empty
     /// schema.
     ///
-    /// An ownership or a role with no `@card` gets TypeDB's default, `@card(0..1)`.
+    /// An ownership or a role with no `@card` gets TypeDB's default, `@card(0..1)`. A value
+    /// a constraint names is held in one spelling, the server's, however the text spells it:
+    /// `1e3` is `1000.0`, and `'draft'` is `"draft"`.
+    ///
+    /// For the schema a database answers, use [`parse_live`](Self::parse_live): TypeDB does
+    /// not print a string the way it reads one.
     ///
     /// # Errors
     /// [`TypeqlMigrationError::Unparsable`] when the text is not TypeQL, is not a `define`,
     /// or declares what the model does not hold (a struct, a list ownership, `@cascade`, …).
     pub fn parse(text: &str) -> Result<Self, TypeqlMigrationError> {
-        parse_schema(text)
+        parse_schema(text, Dialect::Written)
+    }
+
+    /// The model of schema `text` as a TypeDB server printed it: what
+    /// [`TypeqlPool::schema`](crate::TypeqlPool::schema) answers.
+    ///
+    /// The server prints a string of a `@values` or a `@range` with each double quote
+    /// escaped and nothing else, so a backslash and a line break in it stand for themselves;
+    /// [`parse`](Self::parse) would read `"a\b"` as an `a` and a backspace. Nothing in the
+    /// text is a comment.
+    ///
+    /// ```
+    /// use fundamental_typeql::migration::SchemaModel;
+    ///
+    /// let printed = r#"define attribute path, value string @values("C:\temp");"#;
+    /// let written = r#"define attribute path, value string @values("C:\\temp");"#;
+    /// assert_eq!(SchemaModel::parse_live(printed)?, SchemaModel::parse(written)?);
+    /// # Ok::<(), fundamental_typeql::migration::TypeqlMigrationError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// As [`parse`](Self::parse).
+    pub fn parse_live(text: &str) -> Result<Self, TypeqlMigrationError> {
+        parse_schema(text, Dialect::Printed)
     }
 
     /// Whether it declares nothing.

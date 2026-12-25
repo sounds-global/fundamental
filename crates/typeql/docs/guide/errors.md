@@ -89,7 +89,7 @@ the runner:
 
 | Code | Variant | Meaning | What to do |
 |---|---|---|---|
-| `TYPEQL_MIG_001` | `InvalidSchema` | The registered models do not make one schema: a label declared two ways, a type named that is not registered, a `regex` registered by hand that a `@regex` cannot hold (empty, or a backslash before a double quote or at its end), or a rename of a label ciphertexts are bound to (a type with an encrypted field, or the field's attribute). | Fix the registry; the error names the label. Keep the label of what is encrypted. |
+| `TYPEQL_MIG_001` | `InvalidSchema` | The registered models do not make one schema: a label declared two ways, a type named that is not registered, a `regex` registered by hand that a `@regex` cannot hold (empty, or a backslash before a double quote or at its end), a string of a `values` or a `range` registered by hand that TypeDB cannot print back (an odd run of backslashes before a double quote or at its end), or a rename of a label ciphertexts are bound to (a type with an encrypted field, or the field's attribute). | Fix the registry; the error names the label. Keep the label of what is encrypted. |
 | `TYPEQL_MIG_002` | `Reserved` | A label starts with `fundamental-`, which is the ledger's. | Rename the model. |
 | `TYPEQL_MIG_003` | `Unparsable` | Schema text (a migration file or the snapshot) is not a `define` query the generator can read. | Fix the hand-written file; never edit the snapshot by hand. |
 | `TYPEQL_MIG_004` | `Refused` (409) | The models drop something without saying so; one line for each undeclared change. Nothing is generated. | Declare the rename (`was`) or the retirement (`retired`). |

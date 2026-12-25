@@ -469,7 +469,10 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
 ///   engine reads it (`regex = r"^\d+$"`). An empty pattern, one that ends in a lone backslash
 ///   and a backslash before a double quote do not compile: TypeDB reads `\"` in a `@regex`
 ///   as the quote alone, so write the quote bare.
-/// - `#[attribute(values("a", "b"))]` — the value is one of these.
+/// - `#[attribute(values("a", "b"))]` — the value is one of these. A string that holds one
+///   backslash (any odd run) right before a double quote, or ends in one, does not compile,
+///   here or as a bound of `range`: TypeDB prints the schema that holds it as text it cannot
+///   read back.
 /// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
 ///   be left out.
 ///

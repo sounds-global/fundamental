@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 mod regex;
 mod sealing;
+mod values;
 
 pub use regex::{
     a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
@@ -33,6 +34,10 @@ pub use sealing::{
     a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
     a_stored_field_that_became_encrypted_is_refused_and_moves_through_a_new_field,
     a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
+};
+pub use values::{
+    a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_a_define,
+    a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_its_migration,
 };
 
 /// Lists every case once, as a test that runs it with the pool `$with_pool` hands it.
@@ -65,6 +70,8 @@ macro_rules! migration_cases {
             a_regex_with_backslashes_constrains_what_is_written_after_a_define,
             a_regex_with_backslashes_constrains_what_is_written_after_its_migration,
             a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
+            a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_a_define,
+            a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_its_migration,
         }
 
         #[tokio::test(flavor = "multi_thread")]

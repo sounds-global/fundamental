@@ -121,6 +121,7 @@ mod applied_migration;
 mod attribute_model;
 mod constraints;
 mod declarations;
+mod dialect;
 mod diff;
 mod live_schema;
 mod migration_file;
