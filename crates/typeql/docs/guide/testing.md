@@ -261,12 +261,13 @@ That is held by tests, not by intent:
 - A database is a directory, in `/dev/shm` where the system has one and in the temporary
   directory otherwise, removed when the database is dropped. A test process that is killed
   (a timeout, `Ctrl-C`, an abort) drops nothing and leaves its directories behind, under
-  names that start with `fundamental-typeql-memory-`. Nothing sweeps them: `/dev/shm` is
-  memory, so remove them when no test is running, or they are gone at the next reboot.
-
-  ```sh
-  rm -rf /dev/shm/fundamental-typeql-memory-*
-  ```
+  names that start with `fundamental-typeql-memory-`. On Linux the next test process
+  removes them: a name says which process made the directory, and the first database a
+  process opens sweeps those whose process no longer exists, in `/dev/shm` and in the
+  temporary directory. A directory of a running process is never touched, so test
+  processes run side by side. Elsewhere (macOS, Windows) nothing tells whether a process
+  still runs and nothing is swept: the directories are in the temporary directory, which
+  the system clears.
 
 ## When to use the container still
 
