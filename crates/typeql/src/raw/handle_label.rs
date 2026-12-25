@@ -32,6 +32,39 @@ use fundamental_core::model::typeql::query::{
 /// let employment = <Employment as Queryable>::Fields::at(Var::slot(0));
 /// assert_eq!(HandleLabel::label(employment.employee()), "employee");
 /// ```
+///
+/// The handle of an encrypted field does not implement it, so `{Type::field}` of one does not
+/// compile. The label would be followed by a value, as in `has {Patient::diagnosis} == {text}`
+/// or `insert $p has {Patient::diagnosis} {text}`, and TypeDB holds only the ciphertext: the
+/// first matches nothing and the second stores the secret in clear. The envelope is selected
+/// by the attribute's label, written out.
+///
+/// ```compile_fail
+/// use fundamental_core::secrets::SecretString;
+/// use fundamental_macros::Entity;
+/// use fundamental_typeql::typeql;
+///
+/// #[derive(Entity)]
+/// struct Patient {
+///     #[entity(id)]
+///     id: String,
+///     diagnosis: SecretString,
+/// }
+///
+/// let _ = typeql! { match $p isa {Patient}, has {Patient::diagnosis} $d; select $d; };
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no field that `typeql!` names as `{{Type::field}}`",
+    label = "no attribute whose value TypeDB holds, and no role",
+    note = "`{{Type::field}}` takes a field of the model that is stored as it is, or a role of \
+            a relation",
+    note = "an encrypted field is stored as ciphertext, new each time it is written, so a \
+            hand-written query can neither compare it to a value nor write it: read and write \
+            the model through a repository, or select it whole (`select $p;` into the model), \
+            and the field is opened and sealed with the pool's key manager. To select the \
+            stored envelope, or to test that the field is set, write the attribute's label \
+            out, as in `has patient-diagnosis $d`"
+)]
 pub trait HandleLabel {
     /// The label of the attribute type, or the name of the role.
     fn label(self) -> &'static str;

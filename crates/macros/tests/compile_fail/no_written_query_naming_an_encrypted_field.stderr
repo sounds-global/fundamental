@@ -1,0 +1,49 @@
+error[E0277]: `&EncryptedField<Secret<std::string::String>>` is no field that `typeql!` names as `{Type::field}`
+  --> tests/compile_fail/no_written_query_naming_an_encrypted_field.rs:20:13
+   |
+20 |     let _ = typeql! { match $p isa {Patient}, has {Patient::diagnosis} == {text}; };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no attribute whose value TypeDB holds, and no role
+   |
+   = help: the trait `HandleLabel` is not implemented for `&EncryptedField<Secret<std::string::String>>`
+   = note: `{Type::field}` takes a field of the model that is stored as it is, or a role of a relation
+   = note: an encrypted field is stored as ciphertext, new each time it is written, so a hand-written query can neither compare it to a value nor write it: read and write the model through a repository, or select it whole (`select $p;` into the model), and the field is opened and sealed with the pool's key manager. To select the stored envelope, or to test that the field is set, write the attribute's label out, as in `has patient-diagnosis $d`
+help: the following other types implement trait `HandleLabel`
+  --> $WORKSPACE/crates/typeql/src/raw/handle_label.rs
+   |
+   | impl<T: OwnedField> HandleLabel for &Field<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&fundamental_core::model::typeql::query::Field<T>`
+...
+   | impl<T: OwnedField> HandleLabel for &OptionalField<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&OptionalField<T>`
+...
+   | impl<T: OwnedField> HandleLabel for &SetField<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&SetField<T>`
+...
+   | impl<H: FieldHandle> HandleLabel for Traversal<'_, H> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Traversal<'_, H>`
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `&OptionalEncryptedField<Secret<std::string::String>>` is no field that `typeql!` names as `{Type::field}`
+  --> tests/compile_fail/no_written_query_naming_an_encrypted_field.rs:21:13
+   |
+21 |     let _ = typeql! { match $p isa {Patient}, has {Patient::insurance} $i; select $i; };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no attribute whose value TypeDB holds, and no role
+   |
+   = help: the trait `HandleLabel` is not implemented for `&OptionalEncryptedField<Secret<std::string::String>>`
+   = note: `{Type::field}` takes a field of the model that is stored as it is, or a role of a relation
+   = note: an encrypted field is stored as ciphertext, new each time it is written, so a hand-written query can neither compare it to a value nor write it: read and write the model through a repository, or select it whole (`select $p;` into the model), and the field is opened and sealed with the pool's key manager. To select the stored envelope, or to test that the field is set, write the attribute's label out, as in `has patient-diagnosis $d`
+help: the following other types implement trait `HandleLabel`
+  --> $WORKSPACE/crates/typeql/src/raw/handle_label.rs
+   |
+   | impl<T: OwnedField> HandleLabel for &Field<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&fundamental_core::model::typeql::query::Field<T>`
+...
+   | impl<T: OwnedField> HandleLabel for &OptionalField<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&OptionalField<T>`
+...
+   | impl<T: OwnedField> HandleLabel for &SetField<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&SetField<T>`
+...
+   | impl<H: FieldHandle> HandleLabel for Traversal<'_, H> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Traversal<'_, H>`
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)
