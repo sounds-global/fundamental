@@ -74,11 +74,23 @@ The first public release.
   `exists`, `delete`), one without by all its players (`RelationPlayers`, `find_by_players`,
   `delete_by_players`; the same players twice is `DuplicateRelation`), and `of_player`, `all`,
   `count`, `update` and `remove` work for both. `TypeqlPool::define_relation::<R>()` declares a
-  relation type, and `TypeqlPool::schema()` defines several entities and relations in one
+  relation type, and `TypeqlPool::definition()` defines several entities and relations in one
   schema transaction, relations before the entities that play their roles.
 - `fundamental_typeql`: `Concept::Entity` and `Concept::Relation` carry an opaque `instance`
   token (`Concept::instance()`), equal for two answers exactly when they are the same instance.
   A backend written against the seam must fill it.
+- TypeDB schema migrations: the model is the schema. `fundamental_typeql::migration` collects an
+  application's `Entity`, `Relation` and `Attribute` models into one schema (`TypeqlSchema`), diffs
+  it against the recorded snapshot `migrations/schema.tql`, and writes the next forward-only
+  `migrations/typeql/NNNN_<name>.up.tql` with `fun migrate generate <name>`, one TypeQL schema
+  query per statement, each classified safe, review or destructive. `TypeqlMigrations::check`
+  fails CI while the models declare what no file makes; a type, ownership or role that disappears
+  is refused until it is declared `retired` or `renamed`. `TypeqlMigrations::apply` runs each
+  pending file in one schema transaction together with its row in an in-database ledger
+  (`fundamental-migration`), so a refused migration leaves nothing behind, an edited applied file
+  is refused, and instances starting together apply each migration exactly once. `Backend` gains a
+  required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
+  Labels starting with `fundamental-` are reserved.
 - `fundamental_test_containers`: a `typeql` feature with `TypedbServer` and a per-test
   `TypeqlDatabase`.
 - `fun keys mint --missing` writes every key file the project's settings read as

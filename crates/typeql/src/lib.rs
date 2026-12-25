@@ -6,7 +6,7 @@
 //!
 //! A model that derives `Relation` is stored as a TypeDB relation between the entities whose
 //! ids its role fields hold. A [`TypeqlRelationRepository`] stores and reads one relation
-//! type, by its key or by its players; a [`TypeqlSchema`] defines relations and the entities
+//! type, by its key or by its players; a [`TypeqlDefinition`] defines relations and the entities
 //! that play their roles together.
 //!
 //! ```no_run
@@ -79,6 +79,7 @@ mod backend_transaction;
 mod concept;
 mod config;
 mod conflict_retry;
+mod definition;
 mod driver_backend;
 mod entity_ops;
 mod error;
@@ -91,7 +92,6 @@ mod relation_repository;
 mod repository;
 mod result;
 mod row;
-mod schema;
 mod snapshot;
 // `debug_assertions` too: a fixture's defaults never reach a release build.
 #[cfg(all(feature = "test-support", debug_assertions))]
@@ -106,6 +106,7 @@ pub use backend_transaction::BackendTransaction;
 pub use concept::Concept;
 pub use config::TypeqlConfig;
 pub use conflict_retry::ConflictRetry;
+pub use definition::TypeqlDefinition;
 pub use driver_backend::DriverBackend;
 pub use error::TypeqlError;
 pub use pool::TypeqlPool;
@@ -115,7 +116,6 @@ pub use relation_repository::TypeqlRelationRepository;
 pub use repository::TypeqlRepository;
 pub use result::TypeqlResult;
 pub use row::Row;
-pub use schema::TypeqlSchema;
 pub use snapshot::Snapshot;
 pub use transaction::TypeqlTransaction;
 pub use transaction_kind::TransactionKind;

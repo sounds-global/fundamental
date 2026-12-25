@@ -92,7 +92,7 @@ fn firm(id: &str) -> Firm {
 
 /// Defines every model, and stores three workers and two firms.
 async fn cast(pool: &TypeqlPool) -> Cast {
-    pool.schema()
+    pool.definition()
         .entity::<Worker>()
         .entity::<Firm>()
         .relation::<Employment>()
@@ -805,7 +805,7 @@ pub async fn defining_the_models_together_twice_changes_nothing(pool: TypeqlPool
     let employment = full(&cast);
     employments.insert(&employment).await.expect("stored");
 
-    pool.schema()
+    pool.definition()
         .relation::<Marriage>()
         .entity::<Firm>()
         .relation::<Employment>()

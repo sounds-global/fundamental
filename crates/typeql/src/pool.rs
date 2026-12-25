@@ -12,8 +12,9 @@ use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
 use crate::{
-    Backend, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig, TypeqlError,
-    TypeqlRelationRepository, TypeqlRepository, TypeqlResult, TypeqlSchema, TypeqlTransaction,
+    Backend, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig,
+    TypeqlDefinition, TypeqlError, TypeqlRelationRepository, TypeqlRepository, TypeqlResult,
+    TypeqlTransaction,
 };
 
 /// A handle on one TypeDB database: the place transactions and repositories come from.
@@ -239,9 +240,9 @@ impl TypeqlPool {
     }
 
     /// Several models to define together, in one schema transaction and in an order TypeDB
-    /// accepts whatever order they are listed in. See [`TypeqlSchema`].
-    pub fn schema(&self) -> TypeqlSchema {
-        TypeqlSchema::on(self.clone())
+    /// accepts whatever order they are listed in. See [`TypeqlDefinition`].
+    pub fn definition(&self) -> TypeqlDefinition {
+        TypeqlDefinition::on(self.clone())
     }
 
     /// A repository of the relation `R`. Each of its operations runs in a transaction of its

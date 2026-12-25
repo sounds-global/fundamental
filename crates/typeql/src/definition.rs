@@ -1,4 +1,4 @@
-//! [`TypeqlSchema`]: several models defined together, in an order TypeDB accepts.
+//! [`TypeqlDefinition`]: several models defined together, in an order TypeDB accepts.
 
 use fundamental_core::model::typeql::{AttributeType, check_label};
 use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
@@ -38,7 +38,7 @@ use crate::{Query, TransactionKind, TypeqlError, TypeqlPool, TypeqlResult};
 /// }
 ///
 /// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
-/// pool.schema()
+/// pool.definition()
 ///     .entity::<Person>()
 ///     .entity::<Company>()
 ///     .relation::<Employment>()
@@ -52,7 +52,7 @@ use crate::{Query, TransactionKind, TypeqlError, TypeqlPool, TypeqlResult};
 /// safe to repeat, and it is not a migration: it never removes or changes a type.
 #[must_use = "a schema declares nothing until `define` runs it"]
 #[derive(Debug, Clone)]
-pub struct TypeqlSchema {
+pub struct TypeqlDefinition {
     pool: TypeqlPool,
     attributes: Vec<String>,
     relations: Vec<String>,
@@ -61,7 +61,7 @@ pub struct TypeqlSchema {
     refused: Option<(&'static str, String)>,
 }
 
-impl TypeqlSchema {
+impl TypeqlDefinition {
     /// A schema of no model yet, to be defined on `pool`.
     pub(crate) const fn on(pool: TypeqlPool) -> Self {
         Self {
@@ -212,13 +212,17 @@ mod tests {
         async fn ping(&self) -> TypeqlResult<()> {
             Ok(())
         }
+
+        async fn schema(&self) -> TypeqlResult<String> {
+            Ok(String::new())
+        }
     }
 
-    fn schema() -> TypeqlSchema {
-        TypeqlPool::from_backend(Unreached).schema()
+    fn schema() -> TypeqlDefinition {
+        TypeqlPool::from_backend(Unreached).definition()
     }
 
-    fn text(schema: &TypeqlSchema) -> String {
+    fn text(schema: &TypeqlDefinition) -> String {
         let query = schema.query().expect("definable").expect("not empty");
         if let Err(refusal) = typeql::parse_query(query.body()) {
             panic!("TypeQL refused:\n{}\n{refusal}", query.body());
