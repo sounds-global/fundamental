@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fundamental_core::model::typeql::OwnedField;
-use fundamental_core::model::{TypeqlDb, TypeqlEntity};
+use fundamental_core::model::{TypeqlDb, TypeqlEntity, TypeqlRelation};
 use fundamental_db::{
     DatabaseError, DatabaseResult, KeyedRepositoryTransaction, RepositoryTransaction, Transaction,
     TransactionScope,
@@ -12,8 +12,8 @@ use tokio::sync::Mutex;
 use tracing::instrument;
 
 use crate::{
-    Answer, BackendTransaction, Query, TransactionKind, TypeqlError, TypeqlRepository,
-    TypeqlResult, entity_ops,
+    Answer, BackendTransaction, Query, TransactionKind, TypeqlError, TypeqlRelationRepository,
+    TypeqlRepository, TypeqlResult, entity_ops, relation_ops,
 };
 
 /// One open TypeDB transaction.
@@ -98,6 +98,23 @@ impl TypeqlTransaction {
     /// A [`TypeqlError`] when the server refuses the definition.
     pub async fn define<E: TypeqlEntity>(&self) -> TypeqlResult<()> {
         self.query(&entity_ops::define_query::<E>()?).await?;
+        Ok(())
+    }
+
+    /// A repository of the relation `R` that reads and writes inside this transaction.
+    #[must_use]
+    pub fn relations<R: TypeqlRelation>(&self) -> TypeqlRelationRepository<'_, R> {
+        TypeqlRelationRepository::within(self)
+    }
+
+    /// Declares `R`'s attribute types and its relation type. The transaction must be a
+    /// [`Schema`](TransactionKind::Schema) one. See
+    /// [`TypeqlPool::define_relation`](crate::TypeqlPool::define_relation).
+    ///
+    /// # Errors
+    /// A [`TypeqlError`] when the server refuses the definition.
+    pub async fn define_relation<R: TypeqlRelation>(&self) -> TypeqlResult<()> {
+        self.query(&relation_ops::define_query::<R>()?).await?;
         Ok(())
     }
 

@@ -36,4 +36,5 @@ test-support = ["fundamental_db/ephemeral"]
 fundamental_typeql = { path = ".", features = ["test-support"] }
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+typeql.workspace = true
 uuid = { workspace = true, features = ["v4"] }

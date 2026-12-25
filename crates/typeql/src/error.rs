@@ -243,6 +243,46 @@ pub enum TypeqlError {
         /// What the caller needed.
         expected: &'static str,
     },
+
+    /// A relation names, in one of its roles, the id of a player that is not stored. Nothing
+    /// was written.
+    #[error(
+        code = "TYPEQL_017",
+        message = "A record this one refers to was not found.",
+        developer_message = "a `{relation}` names a player of `{role}` that is not stored",
+        status = 404
+    )]
+    PlayerNotFound {
+        /// The label of the relation type.
+        relation: &'static str,
+        /// The name of the role whose player is missing.
+        role: &'static str,
+    },
+
+    /// A relation has no player in any role. TypeDB removes such a relation when the
+    /// transaction commits, so it is refused before anything is written.
+    #[error(
+        code = "TYPEQL_018",
+        message = "A relation needs at least one participant.",
+        developer_message = "a `{relation}` with no player in any role cannot be stored",
+        status = 400
+    )]
+    NoPlayers {
+        /// The label of the relation type.
+        relation: &'static str,
+    },
+
+    /// A relation identified by its players is already stored with exactly these players.
+    #[error(
+        code = "TYPEQL_019",
+        message = "That relation already exists.",
+        developer_message = "a `{relation}` with exactly these players is already stored",
+        status = 409
+    )]
+    DuplicateRelation {
+        /// The label of the relation type.
+        relation: &'static str,
+    },
 }
 
 impl TypeqlError {
@@ -453,6 +493,29 @@ mod tests {
         assert_eq!(refused.error_code(), "TYPEQL_009");
         assert!(refused.source().is_some());
         assert_eq!(refused.server_code(), None);
+    }
+
+    #[test]
+    fn a_relations_refusals_name_the_relation_and_carry_their_status() {
+        let missing = TypeqlError::PlayerNotFound {
+            relation: "employment",
+            role: "employee",
+        };
+        assert_eq!(missing.error_code(), "TYPEQL_017");
+        assert_eq!(missing.http_status_code(), 404);
+        assert_eq!(missing.server_code(), None);
+        let nobody = TypeqlError::NoPlayers {
+            relation: "employment",
+        };
+        assert_eq!(nobody.error_code(), "TYPEQL_018");
+        assert_eq!(nobody.http_status_code(), 400);
+        let twice = TypeqlError::DuplicateRelation {
+            relation: "employment",
+        };
+        assert_eq!(twice.error_code(), "TYPEQL_019");
+        assert_eq!(twice.http_status_code(), 409);
+        assert!(!twice.is_retryable());
+        assert_eq!(twice.server_code(), None);
     }
 
     #[test]

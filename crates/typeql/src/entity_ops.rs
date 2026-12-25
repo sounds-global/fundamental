@@ -146,7 +146,7 @@ fn own_query<E: TypeqlEntity>(id: Value, owned: Vec<(&'static str, Value)>) -> T
 }
 
 /// The count a `reduce $c = count` answered.
-fn count_of(rows: &[Row]) -> TypeqlResult<u64> {
+pub(crate) fn count_of(rows: &[Row]) -> TypeqlResult<u64> {
     match rows.first().and_then(|row| row.get("c")) {
         Some(Concept::Value(Value::Integer(count))) => {
             u64::try_from(*count).map_err(|_| TypeqlError::UnexpectedAnswer {
@@ -160,7 +160,7 @@ fn count_of(rows: &[Row]) -> TypeqlResult<u64> {
 }
 
 /// The attribute `variable` holds in `row`, as the label and value a model takes.
-fn attribute_of(row: &Row, variable: &str) -> TypeqlResult<(String, Value)> {
+pub(crate) fn attribute_of(row: &Row, variable: &str) -> TypeqlResult<(String, Value)> {
     match row.get(variable) {
         Some(Concept::Attribute { label, value }) => Ok((label.clone(), value.clone())),
         _ => Err(TypeqlError::UnexpectedAnswer {

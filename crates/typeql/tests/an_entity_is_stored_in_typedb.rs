@@ -17,6 +17,13 @@ async fn on_typedb<C: AsyncFnOnce(TypeqlPool)>(case: C) {
 
 support::entity_cases!(on_typedb);
 
+/// The cases of a relation repository, in a module of their own beside the entity's.
+mod a_relation_is_stored_in_typedb {
+    use super::on_typedb;
+
+    crate::support::relations::relation_cases!(on_typedb);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_test_database_is_deleted_when_its_fixture_drops() {
     let server = TypedbServer::shared().await.expect("a TypeDB server");

@@ -1,0 +1,286 @@
+//! [`TypeqlSchema`]: several models defined together, in an order TypeDB accepts.
+
+use fundamental_core::model::typeql::{AttributeType, check_label};
+use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+use tracing::{debug, instrument, warn};
+
+use crate::{Query, TransactionKind, TypeqlError, TypeqlPool, TypeqlResult};
+
+/// The types of several models, declared by one `define` in one schema transaction.
+///
+/// An entity's `plays` names a relation's role, so the relation must exist before the entity
+/// is defined. The models are listed in any order; the `define` declares every attribute type
+/// once, then the relation types, then the entity types.
+///
+/// ```no_run
+/// # use fundamental_macros::{Entity, Relation};
+/// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employee))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employer))]
+/// struct Company {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+///     #[relation(role(Company))]
+///     employer: String,
+/// }
+///
+/// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+/// pool.schema()
+///     .entity::<Person>()
+///     .entity::<Company>()
+///     .relation::<Employment>()
+///     .define()
+///     .await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Like [`TypeqlPool::define`], it is enough to give a test or a first run its schema and
+/// safe to repeat, and it is not a migration: it never removes or changes a type.
+#[must_use = "a schema declares nothing until `define` runs it"]
+#[derive(Debug, Clone)]
+pub struct TypeqlSchema {
+    pool: TypeqlPool,
+    attributes: Vec<String>,
+    relations: Vec<String>,
+    entities: Vec<String>,
+    /// The first model that cannot be declared, and why.
+    refused: Option<(&'static str, String)>,
+}
+
+impl TypeqlSchema {
+    /// A schema of no model yet, to be defined on `pool`.
+    pub(crate) const fn on(pool: TypeqlPool) -> Self {
+        Self {
+            pool,
+            attributes: Vec::new(),
+            relations: Vec::new(),
+            entities: Vec::new(),
+            refused: None,
+        }
+    }
+
+    /// Adds the entity `E`: its attribute types and its entity type.
+    pub fn entity<E: TypeqlEntity>(mut self) -> Self {
+        self.attributes(E::TYPE.label, E::ATTRIBUTES);
+        self.entities.push(E::TYPE.to_string());
+        self
+    }
+
+    /// Adds the relation `R`: its attribute types and its relation type.
+    pub fn relation<R: TypeqlRelation>(mut self) -> Self {
+        self.attributes(R::TYPE.label, R::ATTRIBUTES);
+        self.relations.push(R::TYPE.to_string());
+        self
+    }
+
+    /// Adds the model labelled `model` and its `attributes`, each attribute type once.
+    fn attributes(&mut self, model: &'static str, attributes: &[AttributeType]) {
+        let labels =
+            std::iter::once(model).chain(attributes.iter().map(|attribute| attribute.label));
+        for label in labels {
+            if let Err(refusal) = check_label(label) {
+                self.refused
+                    .get_or_insert((model, format!("`{label}` cannot be a label: {refusal}")));
+            }
+        }
+        for attribute in attributes {
+            let statement = attribute.to_string();
+            if !self.attributes.contains(&statement) {
+                self.attributes.push(statement);
+            }
+        }
+    }
+
+    /// The one `define` that declares every model added: the attribute types, then the
+    /// relation types, then the entity types. `None` when no model was added.
+    ///
+    /// # Errors
+    /// [`TypeqlError::InvalidModel`] when a model's label is one TypeQL cannot name.
+    pub fn query(&self) -> TypeqlResult<Option<Query>> {
+        if let Some((entity, reason)) = &self.refused {
+            return Err(TypeqlError::InvalidModel {
+                entity,
+                reason: reason.clone(),
+            });
+        }
+        let statements: Vec<&str> = self
+            .attributes
+            .iter()
+            .chain(&self.relations)
+            .chain(&self.entities)
+            .map(String::as_str)
+            .collect();
+        if statements.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Query::new(format!(
+            "define\n{}",
+            statements.join("\n")
+        ))))
+    }
+
+    /// Declares every model added, in a schema transaction of its own: all of them or none.
+    ///
+    /// # Errors
+    /// [`TypeqlError::InvalidModel`] when a model's label is one TypeQL cannot name,
+    /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a
+    /// [`TypeqlError`] when the server refuses the definition.
+    #[instrument(
+        level = "debug",
+        skip(self),
+        fields(op = "define_schema", relations = self.relations.len(), entities = self.entities.len()),
+        err(level = "debug", Debug)
+    )]
+    pub async fn define(self) -> TypeqlResult<()> {
+        let Some(query) = self.query()? else {
+            debug!("no model was added; nothing to define");
+            return Ok(());
+        };
+        let tx = self.pool.begin(TransactionKind::Schema).await?;
+        match tx.query(&query).await {
+            Ok(_) => tx.commit().await,
+            Err(error) => {
+                if let Err(rollback) = tx.rollback().await {
+                    warn!(error = ?rollback, "rollback after a refused definition failed");
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fundamental_macros::{Entity, Relation};
+
+    use super::*;
+    use crate::{Backend, BackendTransaction};
+
+    #[derive(Entity)]
+    #[entity(plays(Employment::employee, Employment::witnesses))]
+    struct Person {
+        #[entity(id)]
+        id: String,
+        name: String,
+    }
+
+    #[derive(Entity)]
+    #[entity(plays(Employment::employer))]
+    struct Company {
+        #[entity(id)]
+        id: String,
+    }
+
+    #[derive(Relation)]
+    struct Employment {
+        #[relation(role(Person))]
+        employee: String,
+        #[relation(role(Company))]
+        employer: String,
+        #[relation(role(Person))]
+        witnesses: BTreeSet<String>,
+        since: i64,
+    }
+
+    /// A backend nothing is ever sent to.
+    struct Unreached;
+
+    #[async_trait::async_trait]
+    impl Backend for Unreached {
+        async fn begin(&self, _kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+            Err(TypeqlError::UnexpectedAnswer {
+                expected: "no transaction",
+            })
+        }
+
+        async fn ping(&self) -> TypeqlResult<()> {
+            Ok(())
+        }
+    }
+
+    fn schema() -> TypeqlSchema {
+        TypeqlPool::from_backend(Unreached).schema()
+    }
+
+    fn text(schema: &TypeqlSchema) -> String {
+        let query = schema.query().expect("definable").expect("not empty");
+        if let Err(refusal) = typeql::parse_query(query.body()) {
+            panic!("TypeQL refused:\n{}\n{refusal}", query.body());
+        }
+        query.body().to_owned()
+    }
+
+    #[test]
+    fn relations_are_declared_before_the_entities_that_play_their_roles() {
+        let schema = schema()
+            .entity::<Person>()
+            .entity::<Company>()
+            .relation::<Employment>();
+        assert_eq!(
+            text(&schema),
+            "define\n\
+             attribute person-id, value string;\n\
+             attribute person-name, value string;\n\
+             attribute company-id, value string;\n\
+             attribute employment-since, value integer;\n\
+             relation employment, relates employee @card(1..1), relates employer @card(1..1), \
+             relates witnesses @card(0..), owns employment-since @card(1..1);\n\
+             entity person, owns person-id @key, owns person-name @card(1..1), \
+             plays employment:employee, plays employment:witnesses;\n\
+             entity company, owns company-id @key, plays employment:employer;"
+        );
+    }
+
+    #[test]
+    fn the_order_the_models_are_added_in_does_not_change_the_order_of_their_kinds() {
+        let relation_first = schema().relation::<Employment>().entity::<Person>();
+        let entity_first = schema().entity::<Person>().relation::<Employment>();
+        let relation_at = |text: &str| text.find("relation employment").expect("a relation");
+        let entity_at = |text: &str| text.find("entity person").expect("an entity");
+        for schema in [relation_first, entity_first] {
+            let text = text(&schema);
+            assert!(relation_at(&text) < entity_at(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_model_added_twice_declares_its_attribute_types_once() {
+        let text = text(&schema().entity::<Person>().entity::<Person>());
+        assert_eq!(text.matches("attribute person-id").count(), 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_schema_of_no_model_defines_nothing_and_opens_no_transaction() {
+        assert_eq!(schema().query().expect("definable"), None);
+        schema().define().await.expect("nothing to do");
+    }
+
+    #[tokio::test]
+    async fn a_schema_with_a_model_is_run_in_a_transaction_of_the_pool() {
+        let refused = schema()
+            .relation::<Employment>()
+            .define()
+            .await
+            .expect_err("the backend opens none");
+        assert!(
+            matches!(refused, TypeqlError::UnexpectedAnswer { .. }),
+            "{refused:?}"
+        );
+    }
+}

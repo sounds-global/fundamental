@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use fundamental_core::model::typeql::OwnedField;
-use fundamental_core::model::{TypeqlDb, TypeqlEntity};
+use fundamental_core::model::{TypeqlDb, TypeqlEntity, TypeqlRelation};
 use fundamental_db::{
     ConnectionPool, DatabaseError, DatabaseResult, HealthCheck, PoolStatus, TransactionOptions,
     Transactional,
@@ -13,7 +13,7 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::{
     Backend, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig, TypeqlError,
-    TypeqlRepository, TypeqlResult, TypeqlTransaction,
+    TypeqlRelationRepository, TypeqlRepository, TypeqlResult, TypeqlSchema, TypeqlTransaction,
 };
 
 /// A handle on one TypeDB database: the place transactions and repositories come from.
@@ -213,6 +213,42 @@ impl TypeqlPool {
         E::Id: OwnedField,
     {
         TypeqlRepository::on(self.clone())
+    }
+
+    /// Declares `R`'s attribute types and its relation type, in a schema transaction of its
+    /// own.
+    ///
+    /// As [`define`](Self::define) for an entity: safe to repeat, and not a migration. A
+    /// relation needs nothing of the entities that play its roles, while an entity that plays
+    /// a role needs the relation: define the relation first, or everything together with
+    /// [`schema`](Self::schema).
+    ///
+    /// # Errors
+    /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a
+    /// [`TypeqlError`] when the server refuses the definition.
+    #[instrument(level = "debug", skip(self), fields(op = "define_relation", relation = R::TYPE.label), err(level = "debug", Debug))]
+    pub async fn define_relation<R: TypeqlRelation>(&self) -> TypeqlResult<()> {
+        let tx = self.begin(TransactionKind::Schema).await?;
+        match tx.define_relation::<R>().await {
+            Ok(()) => tx.commit().await,
+            Err(error) => {
+                discard(tx).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Several models to define together, in one schema transaction and in an order TypeDB
+    /// accepts whatever order they are listed in. See [`TypeqlSchema`].
+    pub fn schema(&self) -> TypeqlSchema {
+        TypeqlSchema::on(self.clone())
+    }
+
+    /// A repository of the relation `R`. Each of its operations runs in a transaction of its
+    /// own.
+    #[must_use]
+    pub fn relations<R: TypeqlRelation>(&self) -> TypeqlRelationRepository<'static, R> {
+        TypeqlRelationRepository::on(self.clone())
     }
 
     /// Proves the database answers.

@@ -284,8 +284,14 @@ fn value_of(value: &DriverValue) -> TypeqlResult<Value> {
 fn concept_of(concept: &DriverConcept) -> TypeqlResult<Concept> {
     let label = concept.get_label().to_owned();
     Ok(match concept {
-        DriverConcept::Entity(_) => Concept::Entity { label },
-        DriverConcept::Relation(_) => Concept::Relation { label },
+        DriverConcept::Entity(entity) => Concept::Entity {
+            label,
+            instance: entity.iid.to_string(),
+        },
+        DriverConcept::Relation(relation) => Concept::Relation {
+            label,
+            instance: relation.iid.to_string(),
+        },
         DriverConcept::Attribute(attribute) => Concept::Attribute {
             label,
             value: value_of(&attribute.value)?,

@@ -10,11 +10,15 @@ pub enum Concept {
     Entity {
         /// The label of the entity's type.
         label: String,
+        /// Which instance it is: see [`Concept::instance`].
+        instance: String,
     },
     /// A relation, by the label of its type.
     Relation {
         /// The label of the relation's type.
         label: String,
+        /// Which instance it is: see [`Concept::instance`].
+        instance: String,
     },
     /// An attribute: its type's label and the value it holds.
     Attribute {
@@ -49,11 +53,25 @@ impl Concept {
     #[must_use]
     pub fn label(&self) -> Option<&str> {
         match self {
-            Self::Entity { label }
-            | Self::Relation { label }
+            Self::Entity { label, .. }
+            | Self::Relation { label, .. }
             | Self::Attribute { label, .. }
             | Self::Type { label } => Some(label),
             Self::Value(_) | Self::None => None,
+        }
+    }
+
+    /// What tells this entity or relation from every other instance, or `None` for anything
+    /// else.
+    ///
+    /// It is the backend's own token and means nothing outside it: two concepts of one
+    /// transaction's answers are the same instance exactly when their tokens are equal, and
+    /// that is all it promises. It is never written into a query, stored, or shown to a user.
+    #[must_use]
+    pub fn instance(&self) -> Option<&str> {
+        match self {
+            Self::Entity { instance, .. } | Self::Relation { instance, .. } => Some(instance),
+            Self::Attribute { .. } | Self::Value(_) | Self::Type { .. } | Self::None => None,
         }
     }
 }
@@ -77,8 +95,21 @@ mod tests {
         assert_eq!(Concept::Value(Value::Integer(3)).label(), None);
         let person = Concept::Entity {
             label: "person".to_owned(),
+            instance: "0x1".to_owned(),
         };
         assert_eq!(person.value(), None);
         assert_eq!(Concept::None.value(), None);
+    }
+
+    #[test]
+    fn only_an_entity_and_a_relation_say_which_instance_they_are() {
+        let employment = Concept::Relation {
+            label: "employment".to_owned(),
+            instance: "0x2".to_owned(),
+        };
+        assert_eq!(employment.instance(), Some("0x2"));
+        assert_eq!(employment.label(), Some("employment"));
+        assert_eq!(Concept::Value(Value::Integer(3)).instance(), None);
+        assert_eq!(Concept::None.instance(), None);
     }
 }

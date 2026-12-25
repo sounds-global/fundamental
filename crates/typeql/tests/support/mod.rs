@@ -1,7 +1,10 @@
 //! The behaviour every TypeDB backend owes a repository, as bodies that take a pool.
 //!
 //! Each body is handed a pool on an empty database of its own. A test binary supplies the
-//! pool and lists the cases once, with [`entity_cases`].
+//! pool and lists the cases once, with [`entity_cases`]; [`relations`] holds the cases of a
+//! relation repository.
+
+pub mod relations;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
