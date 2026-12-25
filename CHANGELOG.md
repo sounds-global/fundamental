@@ -131,6 +131,18 @@ The first public release.
   declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
   (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
   queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- TypeDB models are defined one at a time in any order: `pool.define::<E>()` and
+  `define_relation::<R>()` declare the roles a model plays in relations not defined yet, and
+  the relation's own define completes them. `pool.definition()…define()` is safe to repeat
+  with functions: a new one is defined, a changed one redefined, an unchanged one left alone.
+- A TypeDB read transaction is closed and not rolled back, which the server refuses: pool
+  reads log no `TSV3` warning and `rollback()` on a read succeeds. `BackendTransaction` has a
+  defaulted `close` for it. A transaction dropped without `commit` or `rollback` is counted
+  in the metrics as rolled back.
+- `#[derive(Identifier)]` needs no `#[identifier(no_sql, no_cql)]` in a crate that declares
+  neither feature, such as a TypeDB-only app.
+- `#[derive(TypeqlRow)]` names the variable a row reads and the query does not select;
+  `Selects` has a second, defaulted type parameter for it.
 - Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
   compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
   and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot
