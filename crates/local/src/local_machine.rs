@@ -14,10 +14,10 @@ use tracing::{info, info_span, instrument, warn};
 use crate::{
     Caddyfile, CertificatePem, CertificateProof, Checkout, Corefile, DnsAnswer, InstanceFacts,
     InstanceKey, InstanceLabel, InstanceLeaf, InstanceNames, LocalDatabase, LocalEdge, LocalError,
-    LocalOrigins, LocalProject, LocalState, LocalTypedb, LoopbackAddress, LoopbackPool,
-    MachineOwner, MachineResolver, Platform, Privileged, Probe, ProjectName, ProjectRoot, Registry,
-    RegistryStore, RootFingerprint, RootProfile, TrustPlan, TrustReport, TrustStore, TypedbStore,
-    UpReport,
+    LocalOrigins, LocalProject, LocalService, LocalState, LocalTypedb, LoopbackAddress,
+    LoopbackPool, MachineOwner, MachineResolver, Platform, Privileged, Probe, ProjectName,
+    ProjectRoot, Registry, RegistryStore, RootFingerprint, RootProfile, ServiceContainers,
+    TrustPlan, TrustReport, TrustStore, TypedbStore, UpReport,
 };
 
 /// This machine's local origins, and the verbs that change them.
@@ -90,6 +90,68 @@ impl LocalMachine {
         Ok(project.typedb().to_vec())
     }
 
+    /// The project's services run for the instance `facts` describes, each ready, after the
+    /// containers of services it no longer declares are removed; a machine that runs no
+    /// containers runs none.
+    fn converge_services(
+        &self,
+        project: &LocalProject,
+        facts: &InstanceFacts,
+    ) -> Result<Vec<LocalService>, LocalError> {
+        if !self.edges {
+            return Ok(Vec::new());
+        }
+        self.service_containers().ensure(
+            self.store.state(),
+            facts,
+            project.services(),
+            self.platform,
+        )?;
+        Ok(project.services().iter().cloned().collect())
+    }
+
+    /// Why a browser does not trust the project's root yet: the stores that lack it, or why they
+    /// could not be asked.
+    fn untrusted(&self, project: &ProjectName, der: &CertificateDer<'_>) -> Option<LocalError> {
+        let stores = match self.trust_in(project, der) {
+            Ok(stores) => stores,
+            Err(error) => return Some(error),
+        };
+        let missing: Vec<String> = stores
+            .into_iter()
+            .filter(|(_, held)| !held)
+            .map(|(store, _)| store.describe())
+            .collect();
+        (!missing.is_empty()).then(|| LocalError::RootNotTrusted {
+            project: project.to_string(),
+            stores: missing.join(", "),
+        })
+    }
+
+    /// The containers of the instance `key` that are still there, as `forget` names them.
+    fn containers_left(&self, key: &InstanceKey) -> Result<Vec<String>, LocalError> {
+        if !self.edges {
+            return Ok(Vec::new());
+        }
+        let mut left = Vec::new();
+        if self.edge().present(key)? {
+            left.push(format!("the edge container {}", self.edge().container(key)));
+        }
+        let services = self.service_containers().present(key)?;
+        left.extend(
+            services
+                .iter()
+                .map(|container| format!("the service container {container}")),
+        );
+        Ok(left)
+    }
+
+    /// The service containers of this machine's pool.
+    #[must_use]
+    pub const fn service_containers(&self) -> ServiceContainers {
+        ServiceContainers::in_pool(self.pool)
+    }
+
     /// The edges of this machine's pool.
     const fn edge(&self) -> LocalEdge {
         LocalEdge::in_pool(self.pool)
@@ -108,7 +170,8 @@ impl LocalMachine {
     }
 
     /// Claims this checkout's instance and converges everything derived from it: root, leaf,
-    /// resolver configuration, and on a managed machine the resolver.
+    /// resolver configuration, and on a managed machine the resolver; then runs the project's
+    /// services for it.
     ///
     /// # Errors
     ///
@@ -116,12 +179,7 @@ impl LocalMachine {
     /// (`LOCAL_003`), [`LocalError::LeafCoversTooMuch`] (`LOCAL_006`),
     /// [`LocalError::InstanceHeldElsewhere`] (`LOCAL_009`), [`LocalError::ApexSetChanged`]
     /// (`LOCAL_015`), [`LocalError::RootMissing`] (`LOCAL_016`), [`LocalError::LockTimeout`]
-    /// (`LOCAL_020`), and any I/O or tool failure.
-    #[expect(
-        clippy::cognitive_complexity,
-        clippy::excessive_nesting,
-        reason = "readability baseline"
-    )]
+    /// (`LOCAL_020`), [`LocalError::ServiceNotReady`] (`LOCAL_030`), and any I/O or tool failure.
     pub fn up(
         &self,
         project: &LocalProject,
@@ -155,6 +213,7 @@ impl LocalMachine {
         span.record("address", display(facts.address));
         converge_database(project)?;
         let typedb = self.converge_typedb(project)?;
+        let services = self.converge_services(project, &facts)?;
         let mut warnings = Vec::new();
         if self.managed {
             if !MachineResolver::routed(self.platform) {
@@ -162,22 +221,7 @@ impl LocalMachine {
                     name: probe_name(&facts),
                 });
             }
-            match self.trust_in(project.name(), &der) {
-                Ok(stores) => {
-                    let missing: Vec<String> = stores
-                        .into_iter()
-                        .filter(|(_, held)| !held)
-                        .map(|(store, _)| store.describe())
-                        .collect();
-                    if !missing.is_empty() {
-                        warnings.push(LocalError::RootNotTrusted {
-                            project: key.project().to_string(),
-                            stores: missing.join(", "),
-                        });
-                    }
-                }
-                Err(error) => warnings.push(error),
-            }
+            warnings.extend(self.untrusted(project.name(), &der));
         }
         log_unreachable(&warnings);
         info!(address = %facts.address, issued, minted, "local.up");
@@ -186,6 +230,7 @@ impl LocalMachine {
             issued,
             minted,
             typedb,
+            services,
             warnings,
         })
     }
@@ -281,12 +326,7 @@ impl LocalMachine {
         if state.instance_dir(&key).exists() {
             left.push(state.instance_dir(&key).display().to_string());
         }
-        if self.edges && self.edge().present(&key)? {
-            left.push(format!(
-                "the edge container {}",
-                self.edge().container(&key)
-            ));
-        }
+        left.extend(self.containers_left(&key)?);
         let probe = project
             .apexes()
             .iter()
@@ -564,13 +604,14 @@ impl LocalMachine {
         project: &LocalProject,
         facts: &InstanceFacts,
     ) -> Result<(), LocalError> {
-        if project.origins().is_empty() {
+        if project.origins().is_empty() && !project.services().any_origin() {
             if self.edges {
                 self.edge().remove(&facts.key)?;
             }
             return Ok(());
         }
-        let caddyfile = Caddyfile::render(facts, project.origins(), self.platform);
+        let caddyfile =
+            Caddyfile::render(facts, project.origins(), project.services(), self.platform);
         let files = LocalEdge::write(self.store.state(), facts, &caddyfile)?;
         if self.edges {
             self.edge()
@@ -583,6 +624,7 @@ impl LocalMachine {
     fn give_back(&self, state: &LocalState, key: &InstanceKey) -> Result<(), LocalError> {
         if self.edges {
             self.edge().remove(key)?;
+            self.service_containers().remove(key)?;
         }
         let dir = state.instance_dir(key);
         match fs::remove_dir_all(&dir) {
