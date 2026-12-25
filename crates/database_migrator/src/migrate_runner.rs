@@ -7,6 +7,8 @@ use std::ptr;
 use fundamental_core::model::{CqlDb, Offline, SqlDb};
 
 #[cfg(feature = "cql")]
+use fundamental_core::model::sql::SealedColumn;
+#[cfg(feature = "cql")]
 use fundamental_cql::CqlPool;
 #[cfg(feature = "cql")]
 use fundamental_cql::migration::CqlIntrospector;
@@ -394,12 +396,25 @@ impl MigrateRunner {
     /// Applies all pending YCQL migrations on disk, in order. Returns the
     /// names applied.
     ///
+    /// Before any file runs, each registered model's table is held to the record the
+    /// keyspace keeps of what it encrypts
+    /// ([`SealRecords`](fundamental_cql::migration::SealRecords)): a model that changes
+    /// whether a stored column is encrypted in one step, or what the table's ciphertexts are
+    /// sealed to with no rebinding, is refused, and a transition or a rebinding ends only
+    /// once a count of the table finds no value left in its old form. The count reads the
+    /// whole table. After the files, the record is replaced by what the models declare. A
+    /// table with no record yet is adopted as its model declares it, and refused only when a
+    /// column the model declares encrypted holds a value that is no envelope.
+    ///
     /// # Errors
     /// Returns a [`MigrationError`](fundamental_db::migration::MigrationError) if
-    /// a migration file cannot be read or a migration fails to apply.
+    /// a migration file cannot be read or a migration fails to apply, and
+    /// [`MigrationError::Seal`] for a refused change to what a table encrypts.
     #[instrument(skip(self, pool), fields(applied = Empty), err(Debug))]
     #[cfg(feature = "cql")]
     pub async fn apply_cql(&self, pool: &CqlPool) -> MigrationResult<Vec<String>> {
+        let steps = self.seal_steps(pool).await?;
+        Self::guard_seals(pool, &steps).await?;
         let files = self.pending_files(MigrationDatabase::CqlDb)?;
         let pairs: Vec<(&str, &str)> = files
             .iter()
@@ -409,8 +424,34 @@ impl MigrateRunner {
             .apply_all(pool, &pairs)
             .await
             .map_err(crate::resolve::from_cql)?;
+        Self::keep_seals(pool, &steps).await?;
         Span::current().record("applied", applied.len());
         Ok(applied)
+    }
+
+    /// The table of each registered YCQL model, as the model declares it, by name. Of two
+    /// models of one table the later registered is the one kept, as in
+    /// [`expected_schema`](Self::expected_schema).
+    #[cfg(feature = "cql")]
+    pub(crate) fn cql_tables(&self) -> Vec<TableSchema> {
+        let tables = self.cql.iter().map(|build| build());
+        let named: std::collections::BTreeMap<String, TableSchema> =
+            tables.map(|table| (table.name.clone(), table)).collect();
+        named.into_values().collect()
+    }
+
+    /// The schema the YCQL models expect of a keyspace's catalog: without the checks that
+    /// say on YSQL what a column holds, which YCQL has nowhere to keep and the keyspace's
+    /// records hold instead.
+    #[cfg(feature = "cql")]
+    fn cql_catalog_schema(&self) -> DatabaseSchema {
+        let mut expected = self.expected_schema(MigrationDatabase::CqlDb);
+        for table in expected.tables.values_mut() {
+            table
+                .check_constraints
+                .retain(|name, _| !SealedColumn::reserves(name));
+        }
+        expected
     }
 
     /// Applies all pending offline (SQLite) migrations on disk, in order. Returns
@@ -523,16 +564,32 @@ impl MigrateRunner {
         Self::report(unapplied, drift)
     }
 
-    /// Asserts the live YCQL schema already matches the registered models.
+    /// Asserts the live YCQL schema already matches the registered models, and that the
+    /// keyspace records what each model's table encrypts as the model declares it.
     ///
     /// # Errors
     /// Returns [`MigrationError::SchemaVerification`] listing the drift if the
-    /// keyspace does not match the models, or a connection/introspection error.
+    /// keyspace does not match the models, [`MigrationError::Seal`] for a change to what a
+    /// table encrypts that no migrate run would make, [`MigrationError::UnappliedMigrations`]
+    /// naming the tables whose record the next migrate run writes, or a
+    /// connection/introspection error.
     #[instrument(skip(self, pool), err(Debug))]
     #[cfg(feature = "cql")]
     pub async fn assert_no_pending_cql(&self, pool: &CqlPool) -> MigrationResult<()> {
+        let unrecorded = self.unrecorded_seals(pool).await?;
+        if !unrecorded.is_empty() {
+            let check = MigrationCheck {
+                unrecorded,
+                blind_spots: DRIFT_BLIND_SPOTS,
+                ..MigrationCheck::default()
+            };
+            return Err(MigrationError::UnappliedMigrations {
+                message: check.summary(),
+                names: Vec::new(),
+            });
+        }
         let actual = CqlIntrospector::introspect(pool).await?;
-        let expected = self.expected_schema(MigrationDatabase::CqlDb);
+        let expected = self.cql_catalog_schema();
         let config = DiffConfig {
             ignore_column_order: true,
             ..Default::default()
@@ -547,15 +604,25 @@ impl MigrateRunner {
     ///
     /// The CQL half of [`check_sql`](Self::check_sql); the same two-speed contract applies.
     ///
+    /// What each model's table encrypts is exact too: it is compared with the record the
+    /// keyspace keeps ([`SealRecords`](fundamental_cql::migration::SealRecords)). A table
+    /// whose record the next migrate run writes, among them one with no record yet, is
+    /// named in [`unrecorded`](MigrationCheck::unrecorded) and refuses the check as an
+    /// unapplied file does. Nothing is counted here: whether a transition may end is decided
+    /// when it is applied.
+    ///
     /// # Errors
     /// Returns [`MigrationError::UnappliedMigrations`] when a migration on disk has not
-    /// been applied, or a connection/introspection error. Drift alone is never an error.
+    /// been applied or a table's record is behind its model, [`MigrationError::Seal`] for a
+    /// change to what a table encrypts that no migrate run would make, or a
+    /// connection/introspection error. Drift alone is never an error.
     #[instrument(skip(self, pool), err(Debug))]
     #[cfg(feature = "cql")]
     pub async fn check_cql(&self, pool: &CqlPool) -> MigrationResult<MigrationCheck> {
         let unapplied = self.unapplied(MigrationDatabase::CqlDb, self.applied_cql(pool).await?)?;
+        let unrecorded = self.unrecorded_seals(pool).await?;
         let actual = CqlIntrospector::introspect(pool).await?;
-        let expected = self.expected_schema(MigrationDatabase::CqlDb);
+        let expected = self.cql_catalog_schema();
         let config = DiffConfig {
             ignore_column_order: true,
             ..Default::default()
@@ -563,7 +630,12 @@ impl MigrateRunner {
         let drift = self
             .manager
             .verify_schema_with_config(&expected, &actual, config)?;
-        Self::report(unapplied, drift)
+        Self::settle(MigrationCheck {
+            unapplied,
+            unrecorded,
+            drift,
+            blind_spots: DRIFT_BLIND_SPOTS,
+        })
     }
 
     /// Checks an offline (SQLite) database against the migrations and models on disk.
@@ -640,11 +712,16 @@ impl MigrateRunner {
 
     /// Assembles the report, and refuses on the half of it that is exact.
     fn report(unapplied: Vec<String>, drift: Vec<SchemaDrift>) -> MigrationResult<MigrationCheck> {
-        let check = MigrationCheck {
+        Self::settle(MigrationCheck {
             unapplied,
+            unrecorded: Vec::new(),
             drift,
             blind_spots: DRIFT_BLIND_SPOTS,
-        };
+        })
+    }
+
+    /// Refuses `check` on the half of it that is exact.
+    fn settle(check: MigrationCheck) -> MigrationResult<MigrationCheck> {
         if check.has_unapplied() {
             return Err(MigrationError::UnappliedMigrations {
                 message: check.summary(),

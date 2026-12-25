@@ -4,11 +4,16 @@ use fundamental_db::migration::SchemaDrift;
 
 /// The result of checking a database against the migrations and models on disk.
 ///
-/// Unapplied files are exact and refuse the check; drift is advisory and never fails it.
+/// Unapplied files and unrecorded tables are exact and refuse the check; drift is advisory and
+/// never fails it.
 #[derive(Debug, Clone, Default)]
 pub struct MigrationCheck {
     /// Migration files on disk with no record in the ledger, in application order.
     pub unapplied: Vec<String>,
+    /// YCQL tables whose record of what they encrypt is behind their model, or not written
+    /// yet: the next migrate run writes it. Always empty for another engine, whose catalog
+    /// says it.
+    pub unrecorded: Vec<String>,
     /// Differences between the live schema and the models. Advisory — see the type docs.
     pub drift: Vec<SchemaDrift>,
     /// What the drift comparison cannot see.
@@ -24,10 +29,11 @@ pub const DRIFT_BLIND_SPOTS: &[&str] = &[
 ];
 
 impl MigrationCheck {
-    /// Whether anything on disk has not been applied.
+    /// Whether a migrate run has something to do: a file on disk is not applied, or a
+    /// table's record of what it encrypts is behind its model.
     #[must_use]
     pub fn has_unapplied(&self) -> bool {
-        !self.unapplied.is_empty()
+        !self.unapplied.is_empty() || !self.unrecorded.is_empty()
     }
 
     /// A human-readable summary, including what the drift half could not examine.
@@ -42,6 +48,14 @@ impl MigrationCheck {
                 self.unapplied.join(", ")
             )
         };
+        if !self.unrecorded.is_empty() {
+            out.push_str(&format!(
+                "; {} table(s) are not recorded as their models encrypt them, which the next \
+                 migrate run records: {}",
+                self.unrecorded.len(),
+                self.unrecorded.join(", ")
+            ));
+        }
         if self.drift.is_empty() {
             out.push_str("; the models and the live schema agree as far as this can tell");
         } else {
@@ -74,6 +88,20 @@ mod tests {
             summary.contains("foreign keys"),
             "a green check that implied a verified schema would be worse than none: {summary}"
         );
+    }
+
+    #[test]
+    fn a_table_whose_record_is_behind_its_model_refuses_the_check_and_is_named() {
+        let check = MigrationCheck {
+            unrecorded: vec!["accounts".to_owned()],
+            blind_spots: DRIFT_BLIND_SPOTS,
+            ..MigrationCheck::default()
+        };
+
+        assert!(check.has_unapplied());
+        let summary = check.summary();
+        assert!(summary.contains("every migration on disk is applied"));
+        assert!(summary.contains("the next migrate run records: accounts"));
     }
 
     #[test]

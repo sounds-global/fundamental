@@ -42,6 +42,8 @@ mod run_main;
 mod scratch_keyspace;
 #[cfg(feature = "sql")]
 mod scratch_schema;
+#[cfg(feature = "cql")]
+mod seal_steps;
 #[cfg(feature = "typeql")]
 mod typeql;
 #[cfg(feature = "sql")]
