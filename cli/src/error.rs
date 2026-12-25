@@ -417,10 +417,69 @@ pub(crate) enum CliError {
     /// `fun generate slice`.
     #[error(
         code = "CLI_016",
-        message = "Unknown database '{value}'; expected none, sql, or cql",
+        message = "Unknown database '{value}'; expected none, sql, cql, or typeql",
         status = 400
     )]
     InvalidDatabase { value: String },
+
+    /// `--db` or `--sync-store` named TypeDB for a slice, which only a table engine stores.
+    #[error(
+        code = "CLI_112",
+        message = "`{engine}` stores no slice: a slice's rows sync from a table engine; pass `--db sql` or `--db cql`",
+        status = 400
+    )]
+    NoSliceStore { engine: String },
+
+    /// `fun generate model` was given something only a TypeDB model has (`--role`, `@unique`,
+    /// `@key`) for another backend, or something a TypeDB entity or relation cannot have.
+    #[error(
+        code = "CLI_113",
+        message = "`{option}` does not apply here: {reason}",
+        status = 400
+    )]
+    ModelOptionRefused { option: String, reason: String },
+
+    /// A file `fun` registers TypeDB models in (a crate's `models/typedb.rs`, an app's
+    /// `typedb.rs`) no longer has the shape `fun` wrote it in, so the model was not registered.
+    #[error(
+        code = "CLI_116",
+        message = "{path} is not the TypeDB registry `fun` writes: {reason}; add `{entry}` to it by hand",
+        status = 409
+    )]
+    RegistryShape {
+        path: String,
+        reason: String,
+        entry: String,
+    },
+
+    /// `fun add migrations --engine typeql` named an app with no server binary to migrate from.
+    #[error(
+        code = "CLI_117",
+        message = "app '{app}' has no `src/main.rs`: a TypeDB database is migrated by an app that runs on a server",
+        status = 400
+    )]
+    NoServerBinary { app: String },
+
+    /// A `--role name:Player` specification could not be parsed or validated.
+    #[error(
+        code = "CLI_114",
+        message = "Invalid role '{spec}': {reason}",
+        status = 400
+    )]
+    InvalidRole { spec: String, reason: String },
+
+    /// A `--role` named a player that is no `#[derive(Entity)]` model of the crate the relation
+    /// goes into: no `models/<player>.rs`, or no such entity with an `#[entity(id)]` field in it.
+    #[error(
+        code = "CLI_115",
+        message = "`{player}` is no entity in {path}: {reason}. Generate it first with `fun generate model {player} --db typeql`",
+        status = 404
+    )]
+    UnknownPlayer {
+        player: String,
+        path: String,
+        reason: String,
+    },
 
     /// The `fun dev` server process exited with a non-zero status.
     #[error(
@@ -952,6 +1011,53 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "Prompt failed: prompt failed: IO error: not a terminal"
+        );
+    }
+
+    #[test]
+    fn an_unknown_database_lists_typeql_among_what_it_expects() {
+        let err = CliError::InvalidDatabase {
+            value: "duckdb".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "Unknown database 'duckdb'; expected none, sql, cql, or typeql"
+        );
+    }
+
+    #[test]
+    fn each_typedb_model_refusal_has_its_own_code_and_says_what_to_do() {
+        let option = CliError::ModelOptionRefused {
+            option: "--role".to_owned(),
+            reason: "only a TypeDB relation has roles; pass `--db typeql`".to_owned(),
+        };
+        assert_eq!(option.error_code(), "CLI_113");
+        assert_eq!(option.http_status_code(), 400);
+        assert!(
+            option
+                .to_string()
+                .starts_with("`--role` does not apply here")
+        );
+
+        let role = CliError::InvalidRole {
+            spec: "employee".to_owned(),
+            reason: "expected `name:Player`".to_owned(),
+        };
+        assert_eq!(role.error_code(), "CLI_114");
+        assert_eq!(role.http_status_code(), 400);
+
+        let player = CliError::UnknownPlayer {
+            player: "Person".to_owned(),
+            path: "domain/acme/src/models/person.rs".to_owned(),
+            reason: "the file does not exist".to_owned(),
+        };
+        assert_eq!(player.error_code(), "CLI_115");
+        assert_eq!(player.http_status_code(), 404);
+        assert!(
+            player
+                .to_string()
+                .contains("fun generate model Person --db typeql"),
+            "{player}"
         );
     }
 

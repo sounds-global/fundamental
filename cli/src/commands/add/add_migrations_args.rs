@@ -7,7 +7,8 @@ pub(crate) struct AddMigrationsArgs {
     /// The app to add the migrations directory to.
     #[arg(long, default_value = "main")]
     pub app: String,
-    /// The database engine subdirectory, e.g. `sql` or `cql`.
+    /// The database engine subdirectory, e.g. `sql` or `cql`; `typeql` instead wires the app to
+    /// generate and apply TypeDB migrations from its models.
     #[arg(long, default_value = "sql")]
     pub engine: String,
 }

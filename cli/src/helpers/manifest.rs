@@ -241,9 +241,18 @@ impl Manifest {
         engines.sort_by_key(|engine| match engine {
             Engine::SqlDb => 0,
             Engine::CqlDb => 1,
-            Engine::Other(_) => 2,
+            Engine::TypeDb => 2,
+            Engine::Other(_) => 3,
         });
         engines
+    }
+
+    /// Whether `[apps.<app>.database]` configures `engine`.
+    pub(crate) fn has_database(&self, app: &str, engine: &Engine) -> bool {
+        self.app(app)
+            .and_then(|app| app.get("database"))
+            .and_then(Plain::as_table)
+            .is_some_and(|database| database.contains_key(engine.config_key()))
     }
 
     pub(crate) fn app_names(&self) -> Vec<String> {

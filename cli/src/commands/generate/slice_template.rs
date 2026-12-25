@@ -20,7 +20,8 @@ pub(super) fn slice_template(name: &ItemName, engine: &Engine) -> String {
              \x20   #[model(id, clustering_key)]\n\
              \x20   pub id: Uuid,\n",
         ),
-        Engine::SqlDb | Engine::Other(_) => (
+        // TypeDB stores no slice: `Engine::parse_slice_flag` refuses it before a slice is written.
+        Engine::SqlDb | Engine::TypeDb | Engine::Other(_) => (
             "sql",
             "\x20   /// Primary key.\n\
              \x20   #[model(id)]\n\

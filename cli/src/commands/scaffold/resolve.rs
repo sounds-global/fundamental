@@ -202,7 +202,8 @@ impl<'a> PlanResolver<'a> {
         port
     }
 
-    /// The database engines; a `sync` surface with none gets YSQL for its slice store.
+    /// The database engines; a `sync` surface with no table engine among them gets YSQL for its
+    /// slice store, which TypeDB cannot be.
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] or [`CliError::PromptFailed`].
@@ -229,19 +230,24 @@ impl<'a> PlanResolver<'a> {
         Ok(with_sync_store(engines, surfaces))
     }
 
-    /// The backend a slice model targets: `--db`, read by [`Engine::parse_flag`], else the one
-    /// database the project's `fun.toml` wires, else YSQL when it wires none, with a note, else a
-    /// select among several when attended. `fun.toml` is read only when `--db` is absent.
+    /// The backend a slice model targets: `--db`, read by [`Engine::parse_slice_flag`], else the
+    /// one table engine the project's `fun.toml` wires, else YSQL when it wires none, with a note,
+    /// else a select among several when attended. `fun.toml` is read only when `--db` is absent,
+    /// and a TypeDB database it wires is left out: it stores no slice.
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] for a `--db` that names no backend,
+    /// [`CliError::NoSliceStore`] for `--db typeql`,
     /// [`CliError::AmbiguousDatabase`] for several databases in an unattended run, the error
     /// `fun.toml` could not be read with, or [`CliError::PromptFailed`].
     #[instrument(skip_all, fields(db = flag, interactive = self.interactive))]
     pub(crate) fn slice_engine(&self, flag: Option<&str>, project: &Project) -> CliResult<Engine> {
         self.engine_or_ask(
             flag,
-            || Ok(Manifest::load(&project.manifest_path())?.database_engines()),
+            || {
+                let wired = Manifest::load(&project.manifest_path())?.database_engines();
+                Ok(slice_stores(wired))
+            },
             |engines| self.prompts.slice_engine(engines),
         )
     }
@@ -491,16 +497,17 @@ impl<'a> PlanResolver<'a> {
         Ok(domains.iter().cloned().collect())
     }
 
-    /// The slice store's backend from the flag, read by [`Engine::parse_flag`]; absent leaves it
-    /// to the generator.
+    /// The slice store's backend from the flag, read by [`Engine::parse_slice_flag`]; absent
+    /// leaves it to the generator.
     ///
     /// # Errors
-    /// [`CliError::InvalidDatabase`] for any other value.
+    /// [`CliError::InvalidDatabase`] for a value that names no backend, and
+    /// [`CliError::NoSliceStore`] for `typeql`.
     #[instrument(skip(self), fields(interactive = self.interactive))]
     pub(crate) fn sync_store(&self, flag: Option<&str>) -> CliResult<Option<Engine>> {
         self.resolve(
             "the slice store's backend",
-            flag.map(|value| Engine::parse_flag(value).map(Some)),
+            flag.map(|value| Engine::parse_slice_flag(value).map(Some)),
             None::<fn() -> CliResult<Option<Engine>>>,
             || Ok(None),
         )
@@ -594,17 +601,30 @@ impl ValueSource {
     }
 }
 
-/// `engines`, with YSQL added for the slice store when `surfaces` hold `sync` and `engines`
-/// none, which is logged.
+/// `engines`, with YSQL added for the slice store when `surfaces` hold `sync` and `engines` no
+/// table engine, which is logged.
 fn with_sync_store(mut engines: Vec<Engine>, surfaces: &[Surface]) -> Vec<Engine> {
-    if surfaces.contains(&Surface::Sync) && engines.is_empty() {
+    if surfaces.contains(&Surface::Sync) && !engines.iter().any(Engine::stores_slices) {
         debug!(
             engine = Engine::SqlDb.dir_name(),
-            "a sync surface and no database: the slice store gets one"
+            "a sync surface and no table engine: the slice store gets one"
         );
         engines.push(Engine::SqlDb);
     }
     engines
+}
+
+/// The engines of `wired` a slice can be stored in, with any left out logged.
+fn slice_stores(wired: Vec<Engine>) -> Vec<Engine> {
+    let (stores, others): (Vec<Engine>, Vec<Engine>) =
+        wired.into_iter().partition(Engine::stores_slices);
+    if !others.is_empty() {
+        debug!(
+            left_out = engine_list(&others),
+            "databases that store no slice are not offered for the slice model"
+        );
+    }
+    stores
 }
 
 /// `name` as given, once it is valid as a project or app name.
@@ -637,9 +657,10 @@ fn entry_from_select<'c>(
 /// The engine `--db` names, with the branch taken logged.
 ///
 /// # Errors
-/// [`CliError::InvalidDatabase`] for a value that names no backend.
+/// [`CliError::InvalidDatabase`] for a value that names no backend, and
+/// [`CliError::NoSliceStore`] for `typeql`.
 fn engine_from_flag(value: &str) -> CliResult<Engine> {
-    let engine = Engine::parse_flag(value)?;
+    let engine = Engine::parse_slice_flag(value)?;
     debug!(
         engine = engine.dir_name(),
         "--db names the slice model's backend"
@@ -774,7 +795,7 @@ fn apps_named(names: &[String], apps: &[String]) -> CliResult<Vec<String>> {
 /// duplicates collapse.
 ///
 /// # Errors
-/// [`CliError::InvalidDatabase`] for a value that is not `none`/`sql`/`cql`.
+/// [`CliError::InvalidDatabase`] for a value that is not `none`/`sql`/`cql`/`typeql`.
 fn parse_dbs(values: &[String]) -> CliResult<Vec<Engine>> {
     let mut engines = Vec::new();
     for value in values {
@@ -2205,7 +2226,7 @@ mod tests {
         let (_dbs, logs) = logged(|| r.databases(None, &[Surface::Sync]));
         assert!(
             logs_choice(&logs, "the databases", "[]", "default")
-                && logs.contains("a sync surface and no database")
+                && logs.contains("a sync surface and no table engine")
                 && logs.contains("engine=\"sql\""),
             "{logs}"
         );
@@ -2380,6 +2401,45 @@ mod tests {
                 .unwrap(),
             vec![Engine::CqlDb]
         );
+    }
+
+    #[test]
+    fn sync_surface_with_only_typedb_still_gets_sql_for_its_slice_store() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(
+            r.databases(Some(&strings(&["typeql"])), &[Surface::Sync])
+                .unwrap(),
+            vec![Engine::TypeDb, Engine::SqlDb]
+        );
+    }
+
+    #[test]
+    fn the_db_flag_takes_typedb_alone_or_beside_the_table_engines() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        assert_eq!(
+            r.databases(Some(&strings(&["typeql"])), &[Surface::Api])
+                .unwrap(),
+            vec![Engine::TypeDb]
+        );
+        assert_eq!(
+            r.databases(Some(&strings(&["sql", "cql", "TypeQL"])), &[Surface::Api])
+                .unwrap(),
+            vec![Engine::SqlDb, Engine::CqlDb, Engine::TypeDb]
+        );
+    }
+
+    #[test]
+    fn typedb_is_refused_as_the_sync_store() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, false);
+        let err = r.sync_store(Some("typeql")).unwrap_err();
+        assert!(
+            matches!(&err, CliError::NoSliceStore { engine } if engine == "typeql"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_112");
     }
 
     #[test]
@@ -2574,6 +2634,26 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_016");
+    }
+
+    #[test]
+    fn a_db_flag_naming_typedb_is_refused_for_a_slice() {
+        let p = non_interactive();
+        let r = PlanResolver::new(&p, true);
+        let err = r
+            .engine_or_ask(Some("typeql"), never_read, never_asked_for_an_engine)
+            .unwrap_err();
+        assert!(matches!(&err, CliError::NoSliceStore { .. }), "{err:?}");
+        assert_eq!(err.error_code(), "CLI_112");
+    }
+
+    #[test]
+    fn a_wired_typedb_database_is_not_a_slice_store() {
+        let wired = vec![Engine::SqlDb, Engine::TypeDb];
+        let (stores, logs) = logged(|| slice_stores(wired));
+        assert_eq!(stores, vec![Engine::SqlDb]);
+        assert!(logs.contains("left_out=\"typeql\""), "{logs}");
+        assert_eq!(slice_stores(vec![Engine::TypeDb]), Vec::<Engine>::new());
     }
 
     #[test]

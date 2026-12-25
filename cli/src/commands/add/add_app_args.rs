@@ -14,10 +14,12 @@ pub(crate) struct AddAppArgs {
     /// Port for the socket surface (default: a stable per-app offset from 9000)
     #[arg(long)]
     pub port: Option<u16>,
-    /// Database engines to wire up, comma-separated: `none`, `sql`, `cql`, or `sql,cql`
+    /// Database engines to wire up, comma-separated: `none`, `sql`, `cql`, `typeql`, or several
+    /// as `sql,typeql`
     #[arg(long, value_delimiter = ',')]
     pub db: Option<Vec<String>>,
     /// Which backend backs the `sync` surface's slice store when both are wired: `sql` or `cql`
+    /// (TypeDB stores no slice)
     #[arg(long)]
     pub sync_store: Option<String>,
     /// Set up Tailwind CSS for the web surface

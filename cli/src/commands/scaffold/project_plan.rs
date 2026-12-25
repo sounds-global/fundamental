@@ -9,6 +9,7 @@ use crate::helpers::{
     AppDomains, DomainCargoFeature, DomainContent, DomainCrate, ScaffoldedContents, WorkerSample,
     sanitize_crate_name,
 };
+use crate::typedb::TypedbApp;
 
 pub(crate) const DEFAULT_APP: &str = "main";
 pub(crate) const DEFAULT_SOCKET_PORT: u16 = 9000;
@@ -178,6 +179,30 @@ impl ProjectPlan {
     pub(crate) fn with_databases(mut self, databases: Vec<Engine>) -> Self {
         self.databases = databases;
         self
+    }
+
+    /// Whether the scaffolded domain starts with the registry of its TypeDB models: it holds
+    /// models, and the plan wires TypeDB.
+    pub(crate) fn has_typedb_registry(&self) -> bool {
+        self.databases.contains(&Engine::TypeDb)
+            && self.contents.as_slice().contains(&DomainContent::Models)
+    }
+
+    /// The TypeDB wiring of the plan's app: `Some` when the plan wires TypeDB and the app runs on
+    /// a server, which a native-only app does not. It lists the scaffolded domain's registry
+    /// when the plan writes one.
+    pub(crate) fn typedb_app(&self) -> Option<TypedbApp> {
+        let serves = self.web || (self.has_app() && !self.native);
+        if !serves || !self.databases.contains(&Engine::TypeDb) {
+            return None;
+        }
+        let registries = if self.has_typedb_registry() {
+            vec![TypedbApp::registry_of(self.scaffolded_domain())]
+        } else {
+            Vec::new()
+        };
+        let wiring = TypedbApp::new(&self.app_name, &self.app_crate_name, self.is_web_shaped());
+        Some(wiring.with_registries(registries))
     }
 
     /// Whether any runtime surface was selected (otherwise: domain-only).

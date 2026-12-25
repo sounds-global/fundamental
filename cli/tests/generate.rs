@@ -3709,3 +3709,408 @@ fn a_message_generated_into_a_bare_domain_builds_native_and_for_the_browser() {
         "the browser",
     );
 }
+
+/// `fun generate model <args> --db typeql` in `root`, which must succeed; its stdout.
+fn generate_typedb(root: &Path, args: &[&str]) -> String {
+    let mut all = vec!["generate", "model"];
+    all.extend_from_slice(args);
+    all.extend_from_slice(&["--db", "typeql"]);
+    let out = run_in(root, &all);
+    assert!(
+        out.status.success(),
+        "generate model {args:?} failed: {out:?}"
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn generate_model_writes_a_typedb_entity_its_registry_and_its_test() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+
+    let stdout = generate_typedb(
+        &root,
+        &["Person", "-f", "name:String", "-f", "email:String@unique"],
+    );
+
+    let model = read(&root.join("domain/acme/src/models/person.rs"));
+    assert!(model.contains("pub struct PersonId(pub Uuid);"), "{model}");
+    assert!(
+        model.contains("    #[entity(id)]\n    pub id: PersonId,\n"),
+        "{model}"
+    );
+    assert!(
+        model.contains("    #[entity(unique)]\n    pub email: String,\n"),
+        "{model}"
+    );
+    let models = read(&root.join("domain/acme/src/models/mod.rs"));
+    assert!(models.contains("pub mod person;"), "{models}");
+    assert!(
+        models.contains("#[cfg(feature = \"typeql\")]\npub mod typedb;"),
+        "{models}"
+    );
+    let registry = read(&root.join("domain/acme/src/models/typedb.rs"));
+    assert!(
+        registry.contains("use super::person::Person;\n"),
+        "{registry}"
+    );
+    assert!(
+        registry.contains("    schema.entity::<Person>()\n"),
+        "{registry}"
+    );
+    let cargo = read(&root.join("domain/acme/Cargo.toml"));
+    assert_engine_capability(&cargo, "typeql");
+    assert!(
+        cargo.contains("[dev-dependencies]\nfundamental = { workspace = true, features = [\"typeql-memory\"] }\ntokio = { workspace = true, features = [\"rt-multi-thread\", \"macros\"] }\n"),
+        "{cargo}"
+    );
+    let test = read(&root.join("domain/acme/tests/person.rs"));
+    assert!(test.contains("#![cfg(feature = \"typeql\")]"), "{test}");
+    assert!(
+        test.contains("async fn a_person_is_stored_and_read_back()"),
+        "{test}"
+    );
+    assert!(
+        !root.join("domain/acme/migrations").exists(),
+        "a TypeDB migration is generated from the models, never stubbed"
+    );
+    assert!(
+        stdout.contains("fun migrate generate create_person"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("cargo test -p domain_acme --features typeql --test person"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn generate_model_writes_a_typedb_relation_whose_players_play_its_roles() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    generate_typedb(&root, &["Person", "-f", "name:String"]);
+    generate_typedb(&root, &["Company"]);
+
+    generate_typedb(
+        &root,
+        &[
+            "Employment",
+            "--role",
+            "employee:Person",
+            "--role",
+            "employer:Company",
+            "-f",
+            "since:i64",
+        ],
+    );
+
+    let relation = read(&root.join("domain/acme/src/models/employment.rs"));
+    assert!(
+        relation.contains("    #[relation(role(Person))]\n    pub employee: PersonId,\n"),
+        "{relation}"
+    );
+    assert!(
+        relation.contains("    #[relation(role(Company))]\n    pub employer: CompanyId,\n"),
+        "{relation}"
+    );
+    let person = read(&root.join("domain/acme/src/models/person.rs"));
+    assert!(
+        person.contains(
+            "#[entity(plays(super::employment::Employment::employee))]\npub struct Person {"
+        ),
+        "{person}"
+    );
+    let company = read(&root.join("domain/acme/src/models/company.rs"));
+    assert!(
+        company.contains(
+            "#[entity(plays(super::employment::Employment::employer))]\npub struct Company {"
+        ),
+        "{company}"
+    );
+    let registry = read(&root.join("domain/acme/src/models/typedb.rs"));
+    assert!(
+        registry.contains(
+            "    schema\n        .entity::<Person>()\n        .entity::<Company>()\n        .relation::<Employment>()\n}"
+        ),
+        "{registry}"
+    );
+    let test = read(&root.join("domain/acme/tests/employment.rs"));
+    assert!(
+        test.contains("pool.repository::<Person>().insert(&employee).await?;"),
+        "{test}"
+    );
+}
+
+#[test]
+fn generate_model_refuses_a_role_whose_player_is_no_entity_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "model",
+            "Employment",
+            "--db",
+            "typeql",
+            "--role",
+            "employee:Person",
+        ],
+    );
+
+    assert!(
+        !out.status.success(),
+        "an unknown player must fail: {out:?}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_115"),
+        "expected UnknownPlayer: {stderr}"
+    );
+    assert!(
+        stderr.contains("fun generate model Person --db typeql"),
+        "says how to make the player: {stderr}"
+    );
+    assert_eq!(
+        snapshot(&root),
+        before,
+        "a refused relation wrote something"
+    );
+}
+
+#[test]
+fn generate_model_refuses_a_role_for_a_table_engine_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(
+        &root,
+        &[
+            "generate",
+            "model",
+            "Employment",
+            "--role",
+            "employee:Person",
+        ],
+    );
+
+    assert!(!out.status.success(), "a role on a sql model must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("CLI_113"), "{stderr}");
+    assert!(stderr.contains("--db typeql"), "{stderr}");
+    assert_eq!(snapshot(&root), before, "a refused model wrote something");
+}
+
+#[test]
+fn generate_slice_refuses_typedb_as_its_store_and_writes_nothing() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "slice", "notes", "--db", "typeql"]);
+
+    assert!(!out.status.success(), "a typeql slice must fail: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_112"),
+        "expected NoSliceStore: {stderr}"
+    );
+    assert_eq!(snapshot(&root), before, "a refused slice wrote something");
+}
+
+#[test]
+fn a_typedb_model_generated_twice_is_refused_and_registered_once() {
+    let (_tmp, root) = new_project("acme", &["--yes"]);
+    generate_typedb(&root, &["Person"]);
+    let before = snapshot(&root);
+
+    let out = run_in(&root, &["generate", "model", "Person", "--db", "typeql"]);
+
+    assert!(!out.status.success(), "the model file is already there");
+    assert_eq!(snapshot(&root), before, "a refused model wrote something");
+}
+
+#[test]
+fn a_model_generated_into_an_app_wired_for_typedb_joins_the_apps_schema() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "api", "--db", "typeql"]);
+    let schema = root.join("apps/main/src/typedb.rs");
+    assert!(
+        read(&schema).contains("const REGISTRIES: &[fn(TypeqlSchema) -> TypeqlSchema] = &[];"),
+        "{}",
+        read(&schema)
+    );
+
+    let stdout = generate_typedb(&root, &["Person", "-f", "name:String"]);
+    generate_typedb(&root, &["Company"]);
+
+    assert!(
+        read(&schema).contains("= &[domain_acme::models::typedb::register];"),
+        "{}",
+        read(&schema)
+    );
+    assert!(stdout.contains("apps/main/src/typedb.rs"), "{stdout}");
+    assert!(!stdout.contains("is not wired for TypeDB"), "{stdout}");
+}
+
+#[test]
+fn add_migrations_wires_an_app_for_typedb_once() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "api"]);
+    generate_typedb(&root, &["Person"]);
+
+    let out = run_in(&root, &["add", "migrations", "--engine", "typeql"]);
+    assert!(out.status.success(), "add migrations failed: {out:?}");
+
+    let schema = read(&root.join("apps/main/src/typedb.rs"));
+    assert!(
+        schema.contains("= &[domain_acme::models::typedb::register];"),
+        "the registry already there is listed: {schema}"
+    );
+    assert!(root.join("apps/main/src/bin/migrate.rs").is_file());
+    assert!(root.join("apps/main/tests/migrations.rs").is_file());
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(lib.contains("pub mod typedb;"), "{lib}");
+    let cargo = read(&root.join("apps/main/Cargo.toml"));
+    for feature in ["typeql", "migrator", "observability"] {
+        assert!(cargo.contains(&format!("\"{feature}\"")), "{cargo}");
+    }
+    let settings = read(&root.join("fun.toml"));
+    assert!(
+        settings.contains("[apps.main.database.typeql]"),
+        "{settings}"
+    );
+    assert!(
+        settings.contains("address = \"localhost:1729\""),
+        "{settings}"
+    );
+
+    let once = snapshot(&root);
+    let again = run_in(&root, &["add", "migrations", "--engine", "typeql"]);
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(snapshot(&root), once, "wiring twice changed something");
+}
+
+#[test]
+fn add_migrations_refuses_typedb_for_an_app_with_no_server_binary() {
+    let (_tmp, root) = new_project("acme", &["--surfaces", "native"]);
+    let settings = read(&root.join("fun.toml"));
+    let manifest = read(&root.join("apps/main/Cargo.toml"));
+
+    let out = run_in(&root, &["add", "migrations", "--engine", "typeql"]);
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_117"),
+        "expected NoServerBinary: {stderr}"
+    );
+    assert!(!root.join("apps/main/src/typedb.rs").exists());
+    assert!(!root.join("apps/main/src/bin").exists());
+    assert_eq!(read(&root.join("fun.toml")), settings);
+    assert_eq!(read(&root.join("apps/main/Cargo.toml")), manifest);
+}
+
+/// A project whose api app stores people, companies and their employments in TypeDB.
+fn typedb_project(name: &str) -> (TempDir, PathBuf) {
+    let (tmp, root) = new_project(name, &["--surfaces", "api", "--db", "typeql"]);
+    generate_typedb(
+        &root,
+        &["Person", "-f", "name:String", "-f", "email:String@unique"],
+    );
+    generate_typedb(&root, &["Company", "-f", "name:String"]);
+    generate_typedb(
+        &root,
+        &[
+            "Employment",
+            "--role",
+            "employee:Person",
+            "--role",
+            "employer:Company",
+            "-f",
+            "since:i64",
+        ],
+    );
+    point_at_local_repo(&root);
+    (tmp, root)
+}
+
+#[test]
+fn a_generated_typedb_project_compiles_and_generates_its_first_migration() {
+    let (_tmp, root) = typedb_project("graph");
+    let package = format!("domain_{}", "graph");
+
+    assert_cargo_check(
+        &root,
+        &["check", "-p", &package],
+        "the models without the engine",
+    );
+    assert_cargo_check(
+        &root,
+        &[
+            "check",
+            "-p",
+            "main",
+            "--bins",
+            "--lib",
+            "--test",
+            "migrations",
+        ],
+        "the app, its migrate binary and its migrations test",
+    );
+
+    let generated = fun_in_generated(&root, &["migrate", "generate", "create_people"])
+        .output()
+        .expect("spawn fun migrate generate");
+    assert!(
+        generated.status.success(),
+        "fun migrate generate failed:\n{}\n{}",
+        String::from_utf8_lossy(&generated.stdout),
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let migration = read(&root.join("apps/main/migrations/typeql/0001_create_people.up.tql"));
+    for statement in ["entity person", "entity company", "relation employment"] {
+        assert!(migration.contains(statement), "{migration}");
+    }
+    assert!(root.join("apps/main/migrations/schema.tql").is_file());
+}
+
+#[test]
+fn a_generated_typedb_models_test_builds_and_passes_in_process() {
+    let (_tmp, root) = typedb_project("memory");
+
+    let out = cargo_in_generated(
+        &root,
+        &["test", "-p", "domain_memory", "--features", "typeql"],
+    );
+
+    assert!(
+        out.status.success(),
+        "the generated tests must pass:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for test in [
+        "a_person_is_stored_and_read_back",
+        "a_company_is_stored_and_read_back",
+        "an_employment_is_stored_and_read_back",
+    ] {
+        assert!(stdout.contains(test), "{test} did not run: {stdout}");
+    }
+
+    let linted = cargo_in_generated(
+        &root,
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--features",
+            "domain_memory/typeql",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    assert!(
+        linted.status.success(),
+        "the generated models, tests and wiring are not clippy-clean:\n{}",
+        String::from_utf8_lossy(&linted.stderr)
+    );
+}

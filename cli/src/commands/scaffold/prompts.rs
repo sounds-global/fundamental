@@ -112,7 +112,7 @@ impl ScaffoldPrompts {
             .map_err(CliError::prompt_failed)
     }
 
-    /// Prompt for the database engines: none, one, or both.
+    /// Prompt for the database engines: none, one, or several.
     ///
     /// # Errors
     /// [`CliError::PromptFailed`] if the terminal prompt cannot run, or answers with a position
@@ -308,9 +308,10 @@ const SURFACE_CHOICES: [(Surface, &str); 6] = [
 ];
 
 /// The engines the databases multi-select offers, in order, each with its label.
-const DATABASE_CHOICES: [(Engine, &str); 2] = [
-    (Engine::SqlDb, "SqlDb  ·  PostgreSQL-compatible SQL"),
-    (Engine::CqlDb, "CqlDb  ·  Cassandra CQL"),
+const DATABASE_CHOICES: [(Engine, &str); 3] = [
+    (Engine::SqlDb, "SqlDb   ·  PostgreSQL-compatible SQL"),
+    (Engine::CqlDb, "CqlDb   ·  Cassandra CQL"),
+    (Engine::TypeDb, "TypeDb  ·  TypeDB graph (TypeQL)"),
 ];
 
 /// The labels of a `(value, label)` choice table, in order, as its multi-select lists them.
@@ -567,10 +568,18 @@ mod tests {
     }
 
     #[test]
+    fn the_databases_multi_select_offers_typedb_beside_the_table_engines() {
+        let labels = choice_labels(&DATABASE_CHOICES);
+        assert!(labels[2].starts_with("TypeDb"), "{labels:?}");
+        let engines = ticked_values("databases multi-select", &DATABASE_CHOICES, [0, 2]).unwrap();
+        assert_eq!(engines, [Engine::SqlDb, Engine::TypeDb]);
+    }
+
+    #[test]
     fn a_databases_position_outside_the_choices_is_a_prompt_failure() {
-        let err = ticked_values("databases multi-select", &DATABASE_CHOICES, [2]).unwrap_err();
+        let err = ticked_values("databases multi-select", &DATABASE_CHOICES, [3]).unwrap_err();
         assert!(
-            matches!(&err, CliError::PromptFailed { reason, source: None } if reason == "the databases multi-select answered 2, outside its 2 choices"),
+            matches!(&err, CliError::PromptFailed { reason, source: None } if reason == "the databases multi-select answered 3, outside its 3 choices"),
             "{err:?}"
         );
         assert_eq!(err.error_code(), "CLI_003");

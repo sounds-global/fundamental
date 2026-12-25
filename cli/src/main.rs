@@ -19,6 +19,7 @@ mod helpers;
 mod prompt_theme;
 mod result;
 mod surface;
+mod typedb;
 mod ui;
 mod version;
 

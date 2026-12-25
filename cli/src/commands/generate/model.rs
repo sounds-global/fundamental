@@ -1,11 +1,13 @@
-//! `fun generate model <NAME>`: scaffold a domain model and its empty migration pair.
+//! `fun generate model <NAME>`: scaffold a domain model and its empty migration pair, or for
+//! TypeDB an entity or relation, registered in the schema its migrations are generated from.
 
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
 
 use super::model_template::model_template;
-use super::{Field, GenerateModelArgs, ModelName};
+use super::typedb_generate::generate_typedb_model;
+use super::{Field, GenerateModelArgs, ModelName, Role, TypedbModel};
 use crate::commands::migrate::migration_timestamp;
 use crate::commands::scaffold::{PlanResolver, ScaffoldPrompts};
 use crate::engine::Engine;
@@ -14,7 +16,7 @@ use crate::helpers::{
     FeatureListGrowth, Project, down_stub, ensure_module_decl, up_stub, write_file, write_new_file,
 };
 use crate::ui::Ui;
-use crate::{CliResult, CommandContext};
+use crate::{CliError, CliResult, CommandContext};
 
 /// The module a model is written into, in a domain crate or an app.
 const MODELS: DomainModule = DomainModule::Models;
@@ -69,20 +71,17 @@ impl ModelCrate {
 /// Write the model, wire it into its crate, amend `Cargo.toml`, and write an empty migration pair.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) for an invalid name or field,
-/// [`CliError::InvalidDatabase`](crate::CliError::InvalidDatabase) (`CLI_016`) for a `--db` that
+/// A [`CliError`] for an invalid name or field,
+/// [`CliError::InvalidDatabase`] (`CLI_016`) for a `--db` that
 /// names no backend, no project, what [`resolve_model_crate`] refuses, a model file that already
 /// exists, or an unwritable file.
 #[instrument(skip(args, ctx), fields(name = %args.name, db = %args.db, app = %args.app, domain = args.domain))]
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
 pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()> {
     let name = ModelName::parse(&args.name)?;
-    let fields = args
-        .fields
-        .iter()
-        .map(|spec| Field::parse(spec))
-        .collect::<Result<Vec<_>, _>>()?;
+    let (fields, roles) = fields_and_roles(&args)?;
     let engine = Engine::parse_flag(&args.db)?;
+    check_options(&engine, &fields, &roles)?;
 
     let project = Project::discover()?;
     let prompts = ScaffoldPrompts::new(ctx);
@@ -92,6 +91,17 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         &args.app,
         args.domain.as_deref(),
     )?;
+
+    if engine == Engine::TypeDb {
+        let domain = typedb_domain(&model_crate)?;
+        return generate_typedb_model(
+            &project,
+            prompts.ui(),
+            &args.app,
+            domain,
+            (&name, &fields, &roles),
+        );
+    }
 
     let model_path = model_crate
         .src_dir()
@@ -135,6 +145,68 @@ pub(crate) fn run(args: GenerateModelArgs, ctx: CommandContext) -> CliResult<()>
         &stem,
     );
     Ok(())
+}
+
+/// The `--field`s and `--role`s of `args`, parsed in the order given.
+///
+/// # Errors
+/// [`CliError::InvalidField`] or [`CliError::InvalidRole`] (`CLI_114`) for the first that does
+/// not parse.
+fn fields_and_roles(args: &GenerateModelArgs) -> CliResult<(Vec<Field>, Vec<Role>)> {
+    let fields = args
+        .fields
+        .iter()
+        .map(|spec| Field::parse(spec))
+        .collect::<Result<Vec<_>, _>>()?;
+    let roles = args
+        .roles
+        .iter()
+        .map(|spec| Role::parse(spec))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((fields, roles))
+}
+
+/// Refuses what the model's backend cannot have: a role or a marked field for a table engine,
+/// and for TypeDB what [`TypedbModel::check`] refuses.
+///
+/// # Errors
+/// [`CliError::ModelOptionRefused`] (`CLI_113`), or what [`TypedbModel::check`] gives.
+fn check_options(engine: &Engine, fields: &[Field], roles: &[Role]) -> CliResult<()> {
+    if *engine == Engine::TypeDb {
+        return TypedbModel::check(fields, roles);
+    }
+    let refused = |option: &str, what: &str| CliError::ModelOptionRefused {
+        option: option.to_owned(),
+        reason: format!(
+            "{what}, and `--db {}` writes a table model; pass `--db typeql`",
+            engine.dir_name()
+        ),
+    };
+    if !roles.is_empty() {
+        return Err(refused("--role", "only a TypeDB relation has roles"));
+    }
+    match fields.iter().find_map(Field::mark) {
+        Some(mark) => Err(refused(
+            mark.spelled(),
+            "only a TypeDB model's field is marked",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The domain crate a TypeDB model goes into.
+///
+/// # Errors
+/// [`CliError::ModelOptionRefused`] (`CLI_113`) in a project with no `domain/` directory, whose
+/// models go into an app: a TypeDB model is registered in a domain crate's schema.
+fn typedb_domain(model_crate: &ModelCrate) -> CliResult<&DomainCrate> {
+    match model_crate {
+        ModelCrate::Domain { domain, .. } => Ok(domain),
+        ModelCrate::App { .. } => Err(CliError::ModelOptionRefused {
+            option: "--db typeql".to_owned(),
+            reason: "a TypeDB model goes into a domain crate, and this project has no `domain/` directory; add one with `fun add domain <name>`".to_owned(),
+        }),
+    }
 }
 
 /// What a domain crate lacks to hold models stored with `engine`: the `models` module, its
@@ -181,15 +253,15 @@ fn models_provision(
 /// the model into the app. The branch taken is logged with what chose it.
 ///
 /// # Errors
-/// What [`PlanResolver::domain_crate`] refuses: [`CliError::NoDomainCrate`](crate::CliError::NoDomainCrate)
+/// What [`PlanResolver::domain_crate`] refuses: [`CliError::NoDomainCrate`]
 /// (`CLI_052`) when `domain/` holds no crate, or when `--domain` is given and there is no
-/// `domain/`; [`CliError::UnknownDomain`](crate::CliError::UnknownDomain) (`CLI_087`) for a
-/// `--domain` that names no domain; [`CliError::AmbiguousDomainCrate`](crate::CliError::AmbiguousDomainCrate)
+/// `domain/`; [`CliError::UnknownDomain`] (`CLI_087`) for a
+/// `--domain` that names no domain; [`CliError::AmbiguousDomainCrate`]
 /// (`CLI_053`) for several domains and none named in an unattended run;
-/// [`CliError::PromptFailed`](crate::CliError::PromptFailed) when the select cannot run; and
-/// [`CliError::FileIo`](crate::CliError::FileIo) or [`CliError::TomlSyntax`](crate::CliError::TomlSyntax)
+/// [`CliError::PromptFailed`] when the select cannot run; and
+/// [`CliError::FileIo`] or [`CliError::TomlSyntax`]
 /// for a domain crate whose `Cargo.toml` cannot be read or is not valid TOML, and
-/// [`CliError::TomlParse`](crate::CliError::TomlParse) for one that names no package.
+/// [`CliError::TomlParse`] for one that names no package.
 #[instrument(skip(project, resolver), fields(root = %project.root().display()))]
 fn resolve_model_crate(
     project: &Project,
@@ -235,7 +307,7 @@ fn app_model_crate(project: &Project, app: &str) -> ModelCrate {
 /// holds the model; a domain crate gets these through its [`DomainProvision`].
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) if the `Cargo.toml` cannot be read, parsed, edited or written;
+/// A [`CliError`] if the `Cargo.toml` cannot be read, parsed, edited or written;
 /// the dispatch in `Cli::run` logs it.
 #[instrument(level = "debug", skip(engine), fields(dir = %dir.display(), ?engine))]
 fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
@@ -254,7 +326,7 @@ fn amend_app_cargo_toml(dir: &Path, engine: &Engine) -> CliResult<()> {
 /// Write the empty migration pair; answers the directory, both relative paths and the stem.
 ///
 /// # Errors
-/// A [`CliError`](crate::CliError) if either migration file cannot be written.
+/// A [`CliError`] if either migration file cannot be written.
 fn write_migration(
     project: &Project,
     app: &str,
@@ -388,6 +460,42 @@ mod tests {
         });
         assert!(logs.contains("the model goes into the app"), "{logs}");
         assert!(logs.contains("app=\"main\""), "{logs}");
+    }
+
+    #[test]
+    fn a_role_or_a_marked_field_is_refused_for_a_table_engine_naming_the_flag() {
+        use fundamental::core::Error as _;
+        let roles = [Role::parse("employee:Person").unwrap()];
+        let err = check_options(&Engine::SqlDb, &[], &roles).unwrap_err();
+        assert_eq!(err.error_code(), "CLI_113");
+        assert_eq!(
+            err.to_string(),
+            "`--role` does not apply here: only a TypeDB relation has roles, and `--db sql` writes a table model; pass `--db typeql`"
+        );
+        let fields = [Field::parse("email:String@unique").unwrap()];
+        let err = check_options(&Engine::CqlDb, &fields, &[]).unwrap_err();
+        assert!(
+            matches!(&err, CliError::ModelOptionRefused { option, .. } if option == "@unique"),
+            "{err:?}"
+        );
+        check_options(&Engine::TypeDb, &fields, &[]).unwrap();
+        check_options(
+            &Engine::SqlDb,
+            &[Field::parse("title:String").unwrap()],
+            &[],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_typedb_model_is_refused_for_a_project_whose_models_go_into_an_app() {
+        use fundamental::core::Error as _;
+        let err = typedb_domain(&ModelCrate::App {
+            dir: PathBuf::from("apps/main"),
+        })
+        .unwrap_err();
+        assert_eq!(err.error_code(), "CLI_113");
+        assert!(err.to_string().contains("fun add domain <name>"), "{err}");
     }
 
     #[test]

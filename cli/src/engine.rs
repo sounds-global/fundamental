@@ -11,6 +11,8 @@ pub(crate) enum Engine {
     SqlDb,
     /// YugabyteDB YCQL (Cassandra-compatible CQL).
     CqlDb,
+    /// TypeDB (TypeQL): entities and relations, their schema generated from the models.
+    TypeDb,
     /// Any other engine name, kept verbatim as the directory name.
     Other(String),
 }
@@ -21,12 +23,13 @@ impl Engine {
         match name.to_ascii_lowercase().as_str() {
             "sql" => Engine::SqlDb,
             "cql" => Engine::CqlDb,
+            "typeql" => Engine::TypeDb,
             _ => Engine::Other(name.to_string()),
         }
     }
 
-    /// The backend a `--db` value names: `sql` or `cql`, in any case and with the whitespace
-    /// around it ignored. Unlike [`Self::parse`], any other name is refused.
+    /// The backend a `--db` value names: `sql`, `cql` or `typeql`, in any case and with the
+    /// whitespace around it ignored. Unlike [`Self::parse`], any other name is refused.
     ///
     /// # Errors
     /// [`CliError::InvalidDatabase`] (`CLI_016`) for any other value, kept as given.
@@ -35,6 +38,7 @@ impl Engine {
         match value.trim().to_ascii_lowercase().as_str() {
             "sql" => Ok(Engine::SqlDb),
             "cql" => Ok(Engine::CqlDb),
+            "typeql" => Ok(Engine::TypeDb),
             _ => Err(CliError::InvalidDatabase {
                 value: value.to_string(),
             }),
@@ -45,7 +49,8 @@ impl Engine {
     /// that `none` or an empty value names no backend and yields `None`.
     ///
     /// # Errors
-    /// [`CliError::InvalidDatabase`] (`CLI_016`) for a value that is not `none`, `sql` or `cql`.
+    /// [`CliError::InvalidDatabase`] (`CLI_016`) for a value that is not `none`, `sql`, `cql` or
+    /// `typeql`.
     #[instrument(level = "debug")]
     pub(crate) fn parse_flag_or_none(value: &str) -> CliResult<Option<Self>> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -54,19 +59,44 @@ impl Engine {
         }
     }
 
+    /// The backend a slice's rows are stored in, named by a `--db` or `--sync-store` value: read
+    /// as [`Self::parse_flag`] reads it, except that TypeDB, which stores no slice, is refused.
+    ///
+    /// # Errors
+    /// [`CliError::InvalidDatabase`] (`CLI_016`) for a value that names no backend, and
+    /// [`CliError::NoSliceStore`] (`CLI_112`) for `typeql`.
+    #[instrument(level = "debug")]
+    pub(crate) fn parse_slice_flag(value: &str) -> CliResult<Self> {
+        let engine = Self::parse_flag(value)?;
+        if engine.stores_slices() {
+            Ok(engine)
+        } else {
+            Err(CliError::NoSliceStore {
+                engine: engine.dir_name().to_owned(),
+            })
+        }
+    }
+
+    /// Whether a slice's rows can be stored in this engine: the table engines, never TypeDB.
+    pub(crate) fn stores_slices(&self) -> bool {
+        !matches!(self, Engine::TypeDb)
+    }
+
     /// The `migrations/<dir>/` subdirectory name for this engine.
     pub(crate) fn dir_name(&self) -> &str {
         match self {
             Engine::SqlDb => "sql",
             Engine::CqlDb => "cql",
+            Engine::TypeDb => "typeql",
             Engine::Other(name) => name,
         }
     }
 
-    /// The migration-script file extension (`sql` or `cql`).
+    /// The migration-script file extension (`sql`, `cql` or `tql`).
     pub(crate) fn extension(&self) -> &'static str {
         match self {
             Engine::CqlDb => "cql",
+            Engine::TypeDb => "tql",
             Engine::SqlDb | Engine::Other(_) => "sql",
         }
     }
@@ -75,6 +105,7 @@ impl Engine {
     pub(crate) fn feature(&self) -> &'static str {
         match self {
             Engine::CqlDb => "cql",
+            Engine::TypeDb => "typeql",
             Engine::SqlDb | Engine::Other(_) => "sql",
         }
     }
@@ -93,6 +124,15 @@ impl Engine {
                     DbConfigValue::List(vec!["127.0.0.1:9042".to_string()]),
                 ),
                 ("keyspace", DbConfigValue::Str(db.to_string())),
+            ],
+            // A server on this machine: plain text, which the framework honours in a debug build
+            // of a development environment only, and the image's own credentials.
+            Engine::TypeDb => vec![
+                ("address", DbConfigValue::Str("localhost:1729".to_string())),
+                ("database", DbConfigValue::Str(db.to_string())),
+                ("tls", DbConfigValue::Str("disabled".to_string())),
+                ("username", DbConfigValue::Str("admin".to_string())),
+                ("password", DbConfigValue::Str("password".to_string())),
             ],
             Engine::SqlDb | Engine::Other(_) => vec![(
                 "url",
@@ -149,6 +189,61 @@ mod tests {
     fn parsing_is_case_insensitive() {
         assert_eq!(Engine::parse("SQL"), Engine::SqlDb);
         assert_eq!(Engine::parse("Cql"), Engine::CqlDb);
+        assert_eq!(Engine::parse("TypeQL"), Engine::TypeDb);
+    }
+
+    #[test]
+    fn typedb_is_named_typeql_everywhere_a_backend_is_named() {
+        let engine = Engine::parse_flag(" TypeQL ").unwrap();
+        assert_eq!(engine, Engine::TypeDb);
+        assert_eq!(engine.dir_name(), "typeql");
+        assert_eq!(engine.feature(), "typeql");
+        assert_eq!(engine.config_key(), "typeql");
+        assert_eq!(engine.extension(), "tql");
+        assert_eq!(
+            Engine::parse_flag_or_none("typeql").unwrap(),
+            Some(Engine::TypeDb)
+        );
+    }
+
+    #[test]
+    fn a_slice_is_stored_in_either_table_engine() {
+        assert_eq!(Engine::parse_slice_flag("sql").unwrap(), Engine::SqlDb);
+        assert_eq!(Engine::parse_slice_flag(" CQL").unwrap(), Engine::CqlDb);
+    }
+
+    #[test]
+    fn typedb_is_refused_as_a_slice_store_by_name() {
+        use fundamental::core::Error as _;
+        let err = Engine::parse_slice_flag("typeql").expect_err("no slice store");
+        assert!(
+            matches!(&err, CliError::NoSliceStore { engine } if engine == "typeql"),
+            "{err:?}"
+        );
+        assert_eq!(err.error_code(), "CLI_112");
+        assert_eq!(err.http_status_code(), 400);
+        assert!(err.to_string().contains("--db sql"), "{err}");
+    }
+
+    #[test]
+    fn a_slice_flag_naming_no_backend_is_an_invalid_database() {
+        use fundamental::core::Error as _;
+        let err = Engine::parse_slice_flag("duckdb").expect_err("unknown backend");
+        assert_eq!(err.error_code(), "CLI_016");
+    }
+
+    #[test]
+    fn scaffold_config_renders_a_local_typedb_server_in_plain_text() {
+        let rendered: String = Engine::TypeDb
+            .scaffold_config("billing")
+            .iter()
+            .map(|(key, value)| value.render_toml(key))
+            .collect();
+        assert_eq!(
+            rendered,
+            "address = \"localhost:1729\"\ndatabase = \"billing\"\ntls = \"disabled\"\n\
+             username = \"admin\"\npassword = \"password\"\n"
+        );
     }
 
     #[test]

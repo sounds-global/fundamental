@@ -3,8 +3,11 @@
 use super::readability::{READABILITY_LINTS, READABILITY_THRESHOLDS};
 
 use super::ProjectPlan;
-use super::app_templates::{app_fn, ssr_gate, surface_items, web_surface_features};
+use super::app_templates::{
+    app_fn, ssr_gate, surface_items, typedb_declaration, web_surface_features,
+};
 use crate::commands::generate::MountedItem;
+use crate::engine::Engine;
 use crate::helpers::{
     DependencyTable, DomainCargoFeature, DomainContent, DomainDependency, FUNDAMENTAL_GIT,
     quoted_list,
@@ -66,7 +69,7 @@ pub(super) fn app_manifest(plan: &ProjectPlan) -> Option<String> {
 }
 
 /// An `[apps.<app>.database.<engine>]` block of [`Engine::scaffold_config`](crate::engine::Engine::scaffold_config)'s defaults.
-fn database_stub(app: &str, db: &str, engine: &crate::engine::Engine) -> String {
+fn database_stub(app: &str, db: &str, engine: &Engine) -> String {
     let key = engine.config_key();
     let mut out = format!("\n[apps.{app}.database.{key}]\n");
     for (field, value) in engine.scaffold_config(db) {
@@ -196,6 +199,7 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
          The `{domain}/` crate (`{package}`) holds your shared model types; every app \
          depends on it. Run `fun generate model <Name>` to add a model there. Each surface \
          lives in its own `apps/<name>/` crate.\n\n\
+         {typedb}\
          ## Building\n\n\
          This project depends on `fundamental` straight from its git repository, declared \
          once in the workspace `Cargo.toml` under `[workspace.dependencies]`. To build \
@@ -210,6 +214,26 @@ pub(super) fn readme(plan: &ProjectPlan) -> String {
         name = plan.name,
         domain = plan.scaffolded_domain().dir(),
         package = plan.scaffolded_domain().package(),
+        typedb = readme_typedb(plan),
+    )
+}
+
+/// The README's section on TypeDB, for a project whose app is wired for it.
+fn readme_typedb(plan: &ProjectPlan) -> String {
+    if plan.typedb_app().is_none() {
+        return String::new();
+    }
+    format!(
+        "## TypeDB\n\n\
+         `fun generate model <Name> --db typeql -f name:String` adds an entity, and \
+         `--role employee:Person` makes it a relation. Each is listed in its crate's \
+         `models/typedb.rs`, which `apps/{app}/src/typedb.rs` builds the schema from. \
+         `fun migrate generate <name>` writes the migration the models call for under \
+         `apps/{app}/migrations/typeql/`, and `fun migrate apply` runs it. Once `fun.toml` declares the \
+         project's `[local]` apexes, `fun local up` starts a local server holding the \
+         database `[apps.{app}.database.typeql]` names; \
+         its plain-text connection and `admin` sign-in are for this machine only.\n\n",
+        app = plan.app_name,
     )
 }
 
@@ -284,13 +308,7 @@ fn domain_engines(plan: &ProjectPlan) -> Vec<&'static str> {
         return Vec::new();
     }
     // `#[derive(Model)]` emits an engine's impls under `#[cfg(feature = "<engine>")]`, so the names are fixed.
-    plan.databases
-        .iter()
-        .map(|engine| match engine.feature() {
-            "cql" => "cql",
-            _ => "sql",
-        })
-        .collect()
+    plan.databases.iter().map(Engine::feature).collect()
 }
 
 /// The `[features]` body of a domain crate: `features`, with `engines` listed by `server` and
@@ -361,7 +379,6 @@ pub(super) fn domain_lib_rs(plan: &ProjectPlan) -> String {
 
 /// Whether the slice store is YCQL-backed: `sync_store` if chosen, else YSQL when present.
 pub(super) fn sync_uses_cql(plan: &ProjectPlan) -> bool {
-    use crate::engine::Engine;
     match &plan.sync_store {
         Some(Engine::CqlDb) => true,
         Some(_) => false,
@@ -480,9 +497,10 @@ pub(super) fn web_lib_rs(plan: &ProjectPlan) -> String {
     let server = if plan.web {
         let gate = ssr_gate();
         format!(
-            "\n{}{}",
+            "\n{}{}{}",
             surface_items(&plan.app_surfaces(), gate),
-            app_fn(plan, gate)
+            app_fn(plan, gate),
+            typedb_declaration(plan),
         )
     } else {
         String::new()
