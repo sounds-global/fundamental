@@ -95,12 +95,12 @@ pub struct Referral {
     pub reason: SecretString,
 }
 
-fn secret(text: &str) -> SecretString {
+pub(super) fn secret(text: &str) -> SecretString {
     SecretString::new(text.to_owned())
 }
 
 /// The patient keyed `id`, diagnosed with `flu-<id>` and insured under `ins-<id>`.
-fn patient(id: &str) -> Patient {
+pub(super) fn patient(id: &str) -> Patient {
     Patient {
         id: id.to_owned(),
         diagnosis: secret(&format!("flu-{id}")),
@@ -109,7 +109,7 @@ fn patient(id: &str) -> Patient {
 }
 
 /// The secrets of a patient, exposed: its key, the diagnosis and the insurance.
-fn exposed(patient: &Patient) -> (String, String, Option<String>) {
+pub(super) fn exposed(patient: &Patient) -> (String, String, Option<String>) {
     (
         patient.id.clone(),
         patient.diagnosis.expose().clone(),
@@ -118,7 +118,7 @@ fn exposed(patient: &Patient) -> (String, String, Option<String>) {
 }
 
 /// The first version of the two keys the models name.
-fn first_keys() -> KeyManagerBuilder {
+pub(super) fn first_keys() -> KeyManagerBuilder {
     KeyManager::builder()
         .with_local_key("pii", &[1; 32])
         .with_local_key("default", &[2; 32])
@@ -132,13 +132,13 @@ fn second_versions(keys: KeyManagerBuilder) -> KeyManagerBuilder {
 }
 
 /// `pool`, sealing and opening with `keys`.
-fn with(pool: &TypeqlPool, keys: KeyManagerBuilder) -> TypeqlPool {
+pub(super) fn with(pool: &TypeqlPool, keys: KeyManagerBuilder) -> TypeqlPool {
     pool.clone()
         .with_key_manager(Arc::new(keys.build().expect("a key manager")))
 }
 
 /// `pool`, holding both versions of both keys: what it holds while a key is rotated.
-fn rotated(pool: &TypeqlPool) -> TypeqlPool {
+pub(super) fn rotated(pool: &TypeqlPool) -> TypeqlPool {
     with(pool, second_versions(first_keys()))
 }
 
@@ -172,7 +172,7 @@ async fn clinic_of(pool: &TypeqlPool, ids: &[&str]) -> TypeqlPool {
 }
 
 /// What TypeDB holds under `attribute` for the patient keyed `id`.
-async fn stored(pool: &TypeqlPool, id: &str, attribute: &str) -> String {
+pub(super) async fn stored(pool: &TypeqlPool, id: &str, attribute: &str) -> String {
     let text =
         format!("match $e isa patient, has patient-id == $id, has {attribute} $s; select $s;");
     let query = Query::new(text).bind("id", Value::String(id.to_owned()));
@@ -203,7 +203,7 @@ async fn envelope(pool: &TypeqlPool, id: &str, attribute: &str) -> (String, u32)
 }
 
 /// Replaces what the patient keyed `id` owns under `attribute` with `text`.
-async fn plant(pool: &TypeqlPool, id: &str, attribute: &str, text: &str) {
+pub(super) async fn plant(pool: &TypeqlPool, id: &str, attribute: &str, text: &str) {
     let body = format!(
         "match $e isa patient, has patient-id == $id, has {attribute} $old; \
          delete has $old of $e; insert $e has {attribute} == $c;"
@@ -216,13 +216,13 @@ async fn plant(pool: &TypeqlPool, id: &str, attribute: &str, text: &str) {
 }
 
 /// What a report counted: the values rewritten, skipped and failed.
-fn counted(report: &ResealReport) -> (u64, u64, u64) {
+pub(super) fn counted(report: &ResealReport) -> (u64, u64, u64) {
     (report.rewritten(), report.skipped(), report.failed())
 }
 
 /// When, in a reseal's first write transaction, another writer commits.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Meanwhile {
+pub(super) enum Meanwhile {
     /// After the batch was read and before its write transaction begins.
     BeforeTheWriteBegins,
     /// After the write transaction began, before its first query: the two overlap.
@@ -231,16 +231,16 @@ enum Meanwhile {
 
 /// A backend over the pool `inner` that lets one writer commit in the middle of a reseal:
 /// `writer` updates `revised` once, at the moment `at` names.
-struct Racing {
-    inner: TypeqlPool,
-    race: Arc<Race>,
+pub(super) struct Racing {
+    pub(super) inner: TypeqlPool,
+    pub(super) race: Arc<Race>,
 }
 
-struct Race {
-    writer: TypeqlPool,
-    revised: Patient,
-    at: Meanwhile,
-    ran: AtomicBool,
+pub(super) struct Race {
+    pub(super) writer: TypeqlPool,
+    pub(super) revised: Patient,
+    pub(super) at: Meanwhile,
+    pub(super) ran: AtomicBool,
 }
 
 impl Race {

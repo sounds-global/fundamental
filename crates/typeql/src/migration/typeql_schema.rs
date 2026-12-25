@@ -422,7 +422,8 @@ impl TypeqlSchema {
     /// `current` holds a type, an ownership, a role or a function the models no longer
     /// declare and the registry neither retires it nor says what it was renamed to, and
     /// [`TypeqlMigrationError::Resealed`] when a field `current` stores became encrypted, or
-    /// stopped being encrypted, under the label it had.
+    /// stopped being encrypted, under the label it had and without the transition that
+    /// converts it in place (`sealing`, `unsealing`).
     pub fn steps_from(
         &self,
         current: &SchemaModel,

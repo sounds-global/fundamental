@@ -76,6 +76,13 @@ mod a_secret_is_resealed_in_typedb {
     crate::support::reseal::reseal_cases!(on_typedb);
 }
 
+/// The cases of a field converted between plain text and ciphertext where it is stored.
+mod a_field_is_converted_in_place_in_typedb {
+    use super::on_typedb;
+
+    crate::support::in_place::in_place_cases!(on_typedb);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_test_database_is_deleted_when_its_fixture_drops() {
     let server = TypedbServer::shared().await.expect("a TypeDB server");

@@ -236,9 +236,16 @@
 //! there, and a stored field that becomes encrypted, or plain again, under the label it has
 //! is refused when its migration is generated
 //! ([`TypeqlMigrationError::Resealed`](migration::TypeqlMigrationError::Resealed)), since
-//! what is stored would not be what the model reads. The values move through a new field:
-//! see [the migrations guide](guide::migrations#making-a-stored-field-encrypted). See
-//! [the guide](guide::modelling#encrypted-fields).
+//! what is stored would not be what the model reads. It is converted in place instead,
+//! through a transition the field declares (`#[entity(sealing)]` on the `SecretString` it is
+//! becoming, `#[entity(unsealing)]` on the `String`): the model then reads plain text and
+//! envelopes alike and writes the new form, a repository's `seal_stored` or `open_stored`
+//! converts what is stored, in batches and beside traffic, and the migration that ends the
+//! transition is refused while a value was not converted
+//! ([`StillPlain`](migration::TypeqlMigrationError::StillPlain),
+//! [`StillSealed`](migration::TypeqlMigrationError::StillSealed)). Or the values move through
+//! a new field: see [the migrations guide](guide::migrations#making-a-stored-field-encrypted).
+//! See [the guide](guide::modelling#encrypted-fields).
 //!
 //! # The backend seam
 //!
@@ -303,6 +310,8 @@ mod concept;
 mod config;
 mod conflict_retry;
 mod connections;
+#[cfg(feature = "encryption")]
+mod convert_ops;
 mod definition;
 mod deleted;
 mod driver_backend;
@@ -326,6 +335,8 @@ mod repository;
 #[cfg(feature = "encryption")]
 mod reseal_ops;
 mod result;
+#[cfg(feature = "encryption")]
+mod rewrite_ops;
 mod role_stubs;
 mod row;
 mod sealer;

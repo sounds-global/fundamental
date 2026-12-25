@@ -455,6 +455,20 @@ pub enum TypeqlError {
         /// The database the pool stands for.
         database: String,
     },
+
+    /// Sealing or opening the stored values of a field in transition was asked of a
+    /// repository that runs inside a transaction. The run commits batch by batch, each in a
+    /// transaction of its own, so it runs on a pool's repository. Nothing was read or written.
+    #[error(
+        code = "TYPEQL_050",
+        message = "Something went wrong while executing the query.",
+        developer_message = "the `{entity}` repository of a transaction cannot convert stored values in place: `seal_stored` and `open_stored` commit in batches, so ask the pool's repository",
+        status = 500
+    )]
+    ConvertInTransaction {
+        /// The label of the entity or relation type.
+        entity: &'static str,
+    },
 }
 
 impl TypeqlError {

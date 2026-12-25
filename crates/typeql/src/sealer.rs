@@ -264,6 +264,43 @@ mod tests {
     }
 
     #[test]
+    fn a_model_in_transition_tells_an_envelope_exactly_as_the_marker_does() {
+        let marker = Regex::new(SealedField::ENVELOPE).expect("a pattern");
+        let stored = stored(&sealer(), "ada");
+        let Some((_, Value::String(envelope))) = stored.last() else {
+            panic!("a sealed string is appended: {stored:?}");
+        };
+        let texts = [
+            envelope.as_str(),
+            "",
+            "078-05-1120",
+            "{",
+            r#"{"ciphertext":""#,
+            r#"{"ciphertext":"","key_id":""#,
+            r#"{"ciphertext":"QQ","key_id":""#,
+            r#"{"ciphertext":"QQ==","key_id":""#,
+            r#"{"ciphertext":"QQ===","key_id":""#,
+            r#"{"ciphertext":"==","key_id":""#,
+            r#"{"ciphertext":"Q=Q=","key_id":""#,
+            r#"{"ciphertext":"Q Q","key_id":""#,
+            r#"{"ciphertext":"QQ","key_id":"pii"} and more"#,
+            r#"{"ciphertext":"QQ", "key_id":""#,
+            r#"{"ciphertext":"QQ","key_id":"#,
+            " {\"ciphertext\":\"QQ\",\"key_id\":\"",
+            "first line\n{\"ciphertext\":\"QQ\",\"key_id\":\"",
+            r#"{"ciphertext":"+/09azAZ=","key_id":"é"#,
+            r#"{"ciphertext":"é","key_id":""#,
+        ];
+        for text in texts {
+            assert_eq!(
+                SealedField::is_envelope(text),
+                marker.is_match(text),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_sealed_value_does_not_open_for_another_instance_attribute_or_type() {
         let sealer = sealer();
         let mut moved = stored(&sealer, "ada");

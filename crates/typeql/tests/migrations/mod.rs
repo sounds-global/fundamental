@@ -20,12 +20,20 @@ use fundamental_typeql::{Query, TypeqlError, TypeqlPool};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+mod in_place;
 mod regex;
 mod sealing;
 mod spelling_table;
 mod spellings;
 mod values;
 
+pub use in_place::{
+    a_stored_field_is_decrypted_in_place_in_three_deploys,
+    a_stored_field_is_encrypted_in_place_in_three_deploys,
+    no_write_commits_while_a_migration_holds_the_schema,
+    the_marker_of_a_field_opened_in_place_is_kept_while_an_envelope_is_stored,
+    the_marker_of_a_field_sealed_in_place_is_refused_while_plain_text_is_stored,
+};
 pub use regex::{
     a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
     a_regex_with_backslashes_constrains_what_is_written_after_a_define,
@@ -74,6 +82,11 @@ macro_rules! migration_cases {
             a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
             a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
             a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_is_marked,
+            a_stored_field_is_encrypted_in_place_in_three_deploys,
+            the_marker_of_a_field_sealed_in_place_is_refused_while_plain_text_is_stored,
+            a_stored_field_is_decrypted_in_place_in_three_deploys,
+            the_marker_of_a_field_opened_in_place_is_kept_while_an_envelope_is_stored,
+            no_write_commits_while_a_migration_holds_the_schema,
             a_regex_with_backslashes_constrains_what_is_written_after_a_define,
             a_regex_with_backslashes_constrains_what_is_written_after_its_migration,
             a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,

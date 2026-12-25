@@ -7,6 +7,8 @@ use chrono::{DateTime, Utc};
 use fundamental_core::model::TypeqlDb;
 use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::OwnedField;
+#[cfg(feature = "encryption")]
+use fundamental_core::model::typeql::Transition;
 use fundamental_core::model::typeql::query::Queryable;
 #[cfg(feature = "encryption")]
 use fundamental_db::{DatabaseResult, RepositoryReseal, ResealOptions, ResealReport};
@@ -14,6 +16,8 @@ use tracing::instrument;
 
 #[cfg(feature = "encryption")]
 use crate::TypeqlError;
+#[cfg(feature = "encryption")]
+use crate::convert_ops::Converting;
 use crate::deleted::Deleted;
 #[cfg(feature = "encryption")]
 use crate::reseal_ops::Resealing;
@@ -411,6 +415,139 @@ where
         };
         Resealing::of(E::TYPE.label, E::each_sealed_field, pool.sealer())?
             .reseal(pool, options)
+            .await
+    }
+
+    /// How many stored entities still hold **plain text** under a field that is being
+    /// encrypted in place (`#[entity(sealing)]`): what [`seal_stored`](Self::seal_stored) has
+    /// left to do. Zero means every value under those fields is ciphertext, and the migration
+    /// that makes them ordinary encrypted fields will be accepted.
+    ///
+    /// The server answers it by how each value starts, as it does where the marker of an
+    /// encrypted field is in force: nothing is decrypted, no value leaves it and no key is
+    /// needed. Soft-deleted entities are counted, and only instances of exactly `E`'s type: a
+    /// subtype's are counted by the subtype's repository, inherited fields included.
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stored_plain", entity = E::TYPE.label))]
+    pub async fn stored_plain(&self) -> TypeqlResult<u64> {
+        self.pending(Transition::Sealing).await
+    }
+
+    /// Seals every value the stored entities still hold as plain text under a field that is
+    /// being encrypted in place (`#[entity(sealing)]`), and reports what it did.
+    ///
+    /// Each plain value is sealed for its entity and field under the field's key, and stored
+    /// in place of the text. The run goes as [`reseal`](Self::reseal) does: a field at a time,
+    /// in the order of the entities' keys, one read transaction to find a batch and one write
+    /// transaction to store it. A value that is an envelope already is never read, so the run
+    /// can be stopped at any batch and run again, and a run that finds nothing plain writes
+    /// nothing.
+    ///
+    /// It is safe beside the application's writes: a rewrite replaces a value only if it is
+    /// still the text that was read, and a value another transaction changed first is left to
+    /// that write and counted as [`skipped`](ResealReport::skipped). Code that declares the
+    /// field `sealing` writes ciphertext, so nothing is left behind it. Code that still
+    /// declares it a plain `String` writes plain text, which this run may already have passed:
+    /// [`stored_plain`](Self::stored_plain) then stays above zero, and the migration that
+    /// finishes the conversion is refused until a later run has sealed it.
+    ///
+    /// ```no_run
+    /// # use fundamental_core::secrets::SecretString;
+    /// # use fundamental_db::ResealOptions;
+    /// # use fundamental_macros::Entity;
+    /// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+    /// #[derive(Entity)]
+    /// struct Patient {
+    ///     #[entity(id)]
+    ///     id: String,
+    ///     // Was `diagnosis: String`.
+    ///     #[entity(encrypted = "pii", sealing)]
+    ///     diagnosis: SecretString,
+    /// }
+    ///
+    /// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+    /// let patients = pool.repository::<Patient>();
+    /// let report = patients.seal_stored(&ResealOptions::new()).await?;
+    /// if report.is_clean() && patients.stored_plain().await? == 0 {
+    ///     // Every diagnosis is ciphertext: `sealing` can go.
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`ConvertInTransaction`](crate::TypeqlError::ConvertInTransaction) on a transaction's
+    /// repository; [`NoKeyManager`](crate::TypeqlError::NoKeyManager) when `E` has such a
+    /// field and the pool no key manager; [`Sealed`](crate::TypeqlError::Sealed) when the
+    /// manager does not hold a field's key; or the backend's error. The batches committed
+    /// before an error stay committed.
+    #[instrument(level = "debug", skip_all, fields(op = "seal_stored", entity = E::TYPE.label))]
+    pub async fn seal_stored(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        self.convert(Transition::Sealing, options).await
+    }
+
+    /// How many stored entities still hold **ciphertext** under a field that is being
+    /// decrypted in place (`#[entity(unsealing)]`): what [`open_stored`](Self::open_stored)
+    /// has left to do. Zero means every value under those fields is plain text, and the
+    /// migration that makes them ordinary plain fields will be accepted. Counted as
+    /// [`stored_plain`](Self::stored_plain) is.
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stored_sealed", entity = E::TYPE.label))]
+    pub async fn stored_sealed(&self) -> TypeqlResult<u64> {
+        self.pending(Transition::Unsealing).await
+    }
+
+    /// Opens every envelope the stored entities still hold under a field that is being
+    /// decrypted in place (`#[entity(unsealing)]`), stores its plain text in its place, and
+    /// reports what it did.
+    ///
+    /// Each envelope is opened with the held key it names, for its entity and field. The run
+    /// goes as [`seal_stored`](Self::seal_stored) does, is as safe to stop, to run again and
+    /// to run beside the application's writes, and reads no value that is plain already. An
+    /// envelope whose key is not held is counted under
+    /// [`not_held`](ResealReport::not_held) and left as it is, as is one that does not open;
+    /// neither stops the run.
+    ///
+    /// Code that declares the field `unsealing` writes plain text. Code that still declares
+    /// it encrypted writes envelopes, which this run may already have passed:
+    /// [`stored_sealed`](Self::stored_sealed) then stays above zero, and the migration that
+    /// finishes the conversion is refused until a later run has opened them.
+    ///
+    /// # Errors
+    /// As [`seal_stored`](Self::seal_stored), except that no one key is asked for: each
+    /// envelope names its own.
+    #[instrument(level = "debug", skip_all, fields(op = "open_stored", entity = E::TYPE.label))]
+    pub async fn open_stored(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        self.convert(Transition::Unsealing, options).await
+    }
+
+    /// How many stored entities hold a value still to convert `way`.
+    async fn pending(&self, way: Transition) -> TypeqlResult<u64> {
+        self.reading(async |tx| {
+            Converting::of(E::TYPE.label, E::each_field_in_transition, way)?
+                .pending(tx)
+                .await
+        })
+        .await
+    }
+
+    /// Converts the stored values of the fields in transition `way`.
+    async fn convert(
+        &self,
+        way: Transition,
+        options: &ResealOptions,
+    ) -> TypeqlResult<ResealReport> {
+        let Scope::Pool(pool) = &self.scope else {
+            return Err(TypeqlError::ConvertInTransaction {
+                entity: E::TYPE.label,
+            });
+        };
+        Converting::of(E::TYPE.label, E::each_field_in_transition, way)?
+            .convert(pool, options)
             .await
     }
 }

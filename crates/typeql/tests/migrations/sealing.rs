@@ -288,7 +288,8 @@ pub async fn a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_i
     let mark = marking("patient-diagnosis");
     assert_eq!(shown(&drift), [(mark.as_str(), SafetyTier::Review)]);
 
-    // The server gives the marker only once nothing stored breaks it.
+    // The server gives the marker only once nothing stored breaks it, and the refusal says
+    // what is stored: plain text.
     let by_hand = MigrationFile::new("0002_mark", mark).expect("a migration");
     let migrator = TypeqlMigrator::new(pool.clone());
     let files = [sealed.files().expect("files").remove(0), by_hand];
@@ -296,7 +297,7 @@ pub async fn a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_i
     assert!(
         matches!(
             &refused,
-            TypeqlMigrationError::MigrationFailed { cause, .. }
+            TypeqlMigrationError::StillPlain { cause, .. }
                 if cause.server_code() == Some("CNT6")
         ),
         "{refused:?}"

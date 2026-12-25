@@ -3,10 +3,11 @@
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use fundamental_core::model::typeql::Value;
+use fundamental_core::model::typeql::{SealedField, Value};
 use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
+use super::envelope_guard::EnvelopeGuard;
 use super::{AppliedMigration, MigrationFile, TypeqlMigrationError};
 use crate::{Query, Row, TransactionKind, TypeqlError, TypeqlPool, TypeqlTransaction};
 
@@ -50,6 +51,17 @@ const LONGEST_WAIT: Duration = Duration::from_secs(2);
 /// Each file runs in a schema transaction of its own, together with the ledger row that
 /// records it: either both are committed or neither is. A statement the server refuses, or a
 /// commit it refuses for the data stored, leaves the schema and the ledger as they were.
+///
+/// # A field converted in place
+///
+/// The last migration of a field that was encrypted where it is stored gives its attribute
+/// type the marker of an encrypted field, which the server refuses while a value is still
+/// plain text: that is [`TypeqlMigrationError::StillPlain`]. The last migration of one that
+/// was decrypted takes a marker away, which the server checks against nothing, so the
+/// generator writes a read query before it that counts the envelopes left, and this migrator
+/// refuses the file when it counts any: [`TypeqlMigrationError::StillSealed`]. No write
+/// transaction commits while the schema transaction is open, so nothing slips in between the
+/// count and the statement after it.
 ///
 /// # Several instances at once
 ///
@@ -127,6 +139,9 @@ impl TypeqlMigrator {
     /// - [`TypeqlMigrationError::MigrationChanged`]: an applied file was edited. Nothing ran.
     /// - [`TypeqlMigrationError::MigrationFailed`]: a statement or the commit was refused.
     ///   That migration left nothing behind; the ones before it stay applied.
+    /// - [`TypeqlMigrationError::StillPlain`], [`TypeqlMigrationError::StillSealed`]: a field
+    ///   converted in place still holds values that were not converted. Nothing of that
+    ///   migration was applied.
     /// - [`TypeqlMigrationError::LockHeld`]: the schema lock stayed held.
     /// - [`TypeqlMigrationError::Database`]: the ledger could not be read.
     #[instrument(level = "info", skip_all, fields(files = files.len()), err(Debug))]
@@ -223,16 +238,57 @@ async fn discard(tx: TypeqlTransaction) {
 
 /// `file` refused at its statement `index`, counted from zero.
 fn failed(file: &MigrationFile, index: usize, cause: TypeqlError) -> TypeqlMigrationError {
+    let name = file.name().to_owned();
+    let (step, total) = (index + 1, file.statements().len());
+    let statement = file.statements().get(index);
+    let cause = Box::new(cause);
+    // The marker of an encrypted field, refused for a stored value that is no envelope.
+    let still_plain = cause.server_code() == Some("CNT6")
+        && statement.is_some_and(|statement| statement.contains(&SealedField::MARKER.to_string()));
+    let statement = statement.map_or_else(|| "commit".to_owned(), Clone::clone);
+    if still_plain {
+        return TypeqlMigrationError::StillPlain {
+            name,
+            step,
+            total,
+            statement,
+            cause,
+        };
+    }
     TypeqlMigrationError::MigrationFailed {
+        name,
+        step,
+        total,
+        statement,
+        cause,
+    }
+}
+
+/// Refuses `file` at its statement `index` when that statement is the guard of a field
+/// decrypted in place and `rows`, its answer, count an envelope still stored.
+fn refuse_still_sealed(
+    file: &MigrationFile,
+    index: usize,
+    statement: &str,
+    rows: &[Row],
+) -> Result<(), TypeqlMigrationError> {
+    let Some(guard) = EnvelopeGuard::read(statement) else {
+        return Ok(());
+    };
+    let count = EnvelopeGuard::counted(rows).ok_or(TypeqlError::UnexpectedAnswer {
+        expected: "one row holding the count of the envelopes still stored",
+    })?;
+    if count == 0 {
+        debug!(attribute = guard.label(), "no value is still an envelope");
+        return Ok(());
+    }
+    Err(TypeqlMigrationError::StillSealed {
         name: file.name().to_owned(),
         step: index + 1,
         total: file.statements().len(),
-        statement: file
-            .statements()
-            .get(index)
-            .map_or_else(|| "commit".to_owned(), Clone::clone),
-        cause: Box::new(cause),
-    }
+        attribute: guard.label().to_owned(),
+        count,
+    })
 }
 
 /// Whether `file` is still what was applied under `checksum`.
@@ -261,9 +317,11 @@ async fn run(tx: &TypeqlTransaction, file: &MigrationFile) -> Result<bool, Typeq
     }
     for (index, statement) in file.statements().iter().enumerate() {
         debug!(step = index + 1, statement, "running a migration statement");
-        tx.query(&Query::new(statement.as_str()))
+        let answer = tx
+            .query(&Query::new(statement.as_str()))
             .await
             .map_err(|cause| failed(file, index, cause))?;
+        refuse_still_sealed(file, index, statement, &answer.into_rows())?;
     }
     let record = Query::new(RECORD)
         .bind("name", name())

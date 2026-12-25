@@ -28,11 +28,13 @@ use fundamental_core::model::typeql::Cardinality;
 use super::attribute_model::AttributeModel;
 use super::constraints::Constraints;
 use super::declarations::Declarations;
+use super::envelope_guard::EnvelopeGuard;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::owns_model::OwnsModel;
 use super::resealing::Resealing;
 use super::role_model::RoleModel;
+use super::stored_as::StoredAs;
 use super::{MigrationStep, SchemaModel, TypeqlMigrationError};
 
 /// The steps that turn `current` into `desired`.
@@ -41,7 +43,8 @@ use super::{MigrationStep, SchemaModel, TypeqlMigrationError};
 /// [`TypeqlMigrationError::Refused`] when a type, an ownership, a role or a function of
 /// `current` is gone from `desired` and `declared` does not retire it, or a label changes
 /// what kind of type it is; [`TypeqlMigrationError::Resealed`] when an attribute type that
-/// stays changes whether it holds ciphertext and `resealing` refuses that.
+/// stays goes straight from plain values to ciphertext, or back, and `resealing` refuses
+/// that.
 pub(crate) fn diff(
     current: &SchemaModel,
     desired: &SchemaModel,
@@ -257,8 +260,10 @@ fn refuse_undeclared(
     }
 }
 
-/// Refuses an attribute type that stays and changes whether its values are ciphertext: the
-/// values stored under it are then not what the models read.
+/// Refuses an attribute type that stays and goes straight from plain values to ciphertext,
+/// or back: the values stored under it are then not what the models read. Through a
+/// transition (`sealing`, `unsealing`) it may, since the step that ends one is checked
+/// against what is stored.
 fn refuse_resealed(
     current: &SchemaModel,
     desired: &SchemaModel,
@@ -268,22 +273,30 @@ fn refuse_resealed(
         .iter()
         .filter_map(|(label, want)| {
             let have = current.attributes.get(label)?;
-            let line = match (have.constraints.seals(), want.constraints.seals()) {
-                (false, true) => format!(
+            let had = StoredAs::of(have.constraints.regex.as_deref());
+            let wanted = StoredAs::of(want.constraints.regex.as_deref());
+            if had.may_become(wanted) {
+                return None;
+            }
+            Some(if want.constraints.seals() {
+                format!(
                     "\n  {label}: the field became encrypted, and what is stored under it is \
-                     not ciphertext, so no stored value would be read. Keep the plain field, \
-                     add the encrypted one under another name, move each value to it through \
-                     a repository, then retire the plain one"
-                ),
-                (true, false) => format!(
+                     not ciphertext, so no stored value would be read. Convert it in place: \
+                     mark the field `sealing`, migrate, seal what is stored with \
+                     `seal_stored`, then remove `sealing`. Or keep the plain field, add the \
+                     encrypted one under another name, move each value to it through a \
+                     repository, then retire the plain one"
+                )
+            } else {
+                format!(
                     "\n  {label}: the field is no longer encrypted, and what is stored under \
-                     it is ciphertext, which would be read as the value. Keep the encrypted \
-                     field, add the plain one under another name, move each value to it \
-                     through a repository, then retire the encrypted one"
-                ),
-                _ => return None,
-            };
-            Some(line)
+                     it is ciphertext, which would be read as the value. Convert it in \
+                     place: keep the field a `String` marked `unsealing`, migrate, open what \
+                     is stored with `open_stored`, then remove `unsealing`. Or keep the \
+                     encrypted field, add the plain one under another name, move each value \
+                     to it through a repository, then retire the encrypted one"
+                )
+            })
         })
         .collect();
     if report.is_empty() {
@@ -403,8 +416,9 @@ fn constraint_steps(
             (Some(old), Some(new)) if old != new => steps.push(MigrationStep::review(format!(
                 "redefine {declared_as} {new};"
             ))),
-            // Without the marker of an encrypted field, ciphertext is read as the value.
-            (Some(_), None) if category == "@regex" && have.seals() => steps.push(
+            // Without the marker of an encrypted field, or of one in transition, ciphertext
+            // is read as the value.
+            (Some(_), None) if category == "@regex" && marked(have) => steps.push(
                 MigrationStep::review(format!("undefine {category} from {named_as};")),
             ),
             (Some(_), None) => steps.push(MigrationStep::safe(format!(
@@ -413,6 +427,22 @@ fn constraint_steps(
             _ => {}
         }
     }
+}
+
+/// Whether `constraints` hold one of the framework's markers: those of an attribute type
+/// whose values are, or may be, ciphertext.
+fn marked(constraints: &Constraints) -> bool {
+    StoredAs::of(constraints.regex.as_deref()) != StoredAs::Plain
+}
+
+/// The step that refuses a migration while a value under `label` is still an envelope, when
+/// an attribute type in transition is about to hold plain values: TypeDB checks nothing when
+/// a `@regex` is taken away, or is replaced by one an envelope happens to match.
+fn guard_step(label: &str, have: &Constraints, want: &Constraints) -> Option<MigrationStep> {
+    let had = StoredAs::of(have.regex.as_deref());
+    let wanted = StoredAs::of(want.regex.as_deref());
+    (had.in_transition() && wanted == StoredAs::Plain)
+        .then(|| MigrationStep::review(EnvelopeGuard::of(label).to_string()))
 }
 
 /// A type that stays, as far as `@abstract` and `sub` go.
@@ -515,6 +545,7 @@ fn changed_attribute(
         } else {
             &none
         };
+        steps.extend(guard_step(label, had, &want.constraints));
         constraint_steps(
             had,
             &want.constraints,
@@ -1520,6 +1551,100 @@ mod tests {
         expect(
             &drifted(&sealed, BASE),
             &[("undefine @regex from nick value string;", Review)],
+        );
+    }
+
+    /// `BASE` with `nick` under `marker`: the attribute type of a field in transition, or of
+    /// an encrypted one.
+    fn marked_nick(marker: fundamental_core::model::typeql::ValueConstraint) -> String {
+        base_with(
+            "attribute nick, value string;",
+            &format!("attribute nick, value string {marker};"),
+        )
+    }
+
+    #[test]
+    fn a_stored_field_is_encrypted_in_place_through_a_transition_the_server_checks() {
+        let sealing = marked_nick(SealedField::SEALING);
+        let sealed = marked_nick(SealedField::MARKER);
+        expect(
+            &steps(BASE, &sealing),
+            &[(
+                r#"define attribute nick value string @regex("^|fundamental-sealing");"#,
+                Review,
+            )],
+        );
+        let marker = SealedField::MARKER;
+        let mark = format!("redefine attribute nick value string {marker};");
+        expect(&steps(&sealing, &sealed), &[(mark.as_str(), Review)]);
+    }
+
+    #[test]
+    fn a_stored_field_is_decrypted_in_place_through_a_transition_its_migration_checks() {
+        let sealed = marked_nick(SealedField::MARKER);
+        let unsealing = marked_nick(SealedField::UNSEALING);
+        expect(
+            &steps(&sealed, &unsealing),
+            &[(
+                r#"redefine attribute nick value string @regex("^|fundamental-unsealing");"#,
+                Review,
+            )],
+        );
+        let guard = EnvelopeGuard::of("nick").to_string();
+        expect(
+            &steps(&unsealing, BASE),
+            &[
+                (guard.as_str(), Review),
+                ("undefine @regex from nick value string;", Review),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_transition_may_turn_back_and_is_guarded_whichever_way_it_ends_in_plain_values() {
+        let sealing = marked_nick(SealedField::SEALING);
+        let unsealing = marked_nick(SealedField::UNSEALING);
+        expect(
+            &steps(&sealing, &unsealing),
+            &[(
+                r#"redefine attribute nick value string @regex("^|fundamental-unsealing");"#,
+                Review,
+            )],
+        );
+        let guard = EnvelopeGuard::of("nick").to_string();
+        expect(
+            &steps(&sealing, BASE),
+            &[
+                (guard.as_str(), Review),
+                ("undefine @regex from nick value string;", Review),
+            ],
+        );
+        // A plain field with a pattern of its own is guarded too: an envelope may match it.
+        let constrained = base_with(
+            "attribute nick, value string;",
+            r#"attribute nick, value string @regex("^.+$");"#,
+        );
+        expect(
+            &steps(&unsealing, &constrained),
+            &[
+                (guard.as_str(), Review),
+                (
+                    r#"redefine attribute nick value string @regex("^.+$");"#,
+                    Review,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_plain_field_that_gains_or_loses_a_pattern_of_its_own_is_not_guarded() {
+        let constrained = base_with(
+            "attribute nick, value string;",
+            r#"attribute nick, value string @regex("^.+$");"#,
+        );
+        expect(
+            &steps(&constrained, BASE),
+            &[("undefine @regex from nick value string;", Safe)],
         );
     }
 }

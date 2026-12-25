@@ -4,25 +4,15 @@
 //! One implementation for entities and relations: a type is its label and the
 //! [`SealedField`]s its instances hold, and an instance is told by its key.
 
-use fundamental_core::model::typeql::{
-    SealRefusal, SealedField, StringLiteral, Value, check_label,
-};
+use fundamental_core::model::typeql::{SealRefusal, SealedField, StringLiteral, Value};
 use fundamental_db::{ResealOptions, ResealReport};
 use fundamental_encryption::{RowBinding, SealState, SharedKeyManager};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use crate::entity_ops::{attribute_of, count_of};
+use crate::rewrite_ops::{Place, Rewrite, checked, rewrite};
 use crate::sealer::{Sealer, bound, refusal_of};
 use crate::{Query, Row, TypeqlError, TypeqlPool, TypeqlResult, TypeqlTransaction};
-
-/// The variable an instance's key is bound to.
-const ID: &str = "id";
-
-/// The variable the envelope a rewrite replaces is bound to.
-const OLD: &str = "o";
-
-/// The variable the envelope a rewrite stores is bound to.
-const NEW: &str = "n";
 
 /// The variable the key the last batch ended at is bound to.
 const AFTER: &str = "after";
@@ -46,13 +36,6 @@ struct Field {
     /// the regex of `like` as a literal only, and its `contains` ignores case, which would
     /// take the key `PII` for the key `pii`.
     current: String,
-}
-
-/// One stale value that opened, and what it is replaced with.
-struct Rewrite {
-    key: Value,
-    old: String,
-    new: String,
 }
 
 impl Resealing {
@@ -172,7 +155,12 @@ impl Resealing {
             after = Some(attribute_of(last, "k")?.1);
             let failed = report.failed();
             let rewrites = self.opened(field, &rows, report)?;
-            let rewritten = self.rewrite(pool, field, &rewrites).await?;
+            let place = Place {
+                label: self.label,
+                key: field.key,
+                attribute: field.sealed.attribute,
+            };
+            let rewritten = rewrite(pool, place, &rewrites).await?;
             let read = u64::try_from(rewrites.len()).unwrap_or(u64::MAX);
             report.record_rewritten(rewritten);
             report.record_skipped(read.saturating_sub(rewritten));
@@ -287,63 +275,6 @@ impl Resealing {
         );
         report.record_refused();
     }
-
-    /// Stores every one of `rewrites` whose old envelope is still the stored one, in one write
-    /// transaction, and says how many that was.
-    ///
-    /// A conflict with a concurrent commit runs the batch again, on what is stored by then: a
-    /// value that was changed meanwhile is no longer its old envelope, and is left alone.
-    async fn rewrite(
-        &self,
-        pool: &TypeqlPool,
-        field: &Field,
-        rewrites: &[Rewrite],
-    ) -> TypeqlResult<u64> {
-        if rewrites.is_empty() {
-            return Ok(0);
-        }
-        pool.transaction(async |tx| {
-            let mut rewritten = 0_u64;
-            for rewrite in rewrites {
-                rewritten += u64::from(self.swap(tx, field, rewrite).await?);
-            }
-            Ok(rewritten)
-        })
-        .await
-    }
-
-    /// Replaces one stored envelope, if it is still the one that was read.
-    async fn swap(
-        &self,
-        tx: &TypeqlTransaction,
-        field: &Field,
-        rewrite: &Rewrite,
-    ) -> TypeqlResult<bool> {
-        let held = format!(
-            "match $e isa! {}, has {} == ${ID}, has {} $old; $old == ${OLD};",
-            self.label, field.key, field.sealed.attribute
-        );
-        let still = Query::vetted(format!("{held}\nreduce $c = count;"))
-            .bind(ID, rewrite.key.clone())
-            .bind(OLD, Value::String(rewrite.old.clone()));
-        if count_of(&tx.query(&still).await?.into_rows())? == 0 {
-            debug!(
-                entity = self.label,
-                attribute = field.sealed.attribute,
-                "a stale value was changed before its rewrite; it is left to that write"
-            );
-            return Ok(false);
-        }
-        let swap = Query::vetted(format!(
-            "{held}\ndelete has $old of $e;\ninsert $e has {} == ${NEW};",
-            field.sealed.attribute
-        ))
-        .bind(ID, rewrite.key.clone())
-        .bind(OLD, Value::String(rewrite.old.clone()))
-        .bind(NEW, Value::String(rewrite.new.clone()));
-        tx.query(&swap).await?;
-        Ok(true)
-    }
 }
 
 /// `field` of the type labelled `entity`, with the marker of its key as `keys` holds it.
@@ -373,15 +304,6 @@ fn pattern_of(marker: &str) -> String {
     }
     pattern.push_str(".*");
     pattern
-}
-
-/// `label`, once it is known to be one TypeQL can name: it is about to be written into text.
-fn checked(entity: &'static str, label: &'static str) -> TypeqlResult<&'static str> {
-    check_label(label).map_err(|refusal| TypeqlError::InvalidModel {
-        entity,
-        reason: format!("`{label}` cannot be a label: {refusal}"),
-    })?;
-    Ok(label)
 }
 
 #[cfg(test)]

@@ -113,7 +113,29 @@
 //! again, under the label it has is refused by the generator
 //! ([`TypeqlMigrationError::Resealed`]): what is stored would not be what the model reads.
 //! Add the new field under another name, move each value through a repository, and retire
-//! the old one. [`TypeqlMigrations::drift`] reports a database that holds such an attribute
+//! the old one; or convert the field in place, through a transition.
+//!
+//! A field in transition (`sealing`, `unsealing`) has a marker of its own, a `@regex` every
+//! string matches
+//! ([`SealedField::SEALING`](fundamental_core::model::typeql::SealedField::SEALING),
+//! [`UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING)), so the schema
+//! records the transition and the generator sees each of its ends as a change:
+//!
+//! | From | To | Generated, for review |
+//! |---|---|---|
+//! | plain | `sealing` | `define … @regex(SEALING)` |
+//! | `sealing` | encrypted | `redefine … @regex(MARKER)`, which the server refuses while a value is plain text ([`TypeqlMigrationError::StillPlain`]) |
+//! | encrypted | `unsealing` | `redefine … @regex(UNSEALING)` |
+//! | `unsealing` | plain | a query that counts the envelopes left, then `undefine @regex …` |
+//!
+//! The server checks nothing when a `@regex` is taken away, so the last one is checked by
+//! [`TypeqlMigrator`]: it reads the count and refuses the migration when an envelope is left
+//! ([`TypeqlMigrationError::StillSealed`]), in the schema transaction the `undefine` runs
+//! in. A transition may also turn back, `sealing` to `unsealing` or to plain, under the same
+//! check. The values are converted between the two migrations by the repository
+//! (`seal_stored`, `open_stored`).
+//!
+//! [`TypeqlMigrations::drift`] reports a database that holds such an attribute
 //! type without its marker, as the statement that gives it, which the server refuses while
 //! a stored value is no envelope (`CNT6`).
 
@@ -123,6 +145,7 @@ mod constraints;
 mod declarations;
 mod dialect;
 mod diff;
+mod envelope_guard;
 mod live_schema;
 mod migration_file;
 mod migration_step;
@@ -137,6 +160,7 @@ mod schema_model;
 mod sealed_model;
 mod server_spelling;
 mod snapshot_file;
+mod stored_as;
 mod typeql_migration_error;
 mod typeql_migrations;
 mod typeql_migrator;

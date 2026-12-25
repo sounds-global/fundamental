@@ -5,6 +5,8 @@ use std::marker::PhantomData;
 use chrono::{DateTime, Utc};
 #[cfg(feature = "encryption")]
 use fundamental_core::model::TypeqlDb;
+#[cfg(feature = "encryption")]
+use fundamental_core::model::typeql::Transition;
 use fundamental_core::model::typeql::{KeyIdentity, OwnedField, PlayerIdentity, RoleHandle};
 use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
 #[cfg(feature = "encryption")]
@@ -13,6 +15,8 @@ use tracing::instrument;
 
 #[cfg(feature = "encryption")]
 use crate::TypeqlError;
+#[cfg(feature = "encryption")]
+use crate::convert_ops::Converting;
 use crate::deleted::Deleted;
 #[cfg(feature = "encryption")]
 use crate::reseal_ops::Resealing;
@@ -585,6 +589,81 @@ impl<R: TypeqlRelation> TypeqlRelationRepository<'_, R> {
         };
         Resealing::of(R::TYPE.label, R::each_sealed_field, pool.sealer())?
             .reseal(pool, options)
+            .await
+    }
+
+    /// How many stored relations still hold plain text under a field that is being encrypted
+    /// in place (`#[relation(sealing)]`). As
+    /// [`TypeqlRepository::stored_plain`](crate::TypeqlRepository::stored_plain).
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stored_plain", relation = R::TYPE.label))]
+    pub async fn stored_plain(&self) -> TypeqlResult<u64> {
+        self.pending(Transition::Sealing).await
+    }
+
+    /// Seals every value the stored relations still hold as plain text under a field that is
+    /// being encrypted in place, and reports what it did. As
+    /// [`TypeqlRepository::seal_stored`](crate::TypeqlRepository::seal_stored): in batches,
+    /// safe to stop and to run again, and safe beside the application's own writes.
+    ///
+    /// # Errors
+    /// [`ConvertInTransaction`](crate::TypeqlError::ConvertInTransaction) on a transaction's
+    /// repository; [`NoKeyManager`](crate::TypeqlError::NoKeyManager) when `R` has such a
+    /// field and the pool no key manager; [`Sealed`](crate::TypeqlError::Sealed) when the
+    /// manager does not hold a field's key; or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "seal_stored", relation = R::TYPE.label))]
+    pub async fn seal_stored(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        self.convert(Transition::Sealing, options).await
+    }
+
+    /// How many stored relations still hold ciphertext under a field that is being decrypted
+    /// in place (`#[relation(unsealing)]`). As
+    /// [`TypeqlRepository::stored_sealed`](crate::TypeqlRepository::stored_sealed).
+    ///
+    /// # Errors
+    /// The backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stored_sealed", relation = R::TYPE.label))]
+    pub async fn stored_sealed(&self) -> TypeqlResult<u64> {
+        self.pending(Transition::Unsealing).await
+    }
+
+    /// Opens every envelope the stored relations still hold under a field that is being
+    /// decrypted in place, stores its plain text in its place, and reports what it did. As
+    /// [`TypeqlRepository::open_stored`](crate::TypeqlRepository::open_stored).
+    ///
+    /// # Errors
+    /// As [`seal_stored`](Self::seal_stored), except that no one key is asked for: each
+    /// envelope names its own.
+    #[instrument(level = "debug", skip_all, fields(op = "open_stored", relation = R::TYPE.label))]
+    pub async fn open_stored(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        self.convert(Transition::Unsealing, options).await
+    }
+
+    /// How many stored relations hold a value still to convert `way`.
+    async fn pending(&self, way: Transition) -> TypeqlResult<u64> {
+        self.reading(async |tx| {
+            Converting::of(R::TYPE.label, R::each_field_in_transition, way)?
+                .pending(tx)
+                .await
+        })
+        .await
+    }
+
+    /// Converts the stored values of the fields in transition `way`.
+    async fn convert(
+        &self,
+        way: Transition,
+        options: &ResealOptions,
+    ) -> TypeqlResult<ResealReport> {
+        let Scope::Pool(pool) = &self.scope else {
+            return Err(TypeqlError::ConvertInTransaction {
+                entity: R::TYPE.label,
+            });
+        };
+        Converting::of(R::TYPE.label, R::each_field_in_transition, way)?
+            .convert(pool, options)
             .await
     }
 }

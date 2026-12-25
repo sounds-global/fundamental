@@ -174,8 +174,8 @@ pub enum TypeqlMigrationError {
     },
 
     /// A field that is stored became encrypted, or stopped being encrypted, under the label
-    /// it had: what is stored under it is not what the models would read. Nothing is
-    /// generated.
+    /// it had, with no transition between: what is stored under it is not what the models
+    /// would read. Nothing is generated.
     #[error(
         code = "TYPEQL_MIG_012",
         message = "The TypeDB models change whether a stored field is encrypted.",
@@ -185,5 +185,50 @@ pub enum TypeqlMigrationError {
     Resealed {
         /// One line per attribute type, each starting with a line break.
         report: String,
+    },
+
+    /// A migration gives an attribute type the marker of an encrypted field while a value
+    /// stored under it is still plain text. The migration's transaction did not commit: the
+    /// schema and the ledger are as they were before it.
+    #[error(
+        code = "TYPEQL_MIG_020",
+        message = "A migration failed: stored values are not encrypted yet.",
+        developer_message = "migration `{name}` failed at step {step} of {total} (`{statement}`): a value stored under the attribute type is still plain text, so it cannot become an encrypted field's. Seal what is stored with `seal_stored`, on the repository of each model that holds the field marked `sealing`, until `stored_plain` answers zero, then apply again. Code that still declares the field a plain `String` keeps writing plain text: it must be gone first. {cause}",
+        status = 409
+    )]
+    StillPlain {
+        /// The migration's name.
+        name: String,
+        /// The statement that failed, counted from one.
+        step: usize,
+        /// How many statements the migration holds.
+        total: usize,
+        /// The statement refused.
+        statement: String,
+        /// The database's refusal.
+        #[source]
+        cause: Box<TypeqlError>,
+    },
+
+    /// A migration makes an attribute type in transition hold plain values while a value
+    /// stored under it is still a ciphertext envelope. The migration's transaction did not
+    /// commit: the schema and the ledger are as they were before it.
+    #[error(
+        code = "TYPEQL_MIG_021",
+        message = "A migration failed: stored values are still encrypted.",
+        developer_message = "migration `{name}` failed at step {step} of {total}: {count} value(s) stored under `{attribute}` are still ciphertext, which a plain field would read as the value. Open what is stored with `open_stored` on the repository of each model that holds the field, until `stored_sealed` answers zero, then apply again. Code that still declares the field encrypted keeps writing ciphertext: it must be gone first",
+        status = 409
+    )]
+    StillSealed {
+        /// The migration's name.
+        name: String,
+        /// The statement that counted them, from one.
+        step: usize,
+        /// How many statements the migration holds.
+        total: usize,
+        /// The label of the attribute type.
+        attribute: String,
+        /// How many values under it are still envelopes.
+        count: u64,
     },
 }

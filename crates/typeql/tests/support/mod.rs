@@ -5,10 +5,11 @@
 //! relation repository, [`inheritance`] those of models that inherit, [`raw`] those of
 //! hand-written TypeQL, [`soft_delete`] those of models that are deleted by marking them,
 //! [`encryption`] those of models with encrypted fields, [`reseal`] those of moving their
-//! stored values to the current keys, and [`timeouts`] those of the limits a transaction is
-//! opened with.
+//! stored values to the current keys, [`in_place`] those of a field converted where it is
+//! stored, and [`timeouts`] those of the limits a transaction is opened with.
 
 pub mod encryption;
+pub mod in_place;
 pub mod inheritance;
 pub mod raw;
 pub mod relations;

@@ -68,6 +68,13 @@ mod a_secret_is_resealed_in_memory {
     crate::support::reseal::reseal_cases!(in_memory);
 }
 
+/// The cases of a field converted between plain text and ciphertext where it is stored.
+mod a_field_is_converted_in_place_in_memory {
+    use super::in_memory;
+
+    crate::support::in_place::in_place_cases!(in_memory);
+}
+
 /// The cases of the limits a transaction is opened with, in a module of their own.
 mod a_transaction_is_limited_in_memory {
     use super::in_memory;
