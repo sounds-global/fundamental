@@ -42,6 +42,21 @@ The first public release.
   `RolePlayer`), `KEY`, `each_player`, `each_owned` and `from_parts`, which reads a relation back
   from `RolePlayers` and `OwnedValues`; `DecodeRefusal` gains `NoPlayer`, `TooManyPlayers` and
   `PlayerId`.
+- TypeDB type inheritance in the derives. `#[entity(sub)]` and `#[relation(sub)]` mark the field
+  that embeds the supertype's model: a subtype declares only what it adds
+  (`entity post, sub content, …`), is identified by its supertype's id, and hands out and reads back
+  its supertype's values with its own, through chains of any depth. `#[entity(abstract)]`,
+  `#[relation(abstract)]` and `#[attribute(abstract)]` declare types with no instances of their own;
+  `#[attribute(sub(Supertype))]` an attribute subtype (`attribute page-id, sub id;`). A role may
+  narrow an inherited one with `#[relation(role(Player), specialises = Supertype::role)]`
+  (`relates viewer as subject`), or be `abstract`; the narrowing field is the one stored, and the
+  embedded supertype's field is read back as a copy of it. `#[derive(Subtypes)]` with
+  `#[subtypes(of = Supertype)]` on an enum implements the new `TypeqlSubtypes`, which reads an
+  instance as the variant of its exact type and refuses an unlisted type with
+  `DecodeRefusal::UnlistedType`. `TypeqlEntity`, `TypeqlRelation` and `TypeqlAttribute` gain
+  `ANCESTORS`, and `TypeqlRelation` gains `PLAYER_ANCESTORS`; a role is played by the entity it
+  names or any subtype, and may be declared by any supertype. A subtype's hierarchy is checked
+  while the crate compiles.
 - `fundamental_typeql`: a TypeDB adapter over the official driver (`typedb-driver` 3.15.0).
   `TypeqlPool` connects to one database; `TypeqlRepository` stores, reads, updates, deletes, lists
   and counts a `#[derive(Entity)]` model by its key, on the pool or inside a `TypeqlTransaction`;

@@ -29,16 +29,14 @@ fn type_label<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
 
 /// The label of the attribute type `E` is keyed by.
 fn key_label<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
-    let key =
-        E::TYPE
-            .owns
-            .iter()
-            .find(|owns| owns.key)
-            .ok_or_else(|| TypeqlError::InvalidModel {
-                entity: E::TYPE.label,
-                reason: "it owns no `@key` attribute".to_owned(),
-            })?;
-    checked::<E>(key.attribute)
+    // A subtype is keyed by the attribute its supertype owns.
+    let key = E::TYPE
+        .key_in(E::ANCESTORS)
+        .ok_or_else(|| TypeqlError::InvalidModel {
+            entity: E::TYPE.label,
+            reason: "it owns no `@key` attribute".to_owned(),
+        })?;
+    checked::<E>(key)
 }
 
 /// The pattern matching the one `E` whose key is bound to `$id`.
@@ -173,7 +171,7 @@ fn attribute_of(row: &Row, variable: &str) -> TypeqlResult<(String, Value)> {
 
 /// The `E` of the attributes read for one instance.
 fn decoded<E: TypeqlEntity>(owned: Vec<(String, Value)>) -> TypeqlResult<E> {
-    E::from_owned(OwnedValues::new(owned)).map_err(|refusal| TypeqlError::Decode {
+    E::from_owned(&mut OwnedValues::new(owned)).map_err(|refusal| TypeqlError::Decode {
         entity: E::TYPE.label,
         refusal,
     })
@@ -366,7 +364,7 @@ mod tests {
             }
         }
 
-        fn from_owned(mut owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+        fn from_owned(owned: &mut OwnedValues) -> Result<Self, DecodeRefusal> {
             Ok(Self {
                 id: owned.one("note-id")?,
                 rank: owned.optional("note-rank")?,
@@ -527,7 +525,7 @@ mod tests {
 
         fn each_owned(&self, _visit: &mut dyn FnMut(&'static str, Value)) {}
 
-        fn from_owned(_owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+        fn from_owned(_owned: &mut OwnedValues) -> Result<Self, DecodeRefusal> {
             Ok(Self)
         }
     }
@@ -577,7 +575,7 @@ mod tests {
 
             fn each_owned(&self, _visit: &mut dyn FnMut(&'static str, Value)) {}
 
-            fn from_owned(_owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+            fn from_owned(_owned: &mut OwnedValues) -> Result<Self, DecodeRefusal> {
                 Ok(Self)
             }
         }
