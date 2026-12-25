@@ -9,6 +9,17 @@ The first public release.
 
 ### Added
 
+- `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
+  instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
+  `apex`. `fun local up` runs one container per service and instance
+  (`fundamental-local-service_<project>_<slot>_<service>`), recreates it when its declaration
+  changes and removes it when it leaves the manifest; `fun local forget` removes them and
+  keeps their volumes. The port named `http` is served by the edge at
+  `https://<host or name>.<apex>` with the instance's certificate and reaches every app as
+  `<SERVICE>_ORIGIN`; every other port is published on the instance's loopback address and
+  reaches every app as `<SERVICE>_<PORT>_ADDRESS`. `fun local env`, `fun local status` and
+  `fun dev` show them. A wrong declaration is `LOCAL_029`, listing every problem; a service
+  that is not ready within 60 seconds is `LOCAL_030`.
 - `fundamental_core::model::TypeqlDb` marks TypeDB as a database, beside `SqlDb` and `CqlDb`, with
   the model traits `TypeqlEntity`, `TypeqlRelation` and `TypeqlAttribute`.
   `fundamental_core::model::typeql` holds a model's types as TypeQL declares them (`AttributeType`,
@@ -1750,6 +1761,9 @@ The first public release.
 
 ### Changed
 
+- `fundamental_local::Caddyfile::render` takes the project's `LocalServices` after its
+  origins, and `UpReport` has a `services` field; `fun dev` runs `fun local up` for a project
+  that declares `[local.services]` without `[local.origins]` too.
 - **Breaking**: savepoints are a capability of their own. `savepoint`, `rollback_to_savepoint` and
   `release_savepoint` moved from `TransactionScope` to the new `fundamental_db::Savepoints`, which
   `SqlTransaction` and `EffectTransaction` implement: import `Savepoints` where the three were
