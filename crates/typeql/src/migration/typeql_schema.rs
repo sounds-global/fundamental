@@ -90,6 +90,9 @@ pub struct TypeqlSchema {
     /// The functions, each by its name and as its `fun` text.
     functions: Vec<(&'static str, String)>,
     declared: Declarations,
+    /// The labels ciphertexts are bound to: each type with an encrypted field, and the
+    /// attribute type of each such field. None is renamed.
+    sealed: Vec<&'static str>,
 }
 
 impl TypeqlSchema {
@@ -116,6 +119,7 @@ impl TypeqlSchema {
             self.attributes.extend_from_slice(ancestors);
         }
         self.changed(E::TYPE.label, E::ATTRIBUTES, &E::CHANGES);
+        self.seals(E::TYPE.label, E::SEALED);
         self.entity_type(E::TYPE)
     }
 
@@ -127,6 +131,7 @@ impl TypeqlSchema {
             self.attributes.extend_from_slice(ancestors);
         }
         self.changed(R::TYPE.label, R::ATTRIBUTES, &R::CHANGES);
+        self.seals(R::TYPE.label, R::SEALED);
         self.relation_type(R::TYPE)
     }
 
@@ -156,6 +161,15 @@ impl TypeqlSchema {
             self.declared
                 .retired_roles
                 .insert((label.to_owned(), (*role).to_owned()));
+        }
+    }
+
+    /// Notes that the type labelled `label` stores encrypted fields under `sealed`: their
+    /// ciphertexts are bound to these labels.
+    fn seals(&mut self, label: &'static str, sealed: &[&'static str]) {
+        if !sealed.is_empty() {
+            self.sealed.push(label);
+            self.sealed.extend_from_slice(sealed);
         }
     }
 
@@ -228,6 +242,9 @@ impl TypeqlSchema {
 
     /// Says the type now labelled `new` was labelled `old`: the next migration renames it
     /// and its instances keep their data.
+    ///
+    /// A type with an encrypted field, and the attribute type of one, cannot be renamed:
+    /// a ciphertext is bound to both labels, so [`model`](Self::model) refuses it.
     pub fn renamed(mut self, old: impl Into<String>, new: impl Into<String>) -> Self {
         self.declared.renamed.push((old.into(), new.into()));
         self
@@ -278,7 +295,7 @@ impl TypeqlSchema {
     /// be one, one label is declared two ways, a type names one that is not registered (its
     /// supertype, an attribute it owns, a role it plays or specialises), supertypes form a
     /// cycle, a relation has no role, a label is both declared and retired or renamed
-    /// away, or a function's definition is not TypeQL, is registered twice under one name, or
+    /// away, a label ciphertexts are bound to is renamed, or a function's definition is not TypeQL, is registered twice under one name, or
     /// is both registered and retired.
     pub fn model(&self) -> Result<SchemaModel, TypeqlMigrationError> {
         let mut model = SchemaModel::default();
@@ -377,6 +394,16 @@ impl TypeqlSchema {
                 return Err(invalid(
                     new,
                     format!("`{old}` is renamed to it, and it is not registered"),
+                ));
+            }
+            if self.sealed.contains(&new.as_str()) {
+                return Err(invalid(
+                    new,
+                    format!(
+                        "`{old}` is renamed to it, and the ciphertexts of its encrypted fields \
+                         are bound to the label `{old}`: none would decrypt. Keep the label \
+                         `{old}`, or move the data to a new type"
+                    ),
                 ));
             }
         }
@@ -660,6 +687,20 @@ mod tests {
             "define\n  attribute name, value string;\n  entity person, owns name @key, plays \
              employment:employee;\n  relation employment, relates employee @card(1..1);\n"
         );
+    }
+
+    #[test]
+    fn a_label_ciphertexts_are_bound_to_is_not_renamed() {
+        let mut sealed = schema();
+        sealed.seals("person", &["name"]);
+
+        let (label, reason) = invalid_in(&sealed.clone().renamed("user", "person"));
+        assert_eq!(label, "person");
+        assert!(reason.contains("bound to the label `user`"), "{reason}");
+        let (label, _) = invalid_in(&sealed.clone().renamed("title", "name"));
+        assert_eq!(label, "name");
+        let other = sealed.renamed("job", "employment");
+        assert!(other.model().is_ok());
     }
 
     #[test]

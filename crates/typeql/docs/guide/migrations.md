@@ -217,6 +217,13 @@ assert!(schema.model().is_ok());
 A declaration stays after its migration is written. It does nothing once the snapshot has
 caught up, and keeps a database that is several migrations behind explained.
 
+An encrypted field is the exception: its ciphertext is bound to the label of its type and to
+the label of its attribute, so under a new label no stored secret would decrypt. `was` on an
+encrypted field, or on a type that has one, does not compile, and the registry refuses
+[`TypeqlSchema::renamed`](crate::migration::TypeqlSchema::renamed) for those labels
+(`TYPEQL_MIG_001`). Keep the old label with `name = "…"` when the Rust name changes, or add
+a new field or type and move the secrets to it by reading and writing them.
+
 # What the server will not do
 
 Some changes need the data to move first, in a migration written by hand

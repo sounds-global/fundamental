@@ -83,6 +83,18 @@ impl<'a> EntityField<'a> {
             constrained: !parsed.constraints.is_empty(),
         };
         parsed.sealed = Sealed::of(field, &parsed.shape, parsed.encrypted.as_ref(), &beside)?;
+        if let (Some(_), Some(was)) = (&parsed.sealed, &parsed.was) {
+            return Err(syn::Error::new(
+                was.span(),
+                format!(
+                    "an encrypted field cannot be renamed with `was`: its ciphertext is bound to \
+                     the attribute's label, so no stored value would decrypt under the new one. \
+                     Keep the label with `name = \"{}\"`, or add a new field and move the \
+                     secrets to it",
+                    was.value()
+                ),
+            ));
+        }
         parsed.check_id()?;
         Ok(parsed)
     }
@@ -142,6 +154,18 @@ impl<'a> EntityField<'a> {
     /// Whether the field is encrypted: its type is a secret, stored as ciphertext.
     pub(super) const fn is_sealed(&self) -> bool {
         self.sealed.is_some()
+    }
+
+    /// The model's `SEALED`, of the labels the encrypted ones of `fields` are stored under;
+    /// nothing when none is encrypted.
+    pub(super) fn sealed_const(fields: &[Self]) -> Option<TokenStream> {
+        let labels: Vec<&str> = fields
+            .iter()
+            .filter(|field| field.is_sealed())
+            .map(Self::label)
+            .collect();
+        (!labels.is_empty())
+            .then(|| quote!(const SEALED: &'static [&'static str] = &[#(#labels),*];))
     }
 
     fn owned_field(&self, core: &TokenStream) -> TokenStream {

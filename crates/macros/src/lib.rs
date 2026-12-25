@@ -642,10 +642,12 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// - `#[entity(domain = "…")]` or `#[entity(connection = Type)]` on the struct — the named
 ///   connection the model is stored through, as the SQL and CQL derives name it; not both.
 /// - `#[entity(was = "…")]` on the struct — the label the type had before it was renamed.
+///   Refused on an entity with an encrypted field, whose ciphertext is bound to the label.
 /// - `#[entity(retired(owns = ["label", …]))]` on the struct — attribute types the entity owned
 ///   and gave up on purpose, which a migration may then remove.
 /// - `#[entity(was = "…")]` on a field — the label its attribute type had before. Only for a
-///   type of the entity's own: a shared one says it with `#[attribute(was = "…")]`.
+///   type of the entity's own: a shared one says it with `#[attribute(was = "…")]`. Refused
+///   on an encrypted field, whose ciphertext is bound to the label.
 /// - `#[entity(plays(Relation::role, …))]` on the struct — the roles the entity plays, written
 ///   into its type in the order declared. The attribute may be repeated.
 /// - `#[entity(plays(Relation::role as name))]` — the same, with the query handle's method for
@@ -801,10 +803,12 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// - `#[relation(domain = "…")]` or `#[relation(connection = Type)]` on the struct — the named
 ///   connection the model is stored through; not both.
 /// - `#[relation(was = "…")]` on the struct — the label the type had before it was renamed.
+///   Refused on a relation with an encrypted field, whose ciphertext is bound to the label.
 /// - `#[relation(retired(owns = ["label", …], roles = ["role", …]))]` on the struct — what the
 ///   relation owned or related and gave up on purpose.
 /// - `#[relation(role(Player), was = "…")]` — the name the role had before it was renamed.
 /// - `#[relation(was = "…")]` on an owned field — the label its own attribute type had before.
+///   Refused on an encrypted field.
 /// - `#[relation(sub)]` on one field — the model of the supertype, embedded whole.
 /// - `#[relation(role(Player))]` on a field — a role, played by the entity `Player`.
 /// - `#[relation(role(Player), name = "…")]` — the role's name, instead of the field's.

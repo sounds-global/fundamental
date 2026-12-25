@@ -72,6 +72,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     check_roles(input, &parts)?;
     let key = the_key(&parts.owned)?;
     check_sealed(input, &parts, key)?;
+    let sealed = parts.owned.iter().find(|field| field.is_sealed());
+    attrs
+        .declared
+        .refuse_rename_beside(sealed.map(|field| field.ident))?;
     parts.marker = attrs
         .soft_delete
         .map(|span| Marker::of(&label, span, &parts.owned, Owner::Relation))
@@ -300,11 +304,14 @@ fn declared_tokens(
     let roles_were: Vec<_> = parts.roles.iter().filter_map(RoleField::renamed).collect();
     let changes = attrs.declared.changes(core, &were, &roles_were);
     let domain = attrs.declared.domain(core);
+    let sealed = EntityField::sealed_const(&parts.owned);
     quote! {
         const ATTRIBUTE_ANCESTORS: &'static [&'static [#typeql::AttributeType]] =
             &[#(#attribute_ancestors),*];
 
         #changes
+
+        #sealed
 
         #soft_delete
 

@@ -60,6 +60,11 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// struct, a field or a role, and `retired(owns = [...], roles = [...])`.
     const CHANGES: TypeChanges = TypeChanges::NONE;
 
+    /// The labels of the attribute types this relation's own encrypted fields are stored under.
+    /// A ciphertext is bound to its attribute's label and to the label of this type, so a
+    /// migration renames neither while this is not empty.
+    const SEALED: &'static [&'static str] = &[];
+
     /// How an instance is soft-deleted, and which of its players' deletion hides it: the marker
     /// attribute `#[relation(soft_delete)]` declares, or the one a supertype does, and the
     /// marker of each soft-deletable entity that plays one of its roles. A default read leaves

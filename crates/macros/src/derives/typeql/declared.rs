@@ -75,6 +75,24 @@ impl Declared {
         Ok(())
     }
 
+    /// Refuses `was` on the type when `sealed`, a field of it, is encrypted: a ciphertext is
+    /// bound to the label of its type, so none would open under the new one.
+    pub(super) fn refuse_rename_beside(&self, sealed: Option<&syn::Ident>) -> syn::Result<()> {
+        let (Some(was), Some(sealed)) = (&self.was, sealed) else {
+            return Ok(());
+        };
+        Err(syn::Error::new(
+            was.span(),
+            format!(
+                "a type with an encrypted field cannot be renamed with `was`: the ciphertext of \
+                 `{sealed}` is bound to the type's label, so no stored value would decrypt under \
+                 the new one. Keep the label with `name = \"{}\"`, or move the data to a new \
+                 type and retire this one",
+                was.value()
+            ),
+        ))
+    }
+
     /// The model's `DOMAIN`, when it names one.
     pub(super) fn domain(&self, core: &TokenStream) -> Option<TokenStream> {
         let name = match (&self.domain, &self.connection) {
@@ -187,6 +205,23 @@ mod tests {
             changes.contains("retired_roles : & [\"witness\"]"),
             "{changes}"
         );
+    }
+
+    #[test]
+    fn a_type_with_an_encrypted_field_is_not_renamed() {
+        let declared = read(&parse_quote!(#[entity(was = "user")]), Owner::Entity).expect("read");
+        assert!(declared.refuse_rename_beside(None).is_ok());
+        let ssn: syn::Ident = parse_quote!(ssn);
+        let refused = declared
+            .refuse_rename_beside(Some(&ssn))
+            .expect_err("refused")
+            .to_string();
+        assert!(
+            refused.contains("cannot be renamed with `was`"),
+            "{refused}"
+        );
+        assert!(refused.contains("name = \"user\""), "{refused}");
+        assert!(Declared::default().refuse_rename_beside(Some(&ssn)).is_ok());
     }
 
     #[test]

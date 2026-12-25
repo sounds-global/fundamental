@@ -83,6 +83,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .map(|field| EntityField::parse(field, &label, Owner::Entity))
         .collect::<syn::Result<Vec<_>>>()?;
     let identity = the_identity(input, parent, &fields)?;
+    let sealed = fields.iter().find(|field| field.is_sealed());
+    attrs
+        .declared
+        .refuse_rename_beside(sealed.map(|field| field.ident))?;
     let marker = attrs
         .soft_delete
         .map(|span| Marker::of(&label, span, &fields, Owner::Entity))
@@ -217,6 +221,7 @@ fn entity_impl(
     let soft_delete = soft_delete_const(core, marker, &[], parent);
     let changes = attrs.declared.changes(core, &were, &[]);
     let domain = attrs.declared.domain(core);
+    let sealed = EntityField::sealed_const(fields);
     let values = values_impl(fields, parent, core);
 
     quote! {
@@ -243,6 +248,8 @@ fn entity_impl(
                 &[#(#attribute_ancestors),*];
 
             #changes
+
+            #sealed
 
             #soft_delete
 

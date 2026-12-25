@@ -119,7 +119,10 @@ The first public release.
   `TypeqlPool::with_key_manager` and `TypeqlConnections::with_key_manager`. An encrypted field's
   query handle refuses comparison, search, sort and grouping at compile time and offers only
   `is_some()` / `is_none()`. Errors `TypeqlError::NoKeyManager` (`TYPEQL_031`) and
-  `TypeqlError::Sealed` (`TYPEQL_032`).
+  `TypeqlError::Sealed` (`TYPEQL_032`). A ciphertext is bound to those labels, so `was` on an
+  encrypted field, or on a type that has one, does not compile, and `TypeqlSchema::renamed`
+  refuses them (`TYPEQL_MIG_001`); `TypeqlEntity::SEALED` and `TypeqlRelation::SEALED` list
+  the labels.
 - `typeql!` and `#[typeql::function]` refuse a comparison of two literals (`match 1 == 0;`) in
   any pattern of the query: TypeDB 3.15.0's planner panics on one, which ends a server. Bind one
   side to a variable with `let` (`let $x = 1; $x == 0;`), or drop the statement. A `Query` built

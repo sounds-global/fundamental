@@ -54,6 +54,11 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
     /// struct or a field, and `retired(owns = [...])`.
     const CHANGES: TypeChanges = TypeChanges::NONE;
 
+    /// The labels of the attribute types this entity's own encrypted fields are stored under.
+    /// A ciphertext is bound to its attribute's label and to the label of this type, so a
+    /// migration renames neither while this is not empty.
+    const SEALED: &'static [&'static str] = &[];
+
     /// How an instance is soft-deleted: the marker attribute `#[entity(soft_delete)]` declares,
     /// or the one a supertype does. A default read leaves out an instance that owns it; the
     /// marker is among [`TYPE`](Self::TYPE)'s `owns` and [`ATTRIBUTES`](Self::ATTRIBUTES), after

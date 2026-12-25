@@ -1,0 +1,17 @@
+error: an encrypted field cannot be renamed with `was`: its ciphertext is bound to the attribute's label, so no stored value would decrypt under the new one. Keep the label with `name = "patient-illness"`, or add a new field and move the secrets to it
+  --> tests/compile_fail/no_rename_of_what_a_ciphertext_is_bound_to.rs:12:20
+   |
+12 |     #[entity(was = "patient-illness")]
+   |                    ^^^^^^^^^^^^^^^^^
+
+error: a type with an encrypted field cannot be renamed with `was`: the ciphertext of `licence` is bound to the type's label, so no stored value would decrypt under the new one. Keep the label with `name = "physician"`, or move the data to a new type and retire this one
+  --> tests/compile_fail/no_rename_of_what_a_ciphertext_is_bound_to.rs:17:16
+   |
+17 | #[entity(was = "physician", plays(Treatment::doctor))]
+   |                ^^^^^^^^^^^
+
+error: a type with an encrypted field cannot be renamed with `was`: the ciphertext of `notes` is bound to the type's label, so no stored value would decrypt under the new one. Keep the label with `name = "care"`, or move the data to a new type and retire this one
+  --> tests/compile_fail/no_rename_of_what_a_ciphertext_is_bound_to.rs:25:18
+   |
+25 | #[relation(was = "care")]
+   |                  ^^^^^^
