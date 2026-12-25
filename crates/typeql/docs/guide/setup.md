@@ -166,26 +166,28 @@ The framework is built on one rustls provider, aws-lc-rs. A build with the `type
 has a second one compiled in: the TypeDB driver speaks gRPC through `tonic` 0.12, which
 turns rustls' `ring` feature on, and no feature of the driver turns it off. With two
 providers rustls picks neither by itself, so a library that builds a TLS configuration
-without naming one (`rustls::ClientConfig::builder()`: the driver itself, and
-`tokio-tungstenite` under the WebSocket client) panics unless a provider was installed for
-the process.
+without naming one (`rustls::ClientConfig::builder()`: the driver itself does) panics
+unless a provider was installed for the process.
 
 The framework installs aws-lc-rs, with
 [`install_tls_provider`](crate::install_tls_provider), wherever TypeDB starts being used:
 
 - when a connection is opened, by an app, by
   [`TypeqlPool::connect`](crate::TypeqlPool::connect) or by the migration binary;
-- when an app built with the `typeql` feature starts serving, before it opens anything.
+- when an app built with the `typeql` feature starts serving, before it opens anything;
+- when a test opens a memory database (`MemoryTypedb::new`), so a test finds what
+  production does.
 
-So an app and its migration binary need nothing. A binary of your own that speaks TLS
-before it opens a TypeDB connection calls `fundamental::typeql::install_tls_provider()` at
-the top of `main`. A provider the binary installed itself is never replaced: it stays the
+So an app, its migration binary and its tests need nothing, and neither does anything the
+framework itself dials: its HTTP, SQL, NATS, YCQL and WebSocket clients each name
+aws-lc-rs or install it, whether or not TypeDB was used first. A binary of your own that
+speaks TLS through another library that names no provider, before it opens a TypeDB
+connection, calls `fundamental::typeql::install_tls_provider()` at the top of `main`. A provider the binary installed itself is never replaced: it stays the
 one of the process, and the driver's connections then use it too.
 
 `fundamental`'s `typeql-memory` feature compiles `ring` in a second way (the engine reports
-through `sentry` over `ureq` 2), in test builds only. A test that serves an app or opens a
-connection is covered the same way; one that only speaks TLS through such a library beside
-a memory pool calls `install_tls_provider()` first.
+through `sentry` over `ureq` 2), in test builds only, and opening the memory database is
+what installs the provider there.
 
 # Settings
 

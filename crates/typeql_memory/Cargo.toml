@@ -49,4 +49,5 @@ typedb_typeql = { package = "typeql", git = "https://github.com/typedb/typeql", 
 fundamental_macros.workspace = true
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
 proptest.workspace = true
+rustls.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

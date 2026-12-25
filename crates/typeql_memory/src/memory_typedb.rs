@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use fundamental_typeql::{TypeqlConnections, TypeqlPool, TypeqlResult};
+use fundamental_typeql::{TypeqlConnections, TypeqlPool, TypeqlResult, install_tls_provider};
 use tracing::instrument;
 
 use crate::MemoryBackend;
@@ -55,11 +55,17 @@ impl MemoryTypedb {
     /// The first one of a process takes about a tenth of a second, each later one about a
     /// hundredth, on the calling thread.
     ///
+    /// As opening a connection to a server does, it makes aws-lc-rs the TLS provider of the
+    /// process unless the process has one
+    /// ([`install_tls_provider`](fundamental_typeql::install_tls_provider)), so whatever a test
+    /// does over TLS beside a memory database finds what it finds in production.
+    ///
     /// # Errors
     /// The engine's refusal as a [`TypeqlError`](fundamental_typeql::TypeqlError) when it
     /// cannot create the database: no writable directory, or no room in it.
     #[instrument(level = "debug")]
     pub fn new() -> TypeqlResult<Self> {
+        install_tls_provider();
         Store::open().map(|store| Self {
             store: Arc::new(store),
         })

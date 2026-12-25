@@ -43,6 +43,10 @@ web-time.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
+# The TLS configuration of a `wss://` socket is built here, on aws-lc-rs by name and over the
+# roots `rustls-tls-webpki-roots` trusts, so it never depends on a process-wide provider.
+rustls.workspace = true
+webpki-roots = "1"
 parking_lot.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -68,6 +72,9 @@ fundamental_core = { workspace = true, features = ["seeded-entropy"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 fundamental_ws = { workspace = true, features = ["test-support"] }
 fundamental_db.workspace = true
+# Linked for what it does to the test build: TypeDB's driver compiles ring into rustls beside
+# aws-lc-rs, which is the build a socket must connect in without a provider being installed.
+fundamental_typeql.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "test-util"] }
 trybuild.workspace = true
 

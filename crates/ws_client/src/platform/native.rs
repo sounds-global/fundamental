@@ -9,12 +9,14 @@ use fundamental_ws_wire::WsEnvelope;
 use futures::channel::oneshot;
 use futures::{SinkExt, StreamExt};
 use parking_lot::Mutex;
+use rustls::crypto::aws_lc_rs::default_provider;
+use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::http::header::RETRY_AFTER;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 use tracing::{debug, info, warn};
 
 use crate::TransportError;
@@ -58,7 +60,8 @@ impl PlatformTransport {
         reason = "readability baseline"
     )]
     async fn connect_within(url: &str, deadline: Duration) -> Result<Self, ConnectFailure> {
-        let (stream, _response) = match tokio::time::timeout(deadline, connect_async(url)).await {
+        let dial = connect_async_tls_with_config(url, None, false, Some(tls_connector()?));
+        let (stream, _response) = match tokio::time::timeout(deadline, dial).await {
             Ok(Ok(connected)) => connected,
             Ok(Err(error)) => return Err(refusal(error)),
             Err(_elapsed) => {
@@ -236,6 +239,30 @@ impl Drop for PlatformTransport {
 }
 
 /// A failed handshake, keeping a refused upgrade's `Retry-After` as a typed hint.
+/// What a `wss://` socket is encrypted with: aws-lc-rs, rustls' default protocol versions, the
+/// Mozilla roots and no client certificate. A `ws://` socket never uses it.
+///
+/// It is what `tokio-tungstenite` builds for itself with `rustls-tls-webpki-roots`, except
+/// that the provider is named. Left to itself it names none, and rustls then panics in a
+/// build that has a second provider compiled in (one that links TypeDB has ring) unless the
+/// process installed one.
+///
+/// # Errors
+/// [`TransportError::Connect`] when aws-lc-rs refuses rustls' default protocol versions,
+/// which it does not.
+fn tls_connector() -> Result<Connector, ConnectFailure> {
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| {
+            TransportError::Connect(format!("the TLS configuration cannot be built: {error}"))
+        })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
 fn refusal(error: WsError) -> ConnectFailure {
     let hint = match &error {
         WsError::Http(response) => {
@@ -305,6 +332,7 @@ fn fail_all(pending: &Pending, make: impl Fn() -> TransportError) {
 mod tests {
     use std::time::Instant;
 
+    use rustls::crypto::CryptoProvider;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -499,6 +527,31 @@ mod tests {
             "got {result:?}"
         );
         assert!(!transport.is_lost(), "an error reply is an answer");
+    }
+
+    /// This crate's tests link TypeDB's driver, so rustls has ring compiled in beside
+    /// aws-lc-rs, and picks neither for a configuration that names none.
+    #[tokio::test]
+    async fn a_secure_socket_is_dialled_with_no_tls_provider_installed() {
+        assert!(
+            CryptoProvider::get_default().is_none(),
+            "a provider was installed before the socket was dialled"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("wss://{}", listener.local_addr().expect("addr"));
+        // Hangs up before any TLS: the dial gets as far as its own TLS configuration.
+        tokio::spawn(async move { drop(listener.accept().await) });
+
+        let result = PlatformTransport::connect_within(&url, Duration::from_secs(5)).await;
+
+        let Err(failure) = result else {
+            panic!("a server that hangs up never connects");
+        };
+        assert!(matches!(failure.error, TransportError::Connect(_)));
+        assert!(
+            CryptoProvider::get_default().is_none(),
+            "the dial installed a provider for the process"
+        );
     }
 
     #[tokio::test]
