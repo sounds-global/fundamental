@@ -386,6 +386,12 @@ fn players_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> 
 /// The players are read in a stage of their own, after the one that names the relations:
 /// within one stage TypeDB matches two `links` of a relation to two different players, so a
 /// selector that names one player would hide it from the listing.
+///
+/// No `select` narrows the rows between the two stages. TypeDB 3.15.0 keeps the width of a
+/// row through a `select` and sizes the second stage for the variables that are left, and a
+/// join of that stage that meets several players or keys at once then indexes past its
+/// buffer: the engine panics, and a server exits. Every variable of the selector is carried
+/// into the second stage instead, which sizes it for all of them.
 fn players_among<'p, R: TypeqlRelation>(
     selector: &Selector,
     players: impl Iterator<Item = &'p RolePlayer>,
@@ -413,7 +419,7 @@ fn players_among<'p, R: TypeqlRelation>(
         several => format!("{{ {} }};", several.join(" } or { ")),
     };
     Ok(selector.query(&format!(
-        "select $r; match $r links ($role: $p); $p has $k; {keyed} select $r, $role, $k;"
+        "match $r links ($role: $p); $p has $k; {keyed} select $r, $role, $k;"
     )))
 }
 
@@ -1080,7 +1086,7 @@ mod tests {
         let every = everything::<Employment>(Deleted::Hidden).expect("selectable");
         assert_eq!(
             body(&players_query::<Employment>(&every).expect("readable")),
-            "match $r isa! employment; select $r; match $r links ($role: $p); $p has $k; \
+            "match $r isa! employment; match $r links ($role: $p); $p has $k; \
              { $role label employment:employee; $k isa person-id; } or \
              { $role label employment:hirer; $k isa company-id; } or \
              { $role label employment:witnesses; $k isa person-id; }; select $r, $role, $k;"
@@ -1101,7 +1107,7 @@ mod tests {
         let query = players_query::<Marriage>(&one).expect("readable");
         assert_eq!(
             body(&query),
-            "match $r isa! marriage, has marriage-id == $id; select $r; \
+            "match $r isa! marriage, has marriage-id == $id; \
              match $r links ($role: $p); $p has $k; \
              $role label marriage:spouses; $k isa person-id; select $r, $role, $k;"
         );
