@@ -23,6 +23,7 @@ fundamental_sql = { workspace = true, optional = true }
 fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 fundamental_typeql = { workspace = true, optional = true }
+fundamental_typeql_memory = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
 fundamental_config = { workspace = true, optional = true }
 fundamental_manifest = { workspace = true, optional = true }
@@ -83,6 +84,10 @@ cql = ["dep:fundamental_cql", "db", "encryption", "fundamental_app?/cql", "funda
 cql-test-support = ["cql", "fundamental_cql?/test-support", "fundamental_db_migrator?/test-support"]
 typeql = ["dep:fundamental_typeql", "db", "fundamental_db_migrator?/typeql"]
 typeql-test-support = ["typeql", "fundamental_typeql?/test-support"]
+# TypeDB's own engine run inside the test process, for an app's tests: turn it on under
+# `[dev-dependencies]` only, since it builds the engine from source and a memory database forgets
+# everything when dropped.
+typeql-memory = ["typeql", "dep:fundamental_typeql_memory"]
 offline = ["dep:fundamental_offline", "db", "fundamental_authz?/offline", "fundamental_db_migrator?/offline"]
 migrator = ["dep:fundamental_db_migrator", "db"]
 i18n = ["dep:fundamental_i18n"]

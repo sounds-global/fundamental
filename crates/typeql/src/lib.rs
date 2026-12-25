@@ -163,6 +163,14 @@
 //! the official driver and is the one module that names it. Another engine plugs in through
 //! [`TypeqlPool::from_backend`].
 //!
+//! # Tests without a server
+//!
+//! `fundamental_typeql_memory` (the umbrella's `typeql-memory` feature, for
+//! `[dev-dependencies]`) is such an engine: TypeDB's own, of the pinned server's version, run
+//! inside the test process. `MemoryTypedb::new()?.pool()` is a [`TypeqlPool`] on an empty
+//! database of its own, and everything on this page runs on it as on a server, error codes
+//! and conflicts included. The suites of this crate run every case on both.
+//!
 //! # Values are bound
 //!
 //! A value never becomes query text. A [`Query`] carries its values beside its text, and the

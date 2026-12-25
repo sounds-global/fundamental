@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use chrono::DateTime;
 use fundamental_core::model::typeql::Value;
+use fundamental_typeql::{TypeqlError, TypeqlResult};
 use serde_json::Value as Json;
 use typedb_encoding::value::{
     decimal_value::{Decimal, FRACTIONAL_PART_DENOMINATOR_LOG10},
@@ -12,12 +13,11 @@ use typedb_encoding::value::{
     value::Value as EngineValue,
 };
 
-use super::MemoryError;
-
-/// An engine value as the one value type that crosses this crate's API.
+/// An engine value as the one value type that crosses the backend seam.
 ///
 /// A datetime-tz in a named zone keeps its instant and its offset; the zone's name is lost.
-pub(crate) fn from_engine(value: &EngineValue<'_>) -> Result<Value, MemoryError> {
+/// A decimal, a duration and a struct are refused by the name the driver gives their type.
+pub(crate) fn from_engine(value: &EngineValue<'_>) -> TypeqlResult<Value> {
     match value {
         EngineValue::Boolean(boolean) => Ok(Value::Boolean(*boolean)),
         EngineValue::Integer(integer) => Ok(Value::Integer(*integer)),
@@ -26,14 +26,21 @@ pub(crate) fn from_engine(value: &EngineValue<'_>) -> Result<Value, MemoryError>
         EngineValue::Date(date) => Ok(Value::Date(*date)),
         EngineValue::DateTime(datetime) => Ok(Value::Datetime(*datetime)),
         EngineValue::DateTimeTZ(datetime) => Ok(Value::DatetimeTz(datetime.fixed_offset())),
-        EngineValue::Decimal(_) => Err(MemoryError::unsupported("decimal")),
-        EngineValue::Duration(_) => Err(MemoryError::unsupported("duration")),
-        EngineValue::Struct(_) => Err(MemoryError::unsupported("struct")),
+        EngineValue::Decimal(_) => Err(unsupported("decimal")),
+        EngineValue::Duration(_) => Err(unsupported("duration")),
+        EngineValue::Struct(_) => Err(unsupported("struct")),
+    }
+}
+
+/// The refusal of a value no model field holds, as the driver's backend words it.
+pub(crate) fn unsupported(value_type: &str) -> TypeqlError {
+    TypeqlError::UnsupportedValue {
+        value_type: value_type.to_owned(),
     }
 }
 
 /// A value as the engine takes it for a variable of a `given` stage.
-pub(crate) fn to_engine(value: &Value) -> Result<EngineValue<'static>, MemoryError> {
+pub(crate) fn to_engine(value: &Value) -> TypeqlResult<EngineValue<'static>> {
     match value {
         Value::Boolean(boolean) => Ok(EngineValue::Boolean(*boolean)),
         Value::Integer(integer) => Ok(EngineValue::Integer(*integer)),
@@ -44,16 +51,13 @@ pub(crate) fn to_engine(value: &Value) -> Result<EngineValue<'static>, MemoryErr
         Value::DatetimeTz(datetime) => Ok(EngineValue::DateTimeTZ(
             datetime.with_timezone(&TimeZone::Fixed(*datetime.offset())),
         )),
-        other => Err(MemoryError::unsupported(&format!(
-            "{:?}",
-            other.value_type()
-        ))),
+        other => Err(unsupported(&other.value_type().to_string())),
     }
 }
 
 /// An engine value as a driver's `ConceptDocument::into_json` writes it: a boolean, an
 /// integer, a double and a string as themselves, every other value type as a string.
-pub(crate) fn to_json(value: &EngineValue<'_>) -> Result<Json, MemoryError> {
+pub(crate) fn to_json(value: &EngineValue<'_>) -> TypeqlResult<Json> {
     match value {
         EngineValue::Boolean(boolean) => Ok(Json::Bool(*boolean)),
         EngineValue::Integer(integer) => Ok(Json::from(*integer)),
@@ -66,7 +70,7 @@ pub(crate) fn to_json(value: &EngineValue<'_>) -> Result<Json, MemoryError> {
         }
         EngineValue::DateTimeTZ(datetime) => Ok(Json::String(datetime_tz_text(datetime))),
         EngineValue::Duration(duration) => Ok(Json::String(duration_text(*duration))),
-        EngineValue::Struct(_) => Err(MemoryError::unsupported("struct")),
+        EngineValue::Struct(_) => Err(unsupported("struct")),
     }
 }
 
@@ -173,9 +177,15 @@ mod tests {
     #[test]
     fn a_decimal_a_duration_and_a_struct_are_refused_by_name() {
         let decimal = from_engine(&EngineValue::Decimal(Decimal::new(1, 0))).unwrap_err();
-        assert_eq!(decimal, MemoryError::unsupported("decimal"));
+        assert!(
+            matches!(&decimal, TypeqlError::UnsupportedValue { value_type } if value_type == "decimal"),
+            "{decimal:?}"
+        );
         let duration = from_engine(&EngineValue::Duration(Duration::days(1))).unwrap_err();
-        assert_eq!(duration, MemoryError::unsupported("duration"));
+        assert!(
+            matches!(&duration, TypeqlError::UnsupportedValue { value_type } if value_type == "duration"),
+            "{duration:?}"
+        );
     }
 
     #[test]

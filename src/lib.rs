@@ -107,6 +107,12 @@ pub use fundamental_cql as cql;
 #[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
 pub use fundamental_typeql as typeql;
 
+/// TypeDB's engine run inside the test process, for an app's tests. See
+/// [`fundamental_typeql_memory`].
+#[cfg(feature = "typeql-memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "typeql-memory")))]
+pub use fundamental_typeql_memory as typeql_memory;
+
 /// Offline SQLite storage (IndexedDB-backed on `wasm32`). See [`fundamental_offline`].
 #[cfg(feature = "offline")]
 #[cfg_attr(docsrs, doc(cfg(feature = "offline")))]

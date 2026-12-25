@@ -1,6 +1,8 @@
-use std::{fmt, mem, sync::Arc};
+//! One transaction of the engine, behaving as one a driver holds on a server.
 
-use fundamental_core::model::typeql::Value;
+use std::{fmt, mem, sync::Arc, time::Duration};
+
+use fundamental_typeql::{Answer, Query, TransactionKind, TypeqlResult};
 use tracing::{debug, instrument};
 use typedb_concept::{thing::thing_manager::ThingManager, type_::type_manager::TypeManager};
 use typedb_database::{
@@ -25,61 +27,58 @@ use typedb_resource::profile::TransactionProfile;
 use typedb_storage::{durability_client::WALClient, snapshot::ReadableSnapshot};
 use typedb_typeql::query::{Pipeline, SchemaQuery, stage::Stage};
 
-use super::{Answer, MemoryError, TransactionKind, reader::Reader, store::Store, values};
+use super::{
+    Report, Store,
+    reader::Reader,
+    report::{
+        DATA_COMMIT_FAILED, OPEN_FAILED, QUERY_FAILED, SCHEMA_COMMIT_FAILED, SCHEMA_QUERY_FAILED,
+        closed,
+    },
+    values,
+};
 
-/// One transaction on a [`MemoryTypedb`](super::MemoryTypedb), behaving as one on a server.
+/// One transaction on a [`Store`]'s database, with what a server's transaction service adds
+/// around the engine's.
 ///
 /// - It reads the database as it was when the transaction began, and its own writes.
-/// - A query that does not parse, and a read that fails, leave it open.
-/// - A write or a schema query that fails closes it: the engine does not undo the part it had
+/// - A query that does not parse, a read that fails, and a query of the wrong kind for the
+///   transaction leave it open.
+/// - A write or a schema query that fails ends it: the engine does not undo the part it had
 ///   applied, so a server ends the transaction, and so does this. Every later operation is
-///   refused with [`MemoryError::Closed`].
-/// - [`commit`](Self::commit) ends it whether it succeeds or not; [`rollback`](Self::rollback)
-///   drops its writes and leaves it open.
+///   answered with the refusal that ended it, as a driver answers.
+/// - A commit and a rollback end it.
 /// - Dropped without a commit, its writes are gone.
 ///
 /// It is `Send`, and every operation blocks the calling thread until the engine is done.
-pub struct MemoryTransaction {
+pub(crate) struct EngineTransaction {
     // Declared before the store, so that the engine's transaction ends before the database.
     state: State,
-    kind: TransactionKind,
     _store: Arc<Store>,
 }
 
-/// The engine's transaction, or why there is none any more.
+/// The engine's transaction, or what ended it.
 enum State {
     Read(TransactionRead<WALClient>),
     Write(TransactionWrite<WALClient>),
     Schema(TransactionSchema<WALClient>),
-    Closed(String),
+    /// Ended: by the refusal held, or with none by a commit, a rollback or its timeout.
+    Ended(Option<Report>),
 }
 
-/// The transaction service's refusals, with its codes and its sentences.
-const SCHEMA_QUERY_NEEDS_SCHEMA: MemoryError = MemoryError::Refused {
-    code: "TSV8",
-    message: "Schema modification queries require schema transactions.",
-};
-const WRITE_NEEDS_WRITE: MemoryError = MemoryError::Refused {
-    code: "TSV9",
-    message: "Data modification queries require either write or schema transactions.",
-};
-const READ_CANNOT_COMMIT: MemoryError = MemoryError::Refused {
-    code: "TSV2",
-    message: "Read transactions cannot be committed.",
-};
-const READ_CANNOT_ROLL_BACK: MemoryError = MemoryError::Refused {
-    code: "TSV3",
-    message: "Read transactions cannot be rolled back, since they never contain writes.",
-};
-
-/// What the state reads while the engine holds the transaction: seen only if the engine
-/// panicked in the middle of a query.
-const ENGINE_PANICKED: &str = "the engine panicked during an earlier query";
-
-impl MemoryTransaction {
-    /// Opens a transaction of `kind` on the store's database.
-    pub(crate) fn open(store: Arc<Store>, kind: TransactionKind) -> Result<Self, MemoryError> {
-        let (database, options) = (store.database(), TransactionOptions::default());
+impl EngineTransaction {
+    /// Opens a transaction of `kind`, waiting for the schema lock no longer than
+    /// `schema_lock_timeout`.
+    pub(crate) fn open(
+        store: Arc<Store>,
+        kind: TransactionKind,
+        schema_lock_timeout: Duration,
+    ) -> TypeqlResult<Self> {
+        let database = store.database();
+        let options = TransactionOptions {
+            schema_lock_acquire_timeout_millis: u64::try_from(schema_lock_timeout.as_millis())
+                .unwrap_or(u64::MAX),
+            ..TransactionOptions::default()
+        };
         let state = match kind {
             TransactionKind::Read => TransactionRead::open(database, options).map(State::Read),
             TransactionKind::Write => TransactionWrite::open(database, options).map(State::Write),
@@ -87,160 +86,115 @@ impl MemoryTransaction {
                 TransactionSchema::open(database, options).map(State::Schema)
             }
         };
-        let state = state.map_err(|error| MemoryError::engine(&error))?;
+        let state = state.map_err(|error| Report::of(&error, OPEN_FAILED).error())?;
         Ok(Self {
             state,
-            kind,
             _store: store,
         })
     }
 
-    /// The kind the transaction was begun as.
-    #[must_use]
-    pub const fn kind(&self) -> TransactionKind {
-        self.kind
-    }
-
-    /// Whether the transaction still takes operations: `false` once a write or a schema query
-    /// has failed.
-    #[must_use]
-    pub const fn is_open(&self) -> bool {
-        !matches!(self.state, State::Closed(_))
-    }
-
-    /// Runs one TypeQL query: a schema query, a write pipeline or a read pipeline.
-    ///
-    /// `given` binds the variables of the query's `given` stage, each by its name without the
-    /// `$`, as one row: `given $name: string; insert $p isa person, has name == $name;` with
-    /// `&[("name", Value::String(..))]`. A value is never written into the query's text.
-    ///
-    /// # Errors
-    ///
-    /// - [`MemoryError::Engine`] when the engine refuses the query, with its root code: `TQL0`
-    ///   for a query that does not parse, `CNT9` for a duplicate key. After a failed write or
-    ///   schema query the transaction is closed.
-    /// - [`MemoryError::Refused`] for a write in a read transaction (`TSV9`) and a schema query
-    ///   outside a schema transaction (`TSV8`); the transaction stays open.
-    /// - [`MemoryError::Closed`] when an earlier failure closed the transaction.
-    /// - [`MemoryError::UnsupportedValue`] for a value, given or answered, of a type that
-    ///   cannot cross this API yet.
-    #[instrument(level = "debug", skip_all, fields(kind = ?self.kind, given = given.len()))]
-    pub fn query(&mut self, text: &str, given: &[(&str, Value)]) -> Result<Answer, MemoryError> {
-        let parsed = self.parse(text)?;
-        let given = given_rows(given)?;
-        match parsed {
-            ParsedQuery::Schema(query) => self.schema_query(query, text),
+    /// Runs one query: a schema query, a write pipeline or a read pipeline.
+    #[instrument(level = "debug", skip_all, fields(bound = query.bindings().len()))]
+    pub(crate) fn query(&mut self, query: &Query) -> TypeqlResult<Answer> {
+        // The values are turned first, as the driver's backend turns them before it sends.
+        let given = given_rows(query)?;
+        let text = query.to_typeql();
+        match self.parse(&text)? {
+            ParsedQuery::Schema(schema) => self.schema_query(schema, text),
             ParsedQuery::Pipeline(pipeline) if is_write(&pipeline) => {
                 self.write(pipeline, given, text)
             }
-            ParsedQuery::Pipeline(pipeline) => self.read(&pipeline, given, text),
+            ParsedQuery::Pipeline(pipeline) => self.read(&pipeline, given, &text),
         }
     }
 
     /// Commits the transaction's writes, and ends it either way.
-    ///
-    /// # Errors
-    ///
-    /// - [`MemoryError::Engine`] when the engine refuses the commit: `CNT5` for a cardinality
-    ///   that does not hold, `STC2` for a conflict with a transaction that committed first.
-    /// - [`MemoryError::Refused`] (`TSV2`) for a read transaction.
-    /// - [`MemoryError::Closed`] when an earlier failure closed the transaction.
-    #[instrument(level = "debug", skip_all, fields(kind = ?self.kind))]
-    pub fn commit(mut self) -> Result<(), MemoryError> {
-        match mem::replace(
-            &mut self.state,
-            State::Closed("it was committed".to_owned()),
-        ) {
+    #[instrument(level = "debug", skip_all)]
+    pub(crate) fn commit(&mut self) -> TypeqlResult<()> {
+        match mem::replace(&mut self.state, State::Ended(None)) {
             State::Write(transaction) => {
                 let (profile, intent) = transaction.finalise();
-                commit_intent(profile, intent)
+                commit_intent(profile, intent, DATA_COMMIT_FAILED)
             }
             State::Schema(transaction) => {
                 let (profile, intent) = transaction.finalise();
-                commit_intent(profile, intent)
+                commit_intent(profile, intent, SCHEMA_COMMIT_FAILED)
             }
-            State::Read(_) => Err(READ_CANNOT_COMMIT),
-            State::Closed(reason) => Err(MemoryError::Closed { reason }),
-        }
-    }
-
-    /// Drops every write the transaction has made and leaves it open.
-    ///
-    /// # Errors
-    ///
-    /// - [`MemoryError::Refused`] (`TSV3`) for a read transaction, which a server then closes,
-    ///   and so does this.
-    /// - [`MemoryError::Closed`] when an earlier failure closed the transaction.
-    #[instrument(level = "debug", skip_all, fields(kind = ?self.kind))]
-    pub fn rollback(&mut self) -> Result<(), MemoryError> {
-        match &mut self.state {
-            State::Write(transaction) => transaction.rollback(),
-            State::Schema(transaction) => transaction.rollback(),
             State::Read(_) => {
-                self.state = State::Closed("a read transaction was rolled back".to_owned());
-                return Err(READ_CANNOT_ROLL_BACK);
+                Err(Report::service("TSV2", "Read transactions cannot be committed.").error())
             }
-            State::Closed(reason) => {
-                return Err(MemoryError::Closed {
-                    reason: reason.clone(),
-                });
+            State::Ended(by) => {
+                let refused = closed(by.as_ref());
+                self.state = State::Ended(by);
+                Err(refused)
             }
         }
-        debug!("writes dropped");
-        Ok(())
     }
 
-    /// The schema the transaction sees, as one `define` query: every type, then every function.
-    ///
-    /// # Errors
-    ///
-    /// [`MemoryError::Engine`] when the engine cannot read the schema, and
-    /// [`MemoryError::Closed`] when an earlier failure closed the transaction.
-    #[instrument(level = "debug", skip_all, fields(kind = ?self.kind))]
-    pub fn schema(&self) -> Result<String, MemoryError> {
-        let schema = match &self.state {
-            State::Read(transaction) => transaction.schema(),
-            State::Write(transaction) => transaction.schema(),
-            State::Schema(transaction) => transaction.schema(),
-            State::Closed(reason) => {
-                return Err(MemoryError::Closed {
-                    reason: reason.clone(),
-                });
+    /// Drops every write the transaction has made, and ends it. A transaction that has
+    /// already ended has nothing left to drop.
+    #[instrument(level = "debug", skip_all)]
+    pub(crate) fn rollback(&mut self) -> TypeqlResult<()> {
+        let ended = match mem::replace(&mut self.state, State::Ended(None)) {
+            State::Write(mut transaction) => {
+                transaction.rollback();
+                None
+            }
+            State::Schema(mut transaction) => {
+                transaction.rollback();
+                None
+            }
+            State::Read(_) => Some(Report::service(
+                "TSV3",
+                "Read transactions cannot be rolled back, since they never contain writes.",
+            )),
+            State::Ended(by) => {
+                self.state = State::Ended(by);
+                return Ok(());
             }
         };
-        schema.map_err(|error| MemoryError::engine(&error))
+        ended.map_or(Ok(()), |refusal| Err(self.end(refusal)))
     }
 
-    fn parse(&self, text: &str) -> Result<ParsedQuery, MemoryError> {
+    /// Ends the transaction as its timeout does on a server: with no refusal, its writes gone.
+    pub(crate) fn expire(&mut self) {
+        if !matches!(self.state, State::Ended(_)) {
+            debug!("transaction ended by its timeout");
+            self.state = State::Ended(None);
+        }
+    }
+
+    fn parse(&self, text: &str) -> TypeqlResult<ParsedQuery> {
         let queries = match &self.state {
             State::Read(transaction) => &transaction.query_manager,
             State::Write(transaction) => &transaction.query_manager,
             State::Schema(transaction) => &transaction.query_manager,
-            State::Closed(reason) => {
-                return Err(MemoryError::Closed {
-                    reason: reason.clone(),
-                });
-            }
+            State::Ended(by) => return Err(closed(by.as_ref())),
         };
         queries
             .parse(text)
-            .map_err(|error| MemoryError::engine(&error))
+            .map_err(|error| Report::of(&error, QUERY_FAILED).error())
     }
 
-    fn schema_query(&mut self, query: SchemaQuery, text: &str) -> Result<Answer, MemoryError> {
-        match mem::replace(&mut self.state, State::Closed(ENGINE_PANICKED.to_owned())) {
+    fn schema_query(&mut self, query: SchemaQuery, text: String) -> TypeqlResult<Answer> {
+        match mem::replace(&mut self.state, State::Ended(None)) {
             State::Schema(transaction) => {
-                let (transaction, result) =
-                    execute_schema_query(transaction, query, text.to_owned());
+                let (transaction, result) = execute_schema_query(transaction, query, text);
                 match result {
                     Ok(()) => {
                         self.state = State::Schema(transaction);
                         Ok(Answer::Done)
                     }
-                    Err(error) => Err(self.close("a schema query", MemoryError::engine(&error))),
+                    Err(error) => Err(self.end(Report::of(&error, SCHEMA_QUERY_FAILED))),
                 }
             }
-            other => Err(self.refuse(other, SCHEMA_QUERY_NEEDS_SCHEMA)),
+            other => Err(self.keep(
+                other,
+                &Report::service(
+                    "TSV8",
+                    "Schema modification queries require schema transactions.",
+                ),
+            )),
         }
     }
 
@@ -248,21 +202,20 @@ impl MemoryTransaction {
         &mut self,
         pipeline: Arc<Pipeline>,
         given: Option<GivenRowsSimple>,
-        text: &str,
-    ) -> Result<Answer, MemoryError> {
+        text: String,
+    ) -> TypeqlResult<Answer> {
         let (options, interrupt) = (
             QueryOptions::default_grpc(),
             ExecutionInterrupt::new_uninterruptible(),
         );
-        let result = match mem::replace(&mut self.state, State::Closed(ENGINE_PANICKED.to_owned()))
-        {
+        let result = match mem::replace(&mut self.state, State::Ended(None)) {
             State::Write(transaction) => {
                 let (transaction, result) = execute_write_query_in_write(
                     transaction,
                     options,
                     pipeline,
                     given,
-                    text.to_owned(),
+                    text,
                     interrupt,
                 );
                 let reader = Reader {
@@ -280,7 +233,7 @@ impl MemoryTransaction {
                     options,
                     pipeline,
                     given,
-                    text.to_owned(),
+                    text,
                     interrupt,
                 );
                 let reader = Reader {
@@ -292,9 +245,17 @@ impl MemoryTransaction {
                 self.state = State::Schema(transaction);
                 answer
             }
-            other => return Err(self.refuse(other, WRITE_NEEDS_WRITE)),
+            other => {
+                return Err(self.keep(
+                    other,
+                    &Report::service(
+                        "TSV9",
+                        "Data modification queries require either write or schema transactions.",
+                    ),
+                ));
+            }
         };
-        result.unwrap_or_else(|error| Err(self.close("a write query", MemoryError::engine(&error))))
+        result.unwrap_or_else(|error| Err(self.end(Report::of(&error, &[]))))
     }
 
     fn read(
@@ -302,7 +263,7 @@ impl MemoryTransaction {
         pipeline: &Pipeline,
         given: Option<GivenRowsSimple>,
         text: &str,
-    ) -> Result<Answer, MemoryError> {
+    ) -> TypeqlResult<Answer> {
         match &self.state {
             State::Read(transaction) => {
                 let managers = Managers {
@@ -349,37 +310,39 @@ impl MemoryTransaction {
                     text,
                 )
             }
-            State::Closed(reason) => Err(MemoryError::Closed {
-                reason: reason.clone(),
-            }),
+            State::Ended(by) => Err(closed(by.as_ref())),
         }
     }
 
     /// Ends the transaction over a failure the engine cannot undo, and hands the failure back.
-    fn close(&mut self, what: &str, error: MemoryError) -> MemoryError {
-        debug!(code = error.code(), what, "transaction closed by a failure");
-        self.state = State::Closed(format!("{what} failed with {}", error.code()));
-        error
+    fn end(&mut self, refusal: Report) -> fundamental_typeql::TypeqlError {
+        debug!(code = refusal.code(), "transaction ended by a failure");
+        let refused = refusal.error();
+        self.state = State::Ended(Some(refusal));
+        refused
     }
 
     /// Puts back a state the operation does not apply to, and says why it does not.
-    fn refuse(&mut self, state: State, refusal: MemoryError) -> MemoryError {
-        let error = match &state {
-            State::Closed(reason) => MemoryError::Closed {
-                reason: reason.clone(),
-            },
-            _ => refusal,
+    fn keep(&mut self, state: State, refusal: &Report) -> fundamental_typeql::TypeqlError {
+        let refused = match &state {
+            State::Ended(by) => closed(by.as_ref()),
+            _ => refusal.error(),
         };
         self.state = state;
-        error
+        refused
     }
 }
 
-impl fmt::Debug for MemoryTransaction {
+impl fmt::Debug for EngineTransaction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MemoryTransaction")
-            .field("kind", &self.kind)
-            .field("open", &self.is_open())
+        let state = match &self.state {
+            State::Read(_) => "read",
+            State::Write(_) => "write",
+            State::Schema(_) => "schema",
+            State::Ended(_) => "ended",
+        };
+        f.debug_struct("EngineTransaction")
+            .field("state", &state)
             .finish()
     }
 }
@@ -387,7 +350,7 @@ impl fmt::Debug for MemoryTransaction {
 /// A transaction crosses threads, as the asynchronous seam above it needs.
 const _: fn() = || {
     fn assert_send<T: Send>() {}
-    assert_send::<MemoryTransaction>();
+    assert_send::<EngineTransaction>();
 };
 
 /// The four managers of an engine transaction a read needs.
@@ -409,19 +372,17 @@ fn is_write(pipeline: &Pipeline) -> bool {
     })
 }
 
-/// The values as the one row of a `given` stage; `None` when there are none.
-fn given_rows(given: &[(&str, Value)]) -> Result<Option<GivenRowsSimple>, MemoryError> {
-    if given.is_empty() {
+/// The bound values as the one row of the query's `given` stage; `None` when there are none.
+fn given_rows(query: &Query) -> TypeqlResult<Option<GivenRowsSimple>> {
+    let bindings = query.bindings();
+    if bindings.is_empty() {
         return Ok(None);
     }
-    let variables = given
-        .iter()
-        .map(|(name, _)| name.strip_prefix('$').unwrap_or(name).to_owned())
-        .collect();
-    let row = given
+    let variables = bindings.iter().map(|(name, _)| name.clone()).collect();
+    let row = bindings
         .iter()
         .map(|(_, value)| values::to_engine(value).map(GivenRowEntry::Value))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<TypeqlResult<Vec<_>>>()?;
     Ok(Some(GivenRowsSimple {
         variables,
         rows: vec![row],
@@ -432,27 +393,28 @@ fn given_rows(given: &[(&str, Value)]) -> Result<Option<GivenRowsSimple>, Memory
 fn commit_intent<I, E>(
     mut profile: TransactionProfile,
     intent: Result<I, E>,
-) -> Result<(), MemoryError>
+    wrappers: &[&str],
+) -> TypeqlResult<()>
 where
     I: CommitIntent,
     I::Error: TypeDBError + Sync,
     E: TypeDBError + Sync,
 {
-    let intent = intent.map_err(|error| MemoryError::engine(&error))?;
+    let intent = intent.map_err(|error| Report::of(&error, wrappers).error())?;
     if !intent.has_changes() {
         debug!("nothing to commit");
         return Ok(());
     }
     intent
         .commit(profile.commit_profile())
-        .map_err(|error| MemoryError::engine(&error))
+        .map_err(|error| Report::of(&error, wrappers).error())
 }
 
 /// The answer of a write the engine has applied.
 fn write_answer<S: ReadableSnapshot>(
     answer: WriteQueryAnswer,
     reader: &Reader<'_, S>,
-) -> Result<Answer, MemoryError> {
+) -> TypeqlResult<Answer> {
     answer.answer.either(
         |(columns, batch, _structure)| {
             let mut rows = Vec::with_capacity(batch.len());
@@ -481,7 +443,7 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
     pipeline: &Pipeline,
     given: Option<GivenRowsSimple>,
     text: &str,
-) -> Result<Answer, MemoryError> {
+) -> TypeqlResult<Answer> {
     let prepared = managers
         .queries
         .prepare_read_pipeline(
@@ -494,7 +456,7 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
             text,
             None,
         )
-        .map_err(|error| MemoryError::engine(&error))?;
+        .map_err(|error| Report::of(&error, &[]).error())?;
     let reader = Reader {
         snapshot: snapshot.as_ref(),
         types: managers.types,
@@ -502,10 +464,11 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
     };
     let interrupt = ExecutionInterrupt::new_uninterruptible();
     let failed = |error: Box<PipelineExecutionError>| {
-        MemoryError::engine(&QueryError::ReadPipelineExecution {
+        let failure = QueryError::ReadPipelineExecution {
             source_query: text.to_owned(),
             typedb_source: error,
-        })
+        };
+        Report::of(&failure, &[]).error()
     };
     if prepared.has_fetch() {
         let (documents, context) = prepared
@@ -513,7 +476,7 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
             .map_err(|(error, _)| failed(error))?;
         let mut answers = Vec::new();
         for document in documents {
-            let document = document.map_err(|error| MemoryError::engine(&error))?;
+            let document = document.map_err(|error| Report::of(&error, &[]).error())?;
             answers.push(reader.document(document, &context.parameters)?);
         }
         return Ok(Answer::Documents(answers));
@@ -530,7 +493,7 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
         .map_err(|(error, _)| failed(error))?;
     let mut answers = Vec::new();
     while let Some(row) = rows.next() {
-        let row = row.map_err(|error| MemoryError::engine(&error))?;
+        let row = row.map_err(|error| Report::of(&error, &[]).error())?;
         answers.push(reader.row(&row, &columns)?);
     }
     Ok(Answer::Rows(answers))
@@ -538,21 +501,27 @@ fn read_pipeline<S: ReadableSnapshot + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use fundamental_core::model::typeql::Value;
+
     use super::*;
 
     #[test]
-    fn no_given_values_make_no_given_rows() {
-        assert!(given_rows(&[]).unwrap().is_none());
+    fn no_bound_values_make_no_given_rows() {
+        assert!(
+            given_rows(&Query::new("match $p isa person;"))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
-    fn given_values_make_one_row_named_without_the_dollar() {
-        let rows = given_rows(&[
-            ("$name", Value::String("a".into())),
-            ("age", Value::Integer(3)),
-        ])
-        .unwrap()
-        .unwrap();
+    fn bound_values_make_one_row_under_their_names() {
+        let query = Query::new("match $p isa person;")
+            .bind("name", Value::String("a".into()))
+            .bind("age", Value::Integer(3));
+
+        let rows = given_rows(&query).unwrap().unwrap();
+
         assert_eq!(rows.variables, ["name", "age"]);
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.rows[0].len(), 2);

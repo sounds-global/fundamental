@@ -11,13 +11,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use fundamental_typeql::TypeqlResult;
 use tracing::{debug, warn};
-use typedb_database::Database;
+use typedb_database::{Database, transaction::TransactionRead};
 use typedb_diagnostics::diagnostics_manager::DiagnosticsManager;
-use typedb_options::{MvccCleanupStrategy, byte_size::ByteSize};
+use typedb_options::{MvccCleanupStrategy, TransactionOptions, byte_size::ByteSize};
 use typedb_storage::{durability_client::WALClient, keyspace::rocks_resources::RocksResources};
 
-use super::MemoryError;
+use super::Report;
 
 /// The limit of the block cache, and of the write buffers, every database of the process
 /// shares, in megabytes. Neither is allocated ahead, and a smaller limit opens no faster.
@@ -38,7 +39,7 @@ pub(crate) struct Store {
 impl Store {
     /// Opens a new, empty database: in `/dev/shm` where there is one, else in the system's
     /// temporary directory.
-    pub(crate) fn open() -> Result<Self, MemoryError> {
+    pub(crate) fn open() -> TypeqlResult<Self> {
         let name = unique_name();
         let memory = Path::new(MEMORY_DIRECTORY);
         if memory.is_dir() {
@@ -46,7 +47,7 @@ impl Store {
             match open_at(&path) {
                 Ok(database) => return Ok(Self::new(database, path)),
                 Err(error) => {
-                    warn!(path = %path.display(), %error, "no database could be opened in memory, falling back to the temporary directory");
+                    warn!(path = %path.display(), code = error.server_code(), "no database could be opened in memory, falling back to the temporary directory");
                 }
             }
         }
@@ -65,6 +66,16 @@ impl Store {
     /// The database, for a transaction to open on.
     pub(crate) fn database(&self) -> Arc<Database<WALClient>> {
         self.database.clone()
+    }
+
+    /// The schema as last committed, as one `define` query: every type, then every function.
+    /// Read as a server reads it, in a read transaction of its own.
+    pub(crate) fn schema(&self) -> TypeqlResult<String> {
+        let transaction = TransactionRead::open(self.database(), TransactionOptions::default())
+            .map_err(|error| Report::of(&error, &[]).error())?;
+        transaction
+            .schema()
+            .map_err(|error| Report::of(&error, &[]).error())
     }
 }
 
@@ -88,7 +99,7 @@ struct Shared {
     rocks: RocksResources,
 }
 
-fn open_at(path: &Path) -> Result<Database<WALClient>, MemoryError> {
+fn open_at(path: &Path) -> TypeqlResult<Database<WALClient>> {
     static SHARED: OnceLock<Shared> = OnceLock::new();
     let shared = SHARED.get_or_init(|| {
         debug!(
@@ -109,7 +120,7 @@ fn open_at(path: &Path) -> Result<Database<WALClient>, MemoryError> {
         &shared.rocks,
         MvccCleanupStrategy::Disabled,
     )
-    .map_err(|error| MemoryError::engine(&error))
+    .map_err(|error| Report::of(&error, &[]).error())
 }
 
 /// A directory name no other database has: of this process, of any other, or left by one.
