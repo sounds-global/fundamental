@@ -20,6 +20,7 @@
 mod effect_model;
 mod finalize_observed;
 mod guard;
+mod isolated;
 mod isolation_level;
 mod keyed_repository_transaction;
 mod keyed_repository_transaction_batch;
@@ -33,12 +34,14 @@ mod repository_transaction_query;
 mod repository_transaction_soft_delete;
 mod repository_transaction_translation;
 mod savepoints;
+mod snapshot;
 mod transaction_scope;
 mod transactional;
 
 pub use effect_model::EffectModel;
 pub use finalize_observed::finalize_observed;
 pub use guard::TransactionGuard;
+pub use isolated::Isolated;
 pub use isolation_level::IsolationLevel;
 pub use keyed_repository_transaction::KeyedRepositoryTransaction;
 pub use keyed_repository_transaction_batch::KeyedRepositoryTransactionBatch;
@@ -52,6 +55,7 @@ pub use repository_transaction_query::RepositoryTransactionQuery;
 pub use repository_transaction_soft_delete::RepositoryTransactionSoftDelete;
 pub use repository_transaction_translation::RepositoryTransactionTranslation;
 pub use savepoints::Savepoints;
+pub use snapshot::Snapshot;
 pub use transaction_scope::TransactionScope;
 pub use transactional::Transactional;
 
@@ -98,7 +102,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use fundamental_core::Error as _;
-    use fundamental_core::model::TestDb;
+    use fundamental_core::model::{TestDb, TypeqlDb};
     use tracing_test::traced_test;
 
     use super::*;
@@ -153,7 +157,6 @@ mod tests {
 
     impl Transactional<TestDb> for FakePool {
         type Transaction = FakeTx;
-        type Isolation = IsolationLevel;
 
         async fn begin_with(&self, options: TransactionOptions) -> DatabaseResult<FakeTx> {
             *self.begun_isolation.lock().expect("isolation lock") = Some(options.isolation_level);
@@ -278,29 +281,34 @@ mod tests {
         assert_eq!(pool.recorder.events(), ["begin", "commit"]);
     }
 
-    /// The one level of an engine that has no other.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Snapshot;
+    struct SnapshotTx;
+
+    impl Transaction<TypeqlDb> for SnapshotTx {
+        async fn commit(self) -> DatabaseResult<()> {
+            Ok(())
+        }
+
+        async fn rollback(self) -> DatabaseResult<()> {
+            Ok(())
+        }
+    }
+
+    impl TransactionScope<TypeqlDb> for SnapshotTx {}
 
     #[derive(Default)]
     struct SnapshotPool {
         begun: Arc<Mutex<Vec<TransactionOptions<Snapshot>>>>,
     }
 
-    impl Transactional<TestDb> for SnapshotPool {
-        type Transaction = FakeTx;
-        type Isolation = Snapshot;
+    impl Transactional<TypeqlDb> for SnapshotPool {
+        type Transaction = SnapshotTx;
 
         async fn begin_with(
             &self,
             options: TransactionOptions<Snapshot>,
-        ) -> DatabaseResult<FakeTx> {
+        ) -> DatabaseResult<SnapshotTx> {
             self.begun.lock().expect("begun lock").push(options);
-            Ok(FakeTx {
-                recorder: Recorder::default(),
-                fail_commit: false,
-                fail_rollback: false,
-            })
+            Ok(SnapshotTx)
         }
     }
 

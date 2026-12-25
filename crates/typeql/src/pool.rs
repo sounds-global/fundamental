@@ -556,7 +556,6 @@ impl ConnectionPool<TypeqlDb> for TypeqlPool {
 
 impl Transactional<TypeqlDb> for TypeqlPool {
     type Transaction = TypeqlTransaction;
-    type Isolation = Snapshot;
 
     /// Begins a write transaction, or a read one when `options` is read-only.
     ///
