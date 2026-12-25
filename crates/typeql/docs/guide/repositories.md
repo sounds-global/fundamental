@@ -32,7 +32,9 @@ relation to exist before a type plays one of its roles, so a model that plays a 
 declares that much of the relation with itself (`relation employment, relates employee;`),
 and the relation's own definition adds the rest: its supertype, its other roles, the
 cardinalities and what it owns. Only a supertype has to be defined before its subtype. A
-function can be added too, once: TypeDB refuses to define one that exists.
+function can be added too, and as often: TypeDB refuses to define one that exists, so
+`define()` reads the database's functions first, defines the ones it lacks, redefines the
+ones whose text changed and leaves the rest alone. It never removes one.
 
 # Entities
 

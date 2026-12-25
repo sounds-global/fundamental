@@ -1,10 +1,13 @@
 //! [`TypeqlDefinition`]: several models defined together, in an order TypeDB accepts.
 
+use std::collections::BTreeMap;
+
 use fundamental_core::Error as _;
 use fundamental_core::model::typeql::{AttributeType, Plays, check_label};
 use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
 use tracing::{debug, instrument, warn};
 
+use crate::migration::SchemaModel;
 use crate::role_stubs::role_stubs;
 use crate::{Query, TransactionKind, TypeqlError, TypeqlFunction, TypeqlPool, TypeqlResult};
 
@@ -61,7 +64,8 @@ pub struct TypeqlDefinition {
     attributes: Vec<String>,
     relations: Vec<String>,
     entities: Vec<String>,
-    functions: Vec<String>,
+    /// The functions, each by its name and as its `fun` text.
+    functions: Vec<(&'static str, String)>,
     /// Every role a model added plays.
     plays: Vec<Plays>,
     /// The labels of the relations added: those need no stub.
@@ -111,13 +115,15 @@ impl TypeqlDefinition {
     /// Adds the function `F`, a `#[typeql::function]`: it is declared after every type, and
     /// with the other functions added, so they may call each other.
     ///
-    /// Unlike a type, a function is defined once: TypeDB refuses to define one that exists
-    /// (`FUN5`), even unchanged. A schema that lives longer than a test changes its functions
-    /// through [migrations](crate::migration).
+    /// TypeDB refuses to define a function that exists (`FUN5`), even unchanged, so
+    /// [`define`](Self::define) reads the database's functions first: a function it does not
+    /// have is defined, one whose text differs is redefined, and one that is the same is
+    /// left alone. A function is never removed here: a schema that lives longer than a test
+    /// retires its functions through [migrations](crate::migration).
     pub fn function<F: TypeqlFunction>(mut self) -> Self {
         let definition = F::definition();
-        if !self.functions.contains(&definition) {
-            self.functions.push(definition);
+        if !self.functions.iter().any(|(_, known)| *known == definition) {
+            self.functions.push((F::NAME, definition));
         }
         self
     }
@@ -153,12 +159,25 @@ impl TypeqlDefinition {
         }
     }
 
-    /// The one `define` that declares every model added: the attribute types, then the
-    /// relation types, then the entity types. `None` when no model was added.
+    /// The one `define` that declares every model added to an empty database: the attribute
+    /// types, then the relation types, then the entity types, then the functions. `None`
+    /// when no model was added.
+    ///
+    /// [`define`](Self::define) runs this query when the database has none of the functions
+    /// added; otherwise it leaves out those the database has, and redefines the ones that
+    /// changed.
     ///
     /// # Errors
     /// [`TypeqlError::InvalidModel`] when a model's label is one TypeQL cannot name.
     pub fn query(&self) -> TypeqlResult<Option<Query>> {
+        let mut statements = self.types()?;
+        statements.extend(self.functions.iter().map(|(_, written)| written.clone()));
+        Ok(define_of(&statements))
+    }
+
+    /// The statement of every type added: the attribute types, the roles played in relations
+    /// that were not added, the relation types, then the entity types.
+    fn types(&self) -> TypeqlResult<Vec<String>> {
         if let Some((entity, reason)) = &self.refused {
             return Err(TypeqlError::InvalidModel {
                 entity,
@@ -166,25 +185,68 @@ impl TypeqlDefinition {
             });
         }
         let stubs = role_stubs(&self.plays, &self.declared);
-        let statements: Vec<&str> = self
+        Ok(self
             .attributes
             .iter()
             .chain(&stubs)
             .chain(&self.relations)
             .chain(&self.entities)
-            .chain(&self.functions)
-            .map(String::as_str)
-            .collect();
-        if statements.is_empty() {
-            return Ok(None);
+            .cloned()
+            .collect())
+    }
+
+    /// The schema queries that bring the database to what was added, in the order they run:
+    /// one `define` of the types and of the functions the database does not have, then a
+    /// `redefine` for each function whose text differs from the database's.
+    async fn steps(&self) -> TypeqlResult<Vec<Query>> {
+        let mut statements = self.types()?;
+        let mut redefined = Vec::new();
+        let live = if self.functions.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.live_functions().await?
+        };
+        for (name, definition) in &self.functions {
+            match live.get(*name) {
+                None => statements.push(definition.clone()),
+                Some(have) if *have == written(definition) => {
+                    debug!(function = name, "the function is defined as written; left alone");
+                }
+                Some(_) => {
+                    debug!(function = name, "the function's text changed; redefining it");
+                    redefined.push(Query::new(format!("redefine {definition}")));
+                }
+            }
         }
-        Ok(Some(Query::new(format!(
-            "define\n{}",
-            statements.join("\n")
-        ))))
+        let mut steps: Vec<Query> = define_of(&statements).into_iter().collect();
+        steps.extend(redefined);
+        Ok(steps)
+    }
+
+    /// The functions the database defines, each by its name and as TypeDB's grammar writes it.
+    ///
+    /// A schema that cannot be read is logged and taken to hold none, so every function is
+    /// defined as new and the server refuses the ones it has.
+    async fn live_functions(&self) -> TypeqlResult<BTreeMap<String, String>> {
+        let text = self.pool.schema().await?;
+        match SchemaModel::parse(&text) {
+            Ok(model) => Ok(model.functions),
+            Err(unread) => {
+                // By its code: the refusal quotes schema text.
+                warn!(
+                    code = unread.error_code(),
+                    "the live schema could not be read for its functions; each is defined as new"
+                );
+                Ok(BTreeMap::new())
+            }
+        }
     }
 
     /// Declares every model added, in a schema transaction of its own: all of them or none.
+    ///
+    /// Safe to repeat, functions included: see [`function`](Self::function). The database's
+    /// functions are read before the transaction opens, so a function another process
+    /// defines in between is refused by the server (`FUN5`) and nothing is changed.
     ///
     /// # Errors
     /// [`TypeqlError::InvalidModel`] when a model's label is one TypeQL cannot name,
@@ -197,14 +259,14 @@ impl TypeqlDefinition {
         err(level = "trace", Debug)
     )]
     pub async fn define(self) -> TypeqlResult<()> {
-        let Some(query) = self.query()? else {
-            debug!("no model was added; nothing to define");
+        let steps = self.steps().await?;
+        if steps.is_empty() {
+            debug!("nothing was added that the database does not have; nothing to define");
             return Ok(());
-        };
+        }
         let tx = self.pool.begin(TransactionKind::Schema).await?;
-        match tx.query(&query).await {
-            Ok(_) => tx.commit().await,
-            Err(error) => {
+        for step in &steps {
+            if let Err(error) = tx.query(step).await {
                 if let Err(rollback) = tx.rollback().await {
                     // By its codes: the server's own account can quote a value.
                     warn!(
@@ -213,10 +275,23 @@ impl TypeqlDefinition {
                         "rollback after a refused definition failed"
                     );
                 }
-                Err(error)
+                return Err(error);
             }
         }
+        tx.commit().await
     }
+}
+
+/// `define` and every one of `statements`, or `None` when there is none.
+fn define_of(statements: &[String]) -> Option<Query> {
+    (!statements.is_empty()).then(|| Query::new(format!("define\n{}", statements.join("\n"))))
+}
+
+/// `definition` as TypeDB's grammar writes it back, which is how a schema read from the
+/// database holds it; as it stands when it is not TypeQL, for the server to say so.
+fn written(definition: &str) -> String {
+    typeql::parse_definition_function(definition)
+        .map_or_else(|_| definition.to_owned(), |parsed| parsed.to_string())
 }
 
 #[cfg(test)]
@@ -321,6 +396,88 @@ mod tests {
             let text = text(&schema);
             assert!(relation_at(&text) < entity_at(&text), "{text}");
         }
+    }
+
+    /// A backend that answers its schema and opens no transaction.
+    struct Holding(String);
+
+    #[async_trait::async_trait]
+    impl Backend for Holding {
+        async fn begin(
+            &self,
+            _kind: TransactionKind,
+            _options: &BeginOptions,
+        ) -> TypeqlResult<Box<dyn BackendTransaction>> {
+            Err(TypeqlError::UnexpectedAnswer {
+                expected: "no transaction",
+            })
+        }
+
+        async fn ping(&self) -> TypeqlResult<()> {
+            Ok(())
+        }
+
+        async fn schema(&self) -> TypeqlResult<String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// A function written by hand, with line breaks the grammar does not write back.
+    struct HeadCount;
+
+    impl TypeqlFunction for HeadCount {
+        const NAME: &'static str = "head_count";
+
+        fn definition() -> String {
+            "fun head_count() -> integer:\nmatch $p isa person;\nreturn count;".to_owned()
+        }
+    }
+
+    const PERSON: &str = "attribute person-id, value string; entity person, owns person-id @key;";
+
+    async fn steps_over(live: &str) -> Vec<String> {
+        let schema = TypeqlPool::from_backend(Holding(live.to_owned()))
+            .definition()
+            .function::<HeadCount>();
+        let steps = schema.steps().await.expect("planned");
+        steps.iter().map(|step| step.body().to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_function_the_database_does_not_have_is_defined() {
+        assert_eq!(
+            steps_over(&format!("define {PERSON}")).await,
+            [format!("define\n{}", HeadCount::definition())]
+        );
+        assert_eq!(steps_over("").await.len(), 1, "an empty schema has none");
+    }
+
+    #[tokio::test]
+    async fn a_function_the_database_has_as_written_is_left_alone() {
+        let live = format!(
+            "define {PERSON} fun head_count() -> integer: match $p isa person; return count;"
+        );
+        assert_eq!(steps_over(&live).await, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_function_whose_text_differs_is_redefined() {
+        let live = format!(
+            "define {PERSON} fun head_count() -> integer: \
+             match $p isa person, has person-id $i; return count;"
+        );
+        assert_eq!(
+            steps_over(&live).await,
+            [format!("redefine {}", HeadCount::definition())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_schema_that_cannot_be_read_has_every_function_defined_as_new() {
+        assert_eq!(
+            steps_over("this is not a schema").await,
+            [format!("define\n{}", HeadCount::definition())]
+        );
     }
 
     #[test]

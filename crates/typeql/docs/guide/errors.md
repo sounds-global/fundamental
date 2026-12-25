@@ -109,7 +109,7 @@ The server's codes a failed migration most often carries:
 | `SVL51` | An ownership or a played role in use cannot be removed. | Remove the values or the links first. |
 | `SVL50` | An attribute type's value type cannot change. | Add a new attribute type, copy the values, retire the old one. |
 | `CNT5` | A cardinality was tightened below what an instance has. | Fix the data first, or loosen the model. |
-| `FUN5` | A function is defined twice. | Functions are migrated with `redefine`; do not also define them with `definition()`. |
+| `FUN5` | A hand-written migration defines a function that exists. | Write `redefine fun …` for a function that is already there. Generated migrations and `definition()` choose between `define` and `redefine` themselves. |
 
 From the `fun migrate` commands themselves:
 

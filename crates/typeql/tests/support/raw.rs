@@ -7,7 +7,8 @@
 use fundamental_core::Error as _;
 use fundamental_macros::{Attribute, Entity, Relation};
 use fundamental_typeql::{
-    Query, Stream, TransactionKind, TypeqlError, TypeqlPool, TypeqlRow, function, typeql,
+    Query, Stream, TransactionKind, TypeqlError, TypeqlFunction, TypeqlPool, TypeqlRow, function,
+    typeql,
 };
 use serde::Deserialize;
 
@@ -73,6 +74,17 @@ fn team_size(team: String) -> i64 {
         match
             $t isa {Team}, has {Team::id} == $team;
             $m isa {Membership}, links ({Membership::group}: $t);
+        return count;
+    }
+}
+
+/// What [`team_size`] is rewritten to: the same name and signature, counting every author.
+#[function(name = "team_size")]
+fn team_size_rewritten(team: String) -> i64 {
+    typeql! {
+        match
+            $t isa {Team}, has {Team::id} == $team;
+            $a isa {Author};
         return count;
     }
 }
@@ -237,7 +249,9 @@ macro_rules! raw_cases {
             a_function_takes_an_attribute_and_returns_several_values,
             a_function_is_called_inside_a_written_query,
             a_recursive_function_reaches_everything_it_leads_to,
-            a_function_defined_twice_is_refused_by_the_server,
+            functions_defined_again_as_written_are_left_alone,
+            a_function_whose_text_changed_is_redefined_by_defining_it_again,
+            a_function_defined_twice_by_hand_is_refused_by_the_server,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {
@@ -749,15 +763,67 @@ pub async fn a_recursive_function_reaches_everything_it_leads_to(pool: TypeqlPoo
     assert!(reachable(&pool, &cast.cy).await.expect("called").is_empty());
 }
 
-pub async fn a_function_defined_twice_is_refused_by_the_server(pool: TypeqlPool) {
+pub async fn functions_defined_again_as_written_are_left_alone(pool: TypeqlPool) {
     cast(&pool).await;
+    let before = pool.schema().await.expect("the schema");
 
-    let refused = pool
-        .definition()
+    pool.definition()
+        .function::<team_size>()
+        .function::<reachable>()
+        .define()
+        .await
+        .expect("the functions alone, again");
+    pool.definition()
+        .entity::<Author>()
+        .entity::<Team>()
+        .relation::<Membership>()
+        .relation::<Follows>()
+        .function::<teammates>()
         .function::<team_size>()
         .define()
         .await
-        .expect_err("it exists");
+        .expect("with their models, again");
+
+    assert_eq!(pool.schema().await.expect("the schema"), before);
+    assert_eq!(
+        team_size(&pool, "engine".to_owned()).await.expect("called"),
+        2
+    );
+}
+
+pub async fn a_function_whose_text_changed_is_redefined_by_defining_it_again(pool: TypeqlPool) {
+    cast(&pool).await;
+
+    pool.definition()
+        .function::<team_size_rewritten>()
+        .function::<is_member>()
+        .define()
+        .await
+        .expect("redefined, beside one that did not change");
+
+    assert_eq!(
+        team_size(&pool, "engine".to_owned()).await.expect("called"),
+        3,
+        "the function now counts every author"
+    );
+    pool.definition()
+        .function::<team_size>()
+        .define()
+        .await
+        .expect("redefined back");
+    assert_eq!(
+        team_size(&pool, "engine".to_owned()).await.expect("called"),
+        2
+    );
+}
+
+pub async fn a_function_defined_twice_by_hand_is_refused_by_the_server(pool: TypeqlPool) {
+    cast(&pool).await;
+    let again = Query::new(format!("define {}", team_size::definition()));
+    let tx = pool.begin(TransactionKind::Schema).await.expect("begun");
+
+    let refused = tx.query(&again).await.expect_err("it exists");
 
     assert_eq!(refused.server_code(), Some("FUN5"), "{refused:?}");
+    tx.rollback().await.expect("rolled back");
 }

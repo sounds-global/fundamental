@@ -269,7 +269,9 @@ The function's name is three things:
 1. **A schema object.** Register it with
    [`TypeqlSchema::function`](crate::migration::TypeqlSchema::function), and migrations
    define it, redefine it when its signature or body changes, and undefine it once it is
-   retired.
+   retired. A test's schema takes it with
+   [`TypeqlDefinition::function`](crate::TypeqlDefinition::function), which defines or
+   redefines it the same way, and is safe to repeat.
 2. **An `async fn`** that calls it on a pool or in a transaction, its arguments bound. A
    `Stream` answers a `Vec`.
 3. **`{name}` inside `typeql!`**, for a query that calls it.
