@@ -157,7 +157,22 @@ The first public release.
   `PT90S`). The derive writes numbers in that spelling. A literal TypeDB does not take is
   refused when the models are read (`TYPEQL_MIG_001`) instead of failing a migration, and the
   derive refuses an integer past 64 bits, a double that is not finite and a duplicated value at
-  compile time. `fundamental_typeql` now depends on `chrono-tz`.
+  compile time. `fundamental_typeql` now depends on `chrono-tz`, pinned to the version TypeDB
+  builds with (0.9.0) so that the zones it knows are the server's; a test holds the two
+  together.
+- An app opens the TypeDB pools its settings declare (`[database.typeql]`,
+  `[database.typeql.<domain>]`) when it serves, with the `app` and `typeql` features:
+  connected before the state is built, leased credentials taken from the app's vault session,
+  `fundamental_typeql_*` metrics on the admin port and a `typeql` readiness probe.
+  `Served::typeql_connections`, `Served::typeql_pool` and `Served::with_typeql` (for tests)
+  hand them to the state; `fundamental::app::typeql_pool` opens an app's pool for its migrate
+  binary; `TypeqlConnections::unconnected` checks TypeDB settings without connecting, which
+  `check-config` uses. A TypeDB credential that cannot be leased is
+  `TypeqlError::CredentialUnleased` (`TYPEQL_033`, was `TYPEQL_015`), which a served app
+  reports as `SERVE_011`. `fun new` / `fun add` no longer scaffold `typedb::connect`.
+- Fixed: an app keeps renewing and rotating its pools' leased credentials for as long as it
+  serves, including when its state holds only one pool (SQL and TypeDB). It dropped the pool
+  registry once the runtime was assembled.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic

@@ -30,8 +30,11 @@ blake3.workspace = true
 arc-swap.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
-# The zone names TypeDB prints: a constraint's `datetime-tz` value is compared by them.
-chrono-tz.workspace = true
+# The zone names TypeDB prints: a constraint's `datetime-tz` value is compared by them. Pinned
+# to the version TypeDB itself builds with, not the workspace's, so that the zones known and
+# the local times a zone skips or repeats are the server's: bump it with TypeDB
+# (`the_zone_data_is_the_engines` in fundamental_typeql_memory holds the two together).
+chrono-tz = { version = "=0.9.0", default-features = false, features = ["std"] }
 futures.workspace = true
 prometheus.workspace = true
 serde.workspace = true
