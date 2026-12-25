@@ -15,6 +15,7 @@ mod base_files;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 mod ephemeral;
 mod formatters;
+mod keys;
 mod manager;
 // A runner is its engines' methods; with no engine enabled there is nothing for one to run.
 mod migrate_command;
@@ -53,6 +54,9 @@ pub use ephemeral::EphemeralKeyspace;
 #[cfg(all(debug_assertions, feature = "test-support", feature = "sql"))]
 pub use ephemeral::EphemeralSchema;
 pub use formatters::*;
+pub use keys::{KeysArgs, KeysCommandError, ResealEngine};
+#[cfg(feature = "keys")]
+pub use keys::{ResealModels, ResealProbe, ResealThroughRepository, ResealUnreadable, key_manager};
 pub use manager::MigrationManager;
 pub use migrate_command::MigrateCommand;
 #[cfg(any(

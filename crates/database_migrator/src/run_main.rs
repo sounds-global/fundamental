@@ -5,16 +5,22 @@ use std::process::ExitCode;
 
 use fundamental_core::Error as _;
 use fundamental_db::migration::MigrationError;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
-use crate::MigrateCommand;
+use crate::{KeysCommandError, MigrateCommand};
 
 /// The exit status for a command line that names no subcommand this binary has.
 const USAGE: u8 = 2;
 
+/// The exit status of a `stale` that counted a stale value and of a `reseal` that was not
+/// clean: the command ran, and a key cannot be retired yet.
+const NOT_CLEAN: u8 = 3;
+
 /// The line a command line this binary cannot run is answered with.
 const USAGE_LINE: &str = "usage: migrate <apply | status | check | verify <base> | resolve <name> \
-                          (--retry | --applied) --reason <text>>";
+                          (--retry | --applied) --reason <text> | stale [--model <name>]... \
+                          [--engine <sql | cql | typeql>] | reseal [--model <name>]... \
+                          [--engine <sql | cql | typeql>] [--batch-size <n>] [--max-batches <n>]>";
 
 /// Runs `run` for the subcommand `args` — the words after the binary's name — ask for, and
 /// turns its outcome into an exit status.
@@ -23,6 +29,11 @@ const USAGE_LINE: &str = "usage: migrate <apply | status | check | verify <base>
 /// logged once with its code, printed as `migrate failed [<code>]: …`, and exits `1`. When the
 /// failure has a developer message that says more than its user-safe one, as a TypeDB refusal
 /// listing the statements no migration makes, that follows on the next lines.
+///
+/// `stale` and `reseal` have a third outcome: they ran, and what they found is not clean
+/// ([`KeysCommandError::Stale`], [`KeysCommandError::NotClean`]). That is printed as
+/// `migrate <command> [<code>]: …` and exits `3`, so a pipeline can gate retiring a key on
+/// `0` and still tell a finding from a broken run.
 pub fn run_main<S: AsRef<str>>(
     args: &[S],
     run: impl FnOnce(MigrateCommand) -> Result<(), MigrationError>,
@@ -48,6 +59,12 @@ fn outcome(command: &str, result: Result<(), MigrationError>) -> (ExitCode, Opti
             info!(command, "migrate finished");
             (ExitCode::SUCCESS, None)
         }
+        Err(finding) if is_finding(finding.error_code()) => {
+            let code = finding.error_code();
+            warn!(command, code, finding = %finding, "migrate found keys that cannot be retired");
+            let report = format!("migrate {command} [{code}]: {finding}");
+            (ExitCode::from(NOT_CLEAN), Some(report))
+        }
         Err(failure) => {
             let code = failure.error_code();
             let said = failure.to_string();
@@ -65,6 +82,11 @@ fn outcome(command: &str, result: Result<(), MigrationError>) -> (ExitCode, Opti
     }
 }
 
+/// Whether `code` is a finding of `stale` or `reseal`, and no failure of the command.
+fn is_finding(code: &str) -> bool {
+    code == KeysCommandError::STALE || code == KeysCommandError::NOT_CLEAN
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::ExitCode;
@@ -74,6 +96,36 @@ mod tests {
     use fundamental_macros::Error;
 
     use super::{MigrateCommand, outcome, run_main};
+    use crate::KeysCommandError;
+
+    #[test]
+    fn a_finding_of_stale_or_reseal_exits_three_and_is_not_called_a_failure() {
+        let stale: MigrationError = AnyError::new(KeysCommandError::Stale { models: 2 }).into();
+        let (exit, report) = outcome("stale", Err(stale));
+        let report = report.expect("a finding is reported");
+        assert_eq!(exit, ExitCode::from(3));
+        assert!(
+            report.starts_with("migrate stale [MIGRATE_KEYS_005]: 2 model(s) hold values"),
+            "{report}"
+        );
+
+        let unclean: MigrationError =
+            AnyError::new(KeysCommandError::NotClean { models: 1 }).into();
+        let (exit, report) = outcome("reseal", Err(unclean));
+        assert_eq!(exit, ExitCode::from(3));
+        assert!(report.is_some_and(|said| said.starts_with("migrate reseal [MIGRATE_KEYS_006]: ")));
+    }
+
+    #[test]
+    fn a_keys_command_that_cannot_run_is_a_failure_like_any_other() {
+        let refused: MigrationError = AnyError::new(KeysCommandError::NoKeyManager {
+            reason: "the settings name no key".to_owned(),
+        })
+        .into();
+        let (exit, report) = outcome("reseal", Err(refused));
+        assert_eq!(exit, ExitCode::FAILURE);
+        assert!(report.is_some_and(|said| said.starts_with("migrate failed [MIGRATE_KEYS_002]: ")));
+    }
 
     #[derive(Debug, Error)]
     enum Provisioning {

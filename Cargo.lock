@@ -3589,13 +3589,16 @@ name = "fundamental_db_migrator"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "fundamental_config",
  "fundamental_core",
  "fundamental_cql",
  "fundamental_db",
  "fundamental_db_migrator",
+ "fundamental_encryption",
  "fundamental_macros",
  "fundamental_observability",
  "fundamental_offline",
+ "fundamental_secrets",
  "fundamental_sql",
  "fundamental_sql_memory",
  "fundamental_sync",

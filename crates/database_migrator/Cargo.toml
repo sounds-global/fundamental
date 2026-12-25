@@ -27,19 +27,26 @@ fundamental_offline = { workspace = true, optional = true }
 fundamental_typeql = { workspace = true, optional = true }
 fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
+# What `stale` and `reseal` build the app's key manager from; only an engine that seals needs them.
+fundamental_config = { workspace = true, optional = true }
+fundamental_encryption = { workspace = true, optional = true }
+fundamental_secrets = { workspace = true, optional = true }
 chrono.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [features]
 default = []
-sql = ["dep:fundamental_sql"]
+sql = ["dep:fundamental_sql", "keys"]
 # Applies the SQL migrations to a memory database, for an app's tests.
 memory = ["sql", "dep:fundamental_sql_memory"]
-cql = ["dep:fundamental_cql"]
+cql = ["dep:fundamental_cql", "keys"]
 offline = ["dep:fundamental_offline"]
 # TypeDB: the schema is the models', and its files are TypeQL.
-typeql = ["dep:fundamental_typeql"]
+typeql = ["dep:fundamental_typeql", "fundamental_typeql/encryption", "keys"]
+# `stale` and `reseal`: the encrypted fields of the registered models, moved to their current
+# keys. On with every engine that stores them.
+keys = ["dep:fundamental_config", "dep:fundamental_encryption", "dep:fundamental_secrets"]
 sync = ["dep:fundamental_sync", "offline"]
 # Never enabled in a release build.
 test-support = ["fundamental_db/ephemeral", "fundamental_sql?/test-support", "fundamental_cql?/test-support"]
@@ -56,3 +63,4 @@ tracing-subscriber.workspace = true
 tracing-test.workspace = true
 uuid.workspace = true
 fundamental_observability.workspace = true
+fundamental_encryption.workspace = true
