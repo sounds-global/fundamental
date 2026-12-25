@@ -30,6 +30,8 @@ blake3.workspace = true
 arc-swap.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
+# The zone names TypeDB prints: a constraint's `datetime-tz` value is compared by them.
+chrono-tz.workspace = true
 futures.workspace = true
 prometheus.workspace = true
 serde.workspace = true

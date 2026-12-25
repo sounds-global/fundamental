@@ -21,8 +21,9 @@ impl Constraints {
     ///
     /// Refused, by what is wrong as it follows the name of what declares them, when one
     /// category is declared twice (TypeDB holds one annotation of each), the literal of a
-    /// `@regex` cannot hold the pattern, or a string of a `@values` or a `@range` is one
-    /// TypeDB cannot print back.
+    /// `@regex` cannot hold the pattern, a literal of a `@values` or a `@range` is one
+    /// TypeDB does not take or a string it cannot print back, or a `@values` lists one
+    /// value in two spellings.
     pub(crate) fn of(declared: &[ValueConstraint]) -> Result<Self, String> {
         let mut constraints = Self::default();
         for constraint in declared {
@@ -51,7 +52,26 @@ impl Constraints {
             ));
         }
         constraints.printable()?;
-        Ok(constraints.read(Dialect::Written))
+        let constraints = constraints.read(Dialect::Written);
+        constraints.distinct()?;
+        Ok(constraints)
+    }
+
+    /// Refuses a `@values` that lists one value twice, as two spellings of it do: TypeDB
+    /// holds each value once, and would refuse the list where it is defined.
+    fn distinct(&self) -> Result<(), String> {
+        let values = self.values.as_deref().unwrap_or_default();
+        let twice = values
+            .iter()
+            .enumerate()
+            .find(|(at, value)| values.iter().skip(at + 1).any(|other| other == *value));
+        match twice {
+            Some((_, value)) => Err(format!(
+                "declares the value {value} twice in its `@values`: two spellings of one \
+                 value are one value to TypeDB"
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The same constraints with each literal of `dialect` text in the one spelling a model
@@ -73,15 +93,20 @@ impl Constraints {
         values.chain(bounds)
     }
 
-    /// Refuses a string, as the developer wrote it, that TypeDB would print as text it
-    /// cannot read back.
+    /// Refuses a literal, as the developer wrote it, that TypeDB does not take as a value,
+    /// and a string it would print as text it cannot read back.
     fn printable(&mut self) -> Result<(), String> {
         for literal in self.literals_mut() {
-            let Some(Some(value)) = Dialect::Written.string(literal) else {
-                continue;
-            };
-            StringLiteral::check(&value)
-                .map_err(|refusal| format!("declares the value {literal}: {refusal}"))?;
+            if Dialect::Written.read(literal).is_none() {
+                return Err(format!(
+                    "declares the value {literal}, which TypeDB does not take: it is no \
+                     literal, or it names a value there is none of"
+                ));
+            }
+            if let Some(Some(value)) = Dialect::Written.string(literal) {
+                StringLiteral::check(&value)
+                    .map_err(|refusal| format!("declares the value {literal}: {refusal}"))?;
+            }
         }
         Ok(())
     }
@@ -214,6 +239,32 @@ mod tests {
         // Two backslashes are read back as two.
         let even = [ValueConstraint::Values(&[r#""a\\\\\"b""#, r#""z\\\\""#])];
         assert!(Constraints::of(&even).is_ok());
+    }
+
+    #[test]
+    fn a_literal_typedb_does_not_take_is_refused() {
+        for literal in [
+            "2024-02-30",
+            "1.",
+            "PT1.0000000001S",
+            "2024-01-02T03:04:05+01",
+        ] {
+            let values: &'static [&'static str] = Box::leak(Box::new([literal]));
+            let refused = Constraints::of(&[ValueConstraint::Values(values)]).expect_err(literal);
+            assert!(refused.contains("which TypeDB does not take"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn two_spellings_of_one_value_in_a_list_are_refused() {
+        let twice = [ValueConstraint::Values(&["0.1", "1e3", "0.10"])];
+        let refused = Constraints::of(&twice).expect_err("refused");
+        assert!(
+            refused.starts_with("declares the value 0.1 twice in its `@values`"),
+            "{refused}"
+        );
+        let apart = [ValueConstraint::Values(&["PT1H", "PT61M", "1", "1.0"])];
+        assert!(Constraints::of(&apart).is_ok());
     }
 
     #[test]

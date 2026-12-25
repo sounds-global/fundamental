@@ -34,6 +34,15 @@ impl Constraints {
                 return Err(meta.error("`values(…)` names at least one value"));
             }
             self.values = values.into_iter().map(|literal| literal.0).collect();
+            // Each is in TypeDB's one spelling of its value, so two alike are one value.
+            let twice = (self.values.iter().enumerate())
+                .find(|(at, value)| self.values.iter().skip(at + 1).any(|other| other == *value));
+            if let Some((_, value)) = twice {
+                return Err(meta.error(format!(
+                    "`values(…)` lists {value} twice: two spellings of one value are one \
+                     value to TypeDB"
+                )));
+            }
         } else if meta.path.is_ident("range") {
             self.range = Some(range_of(meta)?);
         } else {
@@ -119,8 +128,8 @@ impl Parse for Literal {
                     .map_err(|refusal| syn::Error::new_spanned(text, refusal))?;
                 StringLiteral(&value).to_string()
             }
-            Lit::Int(number) => format!("{sign}{}", number.base10_digits()),
-            Lit::Float(number) => format!("{sign}{}", number.base10_digits()),
+            Lit::Int(number) => integer(sign, number)?,
+            Lit::Float(number) => double(sign, number)?,
             Lit::Bool(flag) if sign.is_empty() => flag.value.to_string(),
             _ => {
                 return Err(syn::Error::new_spanned(
@@ -131,6 +140,29 @@ impl Parse for Literal {
         };
         Ok(Self(written))
     }
+}
+
+/// An integer as TypeDB writes it: one of 64 bits, without a leading zero.
+fn integer(sign: &str, number: &syn::LitInt) -> syn::Result<String> {
+    let whole: i64 = format!("{sign}{}", number.base10_digits())
+        .parse()
+        .map_err(|_| syn::Error::new_spanned(number, "a TypeDB integer has 64 bits"))?;
+    Ok(whole.to_string())
+}
+
+/// A double as TypeDB writes it: never an exponent, and `.0` on a whole number. Rust takes
+/// spellings TypeQL does not (`1.`), so the value is written and not its digits.
+fn double(sign: &str, number: &syn::LitFloat) -> syn::Result<String> {
+    let double = format!("{sign}{}", number.base10_digits())
+        .parse::<f64>()
+        .ok()
+        .filter(|double| double.is_finite())
+        .ok_or_else(|| syn::Error::new_spanned(number, "a TypeDB double is finite"))?;
+    Ok(if double.fract() == 0.0 {
+        format!("{double}.0")
+    } else {
+        double.to_string()
+    })
 }
 
 #[cfg(test)]
@@ -189,6 +221,29 @@ mod tests {
             refused.to_string().contains("cannot end in one backslash"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn a_number_is_written_as_typedb_spells_it_and_one_it_cannot_hold_is_refused() {
+        let tokens =
+            written(&parse_quote!(#[entity(values(007, 1e3, 0.10, 1., -2.50))])).expect("parsed");
+        assert!(
+            tokens.contains(r#""7" , "1000.0" , "0.1" , "1.0" , "-2.5""#),
+            "{tokens}"
+        );
+        let refused = written(&parse_quote!(#[entity(values(9223372036854775808))]));
+        assert!(
+            refused
+                .expect_err("refused")
+                .to_string()
+                .contains("64 bits")
+        );
+        assert!(written(&parse_quote!(#[entity(range(min = -9223372036854775808))])).is_ok());
+        let refused = written(&parse_quote!(#[entity(values(1e999))]));
+        assert!(refused.expect_err("refused").to_string().contains("finite"));
+        let refused = written(&parse_quote!(#[entity(values(0.1, 2.0, 0.10))]));
+        let said = refused.expect_err("refused").to_string();
+        assert!(said.contains("lists 0.1 twice"), "{said}");
     }
 
     #[test]

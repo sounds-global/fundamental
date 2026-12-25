@@ -134,6 +134,7 @@ mod resealing;
 mod reserved_prefix;
 mod role_model;
 mod schema_model;
+mod server_spelling;
 mod snapshot_file;
 mod typeql_migration_error;
 mod typeql_migrations;

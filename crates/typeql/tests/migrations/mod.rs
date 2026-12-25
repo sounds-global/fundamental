@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 mod regex;
 mod sealing;
+mod spelling_table;
+mod spellings;
 mod values;
 
 pub use regex::{
@@ -34,6 +36,11 @@ pub use sealing::{
     a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
     a_stored_field_that_became_encrypted_is_refused_and_moves_through_a_new_field,
     a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
+};
+pub use spellings::{
+    a_literal_the_server_refuses_is_refused_where_it_is_defined,
+    every_spelling_of_a_value_is_read_back_as_the_model_after_a_define,
+    every_spelling_of_a_value_is_read_back_as_the_model_after_its_migration,
 };
 pub use values::{
     a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_a_define,
@@ -72,6 +79,9 @@ macro_rules! migration_cases {
             a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
             a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_a_define,
             a_listed_value_with_a_backslash_is_read_back_as_the_model_wrote_it_after_its_migration,
+            every_spelling_of_a_value_is_read_back_as_the_model_after_a_define,
+            every_spelling_of_a_value_is_read_back_as_the_model_after_its_migration,
+            a_literal_the_server_refuses_is_refused_where_it_is_defined,
         }
 
         #[tokio::test(flavor = "multi_thread")]

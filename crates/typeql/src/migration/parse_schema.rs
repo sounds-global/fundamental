@@ -8,6 +8,7 @@ use typeql::query::schema::SchemaQuery;
 use typeql::schema::definable::Type;
 use typeql::schema::definable::type_::{Capability, CapabilityBase};
 use typeql::type_::NamedType;
+use typeql::value::{TimeZone, ValueLiteral};
 use typeql::{Definable, Label, TypeRef, TypeRefAny};
 
 use super::attribute_model::AttributeModel;
@@ -17,6 +18,7 @@ use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::owns_model::OwnsModel;
 use super::role_model::RoleModel;
+use super::server_spelling::server_spelling;
 use super::{SchemaModel, TypeqlMigrationError};
 
 /// Every value type TypeQL names.
@@ -283,16 +285,30 @@ fn constrain(constraints: &mut Constraints, annotation: &Annotation) -> bool {
             constraints.regex = Some(pattern);
         }
         Annotation::Values(values) => {
-            constraints.values = Some(values.values.iter().map(ToString::to_string).collect());
+            constraints.values = Some(values.values.iter().map(literal_text).collect());
         }
         Annotation::Range(range) => {
-            let bound =
-                |literal: &Option<typeql::Literal>| literal.as_ref().map(ToString::to_string);
+            let bound = |literal: &Option<typeql::Literal>| literal.as_ref().map(literal_text);
             constraints.range = Some((bound(&range.min), bound(&range.max)));
         }
         _ => return false,
     }
     true
+}
+
+/// The text of `literal`: a string as the schema text holds it, for its dialect to read, and
+/// any other value in the server's spelling of it.
+///
+/// The parser's own `Display` is not the text it read: it writes a zoned date and time
+/// without the space before its zone, which is no literal.
+fn literal_text(literal: &typeql::Literal) -> String {
+    server_spelling(&literal.inner).unwrap_or_else(|| match &literal.inner {
+        // One whose zone this build does not know, as it was written.
+        ValueLiteral::DateTimeTz(zoned) if matches!(zoned.timezone, TimeZone::IANA(_)) => {
+            format!("{}{} {}", zoned.date, zoned.time, zoned.timezone)
+        }
+        _ => literal.to_string(),
+    })
 }
 
 fn cardinality(annotation: &CardAnnotation) -> Parsed<Cardinality> {

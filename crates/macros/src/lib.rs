@@ -472,7 +472,8 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
 /// - `#[attribute(values("a", "b"))]` — the value is one of these. A string that holds one
 ///   backslash (any odd run) right before a double quote, or ends in one, does not compile,
 ///   here or as a bound of `range`: TypeDB prints the schema that holds it as text it cannot
-///   read back.
+///   read back. A number is written as TypeDB spells it (`1e3` is `1000.0`); an integer past
+///   64 bits, a double that is not finite and a list naming one value twice do not compile.
 /// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
 ///   be left out.
 ///

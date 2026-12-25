@@ -67,8 +67,31 @@ neither does an empty pattern or one that ends in a lone backslash.
 A value of `values` or `range` is the value itself: `values(r"C:\temp", "it's")` lists a
 path with one backslash. Two strings do not compile, because TypeDB prints the schema that
 holds them as text it cannot read back: one with a single backslash (or three, any odd run)
-right before a double quote, and one that ends in such a run. A number is compared as the
-server spells it, so `values(0.10, 1e3)` and `values(0.1, 1000.0)` are the same list.
+right before a double quote, and one that ends in such a run.
+
+Every value is compared as the server spells it, whatever spelling declares it, so a model
+never differs from its database by a spelling alone: `values(0.10, 1e3)` is `0.1, 1000.0`.
+The derive writes a number that way, and refuses one TypeDB cannot hold (an integer past
+64 bits, a double that is not finite) and a list that names one value twice. A constraint
+registered by hand ([`ValueConstraint`](fundamental_core::model::typeql::ValueConstraint))
+takes any TypeQL literal, each read as the server reads it:
+
+| Value | Spelled | Compared as |
+|---|---|---|
+| integer | `+7`, `007` | `7` |
+| double | `1e3`, `0.10`, `2.0` | `1000.0`, `0.1`, `2.0`: never an exponent |
+| decimal | `1dec`, `1.50dec` | `1.0dec`, `1.5dec` |
+| date | `+2024-01-02` | `2024-01-02` |
+| datetime | `2024-01-02T03:04` | `2024-01-02T03:04:00.000000000` |
+| datetime-tz | `…T03:04:05Z`, `…+0100`, `… EUROPE/London` | `…T03:04:05.000000000+00:00`, `…+01:00`, `… Europe/London` |
+| duration | `P1W`, `P12M`, `PT90S`, `P0D` | `P7D`, `P1Y`, `PT1M30S`, `PT0S` |
+
+A literal keeps its kind (`4` on a `double` stays `4`), and a duration keeps months, days
+and time apart: `P1D` is not `PT24H`. A literal TypeDB does not take is refused when the
+models are read ([`TypeqlSchema::model`](crate::migration::TypeqlSchema::model),
+`TYPEQL_MIG_001`): a date there is none of, an offset without its minutes (`+01`), a decimal
+of more than nineteen fractional digits, a duration finer than a nanosecond, a zone that
+skips or repeats the local time, and a `values` naming one value in two spellings.
 
 # Shared attribute types
 

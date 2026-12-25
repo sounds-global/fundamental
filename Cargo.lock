@@ -4417,6 +4417,7 @@ dependencies = [
  "async-trait",
  "blake3",
  "chrono",
+ "chrono-tz 0.10.4",
  "fundamental_config",
  "fundamental_core",
  "fundamental_db",
