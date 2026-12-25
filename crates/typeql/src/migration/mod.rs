@@ -12,24 +12,42 @@
 //!
 //! # The workflow
 //!
-//! 1. Register the models in one function the crate's test and its migrate binary share, and
-//!    say there what was renamed or retired, since a diff alone cannot tell a rename from a
-//!    drop and an add:
+//! 1. Register the models in one function the crate's test and its migrate binary share.
+//!    A diff alone cannot tell a rename from a drop and an add, so what was renamed or
+//!    retired is said, in one of two places:
+//!
+//!    - **On the model**, beside what changed, while there is a model to say it: `was = "…"`
+//!      on the struct, a field or a role, and `retired(owns = […], roles = […])` on the
+//!      struct. Registering the model reads them. This is the way to prefer.
+//!    - **In the registry**, for what no model is left to say: a whole type that is gone
+//!      ([`retired`](TypeqlSchema::retired)), a function that is gone
+//!      ([`retired_function`](TypeqlSchema::retired_function)), and a type registered by
+//!      hand, which has no derive ([`renamed`](TypeqlSchema::renamed),
+//!      [`renamed_role`](TypeqlSchema::renamed_role),
+//!      [`retired_owns`](TypeqlSchema::retired_owns),
+//!      [`retired_role`](TypeqlSchema::retired_role)).
 //!
 //!    ```
+//!    use fundamental_macros::Entity;
 //!    use fundamental_typeql::migration::TypeqlSchema;
 //!
-//!    pub fn schema() -> TypeqlSchema {
-//!        TypeqlSchema::new() // .entity::<Person>().relation::<Employment>()
-//!            .renamed("nick", "nickname") // `redefine`-renamed, its data kept
-//!            .retired("fax") // dropped on purpose; without this the drop is refused
+//!    /// Was `user`; it gave up its fax number on purpose.
+//!    #[derive(Entity)]
+//!    #[entity(was = "user", retired(owns = ["user-fax"]))]
+//!    struct Person {
+//!        #[entity(id, was = "user-id")]
+//!        id: String,
 //!    }
+//!
+//!    pub fn schema() -> TypeqlSchema {
+//!        TypeqlSchema::new()
+//!            .entity::<Person>() // renamed with its data kept, as the model says
+//!            .retired("fax-machine") // no model is left: without this the drop is refused
+//!    }
+//!    # assert!(schema().model().is_ok());
 //!    ```
 //!
-//!    [`renamed_role`](TypeqlSchema::renamed_role), [`retired_owns`](TypeqlSchema::retired_owns)
-//!    and [`retired_role`](TypeqlSchema::retired_role) say the same of a role and an ownership.
-//!    A model says it beside what changed instead, with `was = "…"` and `retired(…)` on its
-//!    derive, and the registry reads it from there. A declaration stays until every database
+//!    Both say the same thing to the generator. A declaration stays until every database
 //!    has run its file.
 //! 2. Hold one test, `tests/migrations.rs`, named `the_models_are_their_migrations`, calling
 //!    [`TypeqlMigrations::the_models_are_their_migrations`]. In CI it fails while the models
@@ -71,9 +89,11 @@
 //!   ownership.
 //! - **review**: the data stored may refuse it, or queries must follow it: a cardinality or a
 //!   constraint tightened, a rename.
-//! - **destructive**: the `undefine` of a type, an ownership or a role, generated only for what
-//!   the registry [`retired`](TypeqlSchema::retired), and refused by the server while instances
-//!   exist.
+//! - **destructive**: the `undefine` of a type, an ownership, a role or a function, generated
+//!   only for what was declared retired, by a model (`retired(owns = […], roles = […])`) or by
+//!   the registry ([`retired`](TypeqlSchema::retired) and its siblings), and refused by the
+//!   server while instances exist. A label that disappears with no such declaration is refused
+//!   by the generator ([`TypeqlMigrationError::Refused`]) and nothing is written.
 //!
 //! # What a step can meet
 //!

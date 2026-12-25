@@ -2049,7 +2049,10 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 /// applied nothing, so there is nothing to settle.
 ///
 /// # Example
-/// ```ignore
+/// The whole of a migrate binary, shown as text: it stands for `fn main`, and its
+/// connections and models are the app's own.
+///
+/// ```text
 /// // src/bin/migrate.rs
 /// fundamental::migrator::migrate_main! {
 ///     app = "main",
@@ -2167,6 +2170,10 @@ pub fn typeql(input: TokenStream) -> TokenStream {
 
 /// Derive `TypeqlRow` for a struct: one answer row of a TypeQL query, each field read from
 /// the variable of its name.
+///
+/// It implements the trait of the same name, `fundamental_typeql::TypeqlRow`
+/// (`fundamental::typeql::TypeqlRow`), which is re-exported beside this derive: one `use`
+/// brings both, as with `serde::Serialize`.
 ///
 /// A field is a value (`String`, `i64`, a `#[derive(Attribute)]` newtype, …) for a variable
 /// that holds an attribute or a value, an entity or a relation model for one that holds an

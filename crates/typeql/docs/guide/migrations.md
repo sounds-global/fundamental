@@ -173,12 +173,12 @@ says it in a comment above each statement that is not safe. Read those before ap
 |---|---|---|
 | **safe** | adds something nothing stored can contradict | a new type, an optional ownership, a new role |
 | **review** | the stored data may refuse it, or queries must follow it | a cardinality or a constraint tightened, a rename |
-| **destructive** | an `undefine` | a type, an ownership or a role that was retired |
+| **destructive** | an `undefine` | a type, an ownership, a role or a function that was retired |
 
 A review step is checked against the data by the server: a cardinality tightened below
 what an instance owns refuses the commit, and nothing of the file is applied. A
-destructive step is generated only for what was declared retired, and the server refuses
-it while instances exist.
+destructive step is generated only for what was declared retired, on the model or in the
+registry (see below), and the server refuses it while instances exist.
 
 # Renames and retirements
 
@@ -213,6 +213,22 @@ assert!(schema.model().is_ok());
 | `#[relation(retired(roles = ["role", …]))]` | the relation no longer relates these | drops the role |
 | [`TypeqlSchema::retired`](crate::migration::TypeqlSchema::retired) in the registry | a whole type is gone, with no model left to say so | drops the type |
 | [`TypeqlSchema::retired_function`](crate::migration::TypeqlSchema::retired_function) | a function is gone | undefines it |
+
+There are two places to say it, and which one depends on whether a model is left:
+
+- **On the model**, for anything a model still stands for: a type, field or role that was
+  renamed, an ownership or a role that was dropped. It sits beside what changed, and
+  registering the model reads it. Prefer it.
+- **In the registry**, for what no model can say: a whole type that is gone, a function
+  that is gone, and a type registered by hand
+  ([`entity_type`](crate::migration::TypeqlSchema::entity_type) and its siblings), which
+  has no derive to carry `was` or `retired`. The registry has a method for each case:
+  [`renamed`](crate::migration::TypeqlSchema::renamed),
+  [`renamed_role`](crate::migration::TypeqlSchema::renamed_role),
+  [`retired`](crate::migration::TypeqlSchema::retired),
+  [`retired_owns`](crate::migration::TypeqlSchema::retired_owns),
+  [`retired_role`](crate::migration::TypeqlSchema::retired_role) and
+  [`retired_function`](crate::migration::TypeqlSchema::retired_function).
 
 A declaration stays after its migration is written. It does nothing once the snapshot has
 caught up, and keeps a database that is several migrations behind explained.

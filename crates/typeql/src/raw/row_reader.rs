@@ -7,7 +7,7 @@ use super::column::refused;
 use super::instances::Instances;
 use crate::{Row, TypeqlResult};
 
-/// One answer row, with the instances read for it: what a [`TypeqlRow`](crate::TypeqlRow)
+/// One answer row, with the instances read for it: what a [`TypeqlRow`](trait@crate::TypeqlRow)
 /// reads its fields from.
 ///
 /// `#[derive(TypeqlRow)]` calls [`column`](Self::column) once per field.

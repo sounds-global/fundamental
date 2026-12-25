@@ -7,8 +7,13 @@ use crate::TypeqlResult;
 
 /// A struct read from one answer row, each field from the variable of its name.
 ///
-/// `#[derive(TypeqlRow)]` implements it. A field is any [`Column`](crate::Column): a value, a
-/// model, or an `Option` of one for a variable a `try` block may leave unbound.
+/// [`#[derive(TypeqlRow)]`](derive@crate::TypeqlRow) implements it. A field is any
+/// [`Column`](crate::Column): a value, a model, or an `Option` of one for a variable a `try`
+/// block may leave unbound.
+///
+/// The trait and its derive share one name, as `serde::Serialize` does, so
+/// `use fundamental_typeql::TypeqlRow;` brings both: the derive writes this trait and, for
+/// every selection that holds each variable the fields read, [`RowOf`](crate::RowOf).
 ///
 /// ```no_run
 /// use fundamental_macros::Entity;

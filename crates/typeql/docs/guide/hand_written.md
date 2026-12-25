@@ -120,7 +120,7 @@ A pending query is awaited for its whole [`Answer`](crate::Answer), or read into
 
 | Method | Reads | Into |
 |---|---|---|
-| [`rows`](crate::PendingQuery::rows) | each answer row, by variable name | a `#[derive(TypeqlRow)]` struct |
+| [`rows`](crate::PendingQuery::rows) | each answer row, by variable name | a [`#[derive(TypeqlRow)]`](derive@crate::TypeqlRow) struct |
 | [`tuples`](crate::PendingQuery::tuples) | each answer row, in the order the query selects | a tuple |
 | [`documents`](crate::PendingQuery::documents) | each document of a `fetch` | any `serde::Deserialize` type |
 
@@ -128,7 +128,9 @@ A field or a tuple element is a value (`String`, `i64`, a `#[derive(Attribute)]`
 newtype, …) for a variable that holds an attribute or a value, an entity or relation model
 for one that holds an instance, or an `Option` of either for a variable a `try` may leave
 unbound. A row field is read from the variable of its name;
-`#[row(variable = "…")]` names another.
+`#[row(variable = "…")]` names another. `TypeqlRow` is two things under one name, as
+`serde::Serialize` is: the [trait](trait@crate::TypeqlRow) a row implements, and the
+[derive](derive@crate::TypeqlRow) that implements it. One `use` brings both.
 
 ```rust,no_run
 # mod domain { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/people_and_companies/domain.rs")); }

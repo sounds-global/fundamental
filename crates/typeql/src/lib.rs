@@ -59,9 +59,11 @@
 //! [`TypeqlPool::query`] and [`TypeqlTransaction::query`] run it, in a read transaction or a
 //! write one as its stages need, and read the answer into types:
 //!
-//! - [`rows`](PendingQuery::rows) into a `#[derive(TypeqlRow)]` struct, each field the
-//!   variable of its name: a value, a whole entity or relation, or an `Option` of either for
-//!   a variable a `try` may leave unbound. A field the query does not select does not compile;
+//! - [`rows`](PendingQuery::rows) into a [`#[derive(TypeqlRow)]`](derive@TypeqlRow) struct,
+//!   each field the variable of its name: a value, a whole entity or relation, or an `Option`
+//!   of either for a variable a `try` may leave unbound. A field the query does not select
+//!   does not compile. The derive implements the [`TypeqlRow`](trait@TypeqlRow) trait of the
+//!   same name;
 //! - [`tuples`](PendingQuery::tuples) into tuples, in the order the query selects;
 //! - [`documents`](PendingQuery::documents) into any `serde::Deserialize` type, for a nested
 //!   `fetch`. A document that does not fit names the path that failed.
