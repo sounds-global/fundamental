@@ -497,6 +497,59 @@ fn every_encrypted_column_carries_its_marker_and_a_plain_one_none() {
     assert!(!Widget::create_table_sql().contains("fundamental_sealed_"));
 }
 
+/// A model with a column at each step of a conversion in place.
+#[derive(Clone, Model)]
+#[model(sql, table = "moving_rows")]
+struct MovingRow {
+    #[model(id)]
+    id: uuid::Uuid,
+    #[model(encrypted = "pii", sealing, unbound)]
+    being_sealed: SecretString,
+    #[model(encrypted = "pii", sealed_in_place, unbound)]
+    sealed_here: SecretString,
+    #[model(encrypted = "pii", unsealing, unbound)]
+    being_unsealed: Option<SecretString>,
+    #[model(unsealed_in_place, unbound)]
+    unsealed_here: String,
+}
+
+#[test]
+fn a_column_in_the_middle_of_a_conversion_in_place_carries_no_marker() {
+    use fundamental_core::Model;
+    use fundamental_core::model::SqlDb;
+    use fundamental_db::migration::{ModelSchema, TableCheckConstraint};
+
+    let table = <MovingRow as ModelSchema<SqlDb>>::table_schema();
+    let marked: Vec<&str> = table
+        .check_constraints
+        .values()
+        .filter_map(TableCheckConstraint::sealed_column)
+        .collect();
+    assert_eq!(marked, ["sealed_here"]);
+    let named = |columns: &std::collections::BTreeSet<String>| -> Vec<String> {
+        columns.iter().cloned().collect()
+    };
+    assert_eq!(named(&table.in_place.sealed), ["sealed_here"]);
+    assert_eq!(named(&table.in_place.unsealing), ["being_unsealed"]);
+    assert_eq!(named(&table.in_place.unsealed), ["unsealed_here"]);
+
+    assert_eq!(
+        <MovingRow as Model>::sealing_columns(),
+        &["being_sealed", "sealed_here"]
+    );
+    assert_eq!(
+        <MovingRow as Model>::unsealing_columns(),
+        &["being_unsealed"]
+    );
+    assert_eq!(<MovingRow as Model>::row_bound_columns(), &["id"]);
+    let ddl = MovingRow::create_table_sql();
+    assert_eq!(
+        ddl.matches("CONSTRAINT fundamental_sealed_").count(),
+        1,
+        "{ddl}"
+    );
+}
+
 /// A customer whose code is unique per issuer, as a hand-written `CONSTRAINT … UNIQUE` made it.
 #[derive(Clone, Model)]
 #[model(

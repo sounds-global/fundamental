@@ -29,7 +29,7 @@ struct Column {
 /// One key column's value as the server sent it, bound back exactly as it came: a reseal
 /// addresses and orders rows by their key without knowing the key's Rust type.
 #[derive(Clone)]
-struct RawValue {
+pub(super) struct RawValue {
     type_info: PgTypeInfo,
     bytes: Vec<u8>,
 }
@@ -76,9 +76,9 @@ impl Encode<'_, Postgres> for RawValue {
 }
 
 /// One row with stale values that opened: its key, and each column's old and new envelope.
-struct Rewrite {
-    key: Vec<RawValue>,
-    columns: Vec<(&'static str, String, String)>,
+pub(super) struct Rewrite {
+    pub(super) key: Vec<RawValue>,
+    pub(super) columns: Vec<(&'static str, String, String)>,
 }
 
 /// The `Secret` columns of `M` with the keys of `keys`, or `None` for a model with none.
@@ -94,8 +94,10 @@ fn secret_columns<M: Model + SqlModel>(
         reason,
     };
     let keys = keys.ok_or_else(|| refused(*first, "the repository has no key manager"))?;
+    // A column being unsealed in place is leaving its key: it is not sealed again.
     let columns = M::secret_columns()
         .iter()
+        .filter(|(name, _)| !M::unsealing_columns().contains(name))
         .map(|(name, key_id)| {
             let marker = keys
                 .current_marker(key_id)
@@ -106,7 +108,10 @@ fn secret_columns<M: Model + SqlModel>(
                 marker,
             })
         })
-        .collect::<SqlResult<_>>()?;
+        .collect::<SqlResult<Vec<_>>>()?;
+    if columns.is_empty() {
+        return Ok(None);
+    }
     Ok(Some((keys, columns)))
 }
 
@@ -163,7 +168,7 @@ fn swap_sql<M: SqlModel>(table: &str, changed: &[&'static str]) -> String {
 }
 
 /// The key of `row`.
-fn key_of<M: SqlModel>(row: &PgRow) -> SqlResult<Vec<RawValue>> {
+pub(super) fn key_of<M: SqlModel>(row: &PgRow) -> SqlResult<Vec<RawValue>> {
     M::KEY_COLUMNS
         .iter()
         .map(|column| RawValue::read(row, column))
@@ -379,7 +384,7 @@ where
 
     /// Stores `rewrites` in one transaction, run again while the engine asks for it, and says
     /// how many values it stored.
-    async fn rewrite(&self, rewrites: &[Rewrite]) -> SqlResult<u64> {
+    pub(super) async fn rewrite(&self, rewrites: &[Rewrite]) -> SqlResult<u64> {
         if rewrites.is_empty() {
             return Ok(0);
         }
