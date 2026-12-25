@@ -20,8 +20,13 @@ Identifier}`); `typeql!`, `TypeqlRow` and `#[typeql::function]` are under
 `fundamental::typeql`. This guide names the crates behind them, `fundamental_macros` and
 `fundamental_typeql`, as the crate's own examples do.
 
-The `fun` scaffolding commands (`fun new`, `fun generate model`) write SQL and CQL models
-only: a TypeDB model is written by hand, as [`modelling`](crate::guide::modelling) shows.
+The `fun` commands write all of this: `fun new --db typeql` (or `fun add migrations --engine
+typeql` in a project that exists) writes the features, the `[apps.<app>.database.typeql]`
+settings and the migrate binary; `fun generate model Person --db typeql -f name:String` writes
+an entity, `--role employee:Person` makes it a relation, and each is listed in the schema its
+migrations are generated from; in a project that declares its `[local]` apexes, `fun local
+up` starts a local server holding the database the settings name. A model can as well be written by hand, as
+[`modelling`](crate::guide::modelling) shows.
 
 The server is TypeDB 3. The driver and the grammar `typeql!` checks against are pinned to
 one version, 3.15.0: run that server.
