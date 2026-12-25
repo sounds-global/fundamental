@@ -1,0 +1,179 @@
+//! One role an entity declares it plays: `Relation::role` in `#[entity(plays(...))]`.
+
+use proc_macro2::TokenStream;
+use quote::{quote, quote_spanned};
+use syn::ext::IdentExt as _;
+use syn::meta::ParseNestedMeta;
+use syn::punctuated::Punctuated;
+use syn::{Ident, Path, PathArguments, Token, parenthesized};
+
+/// A role of a relation model, named by the relation's type and the field that declares it.
+pub(super) struct PlaysRole {
+    relation: Path,
+    role: Ident,
+}
+
+impl PlaysRole {
+    /// Reads every `Relation::role` of one `plays(...)`.
+    pub(super) fn parse_all(meta: &ParseNestedMeta<'_>) -> syn::Result<Vec<Self>> {
+        let content;
+        parenthesized!(content in meta.input);
+        let paths = Punctuated::<Path, Token![,]>::parse_terminated(&content)?;
+        if paths.is_empty() {
+            return Err(meta.error("`plays(…)` names at least one role, as `Relation::role`"));
+        }
+        paths.into_iter().map(Self::of).collect()
+    }
+
+    /// Splits `Relation::role` into the relation's type and the role's field.
+    fn of(path: Path) -> syn::Result<Self> {
+        let refusal = |path: &Path| {
+            syn::Error::new_spanned(
+                path,
+                "`plays` names a role as `Relation::role`: the relation's type, then the field \
+                 of it marked `#[relation(role(...))]`",
+            )
+        };
+        if path.segments.len() < 2 {
+            return Err(refusal(&path));
+        }
+        let mut relation = path.clone();
+        let Some(last) = relation.segments.pop() else {
+            return Err(refusal(&path));
+        };
+        relation.segments.pop_punct();
+        let last = last.into_value();
+        if !matches!(last.arguments, PathArguments::None) {
+            return Err(refusal(&path));
+        }
+        Ok(Self {
+            relation,
+            role: last.ident,
+        })
+    }
+
+    /// The role as the developer wrote it: `Employment::employee`.
+    pub(super) fn written(&self) -> String {
+        let relation = &self.relation;
+        let relation = quote!(#relation).to_string().replace(' ', "");
+        format!("{relation}::{}", self.role)
+    }
+
+    /// Refuses this role when `earlier` already declares it.
+    pub(super) fn refuse_among(&self, earlier: &[Self]) -> syn::Result<()> {
+        let written = self.written();
+        if earlier.iter().any(|role| role.written() == written) {
+            return Err(syn::Error::new(
+                self.role.span(),
+                format!("`{written}` is declared twice: a role is played once, remove one"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `Plays` of this role, which does not compile when the relation has no such role.
+    pub(super) fn plays(&self, core: &TokenStream, entity: &Ident) -> TokenStream {
+        let relation = &self.relation;
+        let written = self.written();
+        let field = self.role.unraw().to_string();
+        let model = quote!(<#relation as #core::model::TypeqlRelation>);
+        let message = format!(
+            "`{written}` is no role: `#[entity(plays({written}))]` on `{entity}` names a field \
+             of the relation marked `#[relation(role({entity}))]`, and it has no such field `{}`",
+            self.role
+        );
+        quote_spanned! {self.role.span()=>
+            match #core::model::typeql::Plays::of_field(&#model::TYPE, #model::ROLE_FIELDS, #field) {
+                ::core::option::Option::Some(plays) => plays,
+                ::core::option::Option::None => ::core::panic!(#message),
+            }
+        }
+    }
+
+    /// The compile-time check that the role, the entity's `index`th, names `entity` as its
+    /// player.
+    pub(super) fn check(&self, core: &TokenStream, entity: &Ident, index: usize) -> TokenStream {
+        let relation = &self.relation;
+        let written = self.written();
+        let entity_type = quote!(<#entity as #core::model::TypeqlEntity>::TYPE);
+        let message = format!(
+            "`{written}` is not played by `{entity}`: the role's field names another entity. \
+             Mark it `#[relation(role({entity}))]`, or remove `{written}` from \
+             `#[entity(plays(...))]` on `{entity}`"
+        );
+        quote_spanned! {self.role.span()=>
+            ::core::assert!(
+                #core::model::typeql::RolePlayer::is_played_by(
+                    <#relation as #core::model::TypeqlRelation>::PLAYERS,
+                    #entity_type.plays[#index].role,
+                    #entity_type.label,
+                ),
+                #message
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use syn::parse_quote;
+
+    fn roles(attribute: &syn::Attribute) -> syn::Result<Vec<String>> {
+        let mut roles = Vec::new();
+        attribute.parse_nested_meta(|meta| {
+            roles.extend(PlaysRole::parse_all(&meta)?);
+            Ok(())
+        })?;
+        Ok(roles.iter().map(PlaysRole::written).collect())
+    }
+
+    #[test]
+    fn a_role_is_the_relations_type_then_its_field() {
+        let written = roles(&parse_quote!(#[entity(plays(Employment::employee))])).expect("read");
+        assert_eq!(written, ["Employment::employee"]);
+    }
+
+    #[test]
+    fn one_plays_names_several_roles() {
+        let written = roles(&parse_quote!(
+            #[entity(plays(Employment::witnesses, crate::family::Marriage::spouse,))]
+        ))
+        .expect("read");
+        assert_eq!(
+            written,
+            ["Employment::witnesses", "crate::family::Marriage::spouse"]
+        );
+    }
+
+    #[test]
+    fn a_role_with_no_relation_is_refused_with_the_form_to_write() {
+        let refused = roles(&parse_quote!(#[entity(plays(employee))]))
+            .expect_err("refused")
+            .to_string();
+        assert!(refused.contains("`Relation::role`"), "{refused}");
+    }
+
+    #[test]
+    fn a_role_declared_twice_is_refused() {
+        let employee = || PlaysRole::of(parse_quote!(Employment::employee)).expect("read");
+        let employer = PlaysRole::of(parse_quote!(Employment::employer)).expect("read");
+        assert!(employer.refuse_among(&[employee()]).is_ok());
+        let refused = employee()
+            .refuse_among(&[employee()])
+            .expect_err("refused")
+            .to_string();
+        assert!(refused.contains("declared twice"), "{refused}");
+    }
+
+    #[test]
+    fn an_empty_plays_is_refused() {
+        assert!(roles(&parse_quote!(#[entity(plays())])).is_err());
+    }
+
+    #[test]
+    fn a_role_with_type_arguments_is_refused() {
+        assert!(roles(&parse_quote!(#[entity(plays(Employment::employee<T>))])).is_err());
+    }
+}

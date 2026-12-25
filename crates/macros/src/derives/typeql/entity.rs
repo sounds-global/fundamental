@@ -2,10 +2,12 @@
 
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, FieldsNamed, LitStr, parse_macro_input};
+use syn::{DeriveInput, LitStr, parse_macro_input};
 
 use super::entity_field::EntityField;
 use super::label::{checked_label, to_kebab_case};
+use super::owner::Owner;
+use super::plays_role::PlaysRole;
 use crate::derives::core_path;
 
 pub(crate) fn derive(input: TokenStream) -> TokenStream {
@@ -18,9 +20,9 @@ pub(crate) fn derive(input: TokenStream) -> TokenStream {
 
 fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let name = &input.ident;
-    let named = named_fields(input)?;
+    let named = Owner::Entity.named_fields(input)?;
 
-    let given = parse_name(input)?;
+    let EntityAttrs { name: given, plays } = parse_attrs(input)?;
     let label = match &given {
         Some(given) => given.value(),
         None => to_kebab_case(&name.to_string()),
@@ -33,14 +35,20 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let fields = named
         .named
         .iter()
-        .map(|field| EntityField::parse(field, &label))
+        .map(|field| EntityField::parse(field, &label, Owner::Entity))
         .collect::<syn::Result<Vec<_>>>()?;
     let id = the_id(input, &fields)?;
 
     let core = core_path();
     let type_name = name.to_string();
-    let entity = entity_impl(name, &label, &fields, id, &core);
+    let id_type = &id.field.ty;
+    let played = plays.iter().map(|role| role.plays(&core, name));
+    let entity = entity_impl(name, &label, &fields, id, &quote!(&[#(#played),*]));
     let checks = fields.iter().map(|field| field.checks(&core, name));
+    let plays_checks = plays
+        .iter()
+        .enumerate()
+        .map(|(index, role)| role.check(&core, name, index));
 
     Ok(quote! {
         impl #core::Model for #name {
@@ -51,20 +59,25 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
         #entity
 
+        impl #core::model::typeql::PlayerId<#name> for #id_type {}
+
         const _: () = {
             #(#checks)*
+            #(#plays_checks)*
         };
     })
 }
 
-/// The `TypeqlEntity` impl of `name`: its type, and its values out and back in.
+/// The `TypeqlEntity` impl of `name`: its type, with the roles `plays` lists, and its values
+/// out and back in.
 fn entity_impl(
     name: &syn::Ident,
     label: &str,
     fields: &[EntityField<'_>],
     id: &EntityField<'_>,
-    core: &proc_macro2::TokenStream,
+    plays: &proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
+    let core = &core_path();
     let typeql = quote!(#core::model::typeql);
     let id_ident = id.ident;
     let id_type = &id.field.ty;
@@ -92,7 +105,7 @@ fn entity_impl(
                 sub: ::core::option::Option::None,
                 is_abstract: false,
                 owns: &[#(#owns),*],
-                plays: &[],
+                plays: #plays,
             };
 
             const ATTRIBUTES: &'static [#typeql::AttributeType] = &[#(#attributes),*];
@@ -110,46 +123,44 @@ fn entity_impl(
     }
 }
 
-/// The named fields of a struct with no generics, which is what an entity is.
-fn named_fields(input: &DeriveInput) -> syn::Result<&FieldsNamed> {
-    if !input.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "Entity cannot be derived for a generic type; an entity type is one fixed type",
-        ));
-    }
-    match &input.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(named) => Ok(named),
-            _ => Err(syn::Error::new_spanned(
-                &input.ident,
-                "Entity can only be derived for a struct with named fields",
-            )),
-        },
-        _ => Err(syn::Error::new_spanned(
-            &input.ident,
-            "Entity can only be derived for a struct with named fields",
-        )),
+/// What `#[entity(...)]` says on the struct.
+#[derive(Default)]
+struct EntityAttrs {
+    /// The given label, kept as a literal for its span.
+    name: Option<LitStr>,
+    /// The roles the entity plays, in the order they are declared.
+    plays: Vec<PlaysRole>,
+}
+
+impl EntityAttrs {
+    fn take(&mut self, meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
+        if meta.path.is_ident("name") {
+            self.name = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("plays") {
+            for role in PlaysRole::parse_all(meta)? {
+                role.refuse_among(&self.plays)?;
+                self.plays.push(role);
+            }
+        } else {
+            return Err(meta.error(
+                "unknown `#[entity(...)]` attribute; valid: name = \"…\", \
+                 plays(Relation::role, …)",
+            ));
+        }
+        Ok(())
     }
 }
 
-/// An optional `#[entity(name = "…")]` on the struct, kept as a literal for its span.
-fn parse_name(input: &DeriveInput) -> syn::Result<Option<LitStr>> {
-    let mut name = None;
+/// The `#[entity(name = "…")]` and every `#[entity(plays(Relation::role, …))]` on the struct.
+fn parse_attrs(input: &DeriveInput) -> syn::Result<EntityAttrs> {
+    let mut attrs = EntityAttrs::default();
     for attr in &input.attrs {
         if !attr.path().is_ident("entity") {
             continue;
         }
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("name") {
-                name = Some(meta.value()?.parse()?);
-                Ok(())
-            } else {
-                Err(meta.error("unknown `#[entity(...)]` attribute; valid: name = \"…\""))
-            }
-        })?;
+        attr.parse_nested_meta(|meta| attrs.take(&meta))?;
     }
-    Ok(name)
+    Ok(attrs)
 }
 
 /// The one field marked `#[entity(id)]`.

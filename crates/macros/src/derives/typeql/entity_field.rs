@@ -1,4 +1,5 @@
-//! One field of a `#[derive(Entity)]` struct: what it is stored as, and the checks it needs.
+//! One owned field of a `#[derive(Entity)]` or `#[derive(Relation)]` struct: what it is stored
+//! as, and the checks it needs.
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
@@ -9,27 +10,33 @@ use syn::{Field, Ident, LitStr};
 use super::constraints::Constraints;
 use super::field_shape::FieldShape;
 use super::label::{checked_label, to_kebab_case};
+use super::owner::Owner;
 
-/// A field of an entity, with what its `#[entity(...)]` says.
+/// A field an entity or a relation owns as an attribute, with what its `#[entity(...)]` or
+/// `#[relation(...)]` says.
 pub(super) struct EntityField<'a> {
     pub(super) ident: &'a Ident,
     pub(super) field: &'a Field,
     pub(super) shape: FieldShape<'a>,
     pub(super) id: bool,
+    owner: Owner,
     unique: bool,
     name: Option<LitStr>,
     constraints: Constraints,
-    /// The label of the attribute type the entity declares for it, when its type is a plain value.
+    /// The label of the attribute type the owner declares for it, when its type is a plain value.
     label: String,
 }
 
 impl<'a> EntityField<'a> {
-    /// Reads `field` of the entity labelled `entity_label`.
-    pub(super) fn parse(field: &'a Field, entity_label: &str) -> syn::Result<Self> {
+    /// Reads `field` of the `owner` labelled `owner_label`.
+    pub(super) fn parse(field: &'a Field, owner_label: &str, owner: Owner) -> syn::Result<Self> {
         let ident = field.ident.as_ref().ok_or_else(|| {
             syn::Error::new_spanned(
                 field,
-                "Entity can only be derived for a struct with named fields",
+                format!(
+                    "{} can only be derived for a struct with named fields",
+                    owner.derive()
+                ),
             )
         })?;
         let mut parsed = Self {
@@ -37,20 +44,21 @@ impl<'a> EntityField<'a> {
             field,
             shape: FieldShape::of(&field.ty)?,
             id: false,
+            owner,
             unique: false,
             name: None,
             constraints: Constraints::default(),
             label: String::new(),
         };
         for attr in &field.attrs {
-            if attr.path().is_ident("entity") {
+            if attr.path().is_ident(owner.attr()) {
                 attr.parse_nested_meta(|meta| parsed.take(&meta))?;
             }
         }
         parsed.label = match &parsed.name {
             Some(given) => given.value(),
             None => format!(
-                "{entity_label}-{}",
+                "{owner_label}-{}",
                 to_kebab_case(&ident.unraw().to_string())
             ),
         };
@@ -71,10 +79,11 @@ impl<'a> EntityField<'a> {
         } else if meta.path.is_ident("name") {
             self.name = Some(meta.value()?.parse()?);
         } else if !self.constraints.take(meta)? {
-            return Err(meta.error(
-                "unknown `#[entity(...)]` field attribute; valid: id, unique, name = \"…\", \
-                 regex = \"…\", values(…), range(min = …, max = …)",
-            ));
+            return Err(meta.error(format!(
+                "unknown `#[{}(...)]` field attribute; valid: {}",
+                self.owner.attr(),
+                self.owner.field_attributes()
+            )));
         }
         Ok(())
     }
@@ -87,7 +96,10 @@ impl<'a> EntityField<'a> {
         if !matches!(self.shape, FieldShape::One(_)) {
             return Err(syn::Error::new_spanned(
                 &self.field.ty,
-                "an entity's id is exactly one value: it cannot be an `Option` or a set",
+                format!(
+                    "{}'s id is exactly one value: it cannot be an `Option` or a set",
+                    self.owner.noun()
+                ),
             ));
         }
         if self.unique {
@@ -104,7 +116,7 @@ impl<'a> EntityField<'a> {
         quote!(<#value as #core::model::typeql::OwnedField>)
     }
 
-    /// The `AttributeType` this field is stored under: its type's shared one, or the entity's own.
+    /// The `AttributeType` this field is stored under: its type's shared one, or the owner's own.
     pub(super) fn attribute_type(&self, core: &TokenStream) -> TokenStream {
         let owned = self.owned_field(core);
         let label = &self.label;
@@ -123,7 +135,7 @@ impl<'a> EntityField<'a> {
         }
     }
 
-    /// The `Owns` the entity declares for this field.
+    /// The `Owns` the owner declares for this field.
     pub(super) fn owns(&self, core: &TokenStream) -> TokenStream {
         let attribute = self.attribute_type(core);
         let cardinality = self.shape.cardinality(core);
@@ -141,11 +153,17 @@ impl<'a> EntityField<'a> {
         }
     }
 
+    /// The label `owns[index]` of the owner's type gives this field's attribute type.
+    pub(super) fn label_at(&self, core: &TokenStream, index: usize) -> TokenStream {
+        let model = self.owner.model_trait(core);
+        quote!(<Self as #model>::TYPE.owns[#index].attribute)
+    }
+
     /// The statement that hands this field's values, under the label `owns[index]` gives it,
     /// to `visit`.
     pub(super) fn visit(&self, core: &TokenStream, index: usize) -> TokenStream {
         let field = self.ident;
-        let label = quote!(<Self as #core::model::TypeqlEntity>::TYPE.owns[#index].attribute);
+        let label = self.label_at(core, index);
         let to_value = quote!(#core::model::typeql::OwnedField::to_value);
         match self.shape {
             FieldShape::One(_) => quote!(visit(#label, #to_value(&self.#field));),
@@ -165,7 +183,7 @@ impl<'a> EntityField<'a> {
     /// The field initialiser that takes this field's values from `owned`.
     pub(super) fn taken(&self, core: &TokenStream, index: usize) -> TokenStream {
         let field = self.ident;
-        let label = quote!(<Self as #core::model::TypeqlEntity>::TYPE.owns[#index].attribute);
+        let label = self.label_at(core, index);
         let method = match self.shape {
             FieldShape::One(_) => quote!(one),
             FieldShape::Optional(_) => quote!(optional),

@@ -2,6 +2,7 @@
 
 use core::fmt;
 
+use super::label_eq::label_eq;
 use super::{Owns, Plays};
 
 /// A TypeDB entity type.
@@ -21,6 +22,36 @@ pub struct EntityType {
     pub owns: &'static [Owns],
     /// The roles it plays itself.
     pub plays: &'static [Plays],
+}
+
+impl EntityType {
+    /// The label of the attribute type that identifies an instance: the one it owns as its
+    /// `@key`, if it owns one itself.
+    #[must_use]
+    pub const fn key(&self) -> Option<&'static str> {
+        let mut at = 0;
+        while at < self.owns.len() {
+            if self.owns[at].key {
+                return Some(self.owns[at].attribute);
+            }
+            at += 1;
+        }
+        None
+    }
+
+    /// Whether it declares itself that it plays the role named `role` of the relation type
+    /// labelled `relation`.
+    #[must_use]
+    pub const fn plays_role(&self, relation: &str, role: &str) -> bool {
+        let mut at = 0;
+        while at < self.plays.len() {
+            if label_eq(self.plays[at].relation, relation) && label_eq(self.plays[at].role, role) {
+                return true;
+            }
+            at += 1;
+        }
+        false
+    }
 }
 
 impl fmt::Display for EntityType {
@@ -71,6 +102,46 @@ mod tests {
             person.to_string(),
             "entity person, owns person-id @key, plays employment:employee;"
         );
+    }
+
+    const PERSON: EntityType = EntityType {
+        label: "person",
+        sub: None,
+        is_abstract: false,
+        owns: &[
+            Owns {
+                attribute: "person-name",
+                key: false,
+                unique: false,
+                ..ID
+            },
+            ID,
+        ],
+        plays: &[Plays {
+            relation: "employment",
+            role: "employee",
+        }],
+    };
+
+    #[test]
+    fn the_key_is_the_attribute_owned_as_one() {
+        assert_eq!(PERSON.key(), Some("person-id"));
+    }
+
+    #[test]
+    fn an_entity_that_owns_no_key_has_none() {
+        let keyless = EntityType {
+            owns: &[],
+            ..PERSON
+        };
+        assert_eq!(keyless.key(), None);
+    }
+
+    #[test]
+    fn an_entity_plays_the_roles_it_declares_and_no_other() {
+        assert!(PERSON.plays_role("employment", "employee"));
+        assert!(!PERSON.plays_role("employment", "employer"));
+        assert!(!PERSON.plays_role("marriage", "employee"));
     }
 
     #[test]

@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Person` does not declare that it plays `Employment::employee`: add `#[entity(plays(Employment::employee))]` to `Person`
+  --> tests/compile_fail/no_role_its_player_does_not_declare.rs:13:21
+   |
+13 |     #[relation(role(Person))]
+   |                     ^^^^^^ evaluation of `_` failed here

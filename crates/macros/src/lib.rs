@@ -483,8 +483,16 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// is required, an `Option<T>` holds none or one, and a `BTreeSet<T>` any number; a `Vec<T>` is
 /// refused, because TypeDB has no lists.
 ///
+/// An entity declares the roles it plays in relations, each as the relation's type and the role's
+/// field: `#[entity(plays(Employment::employee))]`. Both sides are checked while the crate
+/// compiles: the role must be a `#[relation(role(...))]` field of a [`Relation`](macro@Relation)
+/// that names this entity as its player, and a relation whose role names this entity does not
+/// compile until the entity declares the role here.
+///
 /// # Attributes
 /// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[entity(plays(Relation::role, …))]` on the struct — the roles the entity plays, written
+///   into its type in the order declared. The attribute may be repeated.
 /// - `#[entity(id)]` on one field — the entity's id, stored as its `@key`.
 /// - `#[entity(unique)]` — no two entities share a value.
 /// - `#[entity(name = "…")]` on a field — the label of its attribute type.
@@ -516,6 +524,84 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Entity, attributes(entity))]
 pub fn derive_entity(input: TokenStream) -> TokenStream {
     derives::typeql::entity::derive(input)
+}
+
+/// Derive [`TypeqlRelation`](fundamental_core::model::TypeqlRelation) for a struct: a TypeDB
+/// relation type, with a field for each role it relates and for each attribute it owns.
+///
+/// A role field is marked `#[relation(role(Player))]`, where `Player` is the
+/// [`Entity`](macro@Entity) that plays the role, and holds that entity's id: bare for exactly
+/// one player, in an `Option` for none or one, in a `BTreeSet` for any number. The role is
+/// named after its field in kebab case. Every other field is an attribute the relation owns,
+/// exactly as an entity's field is: under `employment-since` for a plain value, under the
+/// shared type for a field that derives [`Attribute`](macro@Attribute).
+///
+/// A relation is identified by its players. Mark one owned field `#[relation(id)]` to give it
+/// an id of its own, stored as its `@key`.
+///
+/// What is checked while the crate compiles: a relation has at least one role; a role field's
+/// type is its player's id type; and the player declares the role with
+/// `#[entity(plays(Relation::role))]`.
+///
+/// # Attributes
+/// - `#[relation(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[relation(role(Player))]` on a field — a role, played by the entity `Player`.
+/// - `#[relation(role(Player), name = "…")]` — the role's name, instead of the field's.
+/// - `#[relation(id)]` on at most one owned field — the relation's own id, stored as its `@key`.
+/// - `#[relation(unique)]` — no two relations share a value.
+/// - `#[relation(name = "…")]` on an owned field — the label of its attribute type.
+/// - `#[relation(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
+///   this relation owns.
+///
+/// # Example
+/// ```rust
+/// use std::collections::BTreeSet;
+///
+/// use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employee, Employment::witnesses))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employer))]
+/// struct Company {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+///     #[relation(role(Company))]
+///     employer: String,
+///     #[relation(role(Person))]
+///     witnesses: BTreeSet<String>,
+///     since: i64,
+/// }
+///
+/// assert_eq!(
+///     Employment::TYPE.to_string(),
+///     "relation employment, relates employee @card(1..1), relates employer @card(1..1), \
+///      relates witnesses @card(0..), owns employment-since @card(1..1);"
+/// );
+/// assert_eq!(
+///     Person::TYPE.to_string(),
+///     "entity person, owns person-id @key, plays employment:employee, \
+///      plays employment:witnesses;"
+/// );
+/// // A player is matched as its entity type, by the attribute that is its key.
+/// let employer = Employment::PLAYERS[1];
+/// assert_eq!((employer.entity, employer.key), ("company", "company-id"));
+/// ```
+#[proc_macro_derive(Relation, attributes(relation))]
+pub fn derive_relation(input: TokenStream) -> TokenStream {
+    derives::typeql::relation::derive(input)
 }
 
 /// Derive [`Identifier`](fundamental_core::model::Identifier) for a newtype id, with

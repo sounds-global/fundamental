@@ -1,0 +1,5 @@
+error: a relation relates at least one role: mark each field that holds a player's id `#[relation(role(Player))]`, naming the entity that plays it
+ --> tests/compile_fail/no_relation_without_a_role.rs:6:8
+  |
+6 | struct Employment {
+  |        ^^^^^^^^^^

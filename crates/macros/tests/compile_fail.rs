@@ -37,6 +37,22 @@ fn a_typedb_model_refuses_what_typedb_cannot_store() {
     cases.compile_fail("tests/compile_fail/no_own_name_for_a_shared_attribute.rs");
 }
 
+/// A relation's roles and the entities that play them are checked against each other where they
+/// are written: a role with no player, of another id type or that its player does not declare,
+/// and a `plays` of a role that is not there or not the entity's.
+#[test]
+fn a_typedb_relation_refuses_roles_and_players_that_do_not_agree() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_relation_without_a_role.rs");
+    cases.compile_fail("tests/compile_fail/no_role_without_a_player.rs");
+    cases.compile_fail("tests/compile_fail/no_role_with_two_player_types.rs");
+    cases.compile_fail("tests/compile_fail/no_role_holding_another_id.rs");
+    cases.compile_fail("tests/compile_fail/no_list_of_players_in_a_role.rs");
+    cases.compile_fail("tests/compile_fail/no_plays_of_a_role_that_does_not_exist.rs");
+    cases.compile_fail("tests/compile_fail/no_plays_of_a_role_another_entity_plays.rs");
+    cases.compile_fail("tests/compile_fail/no_role_its_player_does_not_declare.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

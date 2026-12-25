@@ -1,0 +1,5 @@
+error: name the entity that plays `employee`: `#[relation(role(Player))]`, where `Player` is the `#[derive(Entity)]` struct whose id this field holds
+  --> tests/compile_fail/no_role_without_a_player.rs:13:16
+   |
+13 |     #[relation(role)]
+   |                ^^^^
