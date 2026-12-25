@@ -104,6 +104,29 @@ fn a_typedb_model_refuses_declarations_that_do_not_hold() {
     cases.compile_fail("tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs");
 }
 
+/// Hand-written TypeQL is checked where it is written: text TypeDB's grammar refuses, a schema
+/// query, a path no model declares, a value TypeDB cannot hold, and a row that reads a variable
+/// its query does not select do not compile.
+#[test]
+fn a_written_query_refuses_what_typedb_and_its_models_do_not_hold() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_written_query_that_is_not_typeql.rs");
+    cases.compile_fail("tests/compile_fail/no_schema_query_written_by_hand.rs");
+    cases.compile_fail("tests/compile_fail/no_written_query_naming_what_no_model_declares.rs");
+    cases.compile_fail("tests/compile_fail/no_written_query_binding_what_typedb_cannot_hold.rs");
+    cases.compile_fail("tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs");
+}
+
+/// A TypeDB function is checked where it is declared: an argument or a returned type TypeQL
+/// cannot name, a `return` that is not what the signature says, and a value bound in its body
+/// do not compile.
+#[test]
+fn a_typedb_function_refuses_a_signature_its_body_and_typeql_do_not_hold() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_function_over_a_type_typeql_cannot_name.rs");
+    cases.compile_fail("tests/compile_fail/no_function_whose_return_is_not_its_signature.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

@@ -14,8 +14,11 @@
 //!    have an abstract supertype at every statement;
 //! 6. ownerships and played roles added or changed, on new and old types alike: by now every
 //!    type and role they name exists;
-//! 7. removals from the types that stay: played roles, then ownerships, then roles;
-//! 8. removed types: what they play, then entity and relation types, subtypes first, then
+//! 7. functions, which may name any type and each other: the new ones in one `define`, so
+//!    they may call each other; then each changed one in a `redefine`; then the retired ones
+//!    in an `undefine` each, a function before the ones it calls;
+//! 8. removals from the types that stay: played roles, then ownerships, then roles;
+//! 9. removed types: what they play, then entity and relation types, subtypes first, then
 //!    attribute types, subtypes first.
 
 use std::collections::BTreeMap;
@@ -34,9 +37,9 @@ use super::{MigrationStep, SchemaModel, TypeqlMigrationError};
 /// The steps that turn `current` into `desired`.
 ///
 /// # Errors
-/// [`TypeqlMigrationError::Refused`] when a type, an ownership or a role of `current` is gone
-/// from `desired` and `declared` does not retire it, or a label changes what kind of type it
-/// is.
+/// [`TypeqlMigrationError::Refused`] when a type, an ownership, a role or a function of
+/// `current` is gone from `desired` and `declared` does not retire it, or a label changes
+/// what kind of type it is.
 pub(crate) fn diff(
     current: &SchemaModel,
     desired: &SchemaModel,
@@ -49,6 +52,7 @@ pub(crate) fn diff(
     changed_attributes(&current, desired, &mut steps);
     changed_heads(&current, desired, &mut steps);
     owned_and_played(&current, desired, &mut steps);
+    functions(&current, desired, &mut steps);
     removed_capabilities(&current, desired, &mut steps);
     removed_types(&current, desired, &mut steps);
     Ok(steps)
@@ -239,11 +243,28 @@ fn refuse_undeclared(
             }
         }
     }
+    report.push_str(&gone_functions(current, desired, declared));
     if report.is_empty() {
         Ok(())
     } else {
         Err(TypeqlMigrationError::Refused { report })
     }
+}
+
+/// The lines of a refusal's report for the functions that are gone and not retired.
+fn gone_functions(current: &SchemaModel, desired: &SchemaModel, declared: &Declarations) -> String {
+    current
+        .functions
+        .keys()
+        .filter(|name| !desired.functions.contains_key(*name))
+        .filter(|name| !declared.retired_functions.contains(*name))
+        .map(|name| {
+            format!(
+                "\n  {name}: the function is gone; retire it with \
+                 `TypeqlSchema::retired_function` to undefine it"
+            )
+        })
+        .collect()
 }
 
 /// `labels` with every supertype among them before its subtypes; `parent` names a label's
@@ -593,6 +614,66 @@ fn changed_owns(target: &str, old: &OwnsModel, new: &OwnsModel, steps: &mut Vec<
 
 /// What the types that stay no longer declare: played roles first, since a role cannot go
 /// while it is played, then ownerships, then roles.
+/// The steps for the functions: see step 7 of the module's order.
+fn functions(current: &SchemaModel, desired: &SchemaModel, steps: &mut Vec<MigrationStep>) {
+    let added: Vec<&str> = desired
+        .functions
+        .iter()
+        .filter(|(name, _)| !current.functions.contains_key(*name))
+        .map(|(_, written)| written.as_str())
+        .collect();
+    if !added.is_empty() {
+        steps.push(MigrationStep::safe(format!(
+            "define\n  {}",
+            added.join("\n  ")
+        )));
+    }
+    for (name, written) in &desired.functions {
+        if current
+            .functions
+            .get(name)
+            .is_some_and(|have| have != written)
+        {
+            steps.push(MigrationStep::review(format!("redefine {written}")));
+        }
+    }
+    let gone = current
+        .functions
+        .iter()
+        .filter(|(name, _)| !desired.functions.contains_key(*name))
+        .map(|(name, written)| (name.as_str(), written.as_str()))
+        .collect();
+    for name in callers_first(gone) {
+        steps.push(MigrationStep::review(format!("undefine fun {name};")));
+    }
+}
+
+/// The names of `functions`, each a name and its text, a function before every one it
+/// calls: TypeDB refuses to undefine a function another still calls.
+fn callers_first<'a>(mut functions: Vec<(&'a str, &'a str)>) -> Vec<&'a str> {
+    let mut ordered = Vec::with_capacity(functions.len());
+    while !functions.is_empty() {
+        let called = |name: &str| {
+            let call = format!("{name}(");
+            functions
+                .iter()
+                .any(|(other, written)| *other != name && written.contains(&call))
+        };
+        let (ready, waiting): (Vec<_>, Vec<_>) = functions
+            .iter()
+            .copied()
+            .partition(|(name, _)| !called(name));
+        if ready.is_empty() {
+            // Functions that call each other: written as they stand, for the server to say.
+            ordered.extend(waiting.iter().map(|(name, _)| *name));
+            break;
+        }
+        ordered.extend(ready.iter().map(|(name, _)| *name));
+        functions = waiting;
+    }
+    ordered
+}
+
 fn removed_capabilities(
     current: &SchemaModel,
     desired: &SchemaModel,
@@ -1199,5 +1280,69 @@ mod tests {
             .renamed
             .push(("human".to_owned(), "person".to_owned()));
         assert!(steps_with(BASE, BASE, &declared).is_empty());
+    }
+
+    const PEOPLE: &str = "fun people() -> { person }: match $p isa person; return { $p };";
+    const NICKS: &str =
+        "fun nicks() -> { nick }: match let $p in people(); $p has nick $n; return { $n };";
+
+    /// `BASE` and `functions`, each a `fun` definition.
+    fn base_and(functions: &[&str]) -> String {
+        format!("{BASE} {}", functions.join(" "))
+    }
+
+    #[test]
+    fn new_functions_are_defined_together_after_the_types_they_name() {
+        let found = steps("", &base_and(&[PEOPLE, NICKS]));
+        let (last, before) = found.split_last().expect("steps");
+        assert_eq!(
+            *last,
+            (format!("define\n  {NICKS}\n  {PEOPLE}"), Safe),
+            "one statement, so one function may call another whatever their order"
+        );
+        assert!(
+            before
+                .iter()
+                .all(|(statement, _)| !statement.contains("fun "))
+        );
+    }
+
+    #[test]
+    fn a_function_whose_text_changed_is_redefined_for_review() {
+        let changed =
+            "fun people() -> { person }: match $p isa person, has nick $n; return { $p };";
+        let redefined = format!("redefine {changed}");
+        expect(
+            &steps(&base_and(&[PEOPLE]), &base_and(&[changed])),
+            &[(redefined.as_str(), Review)],
+        );
+        assert!(steps(&base_and(&[PEOPLE]), &base_and(&[PEOPLE])).is_empty());
+    }
+
+    #[test]
+    fn a_function_that_is_gone_and_not_retired_is_refused_by_its_name() {
+        let report = refused(&base_and(&[PEOPLE]), BASE);
+        assert!(
+            report.contains("\n  people: the function is gone; retire it with"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn retired_functions_are_undefined_callers_first_and_before_the_types_go() {
+        let mut declared = Declarations::default();
+        for name in ["people", "nicks"] {
+            declared.retired_functions.insert(name.to_owned());
+        }
+        declared.retired.insert("age".to_owned());
+        let without_age = base_with("attribute age, value integer;", "");
+        expect(
+            &steps_with(&base_and(&[PEOPLE, NICKS]), &without_age, &declared),
+            &[
+                ("undefine fun nicks;", Review),
+                ("undefine fun people;", Review),
+                ("undefine age;", Destructive),
+            ],
+        );
     }
 }

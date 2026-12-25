@@ -16,4 +16,6 @@ pub(crate) struct Declarations {
     pub(crate) retired_owns: BTreeSet<(String, String)>,
     /// Roles that may be dropped: the relation's label, then the role's name.
     pub(crate) retired_roles: BTreeSet<(String, String)>,
+    /// Functions that may be undefined, by name.
+    pub(crate) retired_functions: BTreeSet<String>,
 }

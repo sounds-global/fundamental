@@ -11,6 +11,7 @@ use super::diff::diff;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
+use crate::TypeqlFunction;
 
 /// The registry of an application's TypeDB models: the source of truth its migrations are
 /// generated from.
@@ -74,12 +75,20 @@ use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
 /// A declaration stays in the registry after its migration is written: it does nothing once
 /// the snapshot has caught up, and it keeps a database that is several migrations behind
 /// explained.
+///
+/// # Functions
+///
+/// [`function`](Self::function) registers a `#[typeql::function]`. A new one is defined, one
+/// whose signature or body changed is redefined, and one that is gone is undefined once
+/// [`retired_function`](Self::retired_function) names it: all after the types they use.
 #[derive(Debug, Clone, Default)]
 #[must_use]
 pub struct TypeqlSchema {
     attributes: Vec<AttributeType>,
     entities: Vec<EntityType>,
     relations: Vec<RelationType>,
+    /// The functions, each by its name and as its `fun` text.
+    functions: Vec<(&'static str, String)>,
     declared: Declarations,
 }
 
@@ -179,6 +188,44 @@ impl TypeqlSchema {
         self
     }
 
+    /// Registers the function `F`, a `#[typeql::function]`.
+    ///
+    /// ```
+    /// use fundamental_macros::Entity;
+    /// use fundamental_typeql::migration::{SchemaModel, TypeqlSchema};
+    /// use fundamental_typeql::{function, typeql};
+    ///
+    /// #[derive(Entity, Debug, PartialEq)]
+    /// struct Person {
+    ///     #[entity(id)]
+    ///     id: String,
+    /// }
+    ///
+    /// #[function]
+    /// fn head_count() -> i64 {
+    ///     typeql! { match $p isa {Person}; return count; }
+    /// }
+    ///
+    /// let schema = TypeqlSchema::new().entity::<Person>().function::<head_count>();
+    /// let steps = schema.steps_from(&SchemaModel::default())?;
+    /// let last = steps.last().map(|step| step.statement().to_owned());
+    /// assert_eq!(
+    ///     last.as_deref(),
+    ///     Some("define\n  fun head_count() -> integer: match $p isa person; return count;")
+    /// );
+    /// # Ok::<(), fundamental_typeql::migration::TypeqlMigrationError>(())
+    /// ```
+    pub fn function<F: TypeqlFunction>(mut self) -> Self {
+        self.functions.push((F::NAME, F::definition()));
+        self
+    }
+
+    /// Says the function `name` is gone on purpose: the next migration undefines it.
+    pub fn retired_function(mut self, name: impl Into<String>) -> Self {
+        self.declared.retired_functions.insert(name.into());
+        self
+    }
+
     /// Says the type now labelled `new` was labelled `old`: the next migration renames it
     /// and its instances keep their data.
     pub fn renamed(mut self, old: impl Into<String>, new: impl Into<String>) -> Self {
@@ -230,8 +277,9 @@ impl TypeqlSchema {
     /// [`RESERVED_PREFIX`], and [`TypeqlMigrationError::InvalidSchema`] when a label cannot
     /// be one, one label is declared two ways, a type names one that is not registered (its
     /// supertype, an attribute it owns, a role it plays or specialises), supertypes form a
-    /// cycle, a relation has no role, or a label is both declared and retired or renamed
-    /// away.
+    /// cycle, a relation has no role, a label is both declared and retired or renamed
+    /// away, or a function's definition is not TypeQL, is registered twice under one name, or
+    /// is both registered and retired.
     pub fn model(&self) -> Result<SchemaModel, TypeqlMigrationError> {
         let mut model = SchemaModel::default();
         for attribute in &self.attributes {
@@ -267,8 +315,30 @@ impl TypeqlSchema {
             }
         }
         references_hold(&model)?;
+        self.declare_functions(&mut model)?;
         self.declarations_hold(&model)?;
         Ok(model)
+    }
+
+    /// Adds each registered function to `model`, as TypeDB's grammar writes it back: the
+    /// same text a schema read from the database holds for it.
+    fn declare_functions(&self, model: &mut SchemaModel) -> Result<(), TypeqlMigrationError> {
+        for (name, definition) in &self.functions {
+            let parsed = typeql::parse_definition_function(definition)
+                .map_err(|error| invalid(name, format!("its definition is not TypeQL: {error}")))?;
+            let written = parsed.to_string();
+            let known = model
+                .functions
+                .entry((*name).to_owned())
+                .or_insert_with(|| written.clone());
+            if *known != written {
+                return Err(invalid(
+                    name,
+                    "two functions are registered under it; one name is one function",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The steps that turn the schema `current` into the one the models make, in an order
@@ -276,8 +346,8 @@ impl TypeqlSchema {
     ///
     /// # Errors
     /// What [`model`](Self::model) refuses, and [`TypeqlMigrationError::Refused`] when
-    /// `current` holds a type, an ownership or a role the models no longer declare and the
-    /// registry neither retires it nor says what it was renamed to.
+    /// `current` holds a type, an ownership, a role or a function the models no longer
+    /// declare and the registry neither retires it nor says what it was renamed to.
     pub fn steps_from(
         &self,
         current: &SchemaModel,
@@ -286,6 +356,13 @@ impl TypeqlSchema {
     }
 
     fn declarations_hold(&self, model: &SchemaModel) -> Result<(), TypeqlMigrationError> {
+        let retired = &self.declared.retired_functions;
+        if let Some(name) = retired.iter().find(|n| model.functions.contains_key(*n)) {
+            return Err(invalid(
+                name,
+                "the function is both registered and retired; keep one",
+            ));
+        }
         if let Some(label) = self.declared.retired.iter().find(|l| model.declares(l)) {
             return Err(invalid(label, "it is both declared and retired; keep one"));
         }

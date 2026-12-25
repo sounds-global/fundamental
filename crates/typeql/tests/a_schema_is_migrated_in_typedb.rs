@@ -822,3 +822,191 @@ async fn every_kind_of_change_is_a_statement_the_server_accepts() {
     );
     assert_eq!(applied_names(pool).await.len(), 4);
 }
+
+mod functions {
+    use fundamental_typeql::{Stream, function, typeql};
+
+    use super::derived::{Employment, Person};
+
+    /// Everyone employed.
+    #[function]
+    pub fn employed() -> Stream<Person> {
+        typeql! {
+            match $e isa {Employment}, links ({Employment::employee}: $p);
+            return { $p };
+        }
+    }
+
+    /// How many people there are.
+    #[function(name = "head_count")]
+    pub fn everyone_counted() -> i64 {
+        typeql! { match $p isa {Person}; return count; }
+    }
+
+    /// How many people are employed: `head_count`, as it was changed to be.
+    #[function(name = "head_count")]
+    pub fn the_employed_counted() -> i64 {
+        typeql! { match let $p in {employed}(); return count; }
+    }
+
+    /// Recurses through a negation, which no schema may hold.
+    #[function]
+    pub fn unstratified(person: &Person) -> Stream<Person> {
+        typeql! {
+            match
+                $q isa {Person};
+                not { let $r in {unstratified}($q); $r is $person; };
+            return { $q };
+        }
+    }
+}
+
+/// The derived models, registered.
+fn derived_models() -> TypeqlSchema {
+    use derived::{Company, Employment, Person};
+    TypeqlSchema::new()
+        .entity::<Person>()
+        .entity::<Company>()
+        .relation::<Employment>()
+}
+
+/// Writes the next migration of `schema` into `dir`, applies it, and answers its text.
+async fn migrate_to(pool: &TypeqlPool, schema: &TypeqlSchema, dir: &Path, name: &str) -> String {
+    let migrations = TypeqlMigrations::new(schema.clone(), dir);
+    let written = migrations
+        .generate(name)
+        .expect("generated")
+        .expect("something to write");
+    migrations.apply(pool).await.expect("applied");
+    assert_eq!(
+        live_schema(pool).await.expect("read"),
+        schema.model().expect("one schema"),
+        "after `{name}`"
+    );
+    assert!(migrations.drift(pool).await.expect("compared").is_empty());
+    std::fs::read_to_string(written).expect("the migration is read")
+}
+
+/// Stores two people and employs the first, whose id it answers.
+async fn two_people_one_employed(pool: &TypeqlPool) -> Uuid {
+    use derived::{Company, Employment, Person};
+    let (ada, bob) = (Uuid::new_v4(), Uuid::new_v4());
+    for id in [ada, bob] {
+        let person = Person {
+            id,
+            name: "Someone".to_owned(),
+            nickname: None,
+        };
+        pool.repository::<Person>()
+            .insert(&person)
+            .await
+            .expect("stored");
+    }
+    let acme = Company {
+        id: "acme".to_owned(),
+    };
+    pool.repository::<Company>()
+        .insert(&acme)
+        .await
+        .expect("stored");
+    let employment = Employment {
+        employee: ada,
+        employer: acme.id,
+        since: 1843,
+    };
+    pool.relations::<Employment>()
+        .insert(&employment)
+        .await
+        .expect("employed");
+    ada
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_function_is_defined_redefined_and_undefined_by_migrations() {
+    use functions::{employed, everyone_counted, the_employed_counted};
+    let database = database().await;
+    let pool = database.pool();
+    let dir = TempDir::new().expect("a directory");
+
+    let added = derived_models()
+        .function::<employed>()
+        .function::<everyone_counted>();
+    let text = migrate_to(pool, &added, dir.path(), "init").await;
+    assert!(
+        text.contains(
+            "define\n  fun employed() -> { person }: match $e isa employment, links (employee: $p); \
+             return { $p };\n  fun head_count() -> integer: match $p isa person; return count;"
+        ),
+        "{text}"
+    );
+    let ada = two_people_one_employed(pool).await;
+    assert_eq!(everyone_counted(pool).await.expect("called"), 2);
+    let found = employed(pool).await.expect("called");
+    assert_eq!(found.iter().map(|p| p.id).collect::<Vec<_>>(), [ada]);
+
+    let changed = derived_models()
+        .function::<employed>()
+        .function::<the_employed_counted>();
+    let text = migrate_to(pool, &changed, dir.path(), "employed_only").await;
+    assert!(
+        text.contains(
+            "redefine fun head_count() -> integer: match let $p in employed(); return count;"
+        ),
+        "{text}"
+    );
+    assert_eq!(the_employed_counted(pool).await.expect("called"), 1);
+
+    let gone = derived_models().function::<employed>();
+    let refused = TypeqlMigrations::new(gone.clone(), dir.path())
+        .generate("uncounted")
+        .expect_err("the function is gone and not retired");
+    assert!(
+        matches!(
+            &refused,
+            TypeqlMigrationError::Refused { report }
+                if report.contains("head_count: the function is gone")
+        ),
+        "{refused:?}"
+    );
+    let retired = gone.retired_function("head_count");
+    let text = migrate_to(pool, &retired, dir.path(), "uncounted").await;
+    assert!(text.contains("undefine fun head_count;"), "{text}");
+    let schema = pool.schema().await.expect("the schema");
+    assert!(!schema.contains("head_count"), "{schema}");
+    assert!(schema.contains("fun employed"), "{schema}");
+    assert_eq!(applied_names(pool).await.len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_function_that_recurses_through_a_negation_fails_the_migration_at_commit() {
+    let database = database().await;
+    let pool = database.pool();
+    let dir = TempDir::new().expect("a directory");
+    migrate_to(pool, &derived_models(), dir.path(), "init").await;
+    let before = live_schema(pool).await.expect("read");
+    let recursive = derived_models().function::<functions::unstratified>();
+    let migrations = TypeqlMigrations::new(recursive, dir.path());
+    migrations.generate("unstratified").expect("generated");
+
+    let failed = migrations
+        .apply(pool)
+        .await
+        .expect_err("the recursion cannot be stratified");
+
+    assert!(
+        matches!(
+            &failed,
+            TypeqlMigrationError::MigrationFailed { name, statement, cause, .. }
+                if name == "0002_unstratified"
+                    && statement == "commit"
+                    && matches!(&**cause, TypeqlError::FunctionRecursion { code, .. } if code == "FUN9")
+        ),
+        "{failed:?}"
+    );
+    let TypeqlMigrationError::MigrationFailed { cause, .. } = &failed else {
+        unreachable!("matched above");
+    };
+    assert_eq!(cause.error_code(), "TYPEQL_024");
+    assert_eq!(live_schema(pool).await.expect("read"), before);
+    assert_eq!(applied_names(pool).await, ["0001_init"]);
+}

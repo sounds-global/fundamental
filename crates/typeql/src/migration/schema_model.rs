@@ -36,8 +36,8 @@ pub struct SchemaModel {
     /// The entity and relation types, by label. They share one namespace with each other and
     /// with the attribute types.
     pub(crate) objects: BTreeMap<String, ObjectModel>,
-    /// The functions, each by its name and as its whole `fun` text. Read from schema text and
-    /// written back; no model declares one yet, so the diff leaves them alone.
+    /// The functions, each by its name and as its whole `fun` text, as TypeDB's grammar
+    /// writes it back: two definitions are the same function when their texts are equal.
     pub(crate) functions: BTreeMap<String, String>,
 }
 

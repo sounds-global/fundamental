@@ -32,6 +32,13 @@ mod a_hierarchy_is_stored_in_typedb {
     crate::support::inheritance::inheritance_cases!(on_typedb);
 }
 
+/// The cases of hand-written TypeQL: `typeql!` queries, typed answers and functions.
+mod a_query_is_written_by_hand_in_typedb {
+    use super::on_typedb;
+
+    crate::support::raw::raw_cases!(on_typedb);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_test_database_is_deleted_when_its_fixture_drops() {
     let server = TypedbServer::shared().await.expect("a TypeDB server");

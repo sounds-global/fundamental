@@ -5,7 +5,7 @@ use fundamental_core::model::typeql::{AttributeType, check_label};
 use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
 use tracing::{debug, instrument, warn};
 
-use crate::{Query, TransactionKind, TypeqlError, TypeqlPool, TypeqlResult};
+use crate::{Query, TransactionKind, TypeqlError, TypeqlFunction, TypeqlPool, TypeqlResult};
 
 /// The types of several models, declared by one `define` in one schema transaction.
 ///
@@ -58,6 +58,7 @@ pub struct TypeqlDefinition {
     attributes: Vec<String>,
     relations: Vec<String>,
     entities: Vec<String>,
+    functions: Vec<String>,
     /// The first model that cannot be declared, and why.
     refused: Option<(&'static str, String)>,
 }
@@ -70,6 +71,7 @@ impl TypeqlDefinition {
             attributes: Vec::new(),
             relations: Vec::new(),
             entities: Vec::new(),
+            functions: Vec::new(),
             refused: None,
         }
     }
@@ -91,6 +93,20 @@ impl TypeqlDefinition {
             self.attributes(R::TYPE.label, ancestors);
         }
         self.relations.push(R::TYPE.to_string());
+        self
+    }
+
+    /// Adds the function `F`, a `#[typeql::function]`: it is declared after every type, and
+    /// with the other functions added, so they may call each other.
+    ///
+    /// Unlike a type, a function is defined once: TypeDB refuses to define one that exists
+    /// (`FUN5`), even unchanged. A schema that lives longer than a test changes its functions
+    /// through [migrations](crate::migration).
+    pub fn function<F: TypeqlFunction>(mut self) -> Self {
+        let definition = F::definition();
+        if !self.functions.contains(&definition) {
+            self.functions.push(definition);
+        }
         self
     }
 
@@ -129,6 +145,7 @@ impl TypeqlDefinition {
             .iter()
             .chain(&self.relations)
             .chain(&self.entities)
+            .chain(&self.functions)
             .map(String::as_str)
             .collect();
         if statements.is_empty() {

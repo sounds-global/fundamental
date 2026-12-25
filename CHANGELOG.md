@@ -91,6 +91,16 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
+  compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
+  and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot
+  tokenise. `pool.query(&q)` and `tx.query(&q)` answer with `.rows()` into
+  `#[derive(TypeqlRow)]` structs, checked against the query's `select` at compile time,
+  `.tuples()`, and `.documents()` for nested `fetch`; a schema query is refused (`TYPEQL_020`).
+  `#[typeql::function]` declares a TypeDB function as a Rust signature with a TypeQL body,
+  callable from Rust and inside `typeql!`, registered with `TypeqlSchema::function` and migrated
+  with `define fun` / `redefine fun` / `undefine fun` (`retired_function`). Error codes
+  `TYPEQL_020`–`TYPEQL_024`.
 - TypeDB models, typed further. Relations are addressed with types: `TypeqlRelation::Identity`
   (`ByKey<Id>` / `ByPlayers`) and generated `Roles` handles, as
   `of_player(|roles| roles.employee, &id)`; relation subtypes with specialised roles are stored,

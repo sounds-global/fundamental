@@ -48,6 +48,112 @@
 //! relations an entity plays in, sorting, paging and aggregates, written against the model's
 //! fields and checked by the compiler, and lowered to one TypeQL query.
 //!
+//! # Hand-written TypeQL
+//!
+//! What the builder cannot say is written as TypeQL, and stays checked. [`typeql!`] holds a
+//! query to TypeDB's grammar while the crate compiles, takes every label from the models
+//! (`{Person}`, `{Person::name}`, `{Employment::employee}`) and binds every value (`{name}`).
+//! [`TypeqlPool::query`] and [`TypeqlTransaction::query`] run it, in a read transaction or a
+//! write one as its stages need, and read the answer into types:
+//!
+//! - [`rows`](PendingQuery::rows) into a `#[derive(TypeqlRow)]` struct, each field the
+//!   variable of its name: a value, a whole entity or relation, or an `Option` of either for
+//!   a variable a `try` may leave unbound. A field the query does not select does not compile;
+//! - [`tuples`](PendingQuery::tuples) into tuples, in the order the query selects;
+//! - [`documents`](PendingQuery::documents) into any `serde::Deserialize` type, for a nested
+//!   `fetch`. A document that does not fit names the path that failed.
+//!
+//! ```no_run
+//! use fundamental_macros::{Entity, Relation};
+//! use fundamental_typeql::{TypeqlError, TypeqlPool, TypeqlRow, typeql};
+//!
+//! #[derive(Entity, Debug, PartialEq)]
+//! #[entity(plays(Employment::employee))]
+//! struct Person {
+//!     #[entity(id)]
+//!     id: String,
+//!     name: String,
+//!     age: Option<i64>,
+//! }
+//!
+//! #[derive(Relation, Debug, PartialEq)]
+//! struct Employment {
+//!     #[relation(role(Person))]
+//!     employee: String,
+//!     since: i64,
+//! }
+//!
+//! #[derive(TypeqlRow)]
+//! struct Employed {
+//!     p: Person,
+//!     since: i64,
+//!     age: Option<i64>,
+//! }
+//!
+//! # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+//! let from = 1840_i64;
+//! let query = typeql! {
+//!     match
+//!         $p isa {Person};
+//!         $e isa {Employment}, links ({Employment::employee}: $p), has {Employment::since} $since;
+//!         $since >= {from};
+//!         try { $p has {Person::age} $age; };
+//!     select $p, $since, $age;
+//! };
+//! let employed: Vec<Employed> = pool.query(&query).rows().await?;
+//! # let _ = employed;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Functions
+//!
+//! A TypeDB function is a Rust signature with a TypeQL body, declared with
+//! [`#[typeql::function]`](macro@function). Its name is then three things: the function a
+//! schema registers ([`TypeqlSchema::function`](migration::TypeqlSchema::function), which
+//! migrations define, redefine and undefine), an `async fn` that calls it with its arguments
+//! bound, and `{name}` inside [`typeql!`].
+//!
+//! ```no_run
+//! use fundamental_macros::{Entity, Relation};
+//! use fundamental_typeql::{Stream, TypeqlError, TypeqlPool, function, typeql};
+//!
+//! #[derive(Entity, Debug, PartialEq)]
+//! #[entity(plays(Follows::follower, Follows::followed))]
+//! struct Person {
+//!     #[entity(id)]
+//!     id: String,
+//! }
+//!
+//! #[derive(Relation, Debug, PartialEq)]
+//! struct Follows {
+//!     #[relation(role(Person))]
+//!     follower: String,
+//!     #[relation(role(Person))]
+//!     followed: String,
+//! }
+//!
+//! /// Everyone `from` follows, and everyone they follow, and so on.
+//! #[function]
+//! fn reachable(from: &Person) -> Stream<Person> {
+//!     typeql! {
+//!         match
+//!             { $f isa {Follows}, links ({Follows::follower}: $from, {Follows::followed}: $x); }
+//!             or {
+//!                 let $mid in {reachable}($from);
+//!                 $f isa {Follows}, links ({Follows::follower}: $mid, {Follows::followed}: $x);
+//!             };
+//!         return { $x };
+//!     }
+//! }
+//!
+//! # async fn example(pool: &TypeqlPool, ada: &Person) -> Result<(), TypeqlError> {
+//! let found: Vec<Person> = reachable(pool, ada).await?;
+//! # let _ = found;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # The backend seam
 //!
 //! Everything above is written against two object-safe traits, [`Backend`] and
@@ -107,6 +213,7 @@ mod definition;
 mod driver_backend;
 mod entity_ops;
 mod error;
+mod function;
 mod metrics;
 pub mod migration;
 mod otel;
@@ -115,6 +222,7 @@ mod prometheus_metrics;
 mod query;
 mod query_builder;
 mod query_operation;
+mod raw;
 mod relation_ops;
 mod relation_players;
 mod relation_repository;
@@ -141,12 +249,20 @@ pub use connections::TypeqlConnections;
 pub use definition::TypeqlDefinition;
 pub use driver_backend::DriverBackend;
 pub use error::TypeqlError;
+pub use function::{
+    FunctionArg, FunctionCall, FunctionType, Stream, TypeqlFunction, function_definition,
+};
+pub use fundamental_macros::{TypeqlRow, typeql, typeql_function as function};
 pub use metrics::TypeqlMetrics;
 pub use otel::{create_query_span, create_transaction_span, record_outcome};
 pub use pool::TypeqlPool;
 pub use prometheus_metrics::PrometheusMetrics;
 pub use query::Query;
 pub use query_builder::{Aggregate, EntityQuery, Grouped, GroupedAggregate, Join, Selection};
+pub use raw::{
+    AsQuery, BindValue, Column, HandleLabel, Labelled, PendingQuery, QueryExecutor, QueryPart,
+    RowOf, RowReader, Selects, TypedQuery, TypeqlRow, TypeqlTuple, Unchecked, variable_hash,
+};
 pub use relation_players::RelationPlayers;
 pub use relation_repository::TypeqlRelationRepository;
 pub use repository::TypeqlRepository;

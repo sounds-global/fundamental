@@ -66,7 +66,13 @@ impl Concept {
     ///
     /// It is the backend's own token and means nothing outside it: two concepts of one
     /// transaction's answers are the same instance exactly when their tokens are equal, and
-    /// that is all it promises. It is never written into a query, stored, or shown to a user.
+    /// that is all it promises. It is never stored or shown to a user.
+    ///
+    /// One reader writes it into a query: a typed row that holds a model
+    /// ([`PendingQuery::rows`](crate::PendingQuery::rows)) reads the instance back by it,
+    /// inside the transaction that answered it. On TypeDB the token is the instance's `iid`,
+    /// and it is written only when it is `0x` and hexadecimal digits and nothing else; a
+    /// backend whose tokens are something else cannot read models into typed rows.
     #[must_use]
     pub fn instance(&self) -> Option<&str> {
         match self {

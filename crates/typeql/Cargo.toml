@@ -20,7 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 fundamental_db.workspace = true
 fundamental_core = { workspace = true, features = ["chrono"] }
 fundamental_config.workspace = true
-fundamental_macros.workspace = true
+fundamental_macros = { workspace = true, features = ["typeql"] }
 fundamental_secrets.workspace = true
 typedb-driver.workspace = true
 typeql.workspace = true
@@ -30,7 +30,9 @@ async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
 prometheus.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 

@@ -1,0 +1,20 @@
+error[E0599]: the method `bind_value` exists for reference `&Vec<std::string::String>`, but its trait bounds were not satisfied
+ --> tests/compile_fail/no_written_query_binding_what_typedb_cannot_hold.rs:8:63
+  |
+8 |     let _ = typeql! { match $p isa person, has tag $t; $t == {tags}; };
+  |                                                               ^^^^ method cannot be called on `&Vec<std::string::String>` due to unsatisfied trait bounds
+  |
+ ::: $RUST/alloc/src/vec/mod.rs
+  |
+  | pub struct Vec<T, #[unstable(feature = "allocator_api", issue = "32838")] A: Allocator = Global> {
+  | ------------------------------------------------------------------------------------------------ doesn't satisfy `Vec<std::string::String>: BindValue` or `Vec<std::string::String>: OwnedField`
+  |
+  = note: the following trait bounds were not satisfied:
+          `Vec<std::string::String>: OwnedField`
+          which is required by `Vec<std::string::String>: BindValue`
+          `&Vec<std::string::String>: OwnedField`
+          which is required by `&Vec<std::string::String>: BindValue`
+          `[std::string::String]: Sized`
+          which is required by `[std::string::String]: BindValue`
+          `[std::string::String]: OwnedField`
+          which is required by `[std::string::String]: BindValue`

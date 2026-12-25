@@ -14,8 +14,8 @@ use tracing::instrument;
 
 use crate::telemetry::Telemetry;
 use crate::{
-    Answer, BackendTransaction, Query, TransactionKind, TypeqlError, TypeqlRelationRepository,
-    TypeqlRepository, TypeqlResult, entity_ops, relation_ops,
+    Answer, AsQuery, BackendTransaction, PendingQuery, Query, TransactionKind, TypeqlError,
+    TypeqlRelationRepository, TypeqlRepository, TypeqlResult, entity_ops, relation_ops,
 };
 
 /// One open TypeDB transaction.
@@ -75,18 +75,41 @@ impl TypeqlTransaction {
         self.conflicted.load(Ordering::Acquire)
     }
 
-    /// Runs `query` and reads its whole answer. Its bound values travel beside its text.
+    /// `query`, about to run inside this transaction: a [`Query`], or the
+    /// [`TypedQuery`](crate::TypedQuery) `typeql!` makes. Its bound values travel beside its
+    /// text.
+    ///
+    /// Awaited, it reads the whole [`Answer`]; [`rows`](PendingQuery::rows),
+    /// [`tuples`](PendingQuery::tuples) and [`documents`](PendingQuery::documents) read the
+    /// answer into types instead.
+    ///
+    /// ```no_run
+    /// # use fundamental_typeql::{Query, TypeqlError, TypeqlTransaction};
+    /// # async fn example(tx: &TypeqlTransaction) -> Result<(), TypeqlError> {
+    /// let rows = tx.query(&Query::new("match $p isa person;")).await?.into_rows();
+    /// # let _ = rows;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
-    /// [`TypeqlError::InvalidBinding`] when a bound name is no identifier, otherwise the
-    /// backend's error, classified by the server's code.
+    /// When it runs: [`TypeqlError::InvalidBinding`] when a bound name is no identifier,
+    /// otherwise the backend's error, classified by the server's code.
+    pub fn query<'a, Q>(&'a self, query: &'a Q) -> PendingQuery<'a, Q::Selected>
+    where
+        Q: AsQuery + ?Sized,
+    {
+        PendingQuery::within(self, query)
+    }
+
+    /// Runs `query` and reads its whole answer.
     #[instrument(
         level = "debug",
         skip_all,
         fields(op = "query", kind = %self.kind, query = query.body(), bound = query.bindings().len()),
         err(level = "trace", Debug)
     )]
-    pub async fn query(&self, query: &Query) -> TypeqlResult<Answer> {
+    pub(crate) async fn execute(&self, query: &Query) -> TypeqlResult<Answer> {
         if let Some(name) = query.invalid_binding() {
             return Err(TypeqlError::InvalidBinding {
                 name: name.to_owned(),

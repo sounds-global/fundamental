@@ -1,0 +1,36 @@
+error[E0277]: this row reads a variable the query does not select
+  --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:14:39
+   |
+14 |     let _ = pool.query(&query).rows::<Named>();
+   |                                ----   ^^^^^ a field of the row is named after no selected variable
+   |                                |
+   |                                required by a bound introduced by this call
+   |
+help: the trait `Selects<16651413216827089244>` is not implemented for `__TypeqlSelected`
+  --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:13:17
+   |
+13 |     let query = typeql! { match $p isa person, has name $n, has age $a; select $n, $a; };
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: each field of a `#[derive(TypeqlRow)]` struct is read from the variable of its own name, or the one `#[row(variable = "…")]` names; the query answers only the variables of its last `select` or `reduce`
+help: `__TypeqlSelected` implements trait `Selects<VARIABLE>`
+  --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:13:17
+   |
+13 |     let query = typeql! { match $p isa person, has name $n, has age $a; select $n, $a; };
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                 |
+   |                 `Selects<12638187200555641996>`
+   |                 `Selects<12638194897137039473>`
+note: required for `Named` to implement `RowOf<__TypeqlSelected>`
+  --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:7:8
+   |
+ 6 | #[derive(TypeqlRow)]
+   |          --------- type parameter would need to implement `RowOf<__TypeqlSelected>`
+ 7 | struct Named {
+   |        ^^^^^
+   = help: consider manually implementing `RowOf<__TypeqlSelected>` to avoid undesired bounds
+note: required by a bound in `PendingQuery::<'a, S>::rows`
+  --> $WORKSPACE/crates/typeql/src/raw/pending_query.rs
+   |
+   |     pub async fn rows<R: RowOf<S>>(self) -> TypeqlResult<Vec<R>> {
+   |                          ^^^^^^^^ required by this bound in `PendingQuery::<'a, S>::rows`
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)

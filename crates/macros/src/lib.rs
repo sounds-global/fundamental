@@ -11,6 +11,8 @@ mod derives;
 mod lints_macro;
 mod migrations_macro;
 mod slugs_macro;
+#[cfg(feature = "typeql")]
+mod typeql_macro;
 
 use proc_macro::TokenStream;
 
@@ -1950,4 +1952,231 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn migrate_main(input: TokenStream) -> TokenStream {
     attr::expand_migrate_main(input)
+}
+
+/// A hand-written TypeQL query, checked where it is written: its syntax by TypeDB's own
+/// grammar, its Rust paths by the compiler. A value is bound, never written into the text.
+///
+/// The result is a `TypedQuery`, which a pool or a transaction runs with `query`.
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(plays(Employment::employee))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+/// }
+///
+/// let name = "Ada";
+/// let query = typeql! {
+///     match
+///         $p isa {Person}, has {Person::name} $n;
+///         $e isa {Employment}, links ({Employment::employee}: $p);
+///         $n == {name};
+///     select $p, $n;
+/// };
+///
+/// assert_eq!(
+///     query.to_typeql(),
+///     "given $bound_0: string;\n\
+///      match\n\
+///      $p isa person, has person-name $n;\n\
+///      $e isa employment, links (employee: $p);\n\
+///      $n == $bound_0;\n\
+///      select $p, $n;"
+/// );
+/// ```
+///
+/// # What `{…}` means
+///
+/// A `{…}` holding Rust is read by where it stands:
+///
+/// - after `isa`, `isa!`, `has`, `sub`, `sub!`, `owns` or `label`, and after the `.` of a
+///   fetched attribute, it is a **label**: `{Type}` is the label of an entity, a relation or a
+///   `#[derive(Attribute)]` type, `{Type::field}` the attribute type the field is stored
+///   under;
+/// - before a `:`, and after `relates`, it is a **role**: `{Relation::role}`;
+/// - before a `(`, it is a **function**: `{colleagues}`, a `#[typeql::function]`;
+/// - everywhere else it is a **value**: any Rust expression of a type a model field can be,
+///   or a `&str`, bound under a variable of the macro's own. After `has` and its attribute
+///   type it is the value the attribute holds, as a literal there would be:
+///   `has {Person::age} {age}` is `has person-age == $bound_0`.
+///
+/// A `{…}` that is empty, holds a `$variable` or a `;` at its top level, or starts with
+/// `"key":` is a block of TypeQL, not Rust. An expression with a `;` of its own goes in
+/// parentheses.
+///
+/// # What is checked
+///
+/// - The syntax, by the grammar of the pinned TypeDB: an error is the parser's own message.
+/// - Every path: `{Persn}` is an unknown type, `{Person::nmae}` an unknown field.
+/// - Every value: a type TypeDB cannot hold does not compile.
+/// - A schema query (`define`, `redefine`, `undefine`) is refused: the schema changes through
+///   migrations.
+/// - The variables of the last `select` or `reduce` are kept in the query's type, so a
+///   `#[derive(TypeqlRow)]` struct that reads another does not compile.
+///
+/// # What cannot be written in tokens
+///
+/// The query is lexed by Rust first. A `'single-quoted'` string, a `#` comment (write `//`)
+/// and a string with an escape Rust refuses (`\b`, `\f`) cannot be written. Hand such a
+/// query over as a string, and its values by name:
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+///
+/// let wanted = "Ada";
+/// let query = typeql!(
+///     "match $p isa person, has name $n; $n like '^[A-Z]'; $n == $wanted; # one name
+///      select $n;",
+///     wanted = wanted,
+/// );
+/// assert_eq!(query.bindings().len(), 1);
+/// ```
+///
+/// The string is checked by the grammar all the same; its labels are written out.
+#[cfg(feature = "typeql")]
+#[proc_macro]
+pub fn typeql(input: TokenStream) -> TokenStream {
+    typeql_macro::expand_query(input)
+}
+
+/// Derive `TypeqlRow` for a struct: one answer row of a TypeQL query, each field read from
+/// the variable of its name.
+///
+/// A field is a value (`String`, `i64`, a `#[derive(Attribute)]` newtype, …) for a variable
+/// that holds an attribute or a value, an entity or a relation model for one that holds an
+/// instance, or an `Option` of either for a variable a `try` block may leave unbound.
+///
+/// Read from a `typeql!` query, the struct is checked against the query's last `select` or
+/// `reduce`: a field named after no selected variable does not compile.
+///
+/// # Attributes
+/// - `#[row(variable = "…")]`: the variable the field is read from, instead of the field's
+///   name.
+///
+/// # Example
+/// ```rust,no_run
+/// use fundamental::typeql::{TypeqlError, TypeqlPool, TypeqlRow, typeql};
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+///     age: Option<i64>,
+/// }
+///
+/// #[derive(TypeqlRow)]
+/// struct Named {
+///     p: Person,
+///     n: String,
+///     #[row(variable = "a")]
+///     age: Option<i64>,
+/// }
+///
+/// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+/// let query = typeql! {
+///     match $p isa {Person}, has {Person::name} $n; try { $p has {Person::age} $a; };
+///     select $p, $n, $a;
+/// };
+/// let rows: Vec<Named> = pool.query(&query).rows().await?;
+/// # let _ = rows;
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "typeql")]
+#[proc_macro_derive(TypeqlRow, attributes(row))]
+pub fn derive_typeql_row(input: TokenStream) -> TokenStream {
+    typeql_macro::derive_row(input)
+}
+
+/// Declare a TypeDB function: a Rust signature, and a `typeql!` body that ends in a
+/// `return`. Used as `#[typeql::function]`.
+///
+/// Each argument is a variable of the body, `$name`. An argument and a returned type is a
+/// value (`i64` is `integer`, `String` is `string`, …), a `#[derive(Attribute)]` newtype (its
+/// attribute type) or a model (its entity or relation type; an argument only an entity). The
+/// return type says how many answers there are:
+///
+/// - `Stream<T>` is `-> { T }`, and the body ends in `return { $x };`;
+/// - `Option<T>` and `T` are `-> T`, and the body ends in `return first $x;`,
+///   `return last $x;`, `return check;` (a `bool`) or a reduction such as `return count;`;
+/// - a tuple returns several values an answer: `Stream<(Person, i64)>` is `-> { person,
+///   integer }`.
+///
+/// The attribute generates three things under the function's name:
+///
+/// - a type that implements `TypeqlFunction`, with the function's `fun` definition: register
+///   it with `TypeqlSchema::function::<name>()` and migrations define, redefine and undefine
+///   it;
+/// - an `async fn` that calls the function on a pool or a transaction, its arguments bound:
+///   `name(&pool, arguments…).await`. A `Stream` answers a `Vec`;
+/// - the name `{name}` in `typeql!`: `let $c in {colleagues}($p);`.
+///
+/// The body is checked as `typeql!` checks a query, and its `return` is held to the return
+/// type. It binds no value: what it needs, it takes as an argument. `typeql!` and `Stream`
+/// are in scope where the function is written, as for any other use of them.
+///
+/// # Attributes
+/// - `name = "…"`: the function's name in the schema, instead of the Rust name.
+///
+/// # Example
+/// ```rust
+/// // The module, for `#[typeql::function]`, and the macro `typeql!`, in one import.
+/// use fundamental::typeql;
+/// use fundamental::typeql::{Stream, TypeqlFunction};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(plays(Employment::employee))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+/// }
+///
+/// /// Everyone employed alongside `person`.
+/// #[typeql::function]
+/// fn colleagues(person: &Person) -> Stream<Person> {
+///     typeql! {
+///         match
+///             $e isa {Employment}, links ({Employment::employee}: $person);
+///             $e links ({Employment::employee}: $c);
+///             not { $c is $person; };
+///         return { $c };
+///     }
+/// }
+///
+/// assert_eq!(
+///     colleagues::definition(),
+///     "fun colleagues($person: person) -> { person }:\n\
+///      match\n\
+///      $e isa employment, links (employee: $person);\n\
+///      $e links (employee: $c);\n\
+///      not { $c is $person; };\n\
+///      return { $c };"
+/// );
+/// // let found: Vec<Person> = colleagues(&pool, &ada).await?;
+/// ```
+#[cfg(feature = "typeql")]
+#[proc_macro_attribute]
+pub fn typeql_function(attr: TokenStream, item: TokenStream) -> TokenStream {
+    typeql_macro::expand_function(attr, item)
 }

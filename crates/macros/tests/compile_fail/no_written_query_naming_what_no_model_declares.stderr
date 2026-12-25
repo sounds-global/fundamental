@@ -1,0 +1,34 @@
+error[E0425]: cannot find type `Persn` in this scope
+  --> tests/compile_fail/no_written_query_naming_what_no_model_declares.rs:17:37
+   |
+ 8 | struct Person {
+   | ------------- similarly named struct `Person` defined here
+...
+17 |     let _ = typeql! { match $p isa {Persn}; };
+   |                                     ^^^^^
+   |
+help: a struct with a similar name exists
+   |
+17 |     let _ = typeql! { match $p isa {Person}; };
+   |                                         +
+
+error[E0609]: no field `surname` on type `PersonFields`
+  --> tests/compile_fail/no_written_query_naming_what_no_model_declares.rs:18:59
+   |
+18 |     let _ = typeql! { match $p isa {Person}, has {Person::surname} $n; };
+   |                                                           ^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `name`, `__var`
+
+error[E0277]: `Plain` names nothing in a TypeDB schema
+  --> tests/compile_fail/no_written_query_naming_what_no_model_declares.rs:19:37
+   |
+19 |     let _ = typeql! { match $p isa {Plain}; };
+   |                                     ^^^^^ not a TypeDB model, attribute type or function
+   |
+help: the trait `Labelled<_>` is not implemented for `Plain`
+  --> tests/compile_fail/no_written_query_naming_what_no_model_declares.rs:14:1
+   |
+14 | struct Plain;
+   | ^^^^^^^^^^^^
+   = note: `{Type}` in `typeql!` takes a `#[derive(Entity)]`, `#[derive(Relation)]` or `#[derive(Attribute)]` type, or a `#[typeql::function]`; a value is bound where a value may stand, as in `$n == {name}`

@@ -290,6 +290,73 @@ pub enum TypeqlError {
         /// The label of the relation type.
         relation: &'static str,
     },
+
+    /// A `define`, `redefine` or `undefine` was handed to a pool as a query. The schema changes
+    /// through [migrations](crate::migration), never through a query.
+    #[error(
+        code = "TYPEQL_020",
+        message = "Something went wrong while executing the query.",
+        developer_message = "a schema query is not run as a query: declare the change in the models and generate a migration (`fundamental_typeql::migration`)",
+        status = 500
+    )]
+    SchemaQuery,
+
+    /// A query's text cannot be run: it is not TypeQL, or a label written into it cannot be
+    /// one.
+    #[error(
+        code = "TYPEQL_021",
+        message = "Something went wrong while executing the query.",
+        developer_message = "the query cannot be run: {reason}",
+        status = 500
+    )]
+    InvalidQuery {
+        /// What is wrong with it.
+        reason: String,
+    },
+
+    /// A row could not be read into the type asked for: a variable the query did not answer,
+    /// or one that holds something else than its field does.
+    #[error(
+        code = "TYPEQL_022",
+        message = "Something went wrong while reading stored data.",
+        developer_message = "the variable `${variable}` of a row could not be read: {reason}",
+        status = 500
+    )]
+    Column {
+        /// The variable, without its `$`, or its position in the row for a tuple.
+        variable: String,
+        /// Why it could not be read.
+        reason: String,
+    },
+
+    /// A `fetch` document could not be read into the type asked for.
+    #[error(
+        code = "TYPEQL_023",
+        message = "Something went wrong while reading stored data.",
+        developer_message = "a fetched document could not be read at `{path}`: {reason}",
+        status = 500
+    )]
+    Document {
+        /// Where in the document the reading failed, as `employers[0].name`; `.` for its root.
+        path: String,
+        /// Why it could not be read.
+        reason: String,
+    },
+
+    /// The schema's functions recurse through a negation, a reduction or a single return
+    /// (`FUN9`): TypeDB cannot stratify them. Refused when the schema transaction commits.
+    #[error(
+        code = "TYPEQL_024",
+        message = "Something went wrong while changing the schema.",
+        developer_message = "a function recurses through a negation, a reduction or a single return [{code}]",
+        status = 500
+    )]
+    FunctionRecursion {
+        /// The server's error code.
+        code: String,
+        /// The server's own account, which names the functions of the cycle.
+        detail: String,
+    },
 }
 
 impl TypeqlError {
@@ -353,12 +420,7 @@ impl TypeqlError {
                         detail,
                     };
                 }
-                "TXN2" => {
-                    return Self::SchemaLocked {
-                        code: known,
-                        detail,
-                    };
-                }
+                "TXN2" | "FUN9" => return Self::schema_refusal(known, detail),
                 _ => {
                     outermost.get_or_insert(known);
                 }
@@ -367,6 +429,16 @@ impl TypeqlError {
         Self::Server {
             code: outermost.unwrap_or_default(),
             detail,
+        }
+    }
+
+    /// What a refusal of a schema transaction under `code` stands for: functions that cannot
+    /// be stratified (`FUN9`), or the schema lock held by another (`TXN2`).
+    fn schema_refusal(code: String, detail: String) -> Self {
+        if code == "FUN9" {
+            Self::FunctionRecursion { code, detail }
+        } else {
+            Self::SchemaLocked { code, detail }
         }
     }
 
@@ -394,6 +466,7 @@ impl TypeqlError {
             | Self::Conflict { code, .. }
             | Self::Timeout { code, .. }
             | Self::SchemaLocked { code, .. }
+            | Self::FunctionRecursion { code, .. }
             | Self::Server { code, .. } => Some(code),
             _ => None,
         }
@@ -413,6 +486,7 @@ impl TypeqlError {
             | Self::Conflict { detail, .. }
             | Self::Timeout { detail, .. }
             | Self::SchemaLocked { detail, .. }
+            | Self::FunctionRecursion { detail, .. }
             | Self::Server { detail, .. } => Some(detail),
             _ => None,
         }

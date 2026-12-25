@@ -15,9 +15,9 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::telemetry::Telemetry;
 use crate::{
-    Backend, BeginOptions, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig,
-    TypeqlDefinition, TypeqlError, TypeqlRelationRepository, TypeqlRepository, TypeqlResult,
-    TypeqlTransaction,
+    AsQuery, Backend, BeginOptions, ConflictRetry, DriverBackend, PendingQuery, Snapshot,
+    TransactionKind, TypeqlConfig, TypeqlDefinition, TypeqlError, TypeqlRelationRepository,
+    TypeqlRepository, TypeqlResult, TypeqlTransaction,
 };
 
 /// The retry label of a rerun whose refusal named no server code: a conflict seen by a query.
@@ -300,6 +300,37 @@ impl TypeqlPool {
         let outcome = work(&tx).await;
         discard(tx).await;
         outcome
+    }
+
+    /// `query`, about to run in a transaction of its own: a [`Query`](crate::Query), or the
+    /// [`TypedQuery`](crate::TypedQuery) `typeql!` makes.
+    ///
+    /// The transaction is the kind the query's stages need: a write one, committed and run
+    /// again on a conflict as [`transaction`](Self::transaction) does, when any stage
+    /// inserts, puts, updates or deletes; a read one otherwise. Awaited, the query answers its
+    /// whole [`Answer`](crate::Answer); [`rows`](PendingQuery::rows),
+    /// [`tuples`](PendingQuery::tuples) and [`documents`](PendingQuery::documents) read the
+    /// answer into types instead.
+    ///
+    /// ```no_run
+    /// # use fundamental_typeql::{TypeqlError, TypeqlPool, typeql};
+    /// # async fn example(pool: &TypeqlPool, name: &str) -> Result<(), TypeqlError> {
+    /// let query = typeql! { match $p isa person, has name $n; $n == {name}; select $n; };
+    /// let names: Vec<(String,)> = pool.query(&query).tuples().await?;
+    /// # let _ = names;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// When it runs: [`TypeqlError::SchemaQuery`] for a `define`, `redefine` or `undefine`,
+    /// which belong in a [migration](crate::migration); [`TypeqlError::InvalidQuery`] for text
+    /// that is not TypeQL; otherwise what the transaction refuses.
+    pub fn query<'a, Q>(&'a self, query: &'a Q) -> PendingQuery<'a, Q::Selected>
+    where
+        Q: AsQuery + ?Sized,
+    {
+        PendingQuery::on_pool(self, query)
     }
 
     /// Declares `E`'s attribute types and its entity type, in a schema transaction of its own.
