@@ -329,3 +329,62 @@ holds one connection, so
 
 [`DriverBackend`](crate::DriverBackend) creates and drops databases and users, for
 provisioning and for tests. An app's own pool cannot: it is given one database that exists.
+
+# Known TypeDB defects
+
+Two queries make TypeDB panic, and a TypeDB server exits on a panic: the process ends with
+code 1, every connection to it is cut, and it answers again only once it is started again.
+The data is kept. The first is never sent: [a comparison of two
+literals](crate::guide::hand_written#a-comparison-of-two-literals-is-never-sent). The
+second cannot be told from a query's text, so nothing refuses it.
+
+## A `try` block or an `or` branch that joins
+
+[typedb issue 8128](https://github.com/typedb/typedb/issues/8128), seen on TypeDB 3.15.0
+and 3.16.0-rc2. A read panics with `range end index … out of range for slice of length …`
+at `executor/read/immediate_executor.rs` when a `try` block, or a branch of an `or`, joins:
+it goes on from a variable to a new one and then reads from that one, and something repeats
+on the way, such as a player with several attributes or a relation with several players of
+a role.
+
+```text
+match try { $t links (employee: $s); $s has $y; };
+match $t isa employment;
+  { $t links (employee: $s); $s has $y; } or { $t links (employer: $s); $s has $y; };
+```
+
+Whether it panics depends on the plan TypeDB picks, and so on how much is stored: a query
+that ran for months starts to panic. On a database of three employed people the first
+query above ended the server ten times out of ten, a second after the data was written,
+and never before TypeDB had counted what is stored. Naming the attribute type
+(`$s has name $y`) and putting the branches in a `match` stage of their own do not help:
+both still panicked.
+
+What held, each over some four hundred fresh plans on the in-process engine, is a join
+that is outside the block, with one statement left in each branch:
+
+```text
+# the join first, the optional read alone in its block
+match $t links (employee: $s); try { $s has $y; };
+# one statement a branch
+match $t links (employee: $s); { $s has name $y; } or { $s has email $y; };
+match $t isa employment; { $t links (employee: $s); } or { $t links (employer: $s); };
+# a role variable, and branches that only check what is bound
+match $t isa employment; $t links ($role: $s); $s has $k;
+  { $role label employment:employee; $k isa name; } or
+  { $role label employment:employer; $k isa name; };
+```
+
+The first of these answers no row for a `$t` without an employee, where the `try` around
+the whole join answered one: ask a second query for those. Two queries, the second for the
+instances the first found, never meet the defect.
+
+What a repository and a typed query send does not join in a branch this way: an instance
+is selected in a stage before the branches that read it, and a branch reads a player's
+key, of which there is one. The shapes are held to that under fresh plans by the tests of
+`fundamental_typeql_memory`.
+
+On the [in-process backend](crate::guide::testing#what-differs) the panic is one failed
+query: a [`Server`](crate::TypeqlError::Server) error with no code, whose detail starts
+with `the in-process TypeDB engine panicked` and, for this defect, names the issue and what
+to write. A test that sees it has found a query that would end a server.

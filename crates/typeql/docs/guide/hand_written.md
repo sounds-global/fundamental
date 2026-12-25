@@ -119,6 +119,15 @@ value or an expression on a side (`$n == {name}`, `(1) == 1`) is answered and is
 refused. To match nothing, compare a variable (`$p has {Person::id} == {id}` with an id
 nobody has), or do not run the query at all.
 
+## A `try` block or an `or` branch that joins is yours to avoid
+
+A second query ends a TypeDB 3.15.0 server, and nothing can refuse it from its text: a
+`try` block or a branch of an `or` that joins, such as
+`try { $r links (owner: $o); $o has name $n; }`. Match the join outside the block and leave
+one statement in each branch (`$r links (owner: $o); try { $o has name $n; };`), or ask
+two queries. [`operations`](crate::guide::operations#known-typedb-defects) has the shape,
+when it panics and what was seen to hold.
+
 # Reading the answer
 
 A pending query is awaited for its whole [`Answer`](crate::Answer), or read into types:

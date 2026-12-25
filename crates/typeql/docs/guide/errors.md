@@ -67,7 +67,7 @@ These are a 500: the program or the schema is wrong, and a user can do nothing.
 | Code | Variant | Meaning | What to do |
 |---|---|---|---|
 | `TYPEQL_009` | `Decode` | What was stored for an instance is not its model. | The schema and the models drifted: run `fun migrate check`, and migrate. |
-| `TYPEQL_010` | `Server` | The server refused with a code that has no variant of its own. | Read `server_code()` against TypeDB's error reference. |
+| `TYPEQL_010` | `Server` | The server refused with a code that has no variant of its own. With no code and a detail that starts with `the in-process TypeDB engine panicked`, the in-process backend met a query TypeDB panics on: a server would have exited. | Read `server_code()` against TypeDB's error reference. For a panic, the detail names the defect when it is a known one: see [`operations`](crate::guide::operations#known-typedb-defects). |
 | `TYPEQL_011` | `UnsupportedValue` | An answer holds a `decimal`, a `duration` or a struct, which no model field can be. | Select something else, or convert it in the query. |
 | `TYPEQL_012` | `InvalidBinding` | A `Query` binds a value under a name that is no plain identifier. | Name it with letters, digits and `_`; or use `typeql!`. |
 | `TYPEQL_013` | `InvalidModel` | A model cannot be queried: a label TypeQL cannot name, or no key. | Rename the label with `name = "…"`. |

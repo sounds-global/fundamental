@@ -259,8 +259,10 @@ That is held by tests, not by intent:
   by, `CNT5`, is the same.
 - A query on which the engine panics is one failed query here, a
   [`Server`](crate::TypeqlError::Server) error with no code, where a server goes down. A
-  pool never sends the one known case, a comparison of two literals: see
-  [the caution above](#one-caution).
+  pool never sends one known case, a comparison of two literals: see
+  [the caution above](#one-caution). The other, a `try` block or an `or` branch that joins,
+  is sent: its error names the defect and what to write instead, see
+  [`operations`](crate::guide::operations#known-typedb-defects).
 - The first build compiles RocksDB from source: it needs a C++ compiler and `libclang`, and
   takes minutes. Later builds reuse it.
 - A database is a directory, in `/dev/shm` where the system has one and in the temporary

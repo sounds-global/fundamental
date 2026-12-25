@@ -173,6 +173,7 @@ macro_rules! relation_cases {
             @each $with_pool;
             a_relation_round_trips_with_players_and_values_of_every_shape,
             a_relation_is_read_after_the_engine_has_counted_what_is_stored,
+            a_typed_query_over_a_role_of_several_players_is_read_under_fresh_plans,
             a_relation_with_nothing_optional_round_trips,
             a_missing_relation_is_none,
             a_relation_whose_player_is_not_stored_is_refused_naming_the_role,
@@ -235,12 +236,30 @@ pub async fn a_relation_round_trips_with_players_and_values_of_every_shape(pool:
 
 /// TypeDB plans a read by how much is stored, and counts that a moment after a commit, or at
 /// a schema commit. Each round stores more, has it counted and the read planned anew: among
-/// the plans of TypeDB 3.15.0 are those that panicked on a `select` between two `match`es.
+/// the plans of TypeDB 3.15.0 are those under which this read panicked while a `select` stood
+/// between its two `match`es (typedb issue 8128).
 pub async fn a_relation_is_read_after_the_engine_has_counted_what_is_stored(pool: TypeqlPool) {
     let cast = cast(&pool).await;
     let employments = pool.relations::<Employment>();
 
     for round in 0..PLANS {
+        let employment = hired(&pool, &cast, round).await;
+
+        let players = RelationPlayers::of(&employment);
+        assert_eq!(
+            employments.find_by_players(&players).await.expect("read"),
+            Some(employment),
+            "round {round}"
+        );
+    }
+}
+
+/// Stores three new workers and a new firm, and the employment of the first at the firm since
+/// `round`, witnessed by the two others, one of them its referee. Then the schema is
+/// committed again, at which TypeDB counts what is stored.
+async fn hired(pool: &TypeqlPool, cast: &Cast, round: usize) -> Employment {
+    let employments = pool.relations::<Employment>();
+    {
         let [employee, witness, referee] = [
             worker("Dee", None),
             worker("Eve", None),
@@ -260,7 +279,8 @@ pub async fn a_relation_is_read_after_the_engine_has_counted_what_is_stored(pool
             employer: firm.id.clone(),
             witnesses: BTreeSet::from([witness.id, referee.id]),
             referee: Some(referee.id),
-            ..full(&cast)
+            since: i64::try_from(round).expect("a small round"),
+            ..full(cast)
         };
         employments.insert(&employment).await.expect("stored");
         pool.definition()
@@ -268,13 +288,43 @@ pub async fn a_relation_is_read_after_the_engine_has_counted_what_is_stored(pool
             .define()
             .await
             .expect("defined again");
+        employment
+    }
+}
 
-        let players = RelationPlayers::of(&employment);
+/// A typed query's conditions and its reads branch: an `or` over a relation, a `distinct`
+/// before the read, a part for each role. TypeDB 3.15.0 panics on a branch that joins, under
+/// some plans (typedb issue 8128), and a role of several players is what repeats there. What
+/// a typed query lowers to is held to answer under every plan.
+pub async fn a_typed_query_over_a_role_of_several_players_is_read_under_fresh_plans(
+    pool: TypeqlPool,
+) {
+    let cast = cast(&pool).await;
+    let workers = pool.repository::<Worker>();
+    let firms = pool.repository::<Firm>();
+
+    for round in 0..PLANS {
+        let employment = hired(&pool, &cast, round).await;
+        let latest = employment.since;
+
+        let witnesses = workers.query().filter(|w| {
+            w.name.eq("nobody") | w.employment_witnesses().any(|e| e.since.gte(latest))
+        });
+        let found = witnesses.all().await.expect("queried");
+        assert_eq!(found.len(), 2, "round {round}");
         assert_eq!(
-            employments.find_by_players(&players).await.expect("read"),
-            Some(employment),
+            witnesses.count().await.expect("counted"),
+            2,
             "round {round}"
         );
+
+        let witnessed = firms.query().filter(|f| {
+            f.name.eq("nobody")
+                | f.employment_employer()
+                    .any(|e| e.witnesses().any(|w| w.name.starts_with("E")))
+        });
+        let found = witnessed.all().await.expect("queried");
+        assert_eq!(found.len(), round + 1, "round {round}");
     }
 }
 

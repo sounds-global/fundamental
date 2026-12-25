@@ -28,6 +28,14 @@ const SCHEMA_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECTION_CLOSED: &str =
     "[CXN05] Connection Error: The connection has been closed and no further operation is allowed.";
 
+/// What follows the panic of TypeDB issue 8128, told from its message alone: a panic that
+/// crosses the blocking pool keeps its message and loses where it was raised.
+const JOIN_IN_A_BRANCH: &str = "This is the panic of https://github.com/typedb/typedb/issues/8128, \
+     in TypeDB 3.15.0 to 3.16.0-rc2: a `try` block or a branch of an `or` that joins, such as \
+     `try { $r links (owner: $o); $o has name $n; }`, is planned with a row too short for what \
+     it is handed. A TypeDB server exits on it, with every connection. Match the join outside \
+     the block and leave one statement in each branch, or ask two queries";
+
 /// One connection to a [`MemoryTypedb`](crate::MemoryTypedb): the seam's [`Backend`], answered
 /// by TypeDB's own engine inside this process.
 ///
@@ -208,8 +216,54 @@ async fn blocking<T: Send + 'static>(
             error!(%panic, "the TypeDB engine panicked");
             Err(TypeqlError::Server {
                 code: String::new(),
-                detail: format!("the in-process TypeDB engine panicked: {panic}"),
+                detail: panicked(&panic.to_string()),
             })
         }
+    }
+}
+
+/// What a developer is told of a `panic` of the engine: that it panicked and with what, and
+/// for a panic this crate knows, which defect of TypeDB it is and what to write instead.
+fn panicked(panic: &str) -> String {
+    let said = format!("the in-process TypeDB engine panicked: {panic}");
+    let past_a_row =
+        panic.contains("range end index ") && panic.contains(" out of range for slice of length ");
+    if past_a_row {
+        format!("{said}. {JOIN_IN_A_BRANCH}")
+    } else {
+        said
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_copied_past_its_buffer_is_named_as_the_known_defect() {
+        let said = panicked(
+            "task 7 panicked with message \"range end index 4 out of range for slice of length 3\"",
+        );
+
+        assert!(
+            said.starts_with("the in-process TypeDB engine panicked: task 7"),
+            "{said}"
+        );
+        assert!(said.contains("typedb/typedb/issues/8128"), "{said}");
+        assert!(said.contains("A TypeDB server exits on it"), "{said}");
+        assert!(
+            said.contains("leave one statement in each branch"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn any_other_panic_is_told_as_it_was_raised() {
+        let panic = "task 7 panicked with message \"assertion failed: num_input_variables > 0\"";
+
+        assert_eq!(
+            panicked(panic),
+            format!("the in-process TypeDB engine panicked: {panic}")
+        );
     }
 }

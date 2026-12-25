@@ -387,11 +387,11 @@ fn players_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> 
 /// within one stage TypeDB matches two `links` of a relation to two different players, so a
 /// selector that names one player would hide it from the listing.
 ///
-/// No `select` narrows the rows between the two stages. TypeDB 3.15.0 keeps the width of a
-/// row through a `select` and sizes the second stage for the variables that are left, and a
-/// join of that stage that meets several players or keys at once then indexes past its
-/// buffer: the engine panics, and a server exits. Every variable of the selector is carried
-/// into the second stage instead, which sizes it for all of them.
+/// No `select` narrows the rows between the two stages. With one, TypeDB 3.15.0 panicked on
+/// this read under some of its plans (`range end index … out of range for slice`, typedb
+/// issue 8128), and a server exits on that panic; without it the read held over thousands of
+/// plans. The branches of the `or` only check what the stage has bound: a branch that joins
+/// is the shape that issue is about.
 fn players_among<'p, R: TypeqlRelation>(
     selector: &Selector,
     players: impl Iterator<Item = &'p RolePlayer>,
