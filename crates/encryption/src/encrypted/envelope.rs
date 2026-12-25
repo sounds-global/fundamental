@@ -44,6 +44,19 @@ impl EncryptedEnvelope {
         }
     }
 
+    /// The text every stored envelope sealed under `key_id` at `key_version` contains, and no
+    /// other envelope does: its `key_id` and `key_version` members as they are written, in
+    /// their order. A store that can search text finds the values under a key with it, without
+    /// reading one.
+    ///
+    /// The member before it is base64 and holds no quote, and a quote inside a key id is
+    /// written escaped, so the text cannot occur anywhere else in an envelope.
+    #[must_use]
+    pub fn marker(key_id: &str, key_version: u32) -> String {
+        let key_id = serde_json::to_string(key_id).unwrap_or_default();
+        format!("\"key_id\":{key_id},\"key_version\":{key_version},")
+    }
+
     /// Decodes the ciphertext from base64.
     #[expect(clippy::missing_errors_doc, reason = "readability baseline")]
     pub fn decode_ciphertext(&self) -> Result<Vec<u8>, base64::DecodeError> {

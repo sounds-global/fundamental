@@ -12,9 +12,10 @@ use zeroize::Zeroizing;
 use crate::fns::length_prefixed;
 use crate::{
     ConfiguredKey, ConfiguredKeySource, DEFAULT_TRANSIT_MOUNT, Encrypted, EncryptedBytes,
-    EncryptedKeyConfig, EncryptedString, EncryptionAlgorithm, EncryptionMetadata, Encryptor,
-    EnvKeySource, EnvelopeKeySource, KeyEntry, KeyError, KeyManagerBuilder, KeyResult,
-    ROW_BOUND_FORMAT, RowBinding, SharedKeyManager, VaultKmsProvider,
+    EncryptedEnvelope, EncryptedKeyConfig, EncryptedString, EncryptionAlgorithm,
+    EncryptionMetadata, Encryptor, EnvKeySource, EnvelopeKeySource, KeyEntry, KeyError,
+    KeyManagerBuilder, KeyResult, ROW_BOUND_FORMAT, RowBinding, SealState, SharedKeyManager,
+    VaultKmsProvider, decode_envelope, encode_envelope,
 };
 
 /// Holds the encryption keys with their versions and encrypts and decrypts with them.
@@ -218,6 +219,72 @@ impl KeyManager {
             .get(key_id)
             .map(|k| k.current_version)
             .ok_or_else(|| KeyError::KeyNotFound(key_id.to_string()))
+    }
+
+    /// The text every stored envelope sealed under the current version of `key_id` contains,
+    /// and no other does: what a store that searches text is asked for, to find the values
+    /// that are not under the key without reading one.
+    ///
+    /// # Errors
+    /// [`KeyError::KeyNotFound`] when `key_id` is not held.
+    pub fn current_marker(&self, key_id: &str) -> KeyResult<String> {
+        let version = self
+            .keys
+            .get(key_id)
+            .map(|entry| entry.current_version)
+            .ok_or_else(|| KeyError::KeyNotFound(key_id.to_owned()))?;
+        Ok(EncryptedEnvelope::marker(key_id, version))
+    }
+
+    /// Where the stored envelope `stored` stands against `key_id`, the key its field names
+    /// today, read from its header alone: nothing is decrypted.
+    ///
+    /// # Errors
+    /// [`KeyError::KeyNotFound`] when `key_id` itself is not held, so nothing could be sealed
+    /// under it; [`KeyError::Serialization`] when `stored` is no envelope.
+    #[instrument(level = "trace", skip(self, stored), fields(key_id))]
+    pub fn seal_state(&self, key_id: &str, stored: &str) -> KeyResult<SealState> {
+        let current = self.current_version(key_id)?;
+        let envelope: EncryptedEnvelope = decode_envelope(stored)
+            .map_err(|error| KeyError::Serialization(format!("not an envelope: {error}")))?;
+        if envelope.key_id == key_id && envelope.key_version == current {
+            return Ok(SealState::Current);
+        }
+        let held = self
+            .keys
+            .get(&envelope.key_id)
+            .is_some_and(|entry| entry.version(envelope.key_version).is_some());
+        if held {
+            Ok(SealState::Stale)
+        } else {
+            Ok(SealState::NotHeld {
+                key_id: envelope.key_id,
+                key_version: envelope.key_version,
+            })
+        }
+    }
+
+    /// The stored envelope `stored`, opened with the held key it names and sealed again under
+    /// the current version of `key_id`, for the same `row`: the envelope to store in its place.
+    ///
+    /// The plaintext is held only for the call, and wiped when it returns. A value that is
+    /// current already is sealed again all the same, under a fresh nonce: ask
+    /// [`seal_state`](Self::seal_state) first.
+    ///
+    /// # Errors
+    /// [`KeyError::Serialization`] when `stored` is no envelope; [`KeyError::KeyNotFound`] or
+    /// [`KeyError::KeyVersionNotFound`] when the key it names, or `key_id`, is not held;
+    /// [`KeyError::Decryption`] when it does not authenticate for `row`.
+    #[instrument(level = "debug", skip(self, stored, row), fields(key_id))]
+    pub fn reseal(&self, key_id: &str, stored: &str, row: &RowBinding<'_>) -> KeyResult<String> {
+        let sealed: EncryptedBytes = decode_envelope(stored)
+            .map_err(|error| KeyError::Serialization(format!("not an envelope: {error}")))?;
+        let plaintext =
+            Zeroizing::new(self.decrypt_raw(&sealed.ciphertext, &sealed.metadata, row)?);
+        let (ciphertext, metadata) = self.encrypt_raw(key_id, &plaintext, row)?;
+        Ok(encode_envelope(&EncryptedBytes::from_encrypted(
+            ciphertext, metadata,
+        )))
     }
 
     fn generate_iv(&self, algorithm: EncryptionAlgorithm) -> KeyResult<Vec<u8>> {
@@ -1293,6 +1360,189 @@ mod outbox_seal_tests {
             )
             .expect_err("no seal key");
         assert_eq!(error.refusal(), Some(RefusalKind::KeyNotHeld));
+    }
+}
+
+#[cfg(test)]
+mod reseal_tests {
+    use super::*;
+
+    const ALGORITHM: EncryptionAlgorithm = EncryptionAlgorithm::Aes256Gcm;
+
+    fn parts() -> Vec<(&'static str, Option<Vec<u8>>)> {
+        vec![("id", Some(b"\x01row-1".to_vec()))]
+    }
+
+    /// Version 1 of `pii` and of `records`.
+    fn first() -> KeyManagerBuilder {
+        KeyManager::builder()
+            .with_local_key("pii", &[1; 32])
+            .with_local_key("records", &[2; 32])
+    }
+
+    fn built(keys: KeyManagerBuilder) -> KeyManager {
+        keys.build().expect("a key manager")
+    }
+
+    /// Versions 1 and 2 of `pii`, and version 1 of `records`.
+    fn rotated() -> KeyManager {
+        built(first().with_key_version("pii", 2, &[3; 32], ALGORITHM))
+    }
+
+    /// `secret` as `keys` stores it for the `ssn` column of the row, under `key_id`.
+    fn stored(keys: &KeyManager, key_id: &str, secret: &str) -> String {
+        let parts = parts();
+        let row = RowBinding::new("people", "ssn", &parts);
+        encode_envelope(&keys.encrypt_string(secret, key_id, &row).expect("sealed"))
+    }
+
+    fn opened(keys: &KeyManager, stored: &str) -> KeyResult<String> {
+        let parts = parts();
+        let row = RowBinding::new("people", "ssn", &parts);
+        let sealed: EncryptedString = decode_envelope(stored).expect("an envelope");
+        keys.decrypt_string(&sealed, &row)
+    }
+
+    #[test]
+    fn a_value_under_the_fields_key_and_its_current_version_is_current() {
+        let keys = rotated();
+        let value = stored(&keys, "pii", "078-05-1120");
+        assert_eq!(
+            keys.seal_state("pii", &value).expect("read"),
+            SealState::Current
+        );
+    }
+
+    #[test]
+    fn a_value_under_an_older_version_is_stale() {
+        let value = stored(&built(first()), "pii", "078-05-1120");
+        let state = rotated().seal_state("pii", &value).expect("read");
+        assert_eq!(state, SealState::Stale);
+    }
+
+    #[test]
+    fn a_value_under_another_key_id_is_stale() {
+        let keys = built(first());
+        let value = stored(&keys, "pii", "078-05-1120");
+        let state = keys.seal_state("records", &value).expect("read");
+        assert_eq!(state, SealState::Stale);
+    }
+
+    #[test]
+    fn a_value_under_a_key_or_a_version_that_is_not_held_says_which() {
+        let value = stored(&built(first()), "pii", "078-05-1120");
+        let only_records = built(KeyManager::builder().with_local_key("records", &[2; 32]));
+        let only_the_new =
+            built(KeyManager::builder().with_key_version("pii", 2, &[3; 32], ALGORITHM));
+        let not_held = SealState::NotHeld {
+            key_id: "pii".to_owned(),
+            key_version: 1,
+        };
+        assert_eq!(
+            only_records.seal_state("records", &value).expect("read"),
+            not_held
+        );
+        assert_eq!(
+            only_the_new.seal_state("pii", &value).expect("read"),
+            not_held
+        );
+    }
+
+    #[test]
+    fn the_fields_own_key_must_be_held_and_the_value_must_be_an_envelope() {
+        let keys = built(first());
+        let value = stored(&keys, "pii", "078-05-1120");
+        let no_key = keys.seal_state("absent", &value);
+        assert!(matches!(no_key, Err(KeyError::KeyNotFound(id)) if id == "absent"));
+        let no_envelope = keys.seal_state("pii", "078-05-1120");
+        assert!(matches!(no_envelope, Err(KeyError::Serialization(_))));
+        assert!(matches!(
+            keys.current_marker("absent"),
+            Err(KeyError::KeyNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_resealed_value_is_current_and_opens_without_the_old_version() {
+        let value = stored(&built(first()), "pii", "078-05-1120");
+        let keys = rotated();
+        let parts = parts();
+        let row = RowBinding::new("people", "ssn", &parts);
+
+        let resealed = keys.reseal("pii", &value, &row).expect("resealed");
+
+        assert_eq!(
+            keys.seal_state("pii", &resealed).expect("read"),
+            SealState::Current
+        );
+        let only_the_new =
+            built(KeyManager::builder().with_key_version("pii", 2, &[3; 32], ALGORITHM));
+        assert_eq!(
+            opened(&only_the_new, &resealed).expect("opened"),
+            "078-05-1120"
+        );
+        assert!(
+            opened(&only_the_new, &value).is_err(),
+            "the old value still needs version 1"
+        );
+    }
+
+    #[test]
+    fn a_value_is_resealed_under_another_key_id_for_the_same_row_only() {
+        let keys = built(first());
+        let value = stored(&keys, "pii", "078-05-1120");
+        let parts = parts();
+        let row = RowBinding::new("people", "ssn", &parts);
+
+        let resealed = keys.reseal("records", &value, &row).expect("resealed");
+        let only_records = built(KeyManager::builder().with_local_key("records", &[2; 32]));
+        assert_eq!(
+            opened(&only_records, &resealed).expect("opened"),
+            "078-05-1120"
+        );
+
+        let elsewhere = RowBinding::new("people", "passport", &parts);
+        let moved = keys.reseal("records", &value, &elsewhere);
+        assert!(matches!(moved, Err(KeyError::Decryption(_))), "{moved:?}");
+    }
+
+    #[test]
+    fn a_value_whose_key_is_not_held_is_not_resealed() {
+        let value = stored(&built(first()), "pii", "078-05-1120");
+        let only_records = built(KeyManager::builder().with_local_key("records", &[2; 32]));
+        let parts = parts();
+        let row = RowBinding::new("people", "ssn", &parts);
+        let refused = only_records.reseal("records", &value, &row);
+        assert!(matches!(refused, Err(KeyError::KeyNotFound(id)) if id == "pii"));
+    }
+
+    #[test]
+    fn the_marker_is_in_every_envelope_under_the_current_version_and_in_no_other() {
+        let old = stored(&built(first()), "pii", "078-05-1120");
+        let keys = rotated();
+        let new = stored(&keys, "pii", "078-05-1120");
+        let other = stored(&keys, "records", "078-05-1120");
+        let marker = keys.current_marker("pii").expect("held");
+
+        assert_eq!(marker, "\"key_id\":\"pii\",\"key_version\":2,");
+        assert!(new.contains(&marker), "{new}");
+        assert!(!old.contains(&marker), "{old}");
+        assert!(!other.contains(&marker), "{other}");
+    }
+
+    #[test]
+    fn a_key_id_that_spells_a_marker_does_not_match_one() {
+        let spoof = "x\",\"key_id\":\"pii\",\"key_version\":2,\"";
+        let keys = built(first().with_local_key(spoof, &[9; 32]));
+        let value = stored(&keys, spoof, "078-05-1120");
+        assert!(
+            !value.contains(&EncryptedEnvelope::marker("pii", 2)),
+            "{value}"
+        );
+        assert!(
+            value.contains(&EncryptedEnvelope::marker(spoof, 1)),
+            "{value}"
+        );
     }
 }
 

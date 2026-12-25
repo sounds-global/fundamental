@@ -5,6 +5,7 @@ mod manager;
 mod manager_builder;
 mod providers;
 mod result;
+mod seal_state;
 mod shared_manager;
 mod source;
 mod version;
@@ -14,6 +15,7 @@ pub use error::KeyError;
 pub use manager::KeyManager;
 pub use manager_builder::KeyManagerBuilder;
 pub use result::KeyResult;
+pub use seal_state::SealState;
 pub use shared_manager::SharedKeyManager;
 
 pub use providers::*;
