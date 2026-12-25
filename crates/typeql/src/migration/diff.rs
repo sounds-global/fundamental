@@ -976,7 +976,7 @@ mod tests {
     fn a_value_constraint_of_an_attribute_type_is_defined_redefined_and_undefined() {
         let one = base_with(
             "attribute nick, value string;",
-            r#"attribute nick, value string @regex("^a\\d$");"#,
+            r#"attribute nick, value string @regex("^a\d$");"#,
         );
         let other = base_with(
             "attribute nick, value string;",
@@ -985,7 +985,7 @@ mod tests {
         expect(
             &steps(BASE, &one),
             &[(
-                r#"define attribute nick value string @regex("^a\\d$");"#,
+                r#"define attribute nick value string @regex("^a\d$");"#,
                 Review,
             )],
         );
@@ -1400,6 +1400,28 @@ mod tests {
                 ("undefine age;", Destructive),
             ],
         );
+    }
+
+    #[test]
+    fn a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_models_write_it() {
+        // What a schema generated before backslashes were written once holds: the server
+        // reads `\\d` as a backslash and a `d`.
+        let doubled = base_with(
+            "attribute nick, value string;",
+            r#"attribute nick, value string @regex("^\\d+$");"#,
+        );
+        let meant = base_with(
+            "attribute nick, value string;",
+            r#"attribute nick, value string @regex("^\d+$");"#,
+        );
+        expect(
+            &steps(&doubled, &meant),
+            &[(
+                r#"redefine attribute nick value string @regex("^\d+$");"#,
+                Review,
+            )],
+        );
+        assert!(steps(&meant, &meant).is_empty());
     }
 
     /// `nick`, declared as the attribute type of an encrypted field.

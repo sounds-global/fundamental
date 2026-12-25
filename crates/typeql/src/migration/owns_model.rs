@@ -21,8 +21,9 @@ impl OwnsModel {
     /// What TypeDB applies to an ownership declared with no `@card`.
     pub(crate) const DEFAULT_CARDINALITY: Cardinality = Cardinality::OPTIONAL;
 
-    /// The ownership a model declares; refused by the category a constraint repeats.
-    pub(crate) fn of(declared: &Owns) -> Result<Self, &'static str> {
+    /// The ownership a model declares; refused by what is wrong with its constraints, as
+    /// [`Constraints::of`] says it.
+    pub(crate) fn of(declared: &Owns) -> Result<Self, String> {
         Ok(Self {
             key: declared.key,
             unique: declared.unique,

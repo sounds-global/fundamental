@@ -57,6 +57,13 @@ breaks a limit as [`TypeqlError::ValueConstraint`](crate::TypeqlError::ValueCons
 - `#[entity(range(min = 0, max = 150))]`: the value lies between the bounds; either may be
   left out.
 
+A `regex` is in the syntax of Rust's `regex` crate, and is the pattern as the regex engine
+reads it: write it as a raw string, `#[entity(regex = r"^\d{3}-\d{2}$")]`, and `\d` is a
+digit to the server too. It matches anywhere in the value unless it is anchored with `^`
+and `$`. A double quote is written bare (`r#"^"\w+"$"#`); a backslash before one
+(`\"`) does not compile, because TypeDB reads `\"` in a `@regex` as the quote alone, and
+neither does an empty pattern or one that ends in a lone backslash.
+
 # Shared attribute types
 
 A field of a plain type is stored under a type of its owner's own. A newtype that derives
@@ -516,7 +523,7 @@ envelope for an attribute it selects by itself: see
 A model that cannot be a TypeDB type does not compile, and the error says why:
 
 - **Entities**: no id, two ids or an optional id; a `Vec` field, or a type TypeDB cannot
-  hold; `unique` on an `f64`; `regex` on a number; a reserved word as a label; both
+  hold; `unique` on an `f64`; `regex` on a number, or one a `@regex` cannot hold; a reserved word as a label; both
   `domain` and `connection`.
 - **Attributes**: a field of an abstract attribute type; a subtype that holds another
   value type than its supertype; an owner's own name for a shared type.

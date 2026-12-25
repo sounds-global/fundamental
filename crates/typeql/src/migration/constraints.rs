@@ -1,6 +1,6 @@
 //! [`Constraints`]: the value constraints of an attribute type or of one ownership.
 
-use fundamental_core::model::typeql::{SealedField, StringLiteral, ValueConstraint};
+use fundamental_core::model::typeql::{RegexLiteral, SealedField, ValueConstraint};
 
 /// The value constraints in force at one place, at most one of each category, as TypeDB
 /// holds them.
@@ -17,9 +17,10 @@ pub(crate) struct Constraints {
 impl Constraints {
     /// The constraints a model declares.
     ///
-    /// Refused, by the category's name, when one category is declared twice: TypeDB holds one
-    /// annotation of each.
-    pub(crate) fn of(declared: &[ValueConstraint]) -> Result<Self, &'static str> {
+    /// Refused, by what is wrong as it follows the name of what declares them, when one
+    /// category is declared twice (TypeDB holds one annotation of each) or the literal of a
+    /// `@regex` cannot hold the pattern.
+    pub(crate) fn of(declared: &[ValueConstraint]) -> Result<Self, String> {
         let mut constraints = Self::default();
         for constraint in declared {
             let (category, taken) = match constraint {
@@ -38,8 +39,13 @@ impl Constraints {
                 _ => ("a constraint this version does not know", true),
             };
             if taken {
-                return Err(category);
+                return Err(format!("declares {category} twice"));
             }
+        }
+        if let Some(Err(refusal)) = constraints.regex.as_deref().map(RegexLiteral::check) {
+            return Err(format!(
+                "declares a `@regex` that cannot be written: {refusal}"
+            ));
         }
         Ok(constraints)
     }
@@ -50,7 +56,7 @@ impl Constraints {
         let regex = self
             .regex
             .as_deref()
-            .map(|pattern| format!("@regex({})", StringLiteral(pattern)));
+            .map(|pattern| format!("@regex({})", RegexLiteral(pattern)));
         let values = self
             .values
             .as_ref()
@@ -104,7 +110,7 @@ mod tests {
         .expect("one of each");
         assert_eq!(
             constraints.written(),
-            r#" @regex("^\\d+$") @values(1, 2) @range(0..)"#
+            r#" @regex("^\d+$") @values(1, 2) @range(0..)"#
         );
         assert!(!constraints.is_empty());
     }
@@ -112,7 +118,22 @@ mod tests {
     #[test]
     fn a_category_declared_twice_is_refused_by_its_name() {
         let twice = [ValueConstraint::Regex("a"), ValueConstraint::Regex("b")];
-        assert_eq!(Constraints::of(&twice), Err("@regex"));
+        assert_eq!(
+            Constraints::of(&twice),
+            Err("declares @regex twice".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_regex_its_literal_cannot_hold_is_refused_with_the_reason() {
+        let escaped = [ValueConstraint::Regex(r#"^\"a\"$"#)];
+        let refused = Constraints::of(&escaped).expect_err("refused");
+        assert!(
+            refused.starts_with("declares a `@regex` that cannot be written: "),
+            "{refused}"
+        );
+        assert!(refused.contains("Write the quote bare"), "{refused}");
+        assert!(Constraints::of(&[ValueConstraint::Regex("")]).is_err());
     }
 
     #[test]

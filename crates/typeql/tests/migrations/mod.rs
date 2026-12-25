@@ -20,8 +20,14 @@ use fundamental_typeql::{Query, TypeqlError, TypeqlPool};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+mod regex;
 mod sealing;
 
+pub use regex::{
+    a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
+    a_regex_with_backslashes_constrains_what_is_written_after_a_define,
+    a_regex_with_backslashes_constrains_what_is_written_after_its_migration,
+};
 pub use sealing::{
     a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_is_marked,
     a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
@@ -56,6 +62,9 @@ macro_rules! migration_cases {
             a_stored_field_that_is_no_longer_encrypted_is_refused_and_still_opens,
             a_new_encrypted_field_is_migrated_in_with_its_marker_and_takes_only_ciphertext,
             a_database_that_holds_an_encrypted_field_unmarked_drifts_until_it_is_marked,
+            a_regex_with_backslashes_constrains_what_is_written_after_a_define,
+            a_regex_with_backslashes_constrains_what_is_written_after_its_migration,
+            a_regex_stored_with_its_backslashes_doubled_is_redefined_as_the_model_means_it,
         }
 
         #[tokio::test(flavor = "multi_thread")]

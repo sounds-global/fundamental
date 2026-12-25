@@ -33,6 +33,7 @@ fn a_typedb_model_refuses_what_typedb_cannot_store() {
     cases.compile_fail("tests/compile_fail/no_entity_field_typedb_cannot_hold.rs");
     cases.compile_fail("tests/compile_fail/no_unique_double_in_an_entity.rs");
     cases.compile_fail("tests/compile_fail/no_regex_on_a_number.rs");
+    cases.compile_fail("tests/compile_fail/no_regex_typedb_would_read_otherwise.rs");
     cases.compile_fail("tests/compile_fail/no_reserved_word_as_a_label.rs");
     cases.compile_fail("tests/compile_fail/no_own_name_for_a_shared_attribute.rs");
 }

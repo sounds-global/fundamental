@@ -1,6 +1,6 @@
 //! The value constraints an attribute or a field declares: `regex`, `values` and `range`.
 
-use fundamental_core::model::typeql::StringLiteral;
+use fundamental_core::model::typeql::{RegexLiteral, StringLiteral};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::meta::ParseNestedMeta;
@@ -21,7 +21,11 @@ impl Constraints {
     /// says whether it was one of them.
     pub(super) fn take(&mut self, meta: &ParseNestedMeta<'_>) -> syn::Result<bool> {
         if meta.path.is_ident("regex") {
-            self.regex = Some(meta.value()?.parse()?);
+            let regex: LitStr = meta.value()?.parse()?;
+            // What the literal of a `@regex` cannot hold is refused here, not by the server.
+            RegexLiteral::check(&regex.value())
+                .map_err(|refusal| syn::Error::new_spanned(&regex, refusal))?;
+            self.regex = Some(regex);
         } else if meta.path.is_ident("values") {
             let content;
             parenthesized!(content in meta.input);
@@ -146,6 +150,16 @@ mod tests {
     fn a_regex_is_kept_as_its_pattern() {
         let tokens = written(&parse_quote!(#[entity(regex = "^a+$")])).expect("parsed");
         assert!(tokens.contains(r#"Regex ("^a+$")"#), "{tokens}");
+    }
+
+    #[test]
+    fn a_regex_keeps_each_backslash_and_one_that_escapes_a_quote_is_refused() {
+        let tokens = written(&parse_quote!(#[entity(regex = r"^\d{3}\.$")])).expect("parsed");
+        assert!(tokens.contains(r#"Regex (r"^\d{3}\.$")"#), "{tokens}");
+        let refused = written(&parse_quote!(#[entity(regex = r#"^\"a\"$"#)])).expect_err("refused");
+        let said = refused.to_string();
+        assert!(said.contains("Write the quote bare"), "{said}");
+        assert!(written(&parse_quote!(#[entity(regex = "")])).is_err());
     }
 
     #[test]

@@ -66,9 +66,8 @@ impl ObjectModel {
 
     fn declare(&mut self, owns: &[Owns], plays: &[Plays]) -> Result<(), String> {
         for owned in owns {
-            let model = OwnsModel::of(owned).map_err(|category| {
-                format!("its `owns {}` declares {category} twice", owned.attribute)
-            })?;
+            let model = OwnsModel::of(owned)
+                .map_err(|wrong| format!("its `owns {}` {wrong}", owned.attribute))?;
             if self
                 .owns
                 .insert(owned.attribute.to_owned(), model)

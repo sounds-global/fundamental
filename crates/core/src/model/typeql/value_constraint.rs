@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use super::string_literal::StringLiteral;
+use super::regex_literal::RegexLiteral;
 
 /// A value constraint on an attribute type, or on one ownership of it.
 ///
@@ -10,7 +10,9 @@ use super::string_literal::StringLiteral;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ValueConstraint {
-    /// `@regex`: a string must match the pattern, in the syntax of Rust's `regex` crate.
+    /// `@regex`: a string must match the pattern, in the syntax of Rust's `regex` crate. It
+    /// is the pattern as the regex engine reads it (`r"^\d+$"`), and is one a
+    /// [`RegexLiteral`] can hold.
     Regex(&'static str),
     /// `@values`: the value must be one of these, each already written as a TypeQL literal
     /// (`"draft"`, `3`).
@@ -28,7 +30,7 @@ pub enum ValueConstraint {
 impl fmt::Display for ValueConstraint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Regex(pattern) => write!(f, "@regex({})", StringLiteral(pattern)),
+            Self::Regex(pattern) => write!(f, "@regex({})", RegexLiteral(pattern)),
             Self::Values(values) => write_values(f, values),
             Self::Range { from, to } => {
                 write!(f, "@range({}..{})", from.unwrap_or(""), to.unwrap_or(""))
@@ -53,9 +55,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_regex_is_written_as_an_escaped_string() {
+    fn a_regex_is_written_as_typedb_reads_it_with_each_backslash_once() {
         let regex = ValueConstraint::Regex(r"^\d+$");
-        assert_eq!(regex.to_string(), r#"@regex("^\\d+$")"#);
+        assert_eq!(regex.to_string(), r#"@regex("^\d+$")"#);
+        let quoted = ValueConstraint::Regex(r#"^"\w+"$"#);
+        assert_eq!(quoted.to_string(), r#"@regex("^\"\w+\"$")"#);
     }
 
     #[test]

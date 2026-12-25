@@ -465,7 +465,10 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
 /// - `#[attribute(sub(Supertype))]` — the type is a subtype of `Supertype`, another derived
 ///   attribute, abstract or not. Checked while the crate compiles: both hold the same value
 ///   type, and an abstract type has an abstract supertype.
-/// - `#[attribute(regex = "…")]` — a string must match the pattern.
+/// - `#[attribute(regex = "…")]` — a string must match the pattern, written as the regex
+///   engine reads it (`regex = r"^\d+$"`). An empty pattern, one that ends in a lone backslash
+///   and a backslash before a double quote do not compile: TypeDB reads `\"` in a `@regex`
+///   as the quote alone, so write the quote bare.
 /// - `#[attribute(values("a", "b"))]` — the value is one of these.
 /// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
 ///   be left out.
@@ -668,7 +671,9 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// - `#[entity(unique)]` — no two entities share a value.
 /// - `#[entity(name = "…")]` on a field — the label of its attribute type.
 /// - `#[entity(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
-///   this entity owns.
+///   this entity owns. A `regex` is the pattern as the regex engine reads it
+///   (`regex = r"^\d{3}-\d{2}$"`), and is held to what
+///   [`#[attribute(regex = "…")]`](macro@Attribute) is.
 /// - `#[entity(encrypted)]`, `#[entity(encrypted = "…")]` on a field of a secret type — the id
 ///   of the key it is sealed under, `"default"` without one.
 ///
@@ -828,7 +833,7 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// - `#[relation(unique)]` — no two relations share a value.
 /// - `#[relation(name = "…")]` on an owned field — the label of its attribute type.
 /// - `#[relation(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
-///   this relation owns.
+///   this relation owns, as on an entity's field.
 /// - `#[relation(encrypted)]`, `#[relation(encrypted = "…")]` on an owned field of a secret type
 ///   — the id of the key it is sealed under, `"default"` without one.
 ///

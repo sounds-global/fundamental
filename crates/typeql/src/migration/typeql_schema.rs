@@ -292,7 +292,7 @@ impl TypeqlSchema {
     /// # Errors
     /// [`TypeqlMigrationError::Reserved`] for a label under
     /// [`RESERVED_PREFIX`], and [`TypeqlMigrationError::InvalidSchema`] when a label cannot
-    /// be one, one label is declared two ways, a type names one that is not registered (its
+    /// be one, one label is declared two ways, a `@regex` is one its literal cannot hold, a type names one that is not registered (its
     /// supertype, an attribute it owns, a role it plays or specialises), supertypes form a
     /// cycle, a relation has no role, a label is both declared and retired or renamed
     /// away, a label ciphertexts are bound to is renamed, or a function's definition is not TypeQL, is registered twice under one name, or
@@ -300,9 +300,8 @@ impl TypeqlSchema {
     pub fn model(&self) -> Result<SchemaModel, TypeqlMigrationError> {
         let mut model = SchemaModel::default();
         for attribute in &self.attributes {
-            let declared = AttributeModel::of(attribute).map_err(|category| {
-                invalid(attribute.label, format!("it declares {category} twice"))
-            })?;
+            let declared = AttributeModel::of(attribute)
+                .map_err(|wrong| invalid(attribute.label, format!("it {wrong}")))?;
             usable(attribute.label, model.objects.contains_key(attribute.label))?;
             let known = model
                 .attributes
@@ -930,6 +929,26 @@ mod tests {
         let (label, reason) = invalid_in(&schema().attribute_type(twice));
         assert_eq!(label, "code");
         assert!(reason.contains("@regex twice"), "{reason}");
+    }
+
+    #[test]
+    fn a_regex_registered_by_hand_that_typeql_cannot_write_is_refused() {
+        let escaped = AttributeType {
+            label: "code",
+            constraints: &[ValueConstraint::Regex(r#"^\"\d+\"$"#)],
+            ..NAME
+        };
+        let refused = schema()
+            .attribute_type(escaped)
+            .model()
+            .expect_err("refused");
+        assert_eq!(refused.error_code(), "TYPEQL_MIG_001");
+        let (label, reason) = invalid_in(&schema().attribute_type(escaped));
+        assert_eq!(label, "code");
+        assert!(
+            reason.starts_with("it declares a `@regex` that cannot be written"),
+            "{reason}"
+        );
     }
 
     #[test]

@@ -247,7 +247,8 @@ fn not_modelled(annotation: &Annotation, label: &str) -> TypeqlMigrationError {
 fn constrain(constraints: &mut Constraints, annotation: &Annotation) -> bool {
     match annotation {
         Annotation::Regex(regex) => {
-            let pattern = regex.regex.unescape().unwrap_or_else(|_| {
+            // As the server reads it: `\"` is a quote and every other backslash stays.
+            let pattern = regex.regex.unescape_regex().unwrap_or_else(|_| {
                 let quoted = regex.regex.value.as_str();
                 quoted
                     .get(1..quoted.len().saturating_sub(1))
@@ -312,7 +313,7 @@ mod tests {
 attribute person-id,
  value string;
 attribute email @independent,
- value string @regex("^.+@.+\\d*$");
+ value string @regex("^.+@.+\d*\"?$");
 attribute stage,
  value string @values("draft", "live");
 attribute age,
@@ -354,7 +355,7 @@ relation fathership,
         let email = &model.attributes["email"];
         assert!(email.independent);
         assert_eq!(email.value, Some(ValueType::String));
-        assert_eq!(email.constraints.regex.as_deref(), Some(r"^.+@.+\d*$"));
+        assert_eq!(email.constraints.regex.as_deref(), Some(r#"^.+@.+\d*"?$"#));
         let page_id = &model.attributes["page-id"];
         assert_eq!(
             (page_id.sub.as_deref(), page_id.value),
@@ -396,11 +397,13 @@ relation fathership,
         let written = model.to_string();
         assert!(typeql::parse_query(&written).is_ok(), "{written}");
         assert_eq!(parse_schema(&written).expect("parsed again"), model);
-        assert!(
-            written
-                .contains(r#"  attribute email @independent, value string @regex("^.+@.+\\d*$");"#),
-            "{written}"
+        // The pattern as the regex engine reads it: one backslash, and the quote bare.
+        assert_eq!(
+            model.attributes["email"].constraints.regex.as_deref(),
+            Some(r#"^.+@.+\d*"?$"#)
         );
+        let email = r#"  attribute email @independent, value string @regex("^.+@.+\d*\"?$");"#;
+        assert!(written.contains(email), "{written}");
         assert!(
             written.contains(
                 "  entity person, sub party, owns age @card(0..1) @range(0..120), owns email \

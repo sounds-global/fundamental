@@ -31,8 +31,9 @@ impl AttributeModel {
         }
     }
 
-    /// The attribute type a model declares; refused by the category a constraint repeats.
-    pub(crate) fn of(declared: &AttributeType) -> Result<Self, &'static str> {
+    /// The attribute type a model declares; refused by what is wrong with its constraints,
+    /// as [`Constraints::of`] says it.
+    pub(crate) fn of(declared: &AttributeType) -> Result<Self, String> {
         let constraints = Constraints::of(declared.constraints)?;
         let says_value = declared.sub.is_none() || !constraints.is_empty();
         Ok(Self {

@@ -1,0 +1,11 @@
+error: a regex cannot hold a backslash that escapes a double quote: TypeDB reads `\"` in a `@regex` as the quote alone. Write the quote bare, which means the same to the regex
+ --> tests/compile_fail/no_regex_typedb_would_read_otherwise.rs:8:21
+  |
+8 | #[attribute(regex = r#"^\"\w+\"$"#)]
+  |                     ^^^^^^^^^^^^^^
+
+error: a regex cannot end in a backslash that escapes nothing
+  --> tests/compile_fail/no_regex_typedb_would_read_otherwise.rs:15:22
+   |
+15 |     #[entity(regex = r"^\d+\")]
+   |                      ^^^^^^^^
