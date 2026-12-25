@@ -91,6 +91,20 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- TypeDB models, typed further. Relations are addressed with types: `TypeqlRelation::Identity`
+  (`ByKey<Id>` / `ByPlayers`) and generated `Roles` handles, as
+  `of_player(|roles| roles.employee, &id)`; relation subtypes with specialised roles are stored,
+  found, updated and deleted through the relation repository. A subtype's query handle exposes
+  its supertypes' fields and traversals, `all_as::<Enum>()` reads a supertype as a
+  `#[derive(Subtypes)]` enum, and `Subtypes` works for relations. `#[derive(Attribute)]` newtypes
+  and `#[derive(Identifier)]` ids are ordered, searched and summed in typed queries as the value
+  they wrap (`ValueNewtype`), and ids serve as `#[entity(id)]`, `#[relation(id)]` and role-field
+  types. `was`, `retired(owns = […], roles = […])`, role `was` and field `was` on a model are
+  forwarded to migrations as `TypeChanges`, and attribute supertypes are registered from a
+  model's `ATTRIBUTE_ANCESTORS`. `#[entity(domain = "…")]` and `#[entity(connection = Type)]`,
+  and the same on `#[relation(...)]`, route a model to a named connection. A concrete attribute
+  type may have subtypes and a concrete relation may relate an abstract role, as TypeDB 3.15
+  allows.
 - `fun migrate` runs TypeDB migrations. An app's migrate binary declares
   `migrate_main!(…, typeql = (<connection>, <schema fn>))`, where the function returns the
   `TypeqlSchema` its `tests/migrations.rs` generates from, and enables `fundamental`'s `typeql`
