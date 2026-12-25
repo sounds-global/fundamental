@@ -70,6 +70,16 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             const VALUE_TYPE: #typeql::ValueType = #value_type;
             const SHARED: ::core::option::Option<#typeql::AttributeType> =
                 ::core::option::Option::Some(<Self as #core::model::TypeqlAttribute>::TYPE);
+
+            fn to_value(&self) -> #typeql::Value {
+                #typeql::AttributeValue::to_value(&self.0)
+            }
+
+            fn from_value(
+                value: #typeql::Value,
+            ) -> ::core::result::Result<Self, #typeql::ValueRefusal> {
+                <#inner as #typeql::AttributeValue>::from_value(value).map(Self)
+            }
         }
 
         #regex_check

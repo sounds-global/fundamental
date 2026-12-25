@@ -6,7 +6,6 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 #![warn(rustdoc::all)]
 
-#[cfg(not(feature = "std"))]
 extern crate alloc;
 
 mod sealed {

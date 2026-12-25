@@ -141,6 +141,39 @@ impl<'a> EntityField<'a> {
         }
     }
 
+    /// The statement that hands this field's values, under the label `owns[index]` gives it,
+    /// to `visit`.
+    pub(super) fn visit(&self, core: &TokenStream, index: usize) -> TokenStream {
+        let field = self.ident;
+        let label = quote!(<Self as #core::model::TypeqlEntity>::TYPE.owns[#index].attribute);
+        let to_value = quote!(#core::model::typeql::OwnedField::to_value);
+        match self.shape {
+            FieldShape::One(_) => quote!(visit(#label, #to_value(&self.#field));),
+            FieldShape::Optional(_) => quote! {
+                if let ::core::option::Option::Some(value) = &self.#field {
+                    visit(#label, #to_value(value));
+                }
+            },
+            FieldShape::Set(_) => quote! {
+                for value in &self.#field {
+                    visit(#label, #to_value(value));
+                }
+            },
+        }
+    }
+
+    /// The field initialiser that takes this field's values from `owned`.
+    pub(super) fn taken(&self, core: &TokenStream, index: usize) -> TokenStream {
+        let field = self.ident;
+        let label = quote!(<Self as #core::model::TypeqlEntity>::TYPE.owns[#index].attribute);
+        let method = match self.shape {
+            FieldShape::One(_) => quote!(one),
+            FieldShape::Optional(_) => quote!(optional),
+            FieldShape::Set(_) => quote!(set),
+        };
+        quote!(#field: owned.#method(#label)?)
+    }
+
     /// The compile-time checks of what only the field's type can say.
     pub(super) fn checks(&self, core: &TokenStream, entity: &Ident) -> TokenStream {
         let owned = self.owned_field(core);

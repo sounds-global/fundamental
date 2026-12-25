@@ -26,7 +26,10 @@ The first public release.
   TypeQL constraints of the same names, and `name = "…"` gives a label. A `Vec` field, a type TypeDB
   has no value type for, a missing or second id, a unique `double`, a `regex` on a number and a
   label TypeQL would not take are each refused when the model compiles.
-  `fundamental_core::model::typeql::AttributeValue` names the Rust types an attribute can hold.
+  `fundamental_core::model::typeql::AttributeValue` names the Rust types an attribute can hold. A
+  derived entity hands out every value it owns as a `Value` under its attribute type's label
+  (`each_owned`) and is read back from them (`from_owned`), refusing with a `DecodeRefusal` what
+  the model cannot hold.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no

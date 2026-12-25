@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use fundamental_core::Model;
-use fundamental_core::model::typeql::{Cardinality, OwnedField, ValueConstraint, ValueType};
+use fundamental_core::model::typeql::{
+    Cardinality, DecodeRefusal, OwnedField, OwnedValues, Value, ValueConstraint, ValueType,
+};
 use fundamental_core::model::{TypeqlAttribute, TypeqlEntity};
 use fundamental_macros::{Attribute, Entity};
 use uuid::Uuid;
@@ -227,6 +229,65 @@ fn what_the_derives_declare_is_valid_typeql() {
     defined(
         &[Person::TYPE.to_string(), BlogPost::TYPE.to_string()],
         &attributes,
+    );
+}
+
+/// Ada, with every kind of field filled in.
+fn ada() -> Person {
+    Person {
+        id: Uuid::from_u128(7),
+        name: "Ada".to_owned(),
+        nickname: Some("Countess".to_owned()),
+        tags: BTreeSet::from(["maths".to_owned(), "engines".to_owned()]),
+        email: Email("ada@example.com".to_owned()),
+        age: None,
+        score: Score(99),
+    }
+}
+
+/// What `person` owns, as TypeDB would return it.
+fn owned_by(person: &Person) -> Vec<(String, Value)> {
+    let mut owned = Vec::new();
+    person.each_owned(&mut |label, value| owned.push((label.to_owned(), value)));
+    owned
+}
+
+#[test]
+fn an_entity_hands_out_every_value_it_owns_under_its_label() {
+    let owned = owned_by(&ada());
+    let labels: Vec<&str> = owned.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "person-id",
+            "person-name",
+            "person-nickname",
+            "person-tags",
+            "person-tags",
+            "email",
+            "ranking"
+        ],
+        "an absent `age` owns nothing, and each tag is one value"
+    );
+    assert_eq!(owned[5].1, Value::String("ada@example.com".to_owned()));
+    assert_eq!(owned[6].1, Value::Integer(99));
+}
+
+#[test]
+fn an_entity_is_read_back_from_what_it_owns() {
+    let mut owned = owned_by(&ada());
+    owned.reverse();
+    let read = Person::from_owned(OwnedValues::new(owned)).expect("decoded");
+    assert_eq!(owned_by(&read), owned_by(&ada()));
+}
+
+#[test]
+fn an_entity_missing_a_required_value_is_refused() {
+    let mut owned = owned_by(&ada());
+    owned.retain(|(label, _)| label != "email");
+    assert_eq!(
+        Person::from_owned(OwnedValues::new(owned)).err(),
+        Some(DecodeRefusal::Missing { attribute: "email" })
     );
 }
 

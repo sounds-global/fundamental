@@ -38,12 +38,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let id = the_id(input, &fields)?;
 
     let core = core_path();
-    let typeql = quote!(#core::model::typeql);
     let type_name = name.to_string();
-    let id_ident = id.ident;
-    let id_type = &id.field.ty;
-    let owns = fields.iter().map(|field| field.owns(&core));
-    let attributes = fields.iter().map(|field| field.attribute_type(&core));
+    let entity = entity_impl(name, &label, &fields, id, &core);
     let checks = fields.iter().map(|field| field.checks(&core, name));
 
     Ok(quote! {
@@ -53,6 +49,37 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
         impl #core::model::BoundTo<#core::model::TypeqlDb> for #name {}
 
+        #entity
+
+        const _: () = {
+            #(#checks)*
+        };
+    })
+}
+
+/// The `TypeqlEntity` impl of `name`: its type, and its values out and back in.
+fn entity_impl(
+    name: &syn::Ident,
+    label: &str,
+    fields: &[EntityField<'_>],
+    id: &EntityField<'_>,
+    core: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let typeql = quote!(#core::model::typeql);
+    let id_ident = id.ident;
+    let id_type = &id.field.ty;
+    let owns = fields.iter().map(|field| field.owns(core));
+    let attributes = fields.iter().map(|field| field.attribute_type(core));
+    let visits = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| field.visit(core, index));
+    let takes = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| field.taken(core, index));
+
+    quote! {
         impl #core::model::TypeqlEntity for #name {
             type Id = #id_type;
 
@@ -69,12 +96,18 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             };
 
             const ATTRIBUTES: &'static [#typeql::AttributeType] = &[#(#attributes),*];
-        }
 
-        const _: () = {
-            #(#checks)*
-        };
-    })
+            fn each_owned(&self, visit: &mut dyn ::core::ops::FnMut(&'static str, #typeql::Value)) {
+                #(#visits)*
+            }
+
+            fn from_owned(
+                mut owned: #typeql::OwnedValues,
+            ) -> ::core::result::Result<Self, #typeql::DecodeRefusal> {
+                ::core::result::Result::Ok(Self { #(#takes),* })
+            }
+        }
+    }
 }
 
 /// The named fields of a struct with no generics, which is what an entity is.
