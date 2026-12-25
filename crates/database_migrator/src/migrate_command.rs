@@ -33,8 +33,8 @@ pub enum MigrateCommand {
         reason: String,
     },
     /// Count, per model, the stored rows or instances that hold a value not under its field's
-    /// current key, and refuse while there is one
-    /// ([`ResealModels`](crate::ResealModels)). Nothing is written.
+    /// current key, and refuse while there is one (`ResealModels`, with an engine that seals).
+    /// Nothing is written.
     Stale(KeysArgs),
     /// Seal every such value again under its field's current key, and refuse unless every
     /// model's run was clean.
