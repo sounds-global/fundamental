@@ -137,6 +137,66 @@
 //! A snapshot written before bindings were recorded has none to compare with: the next
 //! generated migration records what the models declare then, and a binding changed in that
 //! same step is not refused. Regenerate the snapshot before changing a bound column.
+//!
+//! # On YCQL
+//!
+//! A YCQL model converts a column in place and rebinds its rows with the same attributes and
+//! the same repository calls, and is refused the same changes. What differs is where the
+//! state is kept and who holds the models to it.
+//!
+//! YCQL has no check constraint, matches no pattern, and keeps no table metadata a client
+//! can write (YugabyteDB accepts `WITH comment = '…'` and stores nothing), and its
+//! migrations are written by hand, so there is neither a marker nor a snapshot. The
+//! migrator keeps a **record** of each model's table instead ([`SealRecord`]): which
+//! columns hold envelopes, all or some, what the ciphertexts are sealed to, and a rebinding
+//! under way. It is one row a table of `_fundamental_seal_records`, in the keyspace it
+//! describes, replaced by a conditional write that names the record it read.
+//!
+//! Every migrate run compares each registered model with its table's record before it
+//! applies any file ([`SealStep`]), and `migrate check` makes the same comparison:
+//!
+//! | Refused | On YSQL | On YCQL ([`SealRefusal`]) |
+//! |---|---|---|
+//! | a stored column plain to encrypted, or back, in one step | `MIGRATE_025` | `MIGRATE_030` |
+//! | `sealing` removed while a plain value is left | `MIGRATE_026` | `MIGRATE_031` |
+//! | `unsealing` removed while an envelope is left | `MIGRATE_027` | `MIGRATE_032` |
+//! | the bound columns changed with no rebinding | `MIGRATE_028` | `MIGRATE_033` |
+//! | `rebinding` removed while a row is sealed to the columns before | `MIGRATE_029` | `MIGRATE_034` |
+//! | a table with no record whose column, declared encrypted, holds plain text | | `MIGRATE_035` |
+//!
+//! - **No migration file is written for a step.** Deploying the model with `sealing`,
+//!   `unsealing` or `rebinding`, and deploying it without, is the step: the migrate run of
+//!   that deploy records it. Until it has run, `migrate check` names the table as one whose
+//!   record the next run writes, and refuses as it does for an unapplied file.
+//! - **The step out of a transition is counted by the migrator.** Before it records that a
+//!   sealing, an unsealing or a rebinding ended, it reads the whole table, the columns in
+//!   question alone, a page at a time, and refuses while a value is left in its old form.
+//!   Every row crosses the wire once on that run; other runs count nothing. `stored_plain`,
+//!   `stored_sealed`, `rebind_pending` and `stale` read the whole table the same way. A
+//!   refused run applied nothing: convert what is left and migrate again.
+//! - **Nothing in the store enforces the record.** On YSQL the marker refuses a plain value
+//!   in an encrypted column for good. On YCQL, code from before the transition that is
+//!   still running after it ended writes its old form unhindered: a plain value in an
+//!   encrypted column is then refused when it is read, and an envelope in a plain column
+//!   is handed out as the value. The count is made once, when the step is taken; have no
+//!   such code left by then.
+//! - **Only the migrate run is held to it.** A model change cannot ride a migration file
+//!   past the rules, which are checked against the models before any file applies. A
+//!   statement run beside the migrator (`ycqlsh`, another tool) is not seen: one that
+//!   drops a bound column, or rewrites a bound column's value, leaves ciphertexts that
+//!   never open, as on YSQL for a value written outside the model. One that deletes a
+//!   table's record makes the table adopted again.
+//! - **A keyspace from before the records is adopted** by its next migrate run: each table
+//!   is recorded as its model declares it then. A column declared encrypted is read first,
+//!   and the run refuses while it holds a value that is no envelope (`MIGRATE_035`), so a
+//!   field that became encrypted in that same release is caught. That one run reads every
+//!   encrypted column of every table once. Two things no record says
+//!   and nothing refuses in that one run: a field that stopped being encrypted, and a
+//!   change of the bound columns. Deploy the release that adopts with the models as they
+//!   were, then change them.
+//!
+//! A column added by the run's own files holds no value yet and may be declared either way.
+//! `unsealing` is not for an `Option` on YCQL, where an encrypted column is never null.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,6 +204,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
 use fundamental_core::model::sql::Rebinding;
+
+#[cfg(doc)]
+use crate::migration::{SealRecord, SealRefusal, SealStep};
 use fundamental_core::model::sql::{Level, Lint, SealedColumn, ShardKind};
 
 use crate::migration::render::{
