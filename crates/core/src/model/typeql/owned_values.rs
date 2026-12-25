@@ -94,17 +94,24 @@ impl OwnedValues {
             .map(|(_, value)| value)
     }
 
-    /// Opens `stored`, the ciphertext read for `field`.
-    fn open<T: Sealable>(&self, field: &SealedField, stored: Value) -> Result<T, DecodeRefusal> {
+    /// The text of `stored`, the value read for `field`, which is stored as a string.
+    fn text(field: &SealedField, stored: Value) -> Result<String, DecodeRefusal> {
+        match stored {
+            Value::String(text) => Ok(text),
+            other => Err(DecodeRefusal::Value {
+                attribute: field.attribute,
+                refusal: ValueRefusal::Mismatch {
+                    expected: ValueType::String,
+                    found: other.value_type(),
+                },
+            }),
+        }
+    }
+
+    /// The plaintext of `stored`, the envelope read for `field`.
+    fn opened(&self, field: &SealedField, stored: &str) -> Result<Vec<u8>, DecodeRefusal> {
         let attribute = field.attribute;
         let sealed = |refusal| DecodeRefusal::Sealed { attribute, refusal };
-        let value = |refusal| DecodeRefusal::Value { attribute, refusal };
-        let Value::String(stored) = stored else {
-            return Err(value(ValueRefusal::Mismatch {
-                expected: ValueType::String,
-                found: stored.value_type(),
-            }));
-        };
         let opener = self
             .opener
             .as_ref()
@@ -113,8 +120,109 @@ impl OwnedValues {
             .key
             .and_then(|key| self.peek(key))
             .ok_or_else(|| sealed(SealRefusal::NoKey))?;
-        let plaintext = opener.open(field, key, &stored).map_err(sealed)?;
-        T::from_plaintext(plaintext).map_err(value)
+        opener.open(field, key, stored).map_err(sealed)
+    }
+
+    /// Opens `stored`, the ciphertext read for `field`.
+    fn open<T: Sealable>(&self, field: &SealedField, stored: Value) -> Result<T, DecodeRefusal> {
+        let attribute = field.attribute;
+        let plaintext = self.opened(field, &Self::text(field, stored)?)?;
+        T::from_plaintext(plaintext).map_err(|refusal| DecodeRefusal::Value { attribute, refusal })
+    }
+
+    /// The bytes `stored` stands for, read for `field` while it is in transition: what an
+    /// envelope opens to, and the text itself when it is none.
+    fn either(&self, field: &SealedField, stored: Value) -> Result<Vec<u8>, DecodeRefusal> {
+        let text = Self::text(field, stored)?;
+        if SealedField::is_envelope(&text) {
+            self.opened(field, &text)
+        } else {
+            Ok(text.into_bytes())
+        }
+    }
+
+    /// Takes the one value stored under `field`, refusing several.
+    fn take_single(&mut self, field: &SealedField) -> Result<Option<Value>, DecodeRefusal> {
+        let mut stored = self.take_raw(field.attribute);
+        if stored.len() > 1 {
+            return Err(DecodeRefusal::TooMany {
+                attribute: field.attribute,
+                found: stored.len(),
+            });
+        }
+        Ok(stored.pop())
+    }
+
+    /// Takes the one value of a required field that is being encrypted in place (`sealing`):
+    /// an envelope is opened, and anything else is the secret itself.
+    ///
+    /// What is stored is an envelope exactly when [`SealedField::is_envelope`] says so. A
+    /// plain value needs nothing to open it, so it is read with no key manager too.
+    ///
+    /// # Errors
+    /// [`DecodeRefusal`] when none or several are owned, or an envelope does not open: see
+    /// [`SealRefusal`].
+    pub fn sealing_one<T: Sealable>(&mut self, field: &SealedField) -> Result<T, DecodeRefusal> {
+        self.sealing_optional(field)?.ok_or(DecodeRefusal::Missing {
+            attribute: field.attribute,
+        })
+    }
+
+    /// Takes the value of an optional field that is being encrypted in place, if one is
+    /// owned: as [`sealing_one`](Self::sealing_one) reads it.
+    ///
+    /// # Errors
+    /// [`DecodeRefusal`] when several are owned, or an envelope does not open.
+    pub fn sealing_optional<T: Sealable>(
+        &mut self,
+        field: &SealedField,
+    ) -> Result<Option<T>, DecodeRefusal> {
+        let attribute = field.attribute;
+        let Some(stored) = self.take_single(field)? else {
+            return Ok(None);
+        };
+        T::from_plaintext(self.either(field, stored)?)
+            .map(Some)
+            .map_err(|refusal| DecodeRefusal::Value { attribute, refusal })
+    }
+
+    /// Takes the one value of a required field that is being decrypted in place
+    /// (`unsealing`): an envelope is opened, and anything else is the value itself.
+    ///
+    /// # Errors
+    /// [`DecodeRefusal`] when none or several are owned, an envelope does not open, or what
+    /// it opens to is not a `T`.
+    pub fn unsealing_one<T: OwnedField>(
+        &mut self,
+        field: &SealedField,
+    ) -> Result<T, DecodeRefusal> {
+        self.unsealing_optional(field)?
+            .ok_or(DecodeRefusal::Missing {
+                attribute: field.attribute,
+            })
+    }
+
+    /// Takes the value of an optional field that is being decrypted in place, if one is
+    /// owned: as [`unsealing_one`](Self::unsealing_one) reads it.
+    ///
+    /// # Errors
+    /// [`DecodeRefusal`] when several are owned, an envelope does not open, or what it opens
+    /// to is not a `T`.
+    pub fn unsealing_optional<T: OwnedField>(
+        &mut self,
+        field: &SealedField,
+    ) -> Result<Option<T>, DecodeRefusal> {
+        let attribute = field.attribute;
+        let value = |refusal| DecodeRefusal::Value { attribute, refusal };
+        let Some(stored) = self.take_single(field)? else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(self.either(field, stored)?).map_err(|_| {
+            value(ValueRefusal::Malformed {
+                expected: "UTF-8 text, once decrypted",
+            })
+        })?;
+        T::from_value(Value::String(text)).map(Some).map_err(value)
     }
 
     /// Takes and opens the one value of a required encrypted field.
@@ -136,15 +244,7 @@ impl OwnedValues {
         &mut self,
         field: &SealedField,
     ) -> Result<Option<T>, DecodeRefusal> {
-        let mut stored = self.take_raw(field.attribute);
-        if stored.len() > 1 {
-            return Err(DecodeRefusal::TooMany {
-                attribute: field.attribute,
-                found: stored.len(),
-            });
-        }
-        stored
-            .pop()
+        self.take_single(field)?
             .map(|stored| self.open(field, stored))
             .transpose()
     }
@@ -324,6 +424,113 @@ mod tests {
             owned.sealed_one::<Ssn>(&SSN).map(|_| ()),
             Err(DecodeRefusal::Missing {
                 attribute: "person-ssn"
+            })
+        );
+    }
+
+    /// What the marker of an encrypted field takes for an envelope.
+    const ENVELOPE: &str = r#"{"ciphertext":"QUJD","key_id":"default","key_version":1}"#;
+
+    /// Opens every envelope to `078`, and fails on anything else.
+    struct Opens;
+
+    impl OpenSealed for Opens {
+        fn open(
+            &self,
+            _field: &SealedField,
+            _key: &Value,
+            stored: &str,
+        ) -> Result<Vec<u8>, SealRefusal> {
+            if stored == ENVELOPE {
+                Ok(b"078".to_vec())
+            } else {
+                Err(SealRefusal::Decrypt)
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_being_encrypted_reads_an_envelope_by_opening_it_and_plain_text_as_it_is() {
+        let mut envelope = sealed(ENVELOPE).opened_by(Arc::new(Opens));
+        let ssn = envelope.sealing_one::<Ssn>(&SSN).expect("opened");
+        assert_eq!(ssn.expose(), "078");
+        let mut plain = sealed("078-05-1120").opened_by(Arc::new(Opens));
+        let ssn = plain.sealing_optional::<Ssn>(&SSN).expect("taken");
+        assert_eq!(
+            ssn.map(|ssn| ssn.expose_owned()),
+            Some("078-05-1120".into())
+        );
+    }
+
+    #[test]
+    fn a_field_being_decrypted_reads_an_envelope_by_opening_it_and_plain_text_as_it_is() {
+        let mut envelope = sealed(ENVELOPE).opened_by(Arc::new(Opens));
+        assert_eq!(envelope.unsealing_one::<String>(&SSN), Ok("078".into()));
+        let mut plain = sealed("078-05-1120").opened_by(Arc::new(Opens));
+        assert_eq!(
+            plain.unsealing_optional::<String>(&SSN),
+            Ok(Some("078-05-1120".into()))
+        );
+    }
+
+    #[test]
+    fn a_field_in_transition_needs_what_opens_an_envelope_only_for_an_envelope() {
+        let mut plain = sealed("078-05-1120");
+        let ssn = plain
+            .sealing_one::<Ssn>(&SSN)
+            .expect("plain text needs no key");
+        assert_eq!(ssn.expose(), "078-05-1120");
+        assert_eq!(
+            sealed("plain").unsealing_one::<String>(&SSN),
+            Ok("plain".into())
+        );
+        let no_key_manager = Err(DecodeRefusal::Sealed {
+            attribute: "person-ssn",
+            refusal: SealRefusal::NoKeyManager,
+        });
+        assert_eq!(
+            sealed(ENVELOPE).sealing_one::<Ssn>(&SSN).map(|_| ()),
+            no_key_manager
+        );
+        assert_eq!(
+            sealed(ENVELOPE).unsealing_one::<String>(&SSN).map(|_| ()),
+            no_key_manager
+        );
+    }
+
+    #[test]
+    fn what_starts_as_an_envelope_and_does_not_open_is_refused_and_never_read_as_plain_text() {
+        let lookalike = r#"{"ciphertext":"QUJD","key_id":"no such key"}"#;
+        let mut owned = sealed(lookalike).opened_by(Arc::new(Opens));
+        assert_eq!(
+            owned.sealing_one::<Ssn>(&SSN).map(|_| ()),
+            Err(DecodeRefusal::Sealed {
+                attribute: "person-ssn",
+                refusal: SealRefusal::Decrypt
+            })
+        );
+    }
+
+    #[test]
+    fn a_field_in_transition_holds_one_value_or_none() {
+        let mut none = owned().opened_by(Arc::new(Opens));
+        assert!(matches!(none.sealing_optional::<Ssn>(&SSN), Ok(None)));
+        assert_eq!(none.unsealing_optional::<String>(&SSN), Ok(None));
+        assert_eq!(
+            none.unsealing_one::<String>(&SSN),
+            Err(DecodeRefusal::Missing {
+                attribute: "person-ssn"
+            })
+        );
+        let tags = SealedField {
+            attribute: "person-tags",
+            ..SSN
+        };
+        assert_eq!(
+            owned().unsealing_optional::<String>(&tags),
+            Err(DecodeRefusal::TooMany {
+                attribute: "person-tags",
+                found: 2
             })
         );
     }

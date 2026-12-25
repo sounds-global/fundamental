@@ -4,7 +4,7 @@ use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
     AttributeType, DecodeRefusal, EntityType, OwnedValues, RelationType, RolePlayer, RolePlayers,
-    SealedField, SoftDelete, TypeChanges, Value,
+    SealedField, SoftDelete, Transition, TypeChanges, Value,
 };
 
 /// Extension trait for models stored as TypeDB relations.
@@ -60,7 +60,8 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// struct, a field or a role, and `retired(owns = [...], roles = [...])`.
     const CHANGES: TypeChanges = TypeChanges::NONE;
 
-    /// The labels of the attribute types this relation's own encrypted fields are stored under.
+    /// The labels of the attribute types this relation's own encrypted fields are stored under,
+    /// those being encrypted or decrypted in place among them.
     /// A ciphertext is bound to its attribute's label and to the label of this type, so a
     /// migration renames neither while this is not empty.
     const SEALED: &'static [&'static str] = &[];
@@ -125,8 +126,18 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// Calls `visit` with every encrypted field an instance holds, and what each is sealed
     /// under today: a subtype hands out its supertype's, under the supertype's label, then its
     /// own. It names the fields [`each_sealed`](Self::each_sealed) hands the plaintext of,
-    /// without an instance: what a reseal reads the stored envelopes by.
+    /// without an instance: what a reseal reads the stored envelopes by. A field in
+    /// transition is not among them: see
+    /// [`each_field_in_transition`](Self::each_field_in_transition).
     fn each_sealed_field(visit: &mut dyn FnMut(&SealedField)) {
+        let _ = visit;
+    }
+
+    /// Calls `visit` with every field an instance holds that is being encrypted or decrypted
+    /// where it is stored (`sealing`, `unsealing`), what its envelopes are bound to, and which
+    /// way it goes: a subtype hands out its supertype's, under the supertype's label, then its
+    /// own. It is what the run that converts the stored values reads them by.
+    fn each_field_in_transition(visit: &mut dyn FnMut(&SealedField, Transition)) {
         let _ = visit;
     }
 
