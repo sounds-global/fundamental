@@ -1008,6 +1008,13 @@ pub fn derive_subtypes(input: TokenStream) -> TokenStream {
 /// # Attributes
 /// - `#[identifier(generate = "uuid_v4" | "uuid_v7")]` — implement `GeneratedId`.
 /// - `#[identifier(no_display)]` / `no_sql` / `no_cql` — opt out of an impl.
+///
+/// # Backend bindings
+/// The sqlx and CQL bindings are written only where they can be used: in a crate that
+/// depends on `fundamental_sql` or `fundamental_cql` directly, or, through the umbrella, in
+/// a crate that declares a `sql` or `cql` feature of its own and builds with it on. A crate
+/// with neither, such as one that stores its ids in TypeDB alone, gets neither and needs no
+/// opt-out.
 #[proc_macro_derive(Identifier, attributes(identifier))]
 pub fn derive_identifier(input: TokenStream) -> TokenStream {
     derives::identifier::derive(input)

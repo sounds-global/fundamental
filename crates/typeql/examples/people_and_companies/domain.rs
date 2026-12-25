@@ -15,12 +15,10 @@ pub struct Email(pub String);
 
 /// The id of a person. A `PersonId` is not a `CompanyId`.
 #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[identifier(no_sql, no_cql)]
 pub struct PersonId(pub String);
 
 /// The id of a company.
 #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[identifier(no_sql, no_cql)]
 pub struct CompanyId(pub String);
 
 /// Someone who may be employed, sign a contract and witness one.

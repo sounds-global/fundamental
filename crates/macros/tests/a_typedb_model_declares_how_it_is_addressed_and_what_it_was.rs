@@ -31,11 +31,9 @@ struct Age(i64);
 struct Active(bool);
 
 #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[identifier(no_sql, no_cql)]
 struct PersonId(String);
 
 #[derive(Identifier, Debug, Clone, Copy, PartialEq, Eq)]
-#[identifier(no_sql, no_cql)]
 struct CompanyId(i64);
 
 #[derive(Entity, Debug, PartialEq)]

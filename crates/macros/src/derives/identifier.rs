@@ -139,11 +139,17 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         quote! {}
     };
 
+    // Through the umbrella a binding is gated on the invoking crate's own `sql` or `cql`
+    // feature. A crate that stores its ids in neither declares neither, and is told nothing.
+    let quiet = quote! { #[allow(unexpected_cfgs)] };
+
     let sqlx_impl = if gen_sql {
         match backend_impl_target("fundamental_sql", "sql") {
             Some((cr, cfg)) => {
                 let sqlx = quote! { #cr::sqlx };
                 quote! {
+                    #quiet
+                    const _: () = {
                     #cfg
                     const _: () = {
                         impl #sqlx::Type<#sqlx::Postgres> for #name {
@@ -173,6 +179,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                             }
                         }
                     };
+                    };
                 }
             }
             None => quote! {},
@@ -187,6 +194,8 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                 // The driver re-export keeps the vendor's name: it is the `scylla` crate.
                 let driver = quote! { #sc::scylla };
                 quote! {
+                    #quiet
+                    const _: () = {
                     #cfg
                     const _: () = {
                         impl #driver::serialize::value::SerializeValue for #name {
@@ -209,6 +218,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
                                 <#inner_ty as #sc::FromCqlValue>::from_cql_value(value).map(Self)
                             }
                         }
+                    };
                     };
                 }
             }

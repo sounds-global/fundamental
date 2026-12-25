@@ -90,8 +90,14 @@ a typed query a newtype field compares as the value it wraps or as itself. See
 
 An id is a `#[derive(Identifier)]` newtype, so a `PersonId` is not a `CompanyId`. It is
 stored as the value it wraps, and everything that addresses the entity takes it:
-`find(&PersonId)`, a role field, a role selector. An id used only in TypeDB opts out of
-the SQL and CQL bindings the derive would otherwise emit: `#[identifier(no_sql, no_cql)]`.
+`find(&PersonId)`, a role field, a role selector.
+
+The derive needs no attribute in an app that stores its ids in TypeDB alone. It also writes
+the SQL and CQL bindings of an id, and only where they can be used: in a crate that depends
+on `fundamental_sql` or `fundamental_cql` itself, or, through the umbrella crate, in a
+crate that declares a `sql` or `cql` feature of its own and builds with it on. An app with
+neither gets neither, and no warning. `#[identifier(no_sql)]` and `no_cql` leave a binding
+out where it would be written, for an id whose inner type SQL or CQL cannot hold.
 
 # Relations and roles
 

@@ -33,7 +33,6 @@ pub struct Stars(pub i64);
 
 /// A typed id, stored as the text it wraps.
 #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[identifier(no_sql, no_cql)]
 pub struct ReaderId(pub String);
 
 /// The root of the hierarchy: abstract, with the id every subtype is found by.
