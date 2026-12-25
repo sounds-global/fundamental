@@ -1,5 +1,7 @@
 //! [`SealedField`]: an encrypted field of a model, and what its ciphertext is bound to.
 
+use super::ValueConstraint;
+
 /// One encrypted field of a TypeDB model: where its ciphertext is stored, the key it is
 /// encrypted under, and what the ciphertext is bound to.
 ///
@@ -18,4 +20,19 @@ pub struct SealedField {
     pub key: Option<&'static str>,
     /// The id of the encryption key, as the key manager names it.
     pub key_id: &'static str,
+}
+
+impl SealedField {
+    /// What every sealed value starts with, as a regular expression: the envelope's opening
+    /// brace, its base64 ciphertext and the name of the member after it.
+    ///
+    /// Every envelope matches, whatever its key, key version or algorithm, and ordinary text
+    /// does not.
+    pub const ENVELOPE: &'static str = r#"^[{]"ciphertext":"[A-Za-z0-9+/]+={0,2}","key_id":""#;
+
+    /// The constraint the attribute type of every encrypted field carries, which is how a
+    /// schema tells it from a plain `string` attribute: TypeDB refuses a value that is no
+    /// envelope where it is written, and refuses the constraint itself while a stored value
+    /// breaks it.
+    pub const MARKER: ValueConstraint = ValueConstraint::Regex(Self::ENVELOPE);
 }

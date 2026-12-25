@@ -331,16 +331,17 @@ struct Patient {
     scan: Option<SecretBytes>,
 }
 
-// To TypeDB an encrypted field is one more string the entity owns.
+// To TypeDB an encrypted field is one more string the entity owns,
 assert_eq!(
     Patient::TYPE.to_string(),
     "entity patient, owns patient-id @key, owns patient-name @card(1..1), \
      owns patient-diagnosis @card(1..1), owns patient-insurance @card(0..1), \
      owns patient-scan @card(0..1);"
 );
+// one that takes only the envelope of a ciphertext.
 assert_eq!(
     Patient::ATTRIBUTES[2].to_string(),
-    "attribute patient-diagnosis, value string;"
+    r#"attribute patient-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");"#
 );
 // The labels of the attribute types that hold ciphertext.
 assert_eq!(
@@ -355,6 +356,22 @@ One `string` attribute of the model's own, holding the framework's envelope as t
 ciphertext, with the id and the version of the key that sealed it and the algorithm. The
 plaintext never reaches TypeDB, is never bound to a query and is never written into one.
 Each write seals anew, so the same secret is stored as a different value every time.
+
+The attribute type carries the marker of an encrypted field: a `@regex` the derive writes,
+which every envelope matches and ordinary text does not
+([`SealedField::MARKER`](fundamental_core::model::typeql::SealedField::MARKER)). It is what
+tells an encrypted field from a plain `String` in the schema, in the snapshot and in the
+database alike:
+
+- TypeDB refuses a value that is no envelope where it is written (`CNT6`, `TYPEQL_003`), so
+  hand-written TypeQL cannot put plain text under an encrypted field. A repository still
+  refuses to read a stored value that is no envelope (`TYPEQL_032`).
+- A field that is stored cannot become encrypted, or plain again, under the label it has:
+  the generator refuses (`TYPEQL_MIG_012`) and the values move through a new field. See
+  [`migrations`](crate::guide::migrations#making-a-stored-field-encrypted).
+
+The marker is the framework's: it is not declared, and a `regex` of your own on an
+encrypted field does not compile.
 
 ## What the ciphertext is bound to
 

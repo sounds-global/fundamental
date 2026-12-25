@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use fundamental_core::Error as _;
 use fundamental_core::model::TypeqlEntity;
-use fundamental_core::model::typeql::{SealRefusal, Value};
+use fundamental_core::model::typeql::{AttributeType, SealRefusal, SealedField, Value};
 use fundamental_core::secrets::{SecretBytes, SecretString};
 use fundamental_db::{
     KeyedRepositoryTransaction, RepositoryTransaction, Transaction, Transactional,
@@ -405,7 +405,10 @@ pub async fn a_value_that_is_no_envelope_is_refused(pool: TypeqlPool) {
     let ada = patient("Ada", "influenza");
     let clinic = clinic_with(&pool, &ada).await;
 
-    plant(&clinic, "Ada", "patient-diagnosis", "influenza".to_owned()).await;
+    // What the marker of an encrypted field lets through, and still no envelope: TypeDB
+    // refuses plain text there, so this is the nearest a hand-written query gets.
+    let truncated = r#"{"ciphertext":"aW5mbHVlbnph","key_id":"pii"}"#;
+    plant(&clinic, "Ada", "patient-diagnosis", truncated.to_owned()).await;
 
     let read = clinic.repository::<Patient>().find(&ada.id).await;
     assert_eq!(refusal(read), ("TYPEQL_032", Some(SealRefusal::Envelope)));
@@ -679,6 +682,38 @@ pub async fn a_hand_written_query_still_answers_the_envelope_of_an_attribute_it_
     assert!(!envelope.contains("influenza"), "{envelope}");
     let named: EncryptedBytes = decode_envelope(envelope).expect("an envelope");
     assert_eq!((named.key_id(), named.key_version()), ("pii", 1));
+}
+
+/// The marker of an encrypted field is the derive's: the same attribute type registered by
+/// hand without it is one label declared two ways.
+#[test]
+fn the_marker_of_an_encrypted_field_is_not_declared_away_by_hand() {
+    let diagnosis = <Patient as TypeqlEntity>::ATTRIBUTES[2];
+    assert_eq!(diagnosis.constraints, [SealedField::MARKER]);
+    let unmarked = AttributeType {
+        constraints: &[],
+        ..diagnosis
+    };
+    let schema = TypeqlSchema::new()
+        .entity::<Patient>()
+        .entity::<Inpatient>()
+        .entity::<Doctor>()
+        .relation::<Treatment>();
+    assert!(schema.model().is_ok());
+
+    let refused = schema
+        .attribute_type(unmarked)
+        .model()
+        .expect_err("refused");
+
+    assert!(
+        matches!(
+            &refused,
+            TypeqlMigrationError::InvalidSchema { label, reason }
+                if label == "patient-diagnosis" && reason.contains("declare it differently")
+        ),
+        "{refused:?}"
+    );
 }
 
 /// The label `renamed_to` is refused under, when the registry says it was once `old`.

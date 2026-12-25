@@ -4429,6 +4429,7 @@ dependencies = [
  "fundamental_typeql_memory",
  "futures",
  "prometheus",
+ "regex",
  "serde",
  "serde_json",
  "serde_path_to_error",

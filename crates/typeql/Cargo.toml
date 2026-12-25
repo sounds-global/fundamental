@@ -49,6 +49,7 @@ fundamental_typeql = { path = ".", features = ["test-support", "encryption"] }
 fundamental_encryption.workspace = true
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
 fundamental_typeql_memory.workspace = true
+regex.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 toml.workspace = true
 tracing-test = { workspace = true, features = ["no-env-filter"] }

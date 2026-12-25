@@ -138,7 +138,7 @@ impl Sealed {
                 sub: ::core::option::Option::None,
                 is_abstract: false,
                 value: #core::model::typeql::ValueType::String,
-                constraints: &[],
+                constraints: &[#core::model::typeql::SealedField::MARKER],
                 independent: false,
             }
         }

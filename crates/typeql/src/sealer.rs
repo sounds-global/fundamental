@@ -187,6 +187,7 @@ impl OpenSealed for Opener {
 #[cfg(all(test, feature = "encryption"))]
 mod tests {
     use fundamental_encryption::KeyManager;
+    use regex::Regex;
 
     use super::*;
 
@@ -241,6 +242,25 @@ mod tests {
         assert!(!envelope.contains("078"), "{envelope}");
         assert!(envelope.contains("key_id"), "{envelope}");
         assert_eq!(opened(&sealer, stored, &SSN), "078-05-1120");
+    }
+
+    #[test]
+    fn a_sealed_value_is_what_the_marker_of_an_encrypted_field_lets_through() {
+        let marker = Regex::new(SealedField::ENVELOPE).expect("a pattern");
+        let stored = stored(&sealer(), "ada");
+        let Some((_, Value::String(envelope))) = stored.last() else {
+            panic!("a sealed string is appended: {stored:?}");
+        };
+        assert!(marker.is_match(envelope), "{envelope}");
+        // What a `String` field holds is not taken for one, even when it is JSON.
+        for plain in [
+            "078-05-1120",
+            "",
+            r#"{"key_id":"default"}"#,
+            " {\"ciphertext\":\"QQ==\",\"key_id\":\"",
+        ] {
+            assert!(!marker.is_match(plain), "{plain}");
+        }
     }
 
     #[test]

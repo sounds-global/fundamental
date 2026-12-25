@@ -576,6 +576,14 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// sealed under, `"default"` when it names none. `encrypted` on a field of another type does
 /// not compile.
 ///
+/// That attribute type carries the marker of an encrypted field,
+/// [`SealedField::MARKER`](fundamental_core::model::typeql::SealedField::MARKER): a `@regex`
+/// the derive writes, which only the envelope of a ciphertext matches. TypeDB then refuses
+/// plain text written there by hand, and the schema tells an encrypted field from a plain
+/// `String`: a stored field that becomes encrypted, or plain again, under the label it has is
+/// refused when its migration is generated (`TYPEQL_MIG_012`). The marker is not declared and
+/// cannot be taken away.
+///
 /// The plaintext is no [`Value`](fundamental_core::model::typeql::Value):
 /// [`each_owned`](fundamental_core::model::TypeqlEntity::each_owned) leaves the field out, and
 /// [`each_sealed`](fundamental_core::model::TypeqlEntity::each_sealed) hands it to the adapter
@@ -604,9 +612,10 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 ///     insurance_number: Option<SecretString>,
 /// }
 ///
+/// // A `string` attribute that takes only the envelope of a ciphertext.
 /// assert_eq!(
 ///     Patient::ATTRIBUTES[1].to_string(),
-///     "attribute patient-diagnosis, value string;"
+///     r#"attribute patient-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");"#
 /// );
 /// assert_eq!(
 ///     Patient::TYPE.to_string(),

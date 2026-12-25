@@ -132,9 +132,11 @@ fn an_encrypted_field_is_stored_as_one_string_attribute_under_its_label() {
     assert!(!owns[2].key && !owns[2].unique && owns[2].constraints.is_empty());
     let declared = <Patient as TypeqlEntity>::ATTRIBUTES[2];
     assert_eq!(declared.value, ValueType::String);
+    // The marker of an encrypted field: only an envelope is stored under the label.
+    assert_eq!(declared.constraints, [SealedField::MARKER]);
     assert_eq!(
         declared.to_string(),
-        "attribute patient-diagnosis, value string;"
+        r#"attribute patient-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");"#
     );
 }
 
