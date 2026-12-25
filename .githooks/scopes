@@ -57,6 +57,7 @@ test_containers
 test_isolation
 test_render
 text
+typeql_memory
 umbrella
 web
 ws

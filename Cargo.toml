@@ -200,6 +200,7 @@ fundamental_cql = { path = "crates/cql" }
 fundamental_sql = { path = "crates/sql" }
 fundamental_sql_memory = { path = "crates/sql_memory" }
 fundamental_typeql = { path = "crates/typeql" }
+fundamental_typeql_memory = { path = "crates/typeql_memory" }
 fundamental_db = { path = "crates/database" }
 fundamental_db_migrator = { path = "crates/database_migrator" }
 fundamental_encryption = { path = "crates/encryption" }
@@ -380,6 +381,11 @@ split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 debug = false
+
+# RocksDB's C++ is built at the profile's opt-level: unoptimised, a test database of
+# `fundamental_typeql_memory` opens in about twice the time.
+[profile.dev.package.librocksdb-sys]
+opt-level = 3
 
 [profile.dev.build-override]
 debug = false
