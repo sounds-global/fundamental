@@ -201,6 +201,14 @@ impl GenerateError {
     /// The code of [`Resealed`](Self::Resealed), as its message carries it.
     pub const RESEALED: &'static str = "MIGRATE_025";
 
+    /// The code a generated migration refuses with while a column sealed in place
+    /// (`#[model(sealed_in_place)]`) still holds a plain value.
+    pub const STILL_PLAIN: &'static str = "MIGRATE_026";
+
+    /// The code a generated migration refuses with while a column unsealed in place
+    /// (`#[model(unsealed_in_place)]`) still holds an envelope.
+    pub const STILL_SEALED: &'static str = "MIGRATE_027";
+
     /// What refuses `undeclared`: [`Resealed`](Self::Resealed) when each is a column that
     /// changed whether it is encrypted, [`Refused`](Self::Refused) for any other.
     pub(super) fn refusal(owner: &'static str, undeclared: Vec<UndeclaredChange>) -> Self {

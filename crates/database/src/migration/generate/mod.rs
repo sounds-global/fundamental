@@ -16,24 +16,55 @@
 //!   A column the model retires takes its marker with it.
 //! - A stored column that became encrypted, or stopped being encrypted, is refused before
 //!   anything is written ([`GenerateError::Resealed`], `MIGRATE_025`), through a declared
-//!   rename too: what is stored in it is not what the models would read. Add the new column
-//!   under another name, move each value to it through a repository, then retire the old one
-//!   with `#[model(retired(columns = ["…"]))]`. While both columns stand, the one to retire
-//!   is `#[model(unbound)]`: a ciphertext is sealed to every bound column of its row, and one
-//!   sealed to a column that is then dropped never opens again.
+//!   rename too: what is stored in it is not what the models would read. It is
+//!   converted by one of the two routes below.
 //! - An encrypted column keeps its name: a ciphertext is bound to it, so a rename is refused.
 //! - A snapshot written before markers ([`Snapshot::marks_encrypted`] unset) cannot say which
 //!   columns were encrypted. The next generated migration gives each encrypted column its
 //!   marker with `ALTER TABLE t ADD CONSTRAINT fundamental_sealed_c CHECK (…);`, under a
 //!   comment saying so. The statement reads every row of the table once (about
 //!   12 µs a row, measured on one YugabyteDB node) and fails, changing nothing, while a
-//!   stored value is no envelope. An app that has not applied it runs as before. On a table
-//!   too large to scan in one statement, write the two steps by hand in its place:
-//!   `ADD CONSTRAINT … CHECK (…) NOT VALID`, which guards new writes at once, then
-//!   `VALIDATE CONSTRAINT` in a later migration.
+//!   stored value is no envelope. An app that has not applied it runs as before. The engine
+//!   also takes the marker in two steps, `ADD CONSTRAINT … CHECK (…) NOT VALID`, which guards
+//!   new writes at once, then `VALIDATE CONSTRAINT`; the generator writes the one statement.
 //!
 //! A drift check reports an encrypted column without its marker as the statement that gives
 //! it, and a marker left on a plain column as the statement that takes it, both for review.
+//!
+//! # Making a stored column encrypted, or plain again
+//!
+//! **Through a new column**, for any secret type. Keep the old field, add the new one under
+//! another name, move each value to it through a repository, then retire the old one with
+//! `#[model(retired(columns = ["…"]))]`. While both stand, the one to retire is
+//! `#[model(unbound)]`: a ciphertext is sealed to every bound column of its row, and one
+//! sealed to a column that is then dropped never opens again. Readers move to the new name
+//! with the code.
+//!
+//! **In place**, for a `SecretString` whose plain form is a `String`: both are `TEXT`, so the
+//! column keeps its name and its values are rewritten where they are, over three deploys.
+//! `SecretBytes` and `SecretJson` are plain as `BYTEA` and `JSONB`, and take the first route.
+//!
+//! 1. The field becomes `SecretString` with `#[model(encrypted = "…", sealing)]`. It reads
+//!    an envelope or a plain value and writes envelopes; the column has no marker yet, and
+//!    no migration is generated. Code from before this deploy still writes plain values and
+//!    takes an envelope for the value, so finish this deploy before the next step.
+//! 2. `seal_stored` on the model's repository seals every stored plain value, in batches,
+//!    beside the application's writes; `unsealed` counts what is left.
+//! 3. `sealing` becomes `sealed_in_place`. The generated migration refuses with
+//!    `MIGRATE_026`, changing nothing, while a plain value remains, then adds the marker.
+//!    The declaration stays, and does nothing once the marker is there.
+//!
+//! The other way, `#[model(encrypted = "…", unsealing)]` drops the marker by its migration,
+//! reads either form and writes plain; `unseal_stored` opens every stored envelope (`sealed`
+//! counts what is left); then the field becomes a `String` with
+//! `#[model(unsealed_in_place)]`, whose migration refuses with `MIGRATE_027` while an
+//! envelope remains.
+//!
+//! A value is taken for an envelope exactly when the marker's pattern matches it, so a plain
+//! value that itself starts as an envelope does is not converted, and is refused when read.
+//! A model with other encrypted fields converts a column in place only if that column is
+//! `#[model(unbound)]` while plain, and says so with `unbound` on the field: the other
+//! fields' ciphertexts are sealed to every bound plain column of their row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +76,7 @@ use crate::migration::render::{
     add_reader, add_writer, create_all, create_index, drop_reader, drop_writer, guard_rows,
     reader_policy, unguard_rows,
 };
-use crate::migration::{KeyPart, Lints, Retired, TableColumn, TableIndex, TableSchema};
+use crate::migration::{InPlace, KeyPart, Lints, Retired, TableColumn, TableIndex, TableSchema};
 
 /// The schema an owner's migrations produce, written beside them by the generator, with the
 /// hash of the last file so two branches adding a file on the same one conflict.
@@ -100,6 +131,13 @@ pub struct SnapshotTable {
     /// What the model retired: never written to the file.
     #[serde(skip)]
     pub retired: Retired,
+    /// The encrypted columns being unsealed where they are: each has no marker, and holds
+    /// envelopes and plain values until the model says it was unsealed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unsealing: BTreeSet<String>,
+    /// What the model converts in place: never written to the file.
+    #[serde(skip)]
+    pub in_place: InPlace,
 }
 
 /// A column in a [`Snapshot`].
@@ -227,6 +265,8 @@ impl SnapshotTable {
                 .map(|(name, was)| (name.clone(), was.clone()))
                 .collect(),
             retired: table.retired.clone(),
+            unsealing: table.in_place.unsealing.clone(),
+            in_place: table.in_place.clone(),
         }
     }
 
@@ -301,9 +341,9 @@ impl SnapshotTable {
             writers: self.writers.clone(),
             colocated: self.colocated,
             tablets: self.tablets,
-            accepted: BTreeMap::new(),
-            renamed: BTreeMap::new(),
-            retired: Retired::default(),
+            unsealing: self.unsealing.iter().map(name).collect(),
+            // What the models declare is theirs alone.
+            ..Self::default()
         }
     }
 
@@ -884,6 +924,7 @@ fn add_column(table: &str, column: &SnapshotColumn, sealed: bool) -> String {
 }
 
 mod difference;
+mod in_place;
 mod owner;
 mod rebase;
 mod sealing;

@@ -21,6 +21,10 @@ impl Changes {
     /// ciphertext is bound to its name. A snapshot written before markers (`marked` unset)
     /// cannot say which columns were encrypted, so there each encrypted column is given its
     /// marker, which the database refuses while a stored value is no envelope.
+    ///
+    /// A column the model converts where it is ([`InPlace`](crate::migration::InPlace)) is
+    /// let through under the name it had: sealed in place it gains its marker, and being
+    /// unsealed it loses it.
     pub(super) fn sealing(
         &mut self,
         name: &str,
@@ -37,19 +41,21 @@ impl Changes {
                 continue;
             }
             let renamed = before != column.name;
+            let sealed_here = !renamed && table.in_place.sealed.contains(&column.name);
             match (was.seals(before), table.seals(&column.name)) {
                 (false, true) if !marked => self.statements.push(mark(name, column)),
+                (false, true) if sealed_here => self.sealed_in_place(name, &column.name),
                 (false, true) => self.refuse_resealed(name, became_encrypted(column, before)),
-                (true, false) => self.refuse_resealed(name, no_longer_encrypted(column, before)),
                 (true, true) if renamed => self.refuse(name, bound_to_its_name(column, before)),
-                _ => {}
+                (true, true) => {}
+                (sealed, false) => self.unmarked(name, (column, before), sealed, (was, table)),
             }
         }
     }
 }
 
 /// `column`, and the name it had before when it was renamed.
-fn named(column: &SnapshotColumn, before: &str) -> String {
+pub(super) fn named(column: &SnapshotColumn, before: &str) -> String {
     if before == column.name {
         format!("column `{}`", column.name)
     } else {
@@ -66,7 +72,7 @@ fn became_encrypted(column: &SnapshotColumn, before: &str) -> String {
     )
 }
 
-fn no_longer_encrypted(column: &SnapshotColumn, before: &str) -> String {
+pub(super) fn no_longer_encrypted(column: &SnapshotColumn, before: &str) -> String {
     format!(
         "{} is no longer encrypted, and what is stored in it is ciphertext, which would be \
          read as the value. Keep the encrypted column, add the plain one under another name, \

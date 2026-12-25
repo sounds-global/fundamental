@@ -64,6 +64,19 @@ pub trait Model: Sized {
         &[]
     }
 
+    /// The [`secret_columns`](Self::secret_columns) that were stored plain and are sealed
+    /// where they are: those being sealed (`#[model(sealing)]`), read as an envelope or as a
+    /// plain value and written sealed, and those declared `#[model(sealed_in_place)]`.
+    fn sealing_columns() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The [`secret_columns`](Self::secret_columns) being unsealed where they are
+    /// (`#[model(unsealing)]`): read as an envelope or as a plain value, and written plain.
+    fn unsealing_columns() -> &'static [&'static str] {
+        &[]
+    }
+
     /// The columns every encrypted field is sealed to, in column order.
     ///
     /// The SQL wire refuses a partial update of one of these unless it also erases every encrypted column.

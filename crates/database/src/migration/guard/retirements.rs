@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fundamental_core::model::sql::Lint;
+use fundamental_core::model::sql::{Lint, SealedColumn};
 
 use crate::migration::ddl::column_renames;
 use crate::migration::{EmbeddedMigrations, TableSchema, split_statements};
@@ -93,6 +93,12 @@ impl Declared {
         for index in &table.retired.indexes {
             self.pass("DROP CONSTRAINT", format!("{name}.{index}"));
             self.pass("DROP INDEX", index.clone());
+        }
+        // A column unsealed in place lets its marker go.
+        let unsealing = table.in_place.unsealing.iter();
+        for column in unsealing.chain(&table.in_place.unsealed) {
+            let marker = SealedColumn::new(column).check_name();
+            self.pass("DROP CONSTRAINT", format!("{name}.{marker}"));
         }
         for old in table.renamed.values() {
             self.pass("RENAME COLUMN", format!("{name}.{old}"));
