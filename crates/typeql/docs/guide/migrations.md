@@ -315,8 +315,131 @@ assert!(matches!(refused, Err(TypeqlMigrationError::Resealed { .. })));
 # Ok::<(), TypeqlMigrationError>(())
 ```
 
-The values move through a new field, in two migrations with the move between them. It is
-what an SQL model does for a column whose type changes: add a new one and move to it.
+There are two routes, and both take three deploys.
+
+- **In place**: the field keeps its name and its label, and passes through a transition in
+  which the model reads both forms and writes the new one. Choose it when the label must
+  stay (queries, reports and other services name it), or when the type is large: values
+  are rewritten where they are, a batch at a time, beside traffic.
+- **Through a new field**: the values move to a field under another label. Choose it when
+  something else changes with the move (the owner, the cardinality, one field split in
+  two), or when code you cannot redeploy keeps reading the old field for a while: the old
+  field stays whole until it is retired.
+
+## In place
+
+The transition is written on the field and recorded in the schema, as a marker on the
+attribute type that every string matches
+([`SealedField::SEALING`](fundamental_core::model::typeql::SealedField::SEALING)). Each
+deploy is one change to the model and one generated migration.
+
+```rust
+use fundamental_core::secrets::SecretString;
+use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema};
+
+/// Deploy 1, what is running: a plain field.
+mod first {
+    #[derive(fundamental_macros::Entity)]
+    pub struct Patient {
+        #[entity(id)]
+        pub id: String,
+        pub diagnosis: String,
+    }
+}
+
+/// Deploy 2: the type it is becoming, marked `sealing`.
+mod second {
+    # use fundamental_core::secrets::SecretString;
+    #[derive(fundamental_macros::Entity)]
+    pub struct Patient {
+        #[entity(id)]
+        pub id: String,
+        #[entity(sealing)]
+        pub diagnosis: SecretString,
+    }
+}
+
+/// Deploy 3: an encrypted field like any other.
+#[derive(fundamental_macros::Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    diagnosis: SecretString,
+}
+
+let stored = TypeqlSchema::new().entity::<first::Patient>().model()?;
+let transition = TypeqlSchema::new().entity::<second::Patient>();
+let steps = transition.steps_from(&stored)?;
+assert_eq!(
+    steps[0].statement(),
+    r#"define attribute patient-diagnosis value string @regex("^|fundamental-sealing");"#
+);
+
+let stored = transition.model()?;
+let steps = TypeqlSchema::new().entity::<Patient>().steps_from(&stored)?;
+assert_eq!(
+    steps[0].statement(),
+    r#"redefine attribute patient-diagnosis value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");"#
+);
+# Ok::<(), TypeqlMigrationError>(())
+```
+
+1. **Mark the field `sealing`** and give it the type `SecretString`, with
+   `encrypted = "…"` beside it if it names a key. Generate, apply, deploy. The migration
+   is for review and changes no value. From here the model reads a stored value that is
+   plain text as it is, opens one that is an envelope, and seals whatever it writes.
+   Instances of the first deploy that are still running keep working: they read the values
+   they wrote and write plain text. They cannot read an instance the new code has written,
+   so let them drain before the next step.
+
+2. **Seal what is stored**, once no code of the first deploy runs. A repository of a pool
+   that has the key manager counts the instances that still hold plain text and seals
+   them, in batches:
+
+   ```rust,no_run
+   use fundamental_core::secrets::SecretString;
+   use fundamental_db::ResealOptions;
+   use fundamental_macros::Entity;
+   use fundamental_typeql::{TypeqlError, TypeqlPool};
+
+   #[derive(Entity)]
+   struct Patient {
+       #[entity(id)]
+       id: String,
+       #[entity(sealing)]
+       diagnosis: SecretString,
+   }
+
+   # async fn sample(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+   let patients = pool.repository::<Patient>();
+   let report = patients.seal_stored(&ResealOptions::new()).await?;
+   assert!(report.is_clean());
+   assert_eq!(patients.stored_plain().await?, 0);
+   # Ok(())
+   # }
+   ```
+
+   It can be stopped, run again and run beside traffic: see
+   [`operations`](crate::guide::operations#converting-a-field-in-place). Run it for every
+   model that owns the field: a subtype through its own repository, a keyed relation
+   through `pool.relations::<R>()`.
+
+3. **Remove `sealing`**. Generate, apply, deploy. The migration gives the attribute type
+   the marker of an encrypted field, and the server checks it against every stored value:
+   while one is still plain text the migration is refused
+   ([`StillPlain`](crate::migration::TypeqlMigrationError::StillPlain), `TYPEQL_MIG_020`)
+   and nothing is applied. That is also how plain text written late, by code of the first
+   deploy that was still running, is caught: run `seal_stored` again, then apply.
+
+One value cannot be told apart: plain text that itself starts as an envelope does
+(`{"ciphertext":"…","key_id":"`). The model, the run and the server all take it for an
+envelope, so it is never sealed twice or handed out as it is; reading that instance fails
+(`TYPEQL_032`) until the value is written again through the model in transition.
+
+## Through a new field
+
+Two migrations with the move between them. It is what an SQL model does for a column whose
+type changes: add a new one and move to it.
 
 1. **Add the encrypted field beside the plain one**, under another name and optional, and
    make the plain field optional so that it can be emptied. Generate and apply.
@@ -367,6 +490,49 @@ what an SQL model does for a column whose type changes: add a new one and move t
 
 Making an encrypted field plain again is the same move with the two types swapped: read
 each secret through the repository and write it to a new plain field.
+
+## Making an encrypted field plain, in place
+
+The same three deploys, the other way, with one difference: the server checks nothing when
+a marker is taken away, so the check is the migration's own.
+
+1. **Make the field a `String` marked `unsealing`**, without `encrypted`. Generate, apply,
+   deploy. The migration swaps the marker for the one of this transition
+   ([`SealedField::UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING)).
+   The model reads both forms and writes plain text. An envelope is opened under the held
+   key it names, so the pool still needs the key manager until none is left; a value that
+   is plain already is read without one.
+
+   ```text
+   redefine attribute patient-diagnosis value string @regex("^|fundamental-unsealing");
+   ```
+
+2. **Open what is stored**, once no code of the first deploy runs:
+   `patients.open_stored(&options)`, until `patients.stored_sealed()` is 0 for every model
+   that owns the field.
+
+3. **Remove `unsealing`**. Generate, apply, deploy. The migration counts the envelopes left
+   and then takes the marker away:
+
+   ```text
+   match $sealed isa patient-diagnosis; $sealed like "^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\""; reduce $still_sealed = count;
+
+   undefine @regex from patient-diagnosis value string;
+   ```
+
+   The migrator reads the count and refuses the file when it is above zero
+   ([`StillSealed`](crate::migration::TypeqlMigrationError::StillSealed),
+   `TYPEQL_MIG_021`); both statements run in the one schema transaction of the file, and no
+   write commits while it is open, so nothing slips in between them. Keep the count
+   statement as generated: the check is only made for that statement, and a file without
+   it drops the marker unchecked.
+
+After the third deploy nothing refuses an envelope under the field any more: it would be
+read as the value. Code of the first deploy must be gone before the migration is applied,
+not only before the helper is run.
+
+A transition can be turned back before it ends: swap `sealing` for `unsealing` (and the
+type), generate, and run the other helper.
 
 A database that already holds the field without its marker, or with a marker the models no
 longer have, shows in `fun migrate check` and in

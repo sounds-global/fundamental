@@ -273,6 +273,42 @@ run `fun keys reseal`, see `fun keys stale` exit 0, then take the old one out of
 manager. From code, that is every report `is_clean()` and `stale()` at 0 for every model
 that names the key.
 
+## Converting a field in place
+
+A field that is [in transition](crate::guide::modelling#a-field-in-transition-sealing-and-unsealing)
+holds plain text and envelopes side by side. The repository of its model counts what is
+left to convert and converts it, with the `encryption` feature:
+
+| Field | Count | Run |
+|---|---|---|
+| `sealing` (becoming encrypted) | `stored_plain()` | `seal_stored(&options)` |
+| `unsealing` (becoming plain) | `stored_sealed()` | `open_stored(&options)` |
+
+They work as `stale` and `reseal` do, and answer the same report:
+
+- The count is made in the database, on the start of each value only; it needs no key, and
+  the soft-deleted are counted.
+- A run works a field at a time, in batches of `batch_size` values, each in a write
+  transaction of its own, and can be stopped (`with_max_batches`), run again and run
+  beside traffic: a value is replaced only if it is still what was read, so one a write
+  changed meanwhile is left to that write and counted as `skipped()`. A second run finds
+  nothing and writes nothing.
+- `seal_stored` needs the key manager (`TYPEQL_031`) and the key each field names
+  (`TYPEQL_032`). `open_stored` needs the key manager, and opens each envelope under the
+  key it names: one whose key or version is not held is counted in `failed()` and listed in
+  `not_held()`, one that does not open in `refused()`, and both stay as they are.
+- On a transaction's repository both runs are refused
+  ([`ConvertInTransaction`](crate::TypeqlError::ConvertInTransaction), `TYPEQL_050`).
+- A repository converts exactly its own type: a subtype through the subtype's repository,
+  a keyed relation through its relation repository.
+- `stale` and `reseal` leave a field in transition alone: finish the transition, then
+  reseal.
+
+The conversion is done when the count is 0 for every model that owns the field and every
+report `is_clean()`. The migration that ends the transition checks it again, against what
+is stored at that moment (`TYPEQL_MIG_020`, `TYPEQL_MIG_021`): see
+[`migrations`](crate::guide::migrations#making-a-stored-field-encrypted).
+
 Neither a secret nor an envelope is in a log, a span or a metric label: an encrypted value
 is bound to its query like any other value, and a refusal names the type and the attribute
 only.

@@ -402,12 +402,68 @@ database alike:
 - TypeDB refuses a value that is no envelope where it is written (`CNT6`, `TYPEQL_003`), so
   hand-written TypeQL cannot put plain text under an encrypted field. A repository still
   refuses to read a stored value that is no envelope (`TYPEQL_032`).
-- A field that is stored cannot become encrypted, or plain again, under the label it has:
-  the generator refuses (`TYPEQL_MIG_012`) and the values move through a new field. See
+- A field that is stored cannot become encrypted, or plain again, in one step under the
+  label it has: the generator refuses (`TYPEQL_MIG_012`). It is converted in place through
+  a transition, or its values move through a new field. See
   [`migrations`](crate::guide::migrations#making-a-stored-field-encrypted).
 
 The marker is the framework's: it is not declared, and a `regex` of your own on an
 encrypted field does not compile.
+
+## A field in transition: `sealing` and `unsealing`
+
+A stored field changes between plain text and ciphertext where it is, under its label,
+through a transition the field declares for as long as both forms are stored:
+
+- `#[entity(sealing)]` on a `SecretString` that was a `String`, with `encrypted = "…"`
+  beside it if it names a key. The model reads plain text as it is, opens an envelope, and
+  seals what it writes.
+- `#[entity(unsealing)]` on a `String` that was a `SecretString`, without `encrypted`. The
+  model reads both forms the same way and writes plain text. An envelope is opened under
+  the held key it names.
+
+`#[relation(sealing)]` and `#[relation(unsealing)]` do the same on a keyed relation. The
+attribute type carries the marker of its transition instead of the one of an encrypted
+field ([`SealedField::SEALING`](fundamental_core::model::typeql::SealedField::SEALING),
+[`UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING)): a `@regex` every
+string matches, so the server takes both forms, and the schema says what the type is in
+the middle of.
+
+```rust
+use fundamental_core::model::TypeqlEntity;
+use fundamental_core::secrets::SecretString;
+use fundamental_macros::Entity;
+
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    #[entity(encrypted = "pii", sealing)]
+    diagnosis: SecretString,
+}
+
+assert_eq!(
+    Patient::ATTRIBUTES[1].to_string(),
+    r#"attribute patient-diagnosis, value string @regex("^|fundamental-sealing");"#
+);
+// It is bound and queried as an encrypted field is.
+assert_eq!(Patient::SEALED, ["patient-diagnosis"]);
+```
+
+A field in transition is held to everything an encrypted field is: it cannot be the id,
+`unique`, constrained or in a set, its label cannot be renamed, a query cannot compare or
+sort by it, and a relation that has one needs a key. `sealing` is for text: a
+`SecretBytes` was never a `String`.
+
+A stored value is an envelope when it starts as one does (`{"ciphertext":"…","key_id":"`,
+[`SealedField::is_envelope`](fundamental_core::model::typeql::SealedField::is_envelope)),
+which is the test the marker of an encrypted field makes in the server. An envelope that
+does not open is refused (`TYPEQL_032`), never read as text; a plain value is read without
+a key manager, and an envelope without one is refused (`TYPEQL_031`).
+
+The whole sequence, with the run that converts what is stored and the migrations that
+start and end it, is in
+[`migrations`](crate::guide::migrations#making-a-stored-field-encrypted).
 
 ## What the ciphertext is bound to
 
@@ -570,6 +626,9 @@ A model that cannot be a TypeDB type does not compile, and the error says why:
   `unique`, constrained or in a set; a secret type other than `SecretString` and
   `SecretBytes`; an encrypted field on a relation with no key; `was` on an encrypted field
   or on a type that has one.
+- **Fields in transition**: `sealing` on a field that is no `SecretString`; `unsealing` on
+  one that is no `String`, or beside `encrypted`; both on one field; and what an encrypted
+  field refuses.
 
 What the compiler cannot see is the database: that it holds the types the models declare
 is the job of [`migrations`](crate::guide::migrations).
