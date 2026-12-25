@@ -401,9 +401,19 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
     }
 
     for f in &field_infos {
-        let sql_alone = struct_attrs.backends.sql && !struct_attrs.backends.cql;
-        f.check_in_place(sql_alone)?;
-        f.check_rebinding(sql_alone, !secret_fields.is_empty())?;
+        let stored = struct_attrs.backends.sql || struct_attrs.backends.cql;
+        f.check_in_place(stored)?;
+        f.check_rebinding(stored, !secret_fields.is_empty())?;
+        if struct_attrs.backends.cql
+            && f.attrs.in_place == Some(InPlace::Unsealing)
+            && option_inner(f.ty).is_some()
+        {
+            return Err(syn::Error::new_spanned(
+                f.ty,
+                "an encrypted column of a YCQL model is never null, so `unsealing` is for a \
+                 field that was a `SecretString` and is becoming a `String`, not an `Option`",
+            ));
+        }
         let is_key = f.attrs.is_id || f.attrs.partition_key || f.attrs.clustering_key.is_some();
         let secret = f.holds_envelopes();
         if f.attrs.unbound && (is_key || secret) {
@@ -2460,6 +2470,14 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     } else {
                         quote! { __km.encrypt_string(self.#ident.expose(), #key_id, &#enc::RowBinding::new(#row_table_name, #col, &__row_parts)) }
                     };
+                    // While the model is rebinding, what it writes carries the mark of the
+                    // binding it seals to.
+                    let encoded = match &rebinding_id {
+                        Some(id) => quote! {
+                            #enc::BindingHint::new(#id).mark(#enc::encode_envelope(&__ct))
+                        },
+                        None => quote! { #enc::encode_envelope(&__ct) },
+                    };
                     quote! {
                         {
                             let __km = enc.ok_or_else(|| #cql::CqlError::Config(
@@ -2467,7 +2485,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             let __ct = #encrypt
                                 .map_err(|e| #cql::CqlError::Config(
                                     format!("encrypt secret column '{}' failed: {}", #col, e)))?;
-                            #enc::encode_envelope(&__ct)
+                            #encoded
                         }
                     }
                 } else {
@@ -2555,7 +2573,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 .collect();
             let cql_plain_locals: Vec<proc_macro2::TokenStream> = cql_persisted
                 .iter()
-                .filter(|(_, f)| !FieldInfo::is_secret_type(f.ty))
+                .filter(|(_, f)| !f.holds_envelopes())
                 .map(|(idx, f)| {
                     let local = cql_local_of(f);
                     let col_name = f
@@ -2577,9 +2595,18 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     }
                 })
                 .collect();
+            // While the model is rebinding, the columns its stored rows were sealed to before.
+            let cql_old_bound_parts_from_locals: Vec<proc_macro2::TokenStream> = old_bound_fields
+                .iter()
+                .map(|f| {
+                    let local = cql_local_of(f);
+                    let name = f.attrs.column.clone().unwrap_or_else(|| f.ident.to_string());
+                    quote! { (#name, #core::model::RowBound::row_part(&#local, #core::model::TimestampPrecision::Milliseconds)) }
+                })
+                .collect();
             let cql_secret_locals: Vec<proc_macro2::TokenStream> = cql_persisted
                 .iter()
-                .filter(|(_, f)| FieldInfo::is_secret_type(f.ty))
+                .filter(|(_, f)| f.holds_envelopes())
                 .map(|(idx, f)| {
                     let local = cql_local_of(f);
                     let col_name = f.attrs.column.clone().unwrap_or_else(|| f.ident.to_string());
@@ -2612,10 +2639,54 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                                     format!("decrypt secret '{}' failed: {}", #col_name, e)))?;
                         }
                     };
+                    let key_manager = quote! {
+                        let __km = enc.ok_or_else(|| #cql::CqlError::Config(
+                            format!("secret column '{}' needs a key manager to decrypt", #col_name)))?;
+                    };
+                    // A column converted in place holds envelopes and plain values at once: what
+                    // starts as an envelope does must open, and anything else is the value,
+                    // read with no key.
+                    let decrypt = if f.attrs.in_place.is_some() {
+                        quote! {
+                            let __pt = if #core::model::is_envelope(__s) {
+                                #key_manager
+                                #decrypt
+                                __pt
+                            } else {
+                                ::core::clone::Clone::clone(__s)
+                            };
+                        }
+                    } else {
+                        quote! { #key_manager #decrypt }
+                    };
+                    // While the model is rebinding, an envelope with the new binding's mark
+                    // opens with the new binding; any other with the one before, and with
+                    // the new one when that fails, as one written once the rebinding ended.
+                    let decrypt = match &rebinding_id {
+                        Some(id) => quote! {
+                            let __open = |__row_parts: &#enc::RowParts| -> #cql::CqlResult<_> {
+                                #decrypt
+                                ::core::result::Result::Ok(__pt)
+                            };
+                            let __pt = if #enc::BindingHint::new(#id).marks(__s) {
+                                __open(&__row_parts)?
+                            } else {
+                                match __open(&__old_row_parts) {
+                                    ::core::result::Result::Ok(__pt) => __pt,
+                                    ::core::result::Result::Err(_) => __open(&__row_parts)?,
+                                }
+                            };
+                        },
+                        None => decrypt,
+                    };
+                    // A `String` being unsealed is its text; a secret wraps it.
+                    let value = if f.attrs.in_place == Some(InPlace::Unsealing) {
+                        quote! { __pt }
+                    } else {
+                        quote! { #core::secrets::Secret::new(__pt) }
+                    };
                     quote! {
                         let #local = {
-                            let __km = enc.ok_or_else(|| #cql::CqlError::Config(
-                                format!("secret column '{}' needs a key manager to decrypt", #col_name)))?;
                             let __v = cols.get(#idx)
                                 .ok_or_else(|| #cql::CqlError::RowConversion(
                                     format!("column {} (index {}) missing from row", #col_name, #idx)))?
@@ -2625,11 +2696,48 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             let __s = __v.as_text().ok_or_else(|| #cql::CqlError::RowConversion(
                                 format!("column {} (index {}): expected text envelope", #col_name, #idx)))?;
                             #decrypt
-                            #core::secrets::Secret::new(__pt)
+                            #value
                         };
                     }
                 })
                 .collect();
+            let cql_old_row_parts = if rebinding_id.is_some() {
+                quote! {
+                    let __old_row_parts: #enc::RowParts =
+                        ::std::vec![#(#cql_old_bound_parts_from_locals),*];
+                }
+            } else {
+                quote! {}
+            };
+            // What a rebind opens a stored envelope with: the columns its row was sealed to
+            // before, read as `row_bound_parts` reads the new ones.
+            let cql_parts_before_fn = if rebinding_id.is_some() {
+                let old_locals: Vec<proc_macro2::TokenStream> = cql_persisted
+                    .iter()
+                    .filter(|(_, f)| old_bound_fields.iter().any(|bound| bound.ident == f.ident))
+                    .map(|(idx, f)| {
+                        let local = cql_local_of(f);
+                        let ty = f.ty;
+                        let col_name = f
+                            .attrs
+                            .column
+                            .clone()
+                            .unwrap_or_else(|| f.ident.to_string());
+                        let value = FieldInfo::cql_from_row_value_extraction(f.ty, *idx, &col_name);
+                        quote! { let #local: #ty = #value; }
+                    })
+                    .collect();
+                quote! {
+                    fn row_bound_parts_before(
+                        cols: &[::core::option::Option<#cql::scylla::value::CqlValue>],
+                    ) -> #cql::CqlResult<#enc::RowParts> {
+                        #(#old_locals)*
+                        ::core::result::Result::Ok(::std::vec![#(#cql_old_bound_parts_from_locals),*])
+                    }
+                }
+            } else {
+                quote! {}
+            };
             // What a reseal binds a stored envelope to, read from the bound columns alone.
             let cql_bound_locals: Vec<proc_macro2::TokenStream> = cql_persisted
                 .iter()
@@ -2719,6 +2827,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             &self,
                             enc: ::core::option::Option<&#enc::KeyManager>,
                         ) -> #cql::CqlResult<Self::InsertValues> {
+                            let _ = &enc;
                             let __row_parts: ::std::vec::Vec<(&'static str, ::core::option::Option<::std::vec::Vec<u8>>)> =
                                 ::std::vec![#(#cql_bound_parts_from_self),*];
                             ::core::result::Result::Ok((#(#to_values_fields_enc,)*))
@@ -2728,6 +2837,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             &self,
                             enc: ::core::option::Option<&#enc::KeyManager>,
                         ) -> #cql::CqlResult<Self::UpdateValues> {
+                            let _ = &enc;
                             let __row_parts: ::std::vec::Vec<(&'static str, ::core::option::Option<::std::vec::Vec<u8>>)> =
                                 ::std::vec![#(#cql_bound_parts_from_self),*];
                             ::core::result::Result::Ok((#(#to_update_fields_enc,)*))
@@ -2771,6 +2881,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             #(#cql_plain_locals)*
                             let __row_parts: ::std::vec::Vec<(&'static str, ::core::option::Option<::std::vec::Vec<u8>>)> =
                                 ::std::vec![#(#cql_bound_parts_from_locals),*];
+                            #cql_old_row_parts
                             #(#cql_secret_locals)*
                             Ok(Self {
                                 #(#cql_fields_from_locals,)*
@@ -2784,6 +2895,8 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                             #(#cql_bound_locals)*
                             ::core::result::Result::Ok(::std::vec![#(#cql_bound_parts_from_locals),*])
                         }
+
+                        #cql_parts_before_fn
                     }
                 }
             } else {
@@ -2898,6 +3011,27 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 "boolean",
                 false,
             );
+            // What each encrypted column holds and what the table binds: YCQL has no check to
+            // carry it, so the schema says it for the migrator, which keeps the record.
+            let mut sc_seal_adds: Vec<proc_macro2::TokenStream> = secret_fields
+                .iter()
+                .zip(&secret_col_names)
+                .map(|(field, column)| match field.attrs.in_place {
+                    Some(InPlace::Sealing) => quote! {
+                        __table.store_as(#column, #db::migration::StoredAs::Sealing);
+                    },
+                    Some(InPlace::Unsealing) => quote! {
+                        __table.store_as(#column, #db::migration::StoredAs::Unsealing);
+                    },
+                    None => quote! { __table.seal_column(#column); },
+                })
+                .collect();
+            if !secret_fields.is_empty() {
+                sc_seal_adds.push(quote! { __table.bind(&[#(#bound_col_names),*]); });
+            }
+            if rebinding_id.is_some() {
+                sc_seal_adds.push(quote! { __table.rebind_from(&[#(#old_bound_col_names),*]); });
+            }
             let sc_model_schema = generate_model_schema_impl(
                 &db,
                 &core,
@@ -2911,7 +3045,7 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                 &sc_pk,
                 Some(&partition_key_names),
                 Some(&sc_clustering_pairs),
-                sc_overlay_adds,
+                quote! { #sc_overlay_adds #(#sc_seal_adds)* },
                 translation_schema_item(
                     &db,
                     quote! { #core::model::CqlDb },
@@ -3697,6 +3831,68 @@ mod tests {
         ] {
             assert!(expanded.contains(emitted), "{emitted} in {expanded}");
         }
+    }
+
+    #[test]
+    fn a_ycql_model_declares_what_its_columns_hold_and_are_sealed_to() {
+        let expanded = expand(parse_quote! {
+            #[model(cql, table = "members")]
+            struct Member {
+                #[model(partition_key)]
+                id: String,
+                #[model(unbound, rebinding)]
+                region: String,
+                #[model(encrypted = "pii")]
+                email: SecretString,
+            }
+        });
+        for emitted in [
+            "__table . seal_column (\"email\")",
+            "__table . bind (& [\"id\"])",
+            "__table . rebind_from (& [\"id\" , \"region\"])",
+            "fn row_bound_parts_before",
+        ] {
+            assert!(expanded.contains(emitted), "{emitted} in {expanded}");
+        }
+
+        let expanded = expand(parse_quote! {
+            #[model(cql, table = "members")]
+            struct Member {
+                #[model(partition_key)]
+                id: String,
+                #[model(encrypted = "pii", sealing)]
+                email: SecretString,
+                #[model(unsealing)]
+                note: String,
+            }
+        });
+        for emitted in [
+            "__table . store_as (\"email\" ,",
+            "migration :: StoredAs :: Sealing)",
+            "__table . store_as (\"note\" ,",
+            "migration :: StoredAs :: Unsealing)",
+            "fn sealing_columns () -> & 'static [& 'static str] { & [\"email\"] }",
+            "fn unsealing_columns () -> & 'static [& 'static str] { & [\"note\"] }",
+        ] {
+            assert!(expanded.contains(emitted), "{emitted} in {expanded}");
+        }
+    }
+
+    #[test]
+    fn unsealing_an_optional_field_is_refused_on_ycql() {
+        let input: DeriveInput = parse_quote! {
+            #[model(cql, table = "members")]
+            struct Member {
+                #[model(partition_key)]
+                id: String,
+                #[model(unsealing)]
+                note: Option<String>,
+            }
+        };
+
+        let error = model_impl(&input).expect_err("a YCQL secret is never null");
+
+        assert!(error.to_string().contains("not an `Option`"), "{error}");
     }
 
     #[test]
