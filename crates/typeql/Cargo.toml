@@ -43,6 +43,7 @@ test-support = ["fundamental_db/ephemeral"]
 [dev-dependencies]
 fundamental_typeql = { path = ".", features = ["test-support"] }
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
+fundamental_typeql_memory.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
 toml.workspace = true
 tracing-test = { workspace = true, features = ["no-env-filter"] }

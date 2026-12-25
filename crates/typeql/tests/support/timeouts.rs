@@ -1,18 +1,36 @@
-//! The limits one transaction is opened with reach the server.
+//! The limits one transaction is opened with reach the backend, which honours them.
 
 use std::time::{Duration, Instant};
 
-use fundamental_test_containers::typeql::{TypedbServer, TypeqlDatabase};
-use fundamental_typeql::{BeginOptions, Query, TransactionKind, TypeqlError};
+use fundamental_typeql::{BeginOptions, Query, TransactionKind, TypeqlError, TypeqlPool};
 use tokio::time::sleep;
 
 use crate::support::Person;
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_transaction_is_ended_by_the_server_past_the_timeout_it_was_opened_with() {
-    let server = TypedbServer::shared().await.expect("a TypeDB server");
-    let database = TypeqlDatabase::mint(server).await.expect("a test database");
-    let pool = database.pool();
+/// Lists every case once, as a test that runs it with the pool `$with_pool` hands it, as
+/// [`entity_cases`](crate::support::entity_cases) does.
+macro_rules! timeout_cases {
+    ($with_pool:path) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_transaction_is_ended_past_the_timeout_it_was_opened_with() {
+            $with_pool(
+                $crate::support::timeouts::a_transaction_is_ended_past_the_timeout_it_was_opened_with,
+            )
+            .await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn opening_a_transaction_waits_for_the_schema_lock_no_longer_than_it_was_told() {
+            $with_pool(
+                $crate::support::timeouts::opening_a_transaction_waits_for_the_schema_lock_no_longer_than_it_was_told,
+            )
+            .await;
+        }
+    };
+}
+pub(crate) use timeout_cases;
+
+pub async fn a_transaction_is_ended_past_the_timeout_it_was_opened_with(pool: TypeqlPool) {
     pool.define::<Person>().await.expect("the schema");
     let count = Query::new("match $p isa person; reduce $c = count;");
 
@@ -41,11 +59,9 @@ async fn a_transaction_is_ended_by_the_server_past_the_timeout_it_was_opened_wit
         .expect("a transaction opened without the limit is still open");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn opening_a_transaction_waits_for_the_schema_lock_no_longer_than_it_was_told() {
-    let server = TypedbServer::shared().await.expect("a TypeDB server");
-    let database = TypeqlDatabase::mint(server).await.expect("a test database");
-    let pool = database.pool();
+pub async fn opening_a_transaction_waits_for_the_schema_lock_no_longer_than_it_was_told(
+    pool: TypeqlPool,
+) {
     let schema = pool.begin(TransactionKind::Schema).await.expect("begun");
 
     let impatient = BeginOptions::new().schema_lock_timeout(Duration::from_millis(300));

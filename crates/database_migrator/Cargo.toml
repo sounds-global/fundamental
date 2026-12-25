@@ -49,6 +49,7 @@ fundamental_db_migrator = { path = ".", features = ["sql", "cql", "offline", "ty
 fundamental_macros.workspace = true
 tempfile.workspace = true
 fundamental_test_containers = { workspace = true, features = ["sql", "cql", "typeql"] }
+fundamental_typeql_memory.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 fundamental_db = { workspace = true, features = ["ephemeral"] }
 tracing-subscriber.workspace = true
