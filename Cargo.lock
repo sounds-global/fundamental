@@ -2860,6 +2860,7 @@ dependencies = [
  "fundamental_sync",
  "fundamental_sync_server",
  "fundamental_text",
+ "fundamental_typeql",
  "fundamental_web",
  "fundamental_ws",
  "fundamental_ws_client",

@@ -91,6 +91,19 @@ The first public release.
   is refused, and instances starting together apply each migration exactly once. `Backend` gains a
   required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
   Labels starting with `fundamental-` are reserved.
+- `fundamental_typeql`: operations for TypeDB connections. `TypeqlConnections` holds one pool per
+  named connection, loaded from `[database.typeql]` and `[database.typeql.<name>]`, and hands each
+  model the pool of its domain (`repository::<E>()`, `relations::<R>()`). Pools record queries,
+  transactions, conflict retries and errors through `DatabaseMetrics` (`PrometheusMetrics`,
+  `TypeqlMetrics`), log slow queries with their TypeQL text and never their bound values, and open
+  `db.typeql` tracing spans. `DriverBackend::rotate_credentials` moves every handle onto a new
+  credential while open transactions finish on the old connection. `TypeqlPool::begin_with_options`
+  and `BeginOptions` set a transaction's timeout and schema-lock wait. Health is reported per
+  connection. The server's account of a refusal is kept on the error (`server_detail()`) and logged
+  only at trace. The umbrella re-exports the crate as `fundamental::typeql` behind the `typeql`
+  feature.
+- `fundamental_db`: `DatabaseMetrics::record_error(operation, code)`, defaulted to a no-op.
+- `fundamental_config`: `TypeqlSettings`, `DatabaseSettings::typeql`, `NamedDatabaseSettings::typeql`.
 - `fundamental_test_containers`: a `typeql` feature with `TypedbServer` and a per-test
   `TypeqlDatabase`.
 - `fun keys mint --missing` writes every key file the project's settings read as
