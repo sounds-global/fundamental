@@ -5,8 +5,8 @@ use std::net::ToSocketAddrs;
 
 use fundamental::Error as _;
 use fundamental_local::{
-    Checkout, InstanceNames, LocalError, LocalMachine, LocalProject, LocalTypedb, MachineResolver,
-    MachineSetup, RegistryStore, TypedbLogin, TypedbStore,
+    Checkout, InstanceFacts, InstanceNames, LocalError, LocalMachine, LocalProject, LocalService,
+    LocalTypedb, MachineResolver, MachineSetup, RegistryStore, TypedbLogin, TypedbStore,
 };
 use time::OffsetDateTime;
 use tracing::instrument;
@@ -92,6 +92,12 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
             for store in &report.typedb {
                 ui.detail(typedb_line(store));
             }
+            for service in &report.services {
+                ui.detail(service_line(&machine, &report.facts, service));
+                for (var, value) in service.variables(&report.facts, None) {
+                    ui.detail(format!("  {var}={value}"));
+                }
+            }
             for warning in &report.warnings {
                 ui.status(ui.warn(&format!("{}: {warning}", warning.error_code())));
             }
@@ -111,6 +117,9 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
             }
             for (var, url) in project.origins().variables(&facts) {
                 emit(&format!("{var}='{url}'"));
+            }
+            for (var, value) in project.services().variables(&facts) {
+                emit(&format!("{var}='{value}'"));
             }
         }
         LocalCommand::Status(instance) => {
@@ -170,6 +179,24 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                             }
                         ));
                     }
+                    for service in project.services().iter() {
+                        let running = machine
+                            .service_containers()
+                            .running(&facts.key, service.name())
+                            .unwrap_or(false);
+                        ui.detail(format!(
+                            "service `{}` ({}) running: {}",
+                            service.name(),
+                            machine
+                                .service_containers()
+                                .container(&facts.key, service.name()),
+                            if running {
+                                ui.ok("yes")
+                            } else {
+                                ui.warn("no — run `fun local up`")
+                            }
+                        ));
+                    }
                     for (store, held) in machine.trusted(&project, &facts)? {
                         ui.detail(format!(
                             "root trusted in {}: {}",
@@ -208,6 +235,18 @@ fn typedb_line(store: &TypedbStore) -> String {
         "TypeDB on 127.0.0.1:1729 holds `{}` for `{user}` ({})",
         store.database(),
         LocalTypedb::CONTAINER
+    )
+}
+
+/// What `up` and `status` say of one service of the instance: its image and its container.
+fn service_line(machine: &LocalMachine, facts: &InstanceFacts, service: &LocalService) -> String {
+    format!(
+        "service `{}` runs {} ({})",
+        service.name(),
+        service.image(),
+        machine
+            .service_containers()
+            .container(&facts.key, service.name())
     )
 }
 
