@@ -8,16 +8,18 @@ use super::SchemaRegistries;
 use crate::CliResult;
 use crate::helpers::{CrateManifest, DomainCrate, FeatureListGrowth};
 
-/// The `fundamental` features the app's TypeDB wiring needs: the driver, the migrate binary's
-/// commands, and the telemetry the migrate binary boots.
-const FEATURES: [&str; 3] = ["typeql", "migrator", "observability"];
+/// The `fundamental` features the app's TypeDB wiring needs: the app that opens the pool, the
+/// driver, the migrate binary's commands, and the telemetry the migrate binary boots.
+const FEATURES: [&str; 4] = ["app", "typeql", "migrator", "observability"];
 
 /// The crate feature a web app's server build is gated on.
 const SSR: &str = "ssr";
 
 /// The TypeDB wiring of one app, as `fun new`, `fun add app` and
-/// `fun add migrations --engine typeql` all write it: the `typedb` module (schema, migrations,
-/// connection), the migrate binary, and the test `fun migrate generate` runs.
+/// `fun add migrations --engine typeql` all write it: the `typedb` module (schema and
+/// migrations), the migrate binary, and the test `fun migrate generate` runs. The connection is
+/// not written: the app opens the pool its settings declare when it serves, and the migrate
+/// binary opens the same one with `fundamental::app::typeql_pool`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TypedbApp {
     app: String,
@@ -107,7 +109,7 @@ impl TypedbApp {
             .map(|feature| format!("#[cfg(feature = \"{feature}\")]\n"))
             .unwrap_or_default();
         format!(
-            "\n/// The app's TypeDB database: its schema, its migrations and its connection.\n\
+            "\n/// The app's TypeDB database: its schema and its migrations.\n\
              {gate}pub mod typedb;\n"
         )
     }
@@ -146,14 +148,17 @@ impl TypedbApp {
     /// The app's `src/typedb.rs`.
     fn module_rs(&self) -> String {
         format!(
-            "//! The app's TypeDB database: the schema of its models, their migrations, and its connection.\n\
+            "//! The app's TypeDB database: the schema of its models and their migrations.\n\
              //!\n\
              //! `fun generate model <Name> --db typeql` registers a model in its crate's\n\
              //! `models::typedb`, and lists that registry in `REGISTRIES`. `fun migrate generate <name>`\n\
-             //! then writes the migration that makes the models, under `migrations/typeql/`.\n\n\
-             use fundamental::typeql::migration::{{TypeqlMigrations, TypeqlSchema}};\n\
-             use fundamental::typeql::{{TypeqlConnections, TypeqlPool}};\n\
-             use fundamental::{{AnyError, AppSettings}};\n\n\
+             //! then writes the migration that makes the models, under `migrations/typeql/`.\n\
+             //!\n\
+             //! The app opens the database `[apps.{app}.database.typeql]` configures in `fun.toml`\n\
+             //! itself when it serves. Its state takes the pool from what it is served with:\n\
+             //! `served.typeql_pool(\"default\")?`, or `served.typeql_connections()` for a repository\n\
+             //! routed by its model's domain. The migrate binary opens the same pool.\n\n\
+             use fundamental::typeql::migration::{{TypeqlMigrations, TypeqlSchema}};\n\n\
              /// The registry of each crate whose TypeDB models this app stores.\n\
              {registries}\n\n\
              /// Every TypeDB model of the app: what its migrations are generated from.\n\
@@ -165,18 +170,6 @@ impl TypedbApp {
              /// The schema with the migration files generated from it, under the app's `migrations/`.\n\
              pub fn migrations() -> TypeqlMigrations {{\n\
              \x20   TypeqlMigrations::new(schema(), concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/migrations\"))\n\
-             }}\n\n\
-             /// Connects the database `[apps.{app}.database.typeql]` configures in `fun.toml`.\n\
-             ///\n\
-             /// A database whose credentials Vault leases needs the Vault client in place of `None`.\n\
-             ///\n\
-             /// # Errors\n\
-             /// When the settings configure no TypeDB database, or its server refuses the connection.\n\
-             pub async fn connect(settings: &AppSettings) -> Result<TypeqlPool, AnyError> {{\n\
-             \x20   let database = &settings.config().database;\n\
-             \x20   let connections =\n\
-             \x20       TypeqlConnections::from_settings(database, settings.environment(), None).await?;\n\
-             \x20   Ok(connections.pool_for_domain(\"default\")?)\n\
              }}\n",
             registries = SchemaRegistries::declaration(&self.registries),
             app = self.app,
@@ -187,8 +180,9 @@ impl TypedbApp {
     fn migrate_rs(&self) -> String {
         // In the order `rustfmt` sorts them, which the crate's name decides.
         let mut imports = [
+            "use fundamental::app::typeql_pool;\n".to_owned(),
             "use fundamental::db::migration::MigrationGuard;\n".to_owned(),
-            format!("use {}::typedb::{{connect, schema}};\n", self.crate_name),
+            format!("use {}::typedb::schema;\n", self.crate_name),
         ];
         imports.sort();
         format!(
@@ -198,7 +192,7 @@ impl TypedbApp {
              \x20   app = \"{app}\",\n\
              \x20   migrations_dir = \"apps/{app}/migrations\",\n\
              \x20   guard = MigrationGuard::unenforced(),\n\
-             \x20   typeql = (connect(app).await?, schema),\n\
+             \x20   typeql = (typeql_pool(app, \"default\").await?, schema),\n\
              }}\n",
             imports = imports.concat(),
             app = self.app,
@@ -302,13 +296,14 @@ mod tests {
         assert_eq!(
             written[1].1,
             "//! The app's migration runner: `fun migrate apply`, `status`, `check` and `verify`.\n\n\
-             use acme_shop::typedb::{connect, schema};\n\
+             use acme_shop::typedb::schema;\n\
+             use fundamental::app::typeql_pool;\n\
              use fundamental::db::migration::MigrationGuard;\n\n\
              fundamental::migrate_main! {\n\
              \x20   app = \"shop\",\n\
              \x20   migrations_dir = \"apps/shop/migrations\",\n\
              \x20   guard = MigrationGuard::unenforced(),\n\
-             \x20   typeql = (connect(app).await?, schema),\n\
+             \x20   typeql = (typeql_pool(app, \"default\").await?, schema),\n\
              }\n"
         );
     }
@@ -340,9 +335,10 @@ mod tests {
         assert!(text.contains("tokio = { workspace = true }"), "{text}");
         assert!(!text.contains("[[bin]]"), "{text}");
         assert_eq!(app.gate(), None);
-        assert!(app.declaration().ends_with(
-            "database: its schema, its migrations and its connection.\npub mod typedb;\n"
-        ));
+        assert!(
+            app.declaration()
+                .ends_with("database: its schema and its migrations.\npub mod typedb;\n")
+        );
     }
 
     #[test]
@@ -371,7 +367,7 @@ mod tests {
         let text = manifest.text();
         assert!(
             text.contains(
-                "ssr = [\"fundamental/web\", \"fundamental/typeql\", \"fundamental/migrator\", \"fundamental/observability\"]"
+                "ssr = [\"fundamental/web\", \"fundamental/app\", \"fundamental/typeql\", \"fundamental/migrator\", \"fundamental/observability\"]"
             ),
             "{text}"
         );

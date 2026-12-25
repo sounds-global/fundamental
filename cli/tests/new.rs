@@ -868,16 +868,23 @@ fn typeql_writes_a_local_typedb_stub_and_wires_the_app_to_migrate_from_its_model
         "{app_toml}"
     );
     let lib = read(&root.join("apps/main/src/lib.rs"));
-    assert!(lib.ends_with("connection.\npub mod typedb;\n"), "{lib}");
+    assert!(lib.ends_with("migrations.\npub mod typedb;\n"), "{lib}");
     let schema = read(&root.join("apps/main/src/typedb.rs"));
     assert!(
         schema.contains("pub fn schema() -> TypeqlSchema"),
         "{schema}"
     );
-    assert!(schema.contains("pub async fn connect("), "{schema}");
+    assert!(
+        !schema.contains("fn connect("),
+        "the app opens the pool itself: {schema}"
+    );
+    assert!(
+        schema.contains("served.typeql_pool(\"default\")"),
+        "{schema}"
+    );
     let migrate = read(&root.join("apps/main/src/bin/migrate.rs"));
     assert!(
-        migrate.contains("typeql = (connect(app).await?, schema),"),
+        migrate.contains("typeql = (typeql_pool(app, \"default\").await?, schema),"),
         "{migrate}"
     );
     assert!(

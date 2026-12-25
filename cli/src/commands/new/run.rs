@@ -192,7 +192,7 @@ fn print_success(ui: &Ui, plan: &ProjectPlan) {
         ));
     }
     if plan.typedb_app().is_some() {
-        ui.note("TypeDB: `fun generate model <Name> --db typeql` adds a model, `fun migrate generate <name>` writes its migration, and with `[local]` apexes declared `fun local up` starts a local server");
+        ui.note("TypeDB: `fun generate model <Name> --db typeql` adds a model, `fun migrate generate <name>` writes its migration, the app opens the pool itself when it serves (`served.typeql_pool(\"default\")`), and with `[local]` apexes declared `fun local up` starts a local server");
     }
     ui.blank();
 }

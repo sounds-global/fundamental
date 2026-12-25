@@ -73,7 +73,7 @@ pub(crate) fn run(args: AddMigrationsArgs, ctx: CommandContext) -> CliResult<()>
 }
 
 /// Wires the app `app` for TypeDB, as `fun new --db typeql` would have: its `src/typedb.rs`
-/// (schema, migrations, connection), `src/bin/migrate.rs`, `tests/migrations.rs`, what its
+/// (schema and migrations), `src/bin/migrate.rs`, `tests/migrations.rs`, what its
 /// `Cargo.toml` needs for them, and its `[apps.<app>.database.typeql]` settings. A file already
 /// there is kept, so running it again changes nothing.
 ///
@@ -138,5 +138,6 @@ fn print_wired(ui: &Ui, project: &Project, app: &str, written: &[PathBuf]) {
     ui.command("fun generate model <Name> --db typeql -f name:String");
     ui.command("fun migrate generate <name>");
     ui.command(format!("fun migrate apply --app {app}"));
+    ui.note("the app opens the TypeDB pool itself when it serves: its state takes it from `served.typeql_pool(\"default\")`");
     ui.blank();
 }

@@ -229,7 +229,10 @@ fn readme_typedb(plan: &ProjectPlan) -> String {
          `--role employee:Person` makes it a relation. Each is listed in its crate's \
          `models/typedb.rs`, which `apps/{app}/src/typedb.rs` builds the schema from. \
          `fun migrate generate <name>` writes the migration the models call for under \
-         `apps/{app}/migrations/typeql/`, and `fun migrate apply` runs it. Once `fun.toml` declares the \
+         `apps/{app}/migrations/typeql/`, and `fun migrate apply` runs it. The app opens the \
+         database itself when it serves, as it opens its SQL pools: its state takes the pool \
+         from `served.typeql_pool(\"default\")`, and a test hands it one in memory with \
+         `Served::with_typeql`. Once `fun.toml` declares the \
          project's `[local]` apexes, `fun local up` starts a local server holding the \
          database `[apps.{app}.database.typeql]` names; \
          its plain-text connection and `admin` sign-in are for this machine only.\n\n",
