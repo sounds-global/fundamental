@@ -66,6 +66,19 @@ The first public release.
   cardinality, value constraint, conflict, timeout, schema lock). Everything runs through the
   object-safe `Backend` / `BackendTransaction` seam, so another engine can stand in through
   `TypeqlPool::from_backend`.
+- `fundamental_typeql`: relations are stored and read. `TypeqlPool::relations::<R>()` and
+  `TypeqlTransaction::relations::<R>()` give a `TypeqlRelationRepository` for a
+  `#[derive(Relation)]` model: `insert` matches every player by its id and links it (a player
+  that is not stored is `TypeqlError::PlayerNotFound`, naming the role; a relation with no
+  player is `NoPlayers`), a relation with a `#[relation(id)]` is addressed by its key (`find`,
+  `exists`, `delete`), one without by all its players (`RelationPlayers`, `find_by_players`,
+  `delete_by_players`; the same players twice is `DuplicateRelation`), and `of_player`, `all`,
+  `count`, `update` and `remove` work for both. `TypeqlPool::define_relation::<R>()` declares a
+  relation type, and `TypeqlPool::schema()` defines several entities and relations in one
+  schema transaction, relations before the entities that play their roles.
+- `fundamental_typeql`: `Concept::Entity` and `Concept::Relation` carry an opaque `instance`
+  token (`Concept::instance()`), equal for two answers exactly when they are the same instance.
+  A backend written against the seam must fill it.
 - `fundamental_test_containers`: a `typeql` feature with `TypedbServer` and a per-test
   `TypeqlDatabase`.
 - `fun keys mint --missing` writes every key file the project's settings read as

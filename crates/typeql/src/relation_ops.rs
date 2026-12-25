@@ -442,7 +442,7 @@ fn instances(linked: &[Row], owned: &[Row]) -> TypeqlResult<Vec<(Pairs, Pairs)>>
 /// The `R` of the players and the values read for one instance. The one place a relation is
 /// decoded.
 fn decoded<R: TypeqlRelation>((players, owned): (Pairs, Pairs)) -> TypeqlResult<R> {
-    R::from_parts(RolePlayers::new(players), OwnedValues::new(owned)).map_err(|refusal| {
+    R::from_parts(&mut RolePlayers::new(players), &mut OwnedValues::new(owned)).map_err(|refusal| {
         TypeqlError::Decode {
             entity: R::TYPE.label,
             refusal,
