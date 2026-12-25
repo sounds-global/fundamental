@@ -24,6 +24,7 @@ use fundamental_db::{
 };
 use fundamental_db::{DDL_TIME_BUDGET, TlsMode};
 use fundamental_encryption::{KeyManager, SharedKeyManager};
+use fundamental_secrets::RenewerHandle;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 
 use super::{CommitAnswer, RotatedPools, SqlConnector, SqlReservation};
@@ -34,6 +35,12 @@ use tracing::{Span, debug, error, info, instrument, warn};
 const DDL_ATTEMPTS: u32 = 24;
 
 /// YSQL connection pool, retrying serialization failures.
+///
+/// A pool taken out of [`SqlConnections`](crate::SqlConnections) whose credential is leased
+/// from Vault keeps the lease with it: the credential is renewed and rotated for as long as the
+/// pool, a clone of it, or a repository taken out of it is held, whether or not the registry
+/// still is. When the last of them is dropped the renewal stops and the lease runs out at its
+/// TTL; closing the pool revokes it at once.
 #[derive(Clone)]
 pub struct SqlPool {
     connector: SqlConnector,
@@ -46,6 +53,8 @@ pub struct SqlPool {
     key_manager: Option<SharedKeyManager>,
     /// The schema every statement this pool builds qualifies its tables with.
     schema: SchemaName,
+    /// The renewal of the lease its credential runs on, stopped when the last holder is dropped.
+    lease: Option<Arc<RenewerHandle>>,
 }
 
 impl std::fmt::Debug for SqlPool {
@@ -57,6 +66,7 @@ impl std::fmt::Debug for SqlPool {
             .field("has_metrics", &self.metrics.is_some())
             .field("leak_warnings", &self.leak_warnings.load(Ordering::Relaxed))
             .field("has_key_manager", &self.key_manager.is_some())
+            .field("leased", &self.lease.is_some())
             .finish()
     }
 }
@@ -87,7 +97,17 @@ impl SqlPool {
             leak_warnings: Arc::new(AtomicU64::new(0)),
             key_manager: None,
             schema: config.default_schema.clone(),
+            lease: None,
         })
+    }
+
+    /// This pool keeping `lease` renewed for as long as it, or a clone of it, is held.
+    ///
+    /// Never given to the pool a renewer rotates through: the renewer would then hold itself.
+    #[must_use]
+    pub(crate) fn leased(mut self, lease: Arc<RenewerHandle>) -> Self {
+        self.lease = Some(lease);
+        self
     }
 
     /// A pool over `config` that opens no connection until a statement needs one.
@@ -106,6 +126,7 @@ impl SqlPool {
             leak_warnings: Arc::new(AtomicU64::new(0)),
             key_manager: None,
             schema: config.default_schema.clone(),
+            lease: None,
         })
     }
 
@@ -144,6 +165,8 @@ impl SqlPool {
             leak_warnings: Arc::new(AtomicU64::new(0)),
             key_manager: self.key_manager.clone(),
             schema: self.schema.clone(),
+            // Its connections run on this pool's credential, so they keep it renewed too.
+            lease: self.lease.clone(),
         })
     }
 
@@ -683,8 +706,13 @@ impl ConnectionPool<SqlDb> for SqlPool {
         }
     }
 
+    /// Closes the connections, then revokes the leased credential they ran on, if one was
+    /// leased.
     async fn close(&self) {
         self.connector.pool().close().await;
+        if let Some(lease) = &self.lease {
+            lease.shutdown().await;
+        }
     }
 
     /// Whether traffic should still be routed here: a saturated pool answers yes, since it is load,
