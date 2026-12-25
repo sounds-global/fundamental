@@ -177,6 +177,12 @@ The first public release.
   credential the pool ran on. A pool built by `TypeqlConnections::unconnected` never
   connects, and says so when used (`TypeqlError::Unconnected`, `TYPEQL_034`) instead of
   answering as a lost connection.
+- Fixed: a SQL or CQL pool on a Vault-leased credential keeps its lease renewed and rotated
+  for as long as the pool, a clone of it or a repository from it is held, also after the
+  `SqlConnections` / `CqlConnections` it came from is dropped. Before, dropping the registry
+  stopped renewal and the pool failed once its lease expired. Closing a `SqlPool`
+  (`ConnectionPool::close`) or a `CqlPool` taken out of a registry now revokes the leased
+  credential it ran on.
 - Fixed: an app keeps renewing and rotating its pools' leased credentials for as long as it
   serves, including when its state holds only one pool (SQL and TypeDB). It dropped the pool
   registry once the runtime was assembled.
