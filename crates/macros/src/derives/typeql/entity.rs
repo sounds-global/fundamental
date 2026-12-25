@@ -289,6 +289,7 @@ fn values_impl(
         quote!(#field: #model::from_owned(owned)?,)
     });
     let each_sealed = sealed_impl(fields, parent, core);
+    let each_in_transition = transition_impl(fields, parent, core);
 
     quote! {
         fn each_owned(&self, visit: &mut dyn ::core::ops::FnMut(&'static str, #typeql::Value)) {
@@ -297,6 +298,8 @@ fn values_impl(
         }
 
         #each_sealed
+
+        #each_in_transition
 
         fn from_owned(
             owned: &mut #typeql::OwnedValues,
@@ -347,6 +350,39 @@ fn sealed_impl(
         fn each_sealed_field(visit: &mut dyn ::core::ops::FnMut(&#typeql::SealedField)) {
             #parent_fields
             #(#fields)*
+        }
+    })
+}
+
+/// The method that hands out the fields of an entity that are being encrypted or decrypted in
+/// place: its supertype's, then its own. `None` for a model with none and no supertype that
+/// may have one, which keeps the default.
+fn transition_impl(
+    fields: &[EntityField<'_>],
+    parent: Option<&SuperField<'_>>,
+    core: &proc_macro2::TokenStream,
+) -> Option<proc_macro2::TokenStream> {
+    let own: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.transition_field(core, index))
+        .collect();
+    if parent.is_none() && own.is_empty() {
+        return None;
+    }
+    let inherited = parent.map(|parent| {
+        let model = parent.model(core);
+        quote!(#model::each_field_in_transition(visit);)
+    });
+    Some(quote! {
+        fn each_field_in_transition(
+            visit: &mut dyn ::core::ops::FnMut(
+                &#core::model::typeql::SealedField,
+                #core::model::typeql::Transition,
+            ),
+        ) {
+            #inherited
+            #(#own)*
         }
     })
 }

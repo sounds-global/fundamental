@@ -43,11 +43,12 @@ impl Owner {
         match self {
             Self::Entity => {
                 "id, sub, unique, name = \"…\", was = \"…\", regex = \"…\", values(…), \
-                 range(min = …, max = …), encrypted, encrypted = \"…\""
+                 range(min = …, max = …), encrypted, encrypted = \"…\", sealing, unsealing"
             }
             Self::Relation => {
                 "role(Player), sub, id, unique, name = \"…\", was = \"…\", regex = \"…\", \
-                 values(…), range(min = …, max = …), encrypted, encrypted = \"…\""
+                 values(…), range(min = …, max = …), encrypted, encrypted = \"…\", sealing, \
+                 unsealing"
             }
         }
     }

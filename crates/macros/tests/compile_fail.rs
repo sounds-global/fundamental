@@ -170,6 +170,16 @@ fn an_encrypted_typedb_field_is_one_secret_that_nothing_reads() {
     cases.compile_fail("tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs");
 }
 
+/// A field in transition goes one way between a `String` and a `SecretString`, and holds
+/// ciphertext for part of it: `sealing` on another type than `SecretString`, `unsealing` on
+/// another than `String` or beside `encrypted`, both at once, and what an encrypted field
+/// refuses, do not compile.
+#[test]
+fn a_typedb_field_in_transition_goes_one_way_between_text_and_its_ciphertext() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]

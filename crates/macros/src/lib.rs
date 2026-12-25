@@ -591,6 +591,54 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// refused when its migration is generated (`TYPEQL_MIG_012`). The marker is not declared and
 /// cannot be taken away.
 ///
+/// ## A field in transition
+/// A stored field changes between a `String` and a `SecretString` where it is, under its
+/// label, through a transition it declares while both forms are stored:
+///
+/// - `#[entity(sealing)]` on the `SecretString` a `String` is becoming, with `encrypted = "…"`
+///   beside it if it names a key: a stored value that is plain text is read as it is, an
+///   envelope is opened, and what is written is sealed.
+/// - `#[entity(unsealing)]` on the `String` a `SecretString` is becoming, without `encrypted`:
+///   both forms are read the same way, each envelope under the held key it names, and what is
+///   written is plain text.
+///
+/// Its attribute type carries the marker of the transition,
+/// [`SealedField::SEALING`](fundamental_core::model::typeql::SealedField::SEALING) or
+/// [`UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING), which every string
+/// matches, and the field is among
+/// [`each_field_in_transition`](fundamental_core::model::TypeqlEntity::each_field_in_transition).
+/// A stored value is an envelope when
+/// [`SealedField::is_envelope`](fundamental_core::model::typeql::SealedField::is_envelope)
+/// says so, and one that then does not open is refused, never read as text. A field in
+/// transition refuses what an encrypted field refuses, and `sealing` on a type other than
+/// `SecretString`, `unsealing` on one other than `String` or beside `encrypted`, or both on
+/// one field, do not compile.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_core::secrets::SecretString;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Patient {
+///     #[entity(id)]
+///     id: String,
+///     #[entity(sealing)]
+///     diagnosis: SecretString,
+///     #[entity(unsealing)]
+///     ward: Option<String>,
+/// }
+///
+/// assert_eq!(
+///     Patient::ATTRIBUTES[1].to_string(),
+///     r#"attribute patient-diagnosis, value string @regex("^|fundamental-sealing");"#
+/// );
+/// assert_eq!(
+///     Patient::ATTRIBUTES[2].to_string(),
+///     r#"attribute patient-ward, value string @regex("^|fundamental-unsealing");"#
+/// );
+/// ```
+///
 /// The plaintext is no [`Value`](fundamental_core::model::typeql::Value):
 /// [`each_owned`](fundamental_core::model::TypeqlEntity::each_owned) leaves the field out, and
 /// [`each_sealed`](fundamental_core::model::TypeqlEntity::each_sealed) hands it to the adapter
@@ -680,6 +728,10 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 ///   [`#[attribute(regex = "…")]`](macro@Attribute) is.
 /// - `#[entity(encrypted)]`, `#[entity(encrypted = "…")]` on a field of a secret type — the id
 ///   of the key it is sealed under, `"default"` without one.
+/// - `#[entity(sealing)]` on a `SecretString` — the field was a `String`, and is being
+///   encrypted where it is stored: plain text is read too.
+/// - `#[entity(unsealing)]` on a `String` — the field was a `SecretString`, and is being
+///   decrypted where it is stored: envelopes are read too.
 ///
 /// # Example
 /// ```rust
@@ -805,7 +857,8 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// An owned field whose type is a secret is encrypted, as [`Entity`](macro@Entity) says. Its
 /// ciphertext is bound to the relation's key, so the relation has a `#[relation(id)]`, its own
 /// or its supertype's: an encrypted field on a relation identified by its players does not
-/// compile.
+/// compile. `#[relation(sealing)]` and `#[relation(unsealing)]` put an owned field in
+/// transition between a `String` and a `SecretString`, as on an entity, and need the key too.
 ///
 /// # The query handle
 /// The derive also implements
@@ -840,6 +893,8 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 ///   this relation owns, as on an entity's field.
 /// - `#[relation(encrypted)]`, `#[relation(encrypted = "…")]` on an owned field of a secret type
 ///   — the id of the key it is sealed under, `"default"` without one.
+/// - `#[relation(sealing)]` on a `SecretString`, `#[relation(unsealing)]` on a `String` — the
+///   owned field is being encrypted, or decrypted, where it is stored.
 ///
 /// # Example
 /// ```rust

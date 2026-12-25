@@ -515,6 +515,39 @@ fn sealed_impl(
     })
 }
 
+/// The method that hands out the fields of a relation that are being encrypted or decrypted
+/// in place: its supertype's, then its own. A model with none, and no supertype that may have
+/// one, keeps the default.
+fn transition_impl(
+    parts: &Parts<'_>,
+    core: &proc_macro2::TokenStream,
+) -> Option<proc_macro2::TokenStream> {
+    let own: Vec<_> = parts
+        .owned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.transition_field(core, index))
+        .collect();
+    if parts.parent.is_none() && own.is_empty() {
+        return None;
+    }
+    let inherited = parts.parent.as_ref().map(|parent| {
+        let model = parent.model(core);
+        quote!(#model::each_field_in_transition(visit);)
+    });
+    Some(quote! {
+        fn each_field_in_transition(
+            visit: &mut dyn ::core::ops::FnMut(
+                &#core::model::typeql::SealedField,
+                #core::model::typeql::Transition,
+            ),
+        ) {
+            #inherited
+            #(#own)*
+        }
+    })
+}
+
 /// The methods that hand a relation's players and values out, and build it of them.
 fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let typeql = quote!(#core::model::typeql);
@@ -542,6 +575,7 @@ fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro
             )
         });
     let each_sealed = sealed_impl(parts, core);
+    let each_in_transition = transition_impl(parts, core);
     // A relation that owns nothing and embeds no supertype never reads `owned`, nor calls its
     // `visit`.
     let (owned, visit) = if parts.owned.is_empty() && parts.parent.is_none() {
@@ -562,6 +596,8 @@ fn values_impl(parts: &Parts<'_>, core: &proc_macro2::TokenStream) -> proc_macro
         }
 
         #each_sealed
+
+        #each_in_transition
 
         fn from_parts(
             players: &mut #typeql::RolePlayers,
