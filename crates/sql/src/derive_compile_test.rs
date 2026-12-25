@@ -467,6 +467,36 @@ fn a_model_says_what_it_renamed_and_retired() {
     assert_eq!(table.retired.checks, ["moved_articles_body"]);
 }
 
+#[test]
+fn every_encrypted_column_carries_its_marker_and_a_plain_one_none() {
+    use fundamental_core::model::SqlDb;
+    use fundamental_db::migration::{ModelSchema, TableCheckConstraint};
+
+    let table = <SecretRow as ModelSchema<SqlDb>>::table_schema();
+    let mut marked: Vec<&str> = table
+        .check_constraints
+        .values()
+        .filter_map(TableCheckConstraint::sealed_column)
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, ["profile", "recovery_key", "ssn", "token"]);
+    assert_eq!(table.check_constraints.len(), 4, "and no other check");
+    assert_eq!(
+        table.check_constraints["fundamental_sealed_ssn"].expression,
+        "ssn ~ '^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"'"
+    );
+
+    let ddl = SecretRow::create_table_sql();
+    for column in marked {
+        let marker = format!("CONSTRAINT fundamental_sealed_{column} CHECK ({column} ~ '");
+        assert!(ddl.contains(&marker), "{ddl}");
+    }
+
+    let plain = <Widget as ModelSchema<SqlDb>>::table_schema();
+    assert!(plain.check_constraints.is_empty(), "{plain:?}");
+    assert!(!Widget::create_table_sql().contains("fundamental_sealed_"));
+}
+
 /// A customer whose code is unique per issuer, as a hand-written `CONSTRAINT … UNIQUE` made it.
 #[derive(Clone, Model)]
 #[model(

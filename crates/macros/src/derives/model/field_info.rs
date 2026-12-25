@@ -4,7 +4,7 @@ use quote::quote;
 use syn::{GenericArgument, Ident, PathArguments, Type, parse_str};
 
 use fundamental_core::model::cql::ClusteringOrder;
-use fundamental_core::model::sql::ShardKind;
+use fundamental_core::model::sql::{SealedColumn, ShardKind};
 
 use super::FieldAttrs;
 use crate::derives::option_inner::option_inner;
@@ -775,8 +775,9 @@ impl<'a> FieldInfo<'a> {
         }
     }
 
-    /// A YSQL `CREATE TABLE`, with `deleted_at` under `soft_delete` and the sync overlay under
-    /// `syncable`; the change-feed index is added through `ModelSchema`.
+    /// A YSQL `CREATE TABLE`, with `deleted_at` under `soft_delete`, the sync overlay under
+    /// `syncable` and the marker of each encrypted column; the change-feed index is added
+    /// through `ModelSchema`.
     pub fn generate_sql_create_table_sql(
         table_name: &str,
         fields: &[FieldInfo<'_>],
@@ -787,11 +788,15 @@ impl<'a> FieldInfo<'a> {
         // Every id column in declaration order, which is key order, each with its declared `shard`:
         // the engine picks one anyway, storing `PRIMARY KEY (a, b)` as `(a HASH, b ASC)`.
         let mut primary_key: Vec<String> = Vec::new();
+        let mut markers = Vec::new();
 
         for field in fields {
             let Some(spec) = field.column_spec(SchemaBackend::Postgres) else {
                 continue;
             };
+            if Self::is_encrypted_column(field.ty) {
+                markers.push(SealedColumn::new(&spec.name).constraint());
+            }
 
             let mut col_def = format!("{} {}", spec.name, spec.storage_type);
             if spec.primary_key {
@@ -815,6 +820,7 @@ impl<'a> FieldInfo<'a> {
             columns.push("version BIGINT NOT NULL DEFAULT 1".to_string());
             columns.push("_tombstone BOOL NOT NULL DEFAULT false".to_string());
         }
+        columns.extend(markers);
 
         let mut sql = format!(
             "CREATE TABLE IF NOT EXISTS {} (\n    {}",

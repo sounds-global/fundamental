@@ -4,6 +4,7 @@ use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, Ident, Type};
 
 use fundamental_core::model::cql::ClusteringOrder;
+use fundamental_core::model::sql::SealedColumn;
 
 use crate::derives::option_inner::option_inner;
 
@@ -1694,6 +1695,21 @@ pub(super) fn model_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenS
                     }
                 })
                 .collect();
+            // Every encrypted column carries its marker, which no model declares or retires.
+            for (field, column) in secret_fields.iter().zip(&secret_col_names) {
+                if column.len() > SealedColumn::LONGEST_COLUMN {
+                    return Err(syn::Error::new_spanned(
+                        field.ident,
+                        format!(
+                            "an encrypted column's name is at most {} bytes: its marker is the \
+                             check `{}<column>`, and the engine cuts a name at 63",
+                            SealedColumn::LONGEST_COLUMN,
+                            SealedColumn::PREFIX
+                        ),
+                    ));
+                }
+                cr_index_adds.push(quote! { __table.seal_column(#column); });
+            }
             for retired in &struct_attrs.retired.columns {
                 if cr_column_names.contains(&retired.value()) {
                     return Err(syn::Error::new_spanned(

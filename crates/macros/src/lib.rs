@@ -337,7 +337,10 @@ pub fn derive_validate(input: TokenStream) -> TokenStream {
 /// - `#[model(id)]` - Mark the primary-key field
 /// - `#[model(indexed)]` - Add a secondary index on the field
 /// - `#[model(partition_key)]` / `#[model(clustering_key)]` - YCQL key parts
-/// - `#[model(encrypted)]` - Encrypt the field at rest (see `fundamental_encryption`)
+/// - `#[model(encrypted)]` - Encrypt the field at rest (see `fundamental_encryption`). On
+///   `sql` the column carries the check `fundamental_sealed_<column>`, which only an envelope
+///   passes; a stored column never changes in place between plain and encrypted
+///   (`fundamental_db::migration::generate`)
 /// - `#[model(was = "old")]` - The column's previous name
 ///
 /// # Example
