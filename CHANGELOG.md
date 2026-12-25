@@ -131,6 +131,14 @@ The first public release.
   declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
   (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
   queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
+  instances or rows that hold a value not under its field's current key id and version, and
+  `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
+  and as often as needed, returning a `ResealReport` (rewritten, skipped, failed, with the keys
+  not held). A value whose key is not held is reported and left untouched. Shared as
+  `fundamental_db::RepositoryReseal`; `KeyManager::seal_state` and `KeyManager::reseal` in
+  `fundamental_encryption`. New errors `TYPEQL_045`, `SQL_021`, `CQL_021`. Reads are unchanged:
+  a value still opens under whichever held key its envelope names.
 - `typeql!` and `#[typeql::function]` bodies take `{Type::alive($v)}` and
   `{Type::deleted($v)}`: the statements a repository and a typed query hide soft-deleted
   instances by, and the one `only_deleted()` asks with, written by the same code. A relation is
