@@ -30,6 +30,18 @@ The first public release.
   derived entity hands out every value it owns as a `Value` under its attribute type's label
   (`each_owned`) and is read back from them (`from_owned`), refusing with a `DecodeRefusal` what
   the model cannot hold.
+- `#[derive(Relation)]` makes a struct a TypeDB relation type. A field marked
+  `#[relation(role(Player))]` is a role played by the entity `Player` and holds that entity's id:
+  bare for exactly one player, in an `Option` for none or one, in a `BTreeSet` for any number.
+  Every other field is an attribute the relation owns, as on an entity, and `#[relation(id)]`
+  gives the relation a `@key` of its own. An entity declares the roles it plays with
+  `#[entity(plays(Employment::employee))]`, which fills `EntityType::plays`. Both sides are
+  checked while the crate compiles: a `plays` must name a role field whose player is that entity,
+  a role's player must declare the `plays`, and a role field must hold its player's id type.
+  `TypeqlRelation` gains `ROLE_FIELDS`, `PLAYERS` (each role's player entity and key attribute, as
+  `RolePlayer`), `KEY`, `each_player`, `each_owned` and `from_parts`, which reads a relation back
+  from `RolePlayers` and `OwnedValues`; `DecodeRefusal` gains `NoPlayer`, `TooManyPlayers` and
+  `PlayerId`.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no
