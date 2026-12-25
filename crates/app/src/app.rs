@@ -20,7 +20,6 @@ use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
     SecurityHeaders, ServerConfig, StaticSource,
 };
-use fundamental_sql::SqlConnections;
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
 use tokio::runtime::Builder;
@@ -30,10 +29,9 @@ use crate::added_part::AddedPart;
 use crate::credential_source::CredentialSource;
 use crate::declared::Declared;
 use crate::launch::Launch;
-use crate::open_pools::open_pools;
 use crate::part_surfaces::part_surfaces;
+use crate::pools::Pools;
 use crate::register_app_info::register_app_info;
-use crate::register_pool_metrics::register_pool_metrics;
 use crate::scrape::Scrape;
 use crate::served_on::ServedOn;
 use crate::session_verifier::session_verifier;
@@ -958,11 +956,9 @@ where
         declared(settings)?;
         self.runs_every_named(settings)?;
         self.build_catalog()?;
-        let connections =
-            SqlConnections::unconnected(&settings.config().database, settings.environment())?;
         let registered = self.register(
             settings,
-            connections,
+            Pools::unconnected(settings)?,
             CredentialSource::new(&settings.config().secrets),
         )?;
         let state = match self.state_source_for(settings)? {
@@ -998,6 +994,15 @@ where
     /// `fundamental_sql_pool_connections`, `fundamental_sql_pool_connections_max` and
     /// `fundamental_sql_pool_waiters` by `instance`, and the `fundamental_sql_*` counters and
     /// histograms the pools' queries, transactions and acquires record.
+    ///
+    /// With the `typeql` feature the TypeDB pools open the same way, after the SQL ones:
+    /// `[database.typeql]` and each `[database.typeql.<domain>]` is connected and its database
+    /// asked for before the state is built, a pool whose `credentials` name `vault_dynamic`
+    /// runs on a credential leased from the same vault session and is moved onto each new one
+    /// while the app serves, `/metrics` shows the `fundamental_typeql_*` counters and
+    /// histograms, and the default pool is the readiness probe `typeql`.
+    /// `Served::typeql_connections` hands the pools to the state. An app that declares no
+    /// `[database.typeql]` opens none.
     ///
     /// Once the state is built and the web listener's router with every part's
     /// [`install`](AppPart::install), each part's [`prepare`](AppPart::prepare) is awaited in
@@ -1117,8 +1122,11 @@ where
         }
         // The one vault session of this serve: logged in to by the first surface that needs it.
         let vault = CredentialSource::new(&settings.config().secrets);
-        let connections = open_pools(settings, &vault).await?;
-        let registered = self.register(settings, connections, vault)?;
+        let pools = Pools::open(settings, &vault).await?;
+        // Held until the serve ends: a pool's lease is renewed and rotated only while a handle
+        // on its registry lives, and a state may keep no more than one pool out of it.
+        let _leases = pools.clone();
+        let registered = self.register(settings, pools, vault)?;
         // Built before the web router is built from the registered pages and the runtime
         // assembled, so no listener opens until the state exists.
         let state = match self.state_source_for(settings)? {
@@ -1304,7 +1312,7 @@ where
     }
 
     /// The app's pages registered, when it runs a web listener, and what it is served with over
-    /// `connections`, its listed pages read from those pages, and every pool's metrics and the
+    /// `pools`, its listed pages read from those pages, and every pool's metrics and the
     /// app's own registered in the process's metrics registry.
     ///
     /// No router is built here: the router the web listener serves is built over these pages
@@ -1312,7 +1320,7 @@ where
     fn register(
         &self,
         settings: &AppSettings,
-        connections: SqlConnections,
+        pools: Pools,
         vault: CredentialSource,
     ) -> Result<Registered<S>, AnyError> {
         let pages = if self.runs(settings, WEB) {
@@ -1325,8 +1333,8 @@ where
             .map(|pages| self.listed(pages))
             .unwrap_or_default();
         let metrics = Registry::new();
-        let connections = register_pool_metrics(&metrics, connections)?;
-        let served = Served::with_metrics(settings.clone(), connections, listed, metrics, vault);
+        let pools = pools.observed(&metrics)?;
+        let served = Served::with_metrics(settings.clone(), pools, listed, metrics, vault);
         register_app_info(served.metrics(), self.name, self.version)?;
         Ok(Registered { pages, served })
     }
@@ -1508,8 +1516,9 @@ where
             .live_reload_when(development)?)
     }
 
-    /// The admin listener: health; readiness over the default pool's `sql` probe, when there
-    /// is one, and every probe the app and its parts add; and `/metrics`, rendering the
+    /// The admin listener: health; readiness over the default pool's `sql` probe and the
+    /// default TypeDB pool's `typeql` probe, when there is one, and every probe the app and
+    /// its parts add; and `/metrics`, rendering the
     /// process's metrics registry and then every renderer the parts add.
     ///
     /// # Errors
@@ -1550,8 +1559,9 @@ where
         ))
     }
 
-    /// The admin port's readiness probes: the default pool's `sql`, when there is one, then
-    /// the app's own, then each part's, in the order they were added.
+    /// The admin port's readiness probes: the default pool's `sql`, when there is one, with the
+    /// `typeql` feature the default TypeDB pool's `typeql`, when there is one, then the app's
+    /// own, then each part's, in the order they were added.
     ///
     /// # Errors
     /// A probe that cannot be built from `served`.
@@ -1563,6 +1573,8 @@ where
     fn admin_probes(&self, served: &Served) -> Result<Vec<Box<dyn ReadinessProbe>>, AnyError> {
         let mut probes: Vec<Box<dyn ReadinessProbe>> = Vec::new();
         probes.extend(default_pool_probe(served));
+        #[cfg(feature = "typeql")]
+        probes.extend(default_typeql_probe(served));
         for build in &self.probes {
             let started = Instant::now();
             let probe = build(served)?;
@@ -1673,6 +1685,25 @@ fn default_pool_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
         })
 }
 
+/// The `typeql` probe over the default TypeDB pool `served` holds; none, logged with why, when
+/// it holds none.
+#[cfg(feature = "typeql")]
+fn default_typeql_probe(served: &Served) -> Option<Box<dyn ReadinessProbe>> {
+    served
+        .typeql_pool("default")
+        .inspect_err(|error| {
+            debug!(
+                error = ?error,
+                "the app has no default TypeDB pool, so readiness has no typeql probe"
+            );
+        })
+        .ok()
+        .map(|pool| {
+            debug!("the default TypeDB pool is probed as typeql");
+            Box::new(PoolProbe::new("typeql", pool)) as Box<dyn ReadinessProbe>
+        })
+}
+
 /// The exit status for exit code `code`, never `0` for a failure.
 fn failure_status(code: i32) -> u8 {
     u8::try_from(code)
@@ -1748,13 +1779,10 @@ mod tests {
 
     /// What `app` is routed with as `settings` configure it, over a drain.
     fn routed(app: &App<()>, settings: &AppSettings) -> Routed<()> {
-        let connections =
-            SqlConnections::unconnected(&settings.config().database, settings.environment())
-                .expect("no pool is declared");
         let registered = app
             .register(
                 settings,
-                connections,
+                Pools::unconnected(settings).expect("no pool is declared"),
                 CredentialSource::new(&settings.config().secrets),
             )
             .expect("registered");
@@ -1805,9 +1833,11 @@ mod tests {
     #[traced_test]
     fn the_apps_probe_is_logged_with_its_name_and_how_long_building_it_took() {
         let settings = settings("web = { port = 18080 }\n");
-        let connections =
-            SqlConnections::unconnected(&settings.config().database, settings.environment())
-                .expect("no pool is declared");
+        let connections = fundamental_sql::SqlConnections::unconnected(
+            &settings.config().database,
+            settings.environment(),
+        )
+        .expect("no pool is declared");
         let served = Served::new(settings, connections, Vec::new());
         let app: App<()> = App::new("www").probe(|_: &Served| Ok::<_, AnyError>(Carrier));
 

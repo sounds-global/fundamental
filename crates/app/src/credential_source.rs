@@ -15,7 +15,7 @@ use crate::surface::Surface;
 
 /// The vault an app's surfaces share: logged in to lazily, at most once per serve.
 ///
-/// Every surface that needs the vault (the SQL pools that lease, the worker's NATS credential,
+/// Every surface that needs the vault (the SQL and TypeDB pools that lease, the worker's NATS credential,
 /// the sync server's CQL store, the app's state) takes the client from here, so the app has one
 /// token and one renewer, and a refused login ([`client`](Self::client)) or lease
 /// ([`refused_lease`](Self::refused_lease)) is mapped to [`AppError::CredentialSourceUnreachable`]
@@ -70,6 +70,22 @@ impl CredentialSource {
     pub(crate) fn refused_lease(error: SqlError) -> AnyError {
         match error {
             unleased @ SqlError::CredentialUnleased { .. } => {
+                AppError::CredentialSourceUnreachable {
+                    source: AnyError::new(unleased),
+                }
+                .into()
+            }
+            other => other.into(),
+        }
+    }
+
+    /// The error a TypeDB pool's refused lease is: [`AppError::CredentialSourceUnreachable`]
+    /// for [`TypeqlError::CredentialUnleased`](fundamental_typeql::TypeqlError::CredentialUnleased),
+    /// any other `error` unchanged.
+    #[cfg(feature = "typeql")]
+    pub(crate) fn refused_typeql_lease(error: fundamental_typeql::TypeqlError) -> AnyError {
+        match error {
+            unleased @ fundamental_typeql::TypeqlError::CredentialUnleased { .. } => {
                 AppError::CredentialSourceUnreachable {
                     source: AnyError::new(unleased),
                 }

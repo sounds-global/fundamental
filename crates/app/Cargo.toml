@@ -27,6 +27,8 @@ introspect = ["dep:fundamental_introspect"]
 worker = ["dep:fundamental_nats", "fundamental_runtime/nats"]
 sync = ["dep:fundamental_sync_server", "dep:fundamental_sync", "dep:fundamental_ws", "fundamental_runtime/ws"]
 cql = ["dep:fundamental_cql"]
+# The app opens the TypeDB pools its settings declare, beside its SQL pools.
+typeql = ["dep:fundamental_typeql"]
 socket = ["dep:fundamental_ws", "fundamental_runtime/ws"]
 
 [dependencies]
@@ -49,12 +51,13 @@ fundamental_nats = { workspace = true, optional = true }
 fundamental_sync_server = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
+fundamental_typeql = { workspace = true, optional = true }
 prometheus.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-fundamental_app = { path = ".", features = ["socket", "worker", "sync", "cql"] }
+fundamental_app = { path = ".", features = ["socket", "worker", "sync", "cql", "typeql"] }
 fundamental_encryption.workspace = true
 fundamental_observability = { workspace = true, features = ["testing"] }
 fundamental_sync_server.workspace = true
@@ -66,7 +69,10 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 fundamental_core.workspace = true
 leptos = { workspace = true, features = ["islands"] }
 tempfile.workspace = true
-fundamental_test_containers = { workspace = true, features = ["sql", "openbao"] }
+fundamental_test_containers = { workspace = true, features = ["sql", "openbao", "typeql"] }
+fundamental_typeql = { workspace = true, features = ["test-support"] }
+fundamental_typeql_memory.workspace = true
+fundamental_macros = { workspace = true, features = ["typeql"] }
 serde_json.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

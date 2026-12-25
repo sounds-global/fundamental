@@ -3278,6 +3278,8 @@ dependencies = [
  "fundamental_sync",
  "fundamental_sync_server",
  "fundamental_test_containers",
+ "fundamental_typeql",
+ "fundamental_typeql_memory",
  "fundamental_web",
  "fundamental_ws",
  "leptos",

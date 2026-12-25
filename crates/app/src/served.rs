@@ -6,13 +6,17 @@ use prometheus::Registry;
 
 use crate::AppError;
 use crate::credential_source::CredentialSource;
+use crate::pools::Pools;
 use crate::surface::Surface;
 
 /// What an [`App`](crate::App) is served with: its settings, its database pools and its listed pages.
+///
+/// The pools are the ones the app opened from its settings: the SQL ones always, and with the
+/// `typeql` feature the TypeDB ones, `typeql_connections`.
 #[derive(Debug, Clone)]
 pub struct Served {
     settings: AppSettings,
-    connections: SqlConnections,
+    pools: Pools,
     listed_pages: Vec<String>,
     /// The process's metrics registry, which the admin port's `/metrics` renders.
     metrics: Registry,
@@ -29,21 +33,60 @@ impl Served {
         listed_pages: Vec<String>,
     ) -> Self {
         let vault = CredentialSource::new(&settings.config().secrets);
-        Self::with_metrics(settings, connections, listed_pages, Registry::new(), vault)
+        let pools = Pools::of_sql(connections);
+        Self::with_metrics(settings, pools, listed_pages, Registry::new(), vault)
+    }
+
+    /// The same, served with the TypeDB pools `connections` in place of the ones it held.
+    ///
+    /// A served app never calls it: the app opens the pools its settings declare. It is for a
+    /// test of what is built from a [`Served`] (a state, a part), which hands it pools over
+    /// the engine run inside the test process:
+    ///
+    /// ```rust
+    /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use fundamental_app::Served;
+    /// use fundamental_config::AppSettings;
+    /// use fundamental_core::Environment;
+    /// use fundamental_sql::SqlConnections;
+    /// use fundamental_typeql_memory::MemoryTypedb;
+    /// use std::collections::HashMap;
+    ///
+    /// let dir = tempfile::tempdir()?;
+    /// let manifest = dir.path().join(AppSettings::MANIFEST);
+    /// std::fs::write(&manifest, "[apps.www]\n")?;
+    /// let settings = AppSettings::load_in("www", &manifest, Environment::Development)?;
+    ///
+    /// let served = Served::new(settings, SqlConnections::new(None, HashMap::new()), Vec::new())
+    ///     .with_typeql(MemoryTypedb::connections(["graph"])?);
+    ///
+    /// assert!(served.typeql_pool("default").is_ok());
+    /// assert!(served.typeql_pool("graph").is_ok());
+    /// # Ok(())
+    /// # }
+    /// # run()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[cfg(feature = "typeql")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
+    #[must_use]
+    pub fn with_typeql(mut self, connections: fundamental_typeql::TypeqlConnections) -> Self {
+        self.pools.typeql = connections;
+        self
     }
 
     /// What an app is served with, its metrics registered in `metrics` and its vault session
     /// the one `vault` holds.
     pub(crate) fn with_metrics(
         settings: AppSettings,
-        connections: SqlConnections,
+        pools: Pools,
         listed_pages: Vec<String>,
         metrics: Registry,
         vault: CredentialSource,
     ) -> Self {
         Self {
             settings,
-            connections,
+            pools,
             listed_pages,
             metrics,
             vault,
@@ -111,10 +154,10 @@ impl Served {
         self.settings.environment()
     }
 
-    /// Every database pool the app declares.
+    /// Every SQL pool the app declares.
     #[must_use]
     pub fn connections(&self) -> &SqlConnections {
-        &self.connections
+        &self.pools.sql
     }
 
     /// The pool for `domain`; `"default"` is the app's `[database.sql]`.
@@ -123,7 +166,37 @@ impl Served {
     /// [`SqlError::Config`](fundamental_sql::SqlError::Config) when the app declares no pool
     /// for `domain`.
     pub fn pool(&self, domain: &str) -> SqlResult<SqlPool> {
-        self.connections.pool_for_domain(domain)
+        self.pools.sql.pool_for_domain(domain)
+    }
+
+    /// Every TypeDB pool the app declares, opened when the app started to serve.
+    ///
+    /// A model is routed by its domain:
+    /// [`repository`](fundamental_typeql::TypeqlConnections::repository) and
+    /// [`relations`](fundamental_typeql::TypeqlConnections::relations) give the repository of
+    /// an entity or a relation on the pool its `DOMAIN` names. A clone shares the pools, so a
+    /// state keeps one. The app attaches no key manager, as it attaches none to its SQL
+    /// pools: a state whose models hold encrypted fields keeps
+    /// `served.typeql_connections().clone().with_key_manager(keys)`.
+    #[cfg(feature = "typeql")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
+    #[must_use]
+    pub fn typeql_connections(&self) -> &fundamental_typeql::TypeqlConnections {
+        &self.pools.typeql
+    }
+
+    /// The TypeDB pool for `domain`; `"default"` is the app's `[database.typeql]`.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Config`](fundamental_typeql::TypeqlError::Config) when the app declares
+    /// no TypeDB pool for `domain`.
+    #[cfg(feature = "typeql")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
+    pub fn typeql_pool(
+        &self,
+        domain: &str,
+    ) -> fundamental_typeql::TypeqlResult<fundamental_typeql::TypeqlPool> {
+        self.pools.typeql.pool_for_domain(domain)
     }
 
     /// The app's own pages a search engine may list, at their canonical paths.

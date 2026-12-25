@@ -103,6 +103,10 @@ pub use fundamental_sql_memory as sql_memory;
 pub use fundamental_cql as cql;
 
 /// The graph adapter, over TypeDB's driver. See [`fundamental_typeql`].
+///
+/// With the `app` feature too, an `App` opens the TypeDB pools its
+/// settings declare when it serves, and hands them to its state as
+/// `Served::typeql_connections`.
 #[cfg(feature = "typeql")]
 #[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
 pub use fundamental_typeql as typeql;
@@ -244,6 +248,9 @@ pub use fundamental_inbox as inbox;
 pub use fundamental_observability as observability;
 
 /// One app as one value. See [`fundamental_app`].
+///
+/// The app opens its SQL pools from its settings, and with the `typeql` feature its TypeDB
+/// pools too.
 #[cfg(feature = "app")]
 #[cfg_attr(docsrs, doc(cfg(feature = "app")))]
 pub use fundamental_app as app;
