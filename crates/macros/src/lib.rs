@@ -2054,7 +2054,7 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 ///
 /// ```text
 /// // src/bin/migrate.rs
-/// fundamental::migrator::migrate_main! {
+/// fundamental::migrate_main! {
 ///     app = "main",
 ///     migrations_dir = "apps/main/migrations",
 ///     guard = MigrationGuard::new(1_000, lints!()?, &[]),

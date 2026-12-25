@@ -222,7 +222,6 @@ impl<'a> TypedbModel<'a> {
              {uses}\n\
              /// The id of a `{type_name}`. A `{type_name}Id` is the id of nothing else.\n\
              #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n\
-             #[identifier(no_sql, no_cql)]\n\
              pub struct {type_name}Id(pub Uuid);\n\n\
              /// The `{type_name}` entity.\n\
              #[derive(Entity, Debug, Clone, PartialEq)]\n\
@@ -421,7 +420,6 @@ mod tests {
              use uuid::Uuid;\n\n\
              /// The id of a `Person`. A `PersonId` is the id of nothing else.\n\
              #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]\n\
-             #[identifier(no_sql, no_cql)]\n\
              pub struct PersonId(pub Uuid);\n\n\
              /// The `Person` entity.\n\
              #[derive(Entity, Debug, Clone, PartialEq)]\n\

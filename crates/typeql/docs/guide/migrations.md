@@ -100,7 +100,7 @@ define person plays employment:employee;
 Beside any other engine, in `src/bin/migrate.rs`:
 
 ```text
-fundamental::migrator::migrate_main! {
+fundamental::migrate_main! {
     app = "main",
     migrations_dir = "apps/main/migrations",
     guard = MigrationGuard::unenforced(),

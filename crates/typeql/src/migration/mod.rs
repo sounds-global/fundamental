@@ -60,7 +60,7 @@
 //! 4. Declare the database in the app's migrate binary, beside any other engine:
 //!
 //!    ```text
-//!    fundamental::migrator::migrate_main! {
+//!    fundamental::migrate_main! {
 //!        app = "main",
 //!        migrations_dir = "apps/main/migrations",
 //!        guard = MigrationGuard::unenforced(),

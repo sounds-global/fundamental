@@ -284,7 +284,6 @@ use uuid::Uuid;
 
 /// The id of a `Person`.
 #[derive(Identifier, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[identifier(no_sql, no_cql)]
 pub struct PersonId(pub Uuid);
 
 /// The `Person` entity.

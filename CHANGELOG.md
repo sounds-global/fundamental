@@ -131,6 +131,16 @@ The first public release.
   declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
   (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
   queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- cli: TypeDB is a third backend. `fun new` and `fun add app` take `--db typeql` (alone or
+  beside `sql`/`cql`) and write the app's `[database.typeql]` settings, features,
+  `src/typedb.rs`, migrate binary and migrations test; `fun add migrations --engine typeql`
+  wires an existing app. `fun generate model <Name> --db typeql` writes an entity, or with
+  `--role name:Player` a relation, registers it in the crate's `models/typedb.rs`, makes each
+  player play its role, and writes a test that stores it in the in-process engine. `@unique`
+  and `@key` mark fields.
+- local: `fun local up` (and `fun dev`) start a TypeDB 3.15.0 node, `fundamental-local-typedb`,
+  on `127.0.0.1:1729` for a project whose apps have a `[database.typeql]` on this machine, and
+  create the database and user the settings name; `fun local status` says whether it runs.
 - TypeDB models are defined one at a time in any order: `pool.define::<E>()` and
   `define_relation::<R>()` declare the roles a model plays in relations not defined yet, and
   the relation's own define completes them. `pool.definition()…define()` is safe to repeat
