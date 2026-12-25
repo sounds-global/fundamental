@@ -27,29 +27,40 @@ impl PlaysRole {
 
     /// Splits `Relation::role` into the relation's type and the role's field.
     fn of(path: Path) -> syn::Result<Self> {
-        let refusal = |path: &Path| {
+        Self::named(&path).ok_or_else(|| {
             syn::Error::new_spanned(
-                path,
+                &path,
                 "`plays` names a role as `Relation::role`: the relation's type, then the field \
                  of it marked `#[relation(role(...))]`",
             )
-        };
+        })
+    }
+
+    /// The role `path` names as `Relation::role`, or `None` when it is not of that form.
+    pub(super) fn named(path: &Path) -> Option<Self> {
         if path.segments.len() < 2 {
-            return Err(refusal(&path));
+            return None;
         }
         let mut relation = path.clone();
-        let Some(last) = relation.segments.pop() else {
-            return Err(refusal(&path));
-        };
+        let last = relation.segments.pop()?.into_value();
         relation.segments.pop_punct();
-        let last = last.into_value();
         if !matches!(last.arguments, PathArguments::None) {
-            return Err(refusal(&path));
+            return None;
         }
-        Ok(Self {
+        Some(Self {
             relation,
             role: last.ident,
         })
+    }
+
+    /// The relation's type.
+    pub(super) const fn relation(&self) -> &Path {
+        &self.relation
+    }
+
+    /// The field of the relation that declares the role.
+    pub(super) const fn field(&self) -> &Ident {
+        &self.role
     }
 
     /// The role as the developer wrote it: `Employment::employee`.
@@ -90,21 +101,22 @@ impl PlaysRole {
         }
     }
 
-    /// The compile-time check that the role, the entity's `index`th, names `entity` as its
-    /// player.
+    /// The compile-time check that the role, the entity's `index`th, names `entity` or one of
+    /// its subtypes as its player.
     pub(super) fn check(&self, core: &TokenStream, entity: &Ident, index: usize) -> TokenStream {
         let relation = &self.relation;
         let written = self.written();
         let entity_type = quote!(<#entity as #core::model::TypeqlEntity>::TYPE);
         let message = format!(
-            "`{written}` is not played by `{entity}`: the role's field names another entity. \
-             Mark it `#[relation(role({entity}))]`, or remove `{written}` from \
-             `#[entity(plays(...))]` on `{entity}`"
+            "`{written}` is not played by `{entity}`: the role's field names another entity, \
+             which is no subtype of `{entity}`. Mark it `#[relation(role({entity}))]`, or \
+             remove `{written}` from `#[entity(plays(...))]` on `{entity}`"
         );
         quote_spanned! {self.role.span()=>
             ::core::assert!(
-                #core::model::typeql::RolePlayer::is_played_by(
+                #core::model::typeql::RolePlayer::is_played_under(
                     <#relation as #core::model::TypeqlRelation>::PLAYERS,
+                    <#relation as #core::model::TypeqlRelation>::PLAYER_ANCESTORS,
                     #entity_type.plays[#index].role,
                     #entity_type.label,
                 ),

@@ -342,7 +342,7 @@ fn a_relation_is_read_back_from_its_players_and_what_it_owns() {
     players.reverse();
     let mut owned = owned_by(&employment());
     owned.reverse();
-    let read = Employment::from_parts(RolePlayers::new(players), OwnedValues::new(owned));
+    let read = Employment::from_parts(&mut RolePlayers::new(players), &mut OwnedValues::new(owned));
     assert_eq!(read, Ok(employment()));
 }
 
@@ -355,8 +355,8 @@ fn a_relation_with_an_id_is_read_back_with_it() {
     };
     assert_eq!(owned_by(&marriage)[0], ("wedlock-id".to_owned(), id(9)));
     let read = Marriage::from_parts(
-        RolePlayers::new(players_of(&marriage)),
-        OwnedValues::new(owned_by(&marriage)),
+        &mut RolePlayers::new(players_of(&marriage)),
+        &mut OwnedValues::new(owned_by(&marriage)),
     );
     assert_eq!(read, Ok(marriage));
 }
@@ -365,9 +365,9 @@ fn a_relation_with_an_id_is_read_back_with_it() {
 fn a_relation_missing_a_required_player_is_refused() {
     let mut players = players_of(&employment());
     players.retain(|(role, _)| role != "hirer");
-    let owned = OwnedValues::new(owned_by(&employment()));
+    let mut owned = OwnedValues::new(owned_by(&employment()));
     assert_eq!(
-        Employment::from_parts(RolePlayers::new(players), owned),
+        Employment::from_parts(&mut RolePlayers::new(players), &mut owned),
         Err(DecodeRefusal::NoPlayer { role: "hirer" })
     );
 }
@@ -377,9 +377,9 @@ fn a_relation_with_two_players_in_a_single_role_is_refused() {
     let mut players = players_of(&employment());
     players.push(("referee".to_owned(), id(5)));
     players.push(("referee".to_owned(), id(6)));
-    let owned = OwnedValues::new(owned_by(&employment()));
+    let mut owned = OwnedValues::new(owned_by(&employment()));
     assert_eq!(
-        Employment::from_parts(RolePlayers::new(players), owned),
+        Employment::from_parts(&mut RolePlayers::new(players), &mut owned),
         Err(DecodeRefusal::TooManyPlayers {
             role: "referee",
             found: 2
@@ -391,9 +391,9 @@ fn a_relation_with_two_players_in_a_single_role_is_refused() {
 fn a_relation_whose_players_id_is_of_another_type_is_refused() {
     let mut players = players_of(&employment());
     players[0].1 = Value::Integer(1);
-    let owned = OwnedValues::new(owned_by(&employment()));
+    let mut owned = OwnedValues::new(owned_by(&employment()));
     assert_eq!(
-        Employment::from_parts(RolePlayers::new(players), owned),
+        Employment::from_parts(&mut RolePlayers::new(players), &mut owned),
         Err(DecodeRefusal::PlayerId {
             role: "employee",
             refusal: ValueRefusal::Mismatch {
@@ -406,11 +406,11 @@ fn a_relation_whose_players_id_is_of_another_type_is_refused() {
 
 #[test]
 fn a_relation_missing_a_required_value_is_refused() {
-    let players = RolePlayers::new(players_of(&employment()));
+    let mut players = RolePlayers::new(players_of(&employment()));
     let mut owned = owned_by(&employment());
     owned.retain(|(label, _)| label != "contract");
     assert_eq!(
-        Employment::from_parts(players, OwnedValues::new(owned)),
+        Employment::from_parts(&mut players, &mut OwnedValues::new(owned)),
         Err(DecodeRefusal::Missing {
             attribute: "contract"
         })

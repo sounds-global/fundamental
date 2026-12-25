@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Draft` is abstract and its supertype `Content` is not: TypeDB has no abstract subtype of a concrete type. Mark `Content` `#[entity(abstract)]` too, or remove `abstract` from `Draft`
+  --> tests/compile_fail/no_abstract_subtype_of_a_concrete_entity.rs:12:10
+   |
+12 | #[entity(abstract)]
+   |          ^^^^^^^^ evaluation of `_` failed here

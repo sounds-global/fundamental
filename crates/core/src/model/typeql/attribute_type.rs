@@ -27,6 +27,29 @@ pub struct AttributeType {
     pub independent: bool,
 }
 
+impl AttributeType {
+    /// The supertypes of a type whose direct supertype is `parent`, nearest first: `parent`,
+    /// then `ancestors`, which are `parent`'s own.
+    ///
+    /// # Panics
+    /// When `N` is not one more than the length of `ancestors`. A derive writes both, so this
+    /// is a compile error and never a running program's.
+    #[must_use]
+    pub const fn lineage<const N: usize>(parent: Self, ancestors: &[Self]) -> [Self; N] {
+        assert!(
+            N == ancestors.len() + 1,
+            "a lineage is the parent and each of its ancestors"
+        );
+        let mut lineage = [parent; N];
+        let mut at = 0;
+        while at < ancestors.len() {
+            lineage[at + 1] = ancestors[at];
+            at += 1;
+        }
+        lineage
+    }
+}
+
 impl fmt::Display for AttributeType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "attribute {}", self.label)?;
@@ -89,6 +112,25 @@ mod tests {
             ..NAME
         };
         assert_eq!(id.to_string(), "attribute id @abstract, value string;");
+    }
+
+    #[test]
+    fn a_lineage_is_the_parent_then_its_own_ancestors() {
+        let id = AttributeType {
+            label: "id",
+            is_abstract: true,
+            ..NAME
+        };
+        const LINEAGE: [AttributeType; 1] = AttributeType::lineage(NAME, &[]);
+        assert_eq!(LINEAGE, [NAME]);
+        let two: [AttributeType; 2] = AttributeType::lineage(NAME, &[id]);
+        assert_eq!(two, [NAME, id]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a lineage is the parent and each of its ancestors")]
+    fn a_lineage_of_another_length_is_refused() {
+        let _: [AttributeType; 2] = AttributeType::lineage(NAME, &[]);
     }
 
     #[test]

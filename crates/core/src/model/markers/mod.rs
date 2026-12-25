@@ -23,6 +23,7 @@ mod typeql;
 mod typeql_attribute;
 mod typeql_entity;
 mod typeql_relation;
+mod typeql_subtypes;
 
 pub use bound_to::BoundTo;
 pub use connection::Connection;
@@ -46,3 +47,4 @@ pub use typeql::TypeqlDb;
 pub use typeql_attribute::TypeqlAttribute;
 pub use typeql_entity::TypeqlEntity;
 pub use typeql_relation::TypeqlRelation;
+pub use typeql_subtypes::TypeqlSubtypes;

@@ -42,6 +42,13 @@ impl ValueType {
             Self::Duration => "duration",
         }
     }
+
+    /// Whether `other` is this value type, where a constant is evaluated and `==` cannot be
+    /// called: an attribute subtype holds what its supertype does.
+    #[must_use]
+    pub const fn same_as(self, other: Self) -> bool {
+        self as u8 == other as u8
+    }
 }
 
 impl fmt::Display for ValueType {
@@ -58,5 +65,12 @@ mod tests {
     fn a_value_type_is_written_by_its_typeql_name() {
         assert_eq!(ValueType::DatetimeTz.as_typeql(), "datetime-tz");
         assert_eq!(ValueType::Integer.to_string(), "integer");
+    }
+
+    #[test]
+    fn a_value_type_is_the_same_as_itself_and_no_other() {
+        const { assert!(ValueType::String.same_as(ValueType::String)) };
+        assert!(!ValueType::String.same_as(ValueType::Integer));
+        assert!(!ValueType::Datetime.same_as(ValueType::DatetimeTz));
     }
 }

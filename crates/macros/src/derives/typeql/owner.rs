@@ -1,8 +1,8 @@
 //! Which kind of TypeDB type a derive declares: the one that owns a model's fields.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
-use syn::{Data, DeriveInput, Fields, FieldsNamed};
+use syn::{Data, DeriveInput, Field, Fields, FieldsNamed, Meta};
 
 /// The kind of type that owns attributes: an entity or a relation.
 #[derive(Clone, Copy)]
@@ -42,10 +42,11 @@ impl Owner {
     pub(super) const fn field_attributes(self) -> &'static str {
         match self {
             Self::Entity => {
-                "id, unique, name = \"…\", regex = \"…\", values(…), range(min = …, max = …)"
+                "id, sub, unique, name = \"…\", regex = \"…\", values(…), \
+                 range(min = …, max = …)"
             }
             Self::Relation => {
-                "role(Player), id, unique, name = \"…\", regex = \"…\", values(…), \
+                "role(Player), sub, id, unique, name = \"…\", regex = \"…\", values(…), \
                  range(min = …, max = …)"
             }
         }
@@ -57,6 +58,37 @@ impl Owner {
             Self::Entity => quote!(#core::model::TypeqlEntity),
             Self::Relation => quote!(#core::model::TypeqlRelation),
         }
+    }
+
+    /// The struct that holds what the derive declares: `EntityType` or `RelationType`.
+    pub(super) fn type_struct(self, core: &TokenStream) -> TokenStream {
+        match self {
+            Self::Entity => quote!(#core::model::typeql::EntityType),
+            Self::Relation => quote!(#core::model::typeql::RelationType),
+        }
+    }
+
+    /// Whether one of `field`'s attributes for this kind says `word` as an item of its own:
+    /// `sub` in `#[entity(sub)]`, `role` in `#[relation(name = "boss", role(Person))]`.
+    ///
+    /// The items are read as tokens, so one that is a Rust keyword (`abstract`) beside it does
+    /// not hide it.
+    pub(super) fn says(self, field: &Field, word: &str) -> bool {
+        field
+            .attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident(self.attr()))
+            .any(|attr| {
+                let Meta::List(list) = &attr.meta else {
+                    return false;
+                };
+                let mut starts = true;
+                list.tokens.clone().into_iter().any(|token| {
+                    let said = starts && matches!(&token, TokenTree::Ident(ident) if ident == word);
+                    starts = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == ',');
+                    said
+                })
+            })
     }
 
     /// The named fields of a struct with no generics, which is what a model is.
@@ -98,6 +130,29 @@ mod tests {
         );
         let named = Owner::Relation.named_fields(&input).expect("named");
         assert_eq!(named.named.len(), 1);
+    }
+
+    #[test]
+    fn a_field_says_a_word_that_is_an_item_of_its_attribute() {
+        let role: Field = parse_quote!(
+            #[relation(name = "boss", role(Person), abstract)]
+            employer: Uuid
+        );
+        assert!(Owner::Relation.says(&role, "role"));
+        assert!(Owner::Relation.says(&role, "abstract"));
+        assert!(!Owner::Relation.says(&role, "Person"));
+        assert!(!Owner::Entity.says(&role, "role"));
+    }
+
+    #[test]
+    fn a_word_that_is_a_value_is_not_said() {
+        let field: Field = parse_quote!(
+            #[relation(specialises = Interaction::role, values(sub))]
+            viewer: Uuid
+        );
+        assert!(!Owner::Relation.says(&field, "role"));
+        assert!(!Owner::Relation.says(&field, "sub"));
+        assert!(Owner::Relation.says(&field, "specialises"));
     }
 
     #[test]

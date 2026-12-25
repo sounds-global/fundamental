@@ -5,36 +5,56 @@ use crate::Model;
 use crate::model::typeql::{AttributeType, DecodeRefusal, EntityType, OwnedValues, Value};
 
 /// Extension trait for models stored as TypeDB entities.
+///
+/// A subtype's model embeds its supertype's and declares only what it adds: its
+/// [`TYPE`](Self::TYPE) names the supertype in `sub`, its [`ATTRIBUTES`](Self::ATTRIBUTES) are
+/// its own, and its [`ANCESTORS`](Self::ANCESTORS) list every type above it. Its id is its
+/// supertype's, and its values are its supertype's and then its own.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a TypeDB entity",
     label = "missing TypeDB entity implementation",
-    note = "Use `#[derive(Entity)]`, with one `#[entity(id)]` field."
+    note = "Use `#[derive(Entity)]`, with one `#[entity(id)]` field, or one `#[entity(sub)]` \
+            field that holds its supertype."
 )]
 pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
-    /// The type of this entity's id, stored as its `@key` attribute.
+    /// The type of this entity's id, stored as its `@key` attribute. A subtype's is its
+    /// supertype's.
     type Id;
 
     /// Returns a reference to this entity's id.
     fn id(&self) -> &Self::Id;
 
-    /// The entity type as TypeQL declares it.
+    /// The entity type as TypeQL declares it: what it owns and plays itself, and not what it
+    /// inherits.
     const TYPE: EntityType;
 
-    /// The attribute type each of this entity's fields is stored under, in field order. One of
+    /// The types this one is a subtype of, nearest first: its supertype, that type's supertype,
+    /// up to the root. Empty for a type with no supertype.
+    ///
+    /// What an instance owns and plays is what [`TYPE`](Self::TYPE) and each of these declare:
+    /// its key is [`TYPE.key_in(ANCESTORS)`](EntityType::key_in).
+    const ANCESTORS: &'static [EntityType] = &[];
+
+    /// The attribute type each of this entity's own fields is stored under, in field order; a
+    /// supertype's fields are listed by the supertype. One of
     /// the entity's own is listed here alone; a shared one, declared by a
     /// [`TypeqlAttribute`](super::TypeqlAttribute), is listed by every model that owns it.
     const ATTRIBUTES: &'static [AttributeType];
 
     /// Calls `visit` with every attribute value this entity owns, each under its attribute
     /// type's label: one per required field, none or one per `Option`, one per member of a set.
+    /// A subtype hands out its supertype's values, then its own.
     fn each_owned(&self, visit: &mut dyn FnMut(&'static str, Value));
 
     /// The entity of the attribute values read for one instance.
     ///
+    /// Each field takes its values out of `owned` by its label and leaves the rest, which is
+    /// how a subtype hands its supertype what that one owns.
+    ///
     /// # Errors
     /// [`DecodeRefusal`] when a required value is missing, a single field owns several, or a
     /// value is not what its field holds.
-    fn from_owned(owned: OwnedValues) -> Result<Self, DecodeRefusal>;
+    fn from_owned(owned: &mut OwnedValues) -> Result<Self, DecodeRefusal>;
 
     /// The domain this model belongs to (the named connection it is routed to).
     const DOMAIN: &'static str = "default";

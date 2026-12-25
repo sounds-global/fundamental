@@ -450,6 +450,11 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
 /// # Attributes
 /// - `#[attribute(name = "…")]` — the TypeQL label, instead of the type's name.
 /// - `#[attribute(independent)]` — a value outlives its last owner.
+/// - `#[attribute(abstract)]` — the type has no values of its own, only its subtypes'. A model
+///   field of an abstract type does not compile: give it one of the subtypes.
+/// - `#[attribute(sub(Supertype))]` — the type is a subtype of `Supertype`, another derived
+///   attribute. Checked while the crate compiles: `Supertype` is abstract, which is what TypeDB
+///   gives subtypes to, and both hold the same value type.
 /// - `#[attribute(regex = "…")]` — a string must match the pattern.
 /// - `#[attribute(values("a", "b"))]` — the value is one of these.
 /// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
@@ -468,6 +473,24 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
 ///     Email::TYPE.to_string(),
 ///     r#"attribute email, value string @regex("^.+@.+$");"#
 /// );
+/// ```
+///
+/// A subtype names its supertype, and holds what it does:
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlAttribute;
+/// use fundamental_macros::Attribute;
+///
+/// #[derive(Attribute)]
+/// #[attribute(abstract)]
+/// struct Id(String);
+///
+/// #[derive(Attribute)]
+/// #[attribute(sub(Id))]
+/// struct PageId(String);
+///
+/// assert_eq!(Id::TYPE.to_string(), "attribute id @abstract, value string;");
+/// assert_eq!(PageId::TYPE.to_string(), "attribute page-id, sub id;");
 /// ```
 #[proc_macro_derive(Attribute, attributes(attribute))]
 pub fn derive_attribute(input: TokenStream) -> TokenStream {
@@ -489,11 +512,29 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 /// that names this entity as its player, and a relation whose role names this entity does not
 /// compile until the entity declares the role here.
 ///
+/// # Subtypes
+/// An entity that is a subtype of another embeds that one's model in a field marked
+/// `#[entity(sub)]`, and declares only what it adds: TypeDB gives it everything its supertype
+/// owns and plays. Its id is its supertype's, so it has no `#[entity(id)]` of its own; its
+/// values are its supertype's, then its own. A chain may be as long as needed:
+/// [`ANCESTORS`](fundamental_core::model::TypeqlEntity::ANCESTORS) lists every type above one.
+///
+/// `#[entity(abstract)]` declares a type with no instances of its own. An abstract type cannot
+/// be a subtype of one that is not.
+///
+/// A role is played by the entity it names and by every subtype of it. The `plays` may be
+/// declared by the entity the role names or by any of its supertypes, and a role field holds
+/// the same id type whichever of them it names. A query on a supertype returns the instances of
+/// its subtypes: [`Subtypes`](macro@Subtypes) reads each as its own type.
+///
 /// # Attributes
 /// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[entity(abstract)]` on the struct — the type has no instances of its own.
 /// - `#[entity(plays(Relation::role, …))]` on the struct — the roles the entity plays, written
 ///   into its type in the order declared. The attribute may be repeated.
 /// - `#[entity(id)]` on one field — the entity's id, stored as its `@key`.
+/// - `#[entity(sub)]` on one field — the model of the supertype, embedded whole, instead of an
+///   id.
 /// - `#[entity(unique)]` — no two entities share a value.
 /// - `#[entity(name = "…")]` on a field — the label of its attribute type.
 /// - `#[entity(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
@@ -521,6 +562,50 @@ pub fn derive_attribute(input: TokenStream) -> TokenStream {
 ///      owns person-nickname @card(0..1), owns person-tags @card(0..);"
 /// );
 /// ```
+///
+/// A subtype embeds its supertype and declares what it adds:
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// #[entity(abstract)]
+/// struct Content {
+///     #[entity(id)]
+///     id: String,
+///     title: String,
+/// }
+///
+/// #[derive(Entity)]
+/// struct Post {
+///     #[entity(sub)]
+///     content: Content,
+///     body: String,
+/// }
+///
+/// assert_eq!(
+///     Content::TYPE.to_string(),
+///     "entity content @abstract, owns content-id @key, owns content-title @card(1..1);"
+/// );
+/// assert_eq!(
+///     Post::TYPE.to_string(),
+///     "entity post, sub content, owns post-body @card(1..1);"
+/// );
+/// assert_eq!(Post::ANCESTORS, [Content::TYPE]);
+///
+/// let post = Post {
+///     content: Content {
+///         id: "p1".to_owned(),
+///         title: "Notes".to_owned(),
+///     },
+///     body: "On engines.".to_owned(),
+/// };
+/// assert_eq!(post.id(), "p1");
+/// let mut labels = Vec::new();
+/// post.each_owned(&mut |label, _| labels.push(label));
+/// assert_eq!(labels, ["content-id", "content-title", "post-body"]);
+/// ```
 #[proc_macro_derive(Entity, attributes(entity))]
 pub fn derive_entity(input: TokenStream) -> TokenStream {
     derives::typeql::entity::derive(input)
@@ -540,13 +625,34 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// an id of its own, stored as its `@key`.
 ///
 /// What is checked while the crate compiles: a relation has at least one role; a role field's
-/// type is its player's id type; and the player declares the role with
+/// type is its player's id type; and the player, or a supertype of it, declares the role with
 /// `#[entity(plays(Relation::role))]`.
+///
+/// # Subtypes
+/// A relation that is a subtype of another embeds that one's model in a field marked
+/// `#[relation(sub)]`, and declares only the roles and attributes it adds. It inherits the
+/// others, and its id if its supertype has one. `#[relation(abstract)]` declares a type with
+/// no instances of its own, and `abstract` on a role of it a role that takes players only
+/// through a role that specialises it, so no entity has to declare that it plays it.
+///
+/// A role may narrow one the relation inherits: `specialises = Supertype::role` names the
+/// supertype's field. The relation's players are then in the narrowing role and no longer in
+/// the inherited one, so the two fields describe the same players, and **the subtype's field
+/// is the one that is stored**: the embedded supertype's field is not written, and is read
+/// back as a copy of the subtype's. Checked while the crate compiles: the named field is a
+/// role the relation inherits; the narrowing role's player is that role's player or a subtype
+/// of it; and it holds no number of players that role does not (a required role cannot be
+/// narrowed by an `Option`).
 ///
 /// # Attributes
 /// - `#[relation(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[relation(abstract)]` on the struct — the type has no instances of its own.
+/// - `#[relation(sub)]` on one field — the model of the supertype, embedded whole.
 /// - `#[relation(role(Player))]` on a field — a role, played by the entity `Player`.
 /// - `#[relation(role(Player), name = "…")]` — the role's name, instead of the field's.
+/// - `#[relation(role(Player), abstract)]` — an abstract role, of an abstract relation.
+/// - `#[relation(role(Player), specialises = Supertype::role)]` — the role narrows the one the
+///   field `role` of the supertype declares.
 /// - `#[relation(id)]` on at most one owned field — the relation's own id, stored as its `@key`.
 /// - `#[relation(unique)]` — no two relations share a value.
 /// - `#[relation(name = "…")]` on an owned field — the label of its attribute type.
@@ -599,9 +705,133 @@ pub fn derive_entity(input: TokenStream) -> TokenStream {
 /// let employer = Employment::PLAYERS[1];
 /// assert_eq!((employer.entity, employer.key), ("company", "company-id"));
 /// ```
+///
+/// A subtype embeds its supertype, and narrows a role of it:
+///
+/// ```rust
+/// use fundamental_core::model::typeql::{OwnedValues, RolePlayers, Value};
+/// use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Viewing::viewer))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// #[relation(abstract)]
+/// struct Interaction {
+///     #[relation(role(Person), abstract)]
+///     subject: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Viewing {
+///     #[relation(sub)]
+///     interaction: Interaction,
+///     #[relation(role(Person), specialises = Interaction::subject)]
+///     viewer: String,
+/// }
+///
+/// assert_eq!(
+///     Interaction::TYPE.to_string(),
+///     "relation interaction @abstract, relates subject @abstract @card(1..1);"
+/// );
+/// assert_eq!(
+///     Viewing::TYPE.to_string(),
+///     "relation viewing, sub interaction, relates viewer as subject @card(1..1);"
+/// );
+///
+/// // The narrowing role is the one that is stored, and the supertype's field is read back
+/// // as a copy of it.
+/// let viewing = Viewing {
+///     interaction: Interaction { subject: "ada".to_owned() },
+///     viewer: "ada".to_owned(),
+/// };
+/// let mut players = Vec::new();
+/// viewing.each_player(&mut |role, id| players.push((role.to_owned(), id)));
+/// assert_eq!(players, [("viewer".to_owned(), Value::String("ada".to_owned()))]);
+/// let read = Viewing::from_parts(&mut RolePlayers::new(players), &mut OwnedValues::default());
+/// assert_eq!(read, Ok(viewing));
+/// ```
 #[proc_macro_derive(Relation, attributes(relation))]
 pub fn derive_relation(input: TokenStream) -> TokenStream {
     derives::typeql::relation::derive(input)
+}
+
+/// Derive [`TypeqlSubtypes`](fundamental_core::model::TypeqlSubtypes) for an enum: the entity
+/// types a read of their supertype is decoded into.
+///
+/// A TypeDB query on a type returns the instances of its subtypes too. The enum has one
+/// variant for each type an instance can be, which holds that type's [`Entity`](macro@Entity)
+/// model; `from_owned` takes the label of an instance's exact type and builds the variant that
+/// holds it.
+///
+/// What is checked while the crate compiles: every variant holds the supertype or an entity
+/// below it, however many types lie between; none holds an abstract type, which no instance is
+/// of exactly; and no entity is listed twice.
+///
+/// What cannot be checked is that the list is complete. Subtypes are open: another crate, or
+/// the database, may hold one the enum does not list. An instance of an unlisted type is
+/// refused when it is read, with
+/// [`DecodeRefusal::UnlistedType`](fundamental_core::model::typeql::DecodeRefusal::UnlistedType),
+/// which names the type.
+///
+/// # Attributes
+/// - `#[subtypes(of = Supertype)]` on the enum — the entity whose subtypes the variants are.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::model::typeql::{DecodeRefusal, OwnedValues, Value};
+/// use fundamental_core::model::{TypeqlEntity, TypeqlSubtypes};
+/// use fundamental_macros::{Entity, Subtypes};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(abstract)]
+/// struct Content {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Post {
+///     #[entity(sub)]
+///     content: Content,
+///     body: String,
+/// }
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Page {
+///     #[entity(sub)]
+///     content: Content,
+/// }
+///
+/// #[derive(Subtypes, Debug, PartialEq)]
+/// #[subtypes(of = Content)]
+/// enum AnyContent {
+///     Post(Post),
+///     Page(Page),
+/// }
+///
+/// let labels: Vec<&str> = AnyContent::VARIANTS.iter().map(|variant| variant.label).collect();
+/// assert_eq!(labels, ["post", "page"]);
+///
+/// let mut owned = OwnedValues::new(vec![("content-id".to_owned(), Value::String("c1".to_owned()))]);
+/// let read = AnyContent::from_owned("page", &mut owned);
+/// assert_eq!(
+///     read,
+///     Ok(AnyContent::Page(Page { content: Content { id: "c1".to_owned() } }))
+/// );
+///
+/// // A subtype the enum does not list is refused by its label.
+/// let unlisted = AnyContent::from_owned("video", &mut OwnedValues::default());
+/// assert_eq!(unlisted, Err(DecodeRefusal::unlisted_type("content", "video")));
+/// ```
+#[proc_macro_derive(Subtypes, attributes(subtypes))]
+pub fn derive_subtypes(input: TokenStream) -> TokenStream {
+    derives::typeql::subtypes::derive(input)
 }
 
 /// Derive [`Identifier`](fundamental_core::model::Identifier) for a newtype id, with

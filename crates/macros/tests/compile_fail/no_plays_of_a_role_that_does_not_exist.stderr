@@ -17,9 +17,3 @@ note: erroneous constant encountered
   |
 6 | #[entity(plays(Employment::employee, Employment::manager))]
   |                            ^^^^^^^^
-
-note: erroneous constant encountered
-  --> tests/compile_fail/no_plays_of_a_role_that_does_not_exist.rs:14:21
-   |
-14 |     #[relation(role(Person))]
-   |                     ^^^^^^

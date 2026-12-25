@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `Person` is no subtype of `Content`: a variant of `AnyContent` holds `Content` or an entity that embeds it, or a subtype of it, with `#[entity(sub)]`. Remove the variant `Person`
+  --> tests/compile_fail/no_variant_that_is_no_subtype.rs:29:12
+   |
+29 |     Person(Person),
+   |            ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `Content` is abstract, so no instance is of exactly that type: remove the variant `Content` from `ContentOrPost`, and list the subtypes of `Content` an instance can be
+  --> tests/compile_fail/no_variant_that_is_no_subtype.rs:35:13
+   |
+35 |     Content(Content),
+   |             ^^^^^^^ evaluation of `_` failed here

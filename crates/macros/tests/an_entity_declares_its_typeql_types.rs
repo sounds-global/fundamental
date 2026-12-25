@@ -277,7 +277,7 @@ fn an_entity_hands_out_every_value_it_owns_under_its_label() {
 fn an_entity_is_read_back_from_what_it_owns() {
     let mut owned = owned_by(&ada());
     owned.reverse();
-    let read = Person::from_owned(OwnedValues::new(owned)).expect("decoded");
+    let read = Person::from_owned(&mut OwnedValues::new(owned)).expect("decoded");
     assert_eq!(owned_by(&read), owned_by(&ada()));
 }
 
@@ -286,7 +286,7 @@ fn an_entity_missing_a_required_value_is_refused() {
     let mut owned = owned_by(&ada());
     owned.retain(|(label, _)| label != "email");
     assert_eq!(
-        Person::from_owned(OwnedValues::new(owned)).err(),
+        Person::from_owned(&mut OwnedValues::new(owned)).err(),
         Some(DecodeRefusal::Missing { attribute: "email" })
     );
 }

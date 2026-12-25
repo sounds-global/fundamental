@@ -7,7 +7,9 @@ use crate::model::TypeqlEntity;
 ///
 /// `#[derive(Entity)]` implements it for the type of the entity's `#[entity(id)]` field and for
 /// nothing else, so a role that names `E` as its player and holds another type does not
-/// compile. A hand-written [`TypeqlEntity`] that plays a role implements it for its
+/// compile. A subtype has its supertype's id, so the one id type is the `PlayerId` of every
+/// entity in a hierarchy, and a role field holds it whichever of them the role names. A
+/// hand-written [`TypeqlEntity`] that plays a role implements it for its
 /// [`Id`](TypeqlEntity::Id).
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not the id of `{E}`, which plays this role",

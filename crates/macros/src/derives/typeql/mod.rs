@@ -1,4 +1,5 @@
-//! The TypeDB derives: `#[derive(Attribute)]`, `#[derive(Entity)]` and `#[derive(Relation)]`.
+//! The TypeDB derives: `#[derive(Attribute)]`, `#[derive(Entity)]`, `#[derive(Relation)]` and
+//! `#[derive(Subtypes)]`.
 
 pub mod attribute;
 mod constraints;
@@ -10,3 +11,5 @@ mod owner;
 mod plays_role;
 pub mod relation;
 mod role_field;
+pub mod subtypes;
+mod super_field;

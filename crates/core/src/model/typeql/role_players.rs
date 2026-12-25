@@ -23,6 +23,19 @@ impl RolePlayers {
         Self { players }
     }
 
+    /// Lists every player in `role` under `specialised` as well, the supertype's role that
+    /// `role` specialises: a relation model that embeds its supertype's hands it the same
+    /// players under the name it knows.
+    pub fn also_under(&mut self, role: &str, specialised: &str) {
+        let copies: Vec<(String, Value)> = self
+            .players
+            .iter()
+            .filter(|(name, _)| name == role)
+            .map(|(_, id)| (String::from(specialised), id.clone()))
+            .collect();
+        self.players.extend(copies);
+    }
+
     /// Takes the id of every player in `role`.
     fn take<T: OwnedField>(&mut self, role: &'static str) -> Result<Vec<T>, DecodeRefusal> {
         self.players
@@ -120,6 +133,18 @@ mod tests {
     fn a_many_role_takes_every_player_in_order() {
         let witnesses = players().set::<String>("witness").expect("decoded");
         assert_eq!(witnesses.into_iter().collect::<Vec<_>>(), ["alan", "grace"]);
+    }
+
+    #[test]
+    fn the_players_of_a_role_are_also_those_of_the_role_it_specialises() {
+        let mut players = players();
+        players.also_under("witness", "onlooker");
+        let onlookers = players.set::<String>("onlooker").expect("decoded");
+        assert_eq!(onlookers.into_iter().collect::<Vec<_>>(), ["alan", "grace"]);
+        let witnesses = players.set::<String>("witness").expect("decoded");
+        assert_eq!(witnesses.len(), 2, "the role keeps its own players");
+        players.also_under("nobody", "anyone");
+        assert_eq!(players.optional::<String>("anyone"), Ok(None));
     }
 
     #[test]

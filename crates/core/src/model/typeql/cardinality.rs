@@ -35,6 +35,20 @@ impl Cardinality {
     pub const fn is_single(self) -> bool {
         matches!(self.max, Some(0 | 1))
     }
+
+    /// Whether every count this allows, `outer` allows too: what a role that specialises
+    /// another must hold to, since its players count as that role's.
+    #[must_use]
+    pub const fn is_within(self, outer: Self) -> bool {
+        if self.min < outer.min {
+            return false;
+        }
+        match (self.max, outer.max) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(max), Some(most)) => max <= most,
+        }
+    }
 }
 
 impl fmt::Display for Cardinality {
@@ -67,5 +81,21 @@ mod tests {
             max: Some(2),
         };
         assert!(!two.is_single());
+    }
+
+    #[test]
+    fn a_cardinality_is_within_one_that_allows_every_count_it_does() {
+        assert!(Cardinality::ONE.is_within(Cardinality::ONE));
+        assert!(Cardinality::ONE.is_within(Cardinality::OPTIONAL));
+        assert!(Cardinality::ONE.is_within(Cardinality::MANY));
+        assert!(Cardinality::OPTIONAL.is_within(Cardinality::MANY));
+        assert!(Cardinality::MANY.is_within(Cardinality::MANY));
+    }
+
+    #[test]
+    fn a_cardinality_that_allows_fewer_or_more_is_not_within() {
+        assert!(!Cardinality::OPTIONAL.is_within(Cardinality::ONE));
+        assert!(!Cardinality::MANY.is_within(Cardinality::OPTIONAL));
+        assert!(!Cardinality::MANY.is_within(Cardinality::ONE));
     }
 }

@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: `Employment::employer` is not played by `Person`: the role's field names another entity. Mark it `#[relation(role(Person))]`, or remove `Employment::employer` from `#[entity(plays(...))]` on `Person`
+error[E0080]: evaluation panicked: `Employment::employer` is not played by `Person`: the role's field names another entity, which is no subtype of `Person`. Mark it `#[relation(role(Person))]`, or remove `Employment::employer` from `#[entity(plays(...))]` on `Person`
  --> tests/compile_fail/no_plays_of_a_role_another_entity_plays.rs:6:50
   |
 6 | #[entity(plays(Employment::employee, Employment::employer))]

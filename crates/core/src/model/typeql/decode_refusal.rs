@@ -1,5 +1,6 @@
 //! [`DecodeRefusal`]: why what TypeDB returned for an instance is not the model.
 
+use alloc::string::String;
 use core::fmt;
 
 use super::ValueRefusal;
@@ -9,7 +10,7 @@ use super::ValueRefusal;
 ///
 /// The schema's constraints make each of these impossible for data written through the model;
 /// one means the stored schema and the model have drifted apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DecodeRefusal {
     /// A required field's attribute is not owned.
@@ -50,6 +51,25 @@ pub enum DecodeRefusal {
         /// Why the id was refused.
         refusal: ValueRefusal,
     },
+    /// An instance read as one of a supertype's subtypes is of a type the choice does not list.
+    UnlistedType {
+        /// The label of the supertype that was read.
+        of: &'static str,
+        /// The instance's exact type label.
+        found: String,
+    },
+}
+
+impl DecodeRefusal {
+    /// The refusal of an instance whose exact type is labelled `found`, which the subtypes
+    /// listed for the supertype labelled `of` do not include.
+    #[must_use]
+    pub fn unlisted_type(of: &'static str, found: &str) -> Self {
+        Self::UnlistedType {
+            of,
+            found: String::from(found),
+        }
+    }
 }
 
 impl fmt::Display for DecodeRefusal {
@@ -77,6 +97,13 @@ impl fmt::Display for DecodeRefusal {
             Self::PlayerId { role, refusal } => {
                 write!(f, "the id of a player of `{role}`: {refusal}")
             }
+            Self::UnlistedType { of, found } => {
+                write!(
+                    f,
+                    "an instance of `{found}` was read as a `{of}`, and no variant lists that \
+                     type: add one for it"
+                )
+            }
         }
     }
 }
@@ -88,7 +115,8 @@ impl core::error::Error for DecodeRefusal {
             Self::Missing { .. }
             | Self::TooMany { .. }
             | Self::NoPlayer { .. }
-            | Self::TooManyPlayers { .. } => None,
+            | Self::TooManyPlayers { .. }
+            | Self::UnlistedType { .. } => None,
         }
     }
 }
@@ -132,6 +160,23 @@ mod tests {
         assert_eq!(
             many.to_string(),
             "3 players are in `employee`, and the field holds one"
+        );
+    }
+
+    #[test]
+    fn an_unlisted_type_is_named_with_the_supertype_it_was_read_as() {
+        let unlisted = DecodeRefusal::unlisted_type("content", "video");
+        assert_eq!(
+            unlisted,
+            DecodeRefusal::UnlistedType {
+                of: "content",
+                found: "video".into()
+            }
+        );
+        assert_eq!(
+            unlisted.to_string(),
+            "an instance of `video` was read as a `content`, and no variant lists that type: \
+             add one for it"
         );
     }
 

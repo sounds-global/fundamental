@@ -222,6 +222,21 @@ impl<'a> EntityField<'a> {
                 ::core::assert!(#owned::SHARED.is_none(), #message);
             }
         });
-        quote!(#no_double #string_regex #own_name)
+        let concrete = {
+            let message = format!(
+                "`{entity}::{field}` is of an abstract attribute type, which has no values of \
+                 its own: give the field the type of one of its subtypes"
+            );
+            quote_spanned! {span=>
+                ::core::assert!(
+                    match #owned::SHARED {
+                        ::core::option::Option::Some(shared) => !shared.is_abstract,
+                        ::core::option::Option::None => true,
+                    },
+                    #message
+                );
+            }
+        };
+        quote!(#concrete #no_double #string_regex #own_name)
     }
 }

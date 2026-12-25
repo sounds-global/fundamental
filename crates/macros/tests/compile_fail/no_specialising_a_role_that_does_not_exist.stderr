@@ -1,0 +1,29 @@
+error[E0080]: evaluation panicked: `Interaction::object` is no role: `specialises` on `Viewing::viewer` names a field of a supertype of `Viewing` marked `#[relation(role(...))]`, and that relation has no such field `object`
+  --> tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs:23:44
+   |
+23 |     #[relation(role(Person), specialises = Interaction::object)]
+   |                                            ^^^^^^^^^^^ evaluation of `<Viewing as fundamental_core::model::TypeqlRelation>::TYPE` failed here
+
+note: erroneous constant encountered
+ --> tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs:5:10
+  |
+5 | #[derive(Entity)]
+  |          ^^^^^^
+  |
+  = note: this note originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+  --> tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs:12:10
+   |
+12 | #[derive(Relation)]
+   |          ^^^^^^^^
+   |
+   = note: this note originates in the derive macro `Relation` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+note: erroneous constant encountered
+  --> tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs:19:10
+   |
+19 | #[derive(Relation)]
+   |          ^^^^^^^^
+   |
+   = note: this note originates in the derive macro `Relation` (in Nightly builds, run with -Z macro-backtrace for more info)

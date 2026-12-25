@@ -11,4 +11,8 @@ use crate::model::typeql::AttributeType;
 pub trait TypeqlAttribute {
     /// The attribute type as TypeQL declares it.
     const TYPE: AttributeType;
+
+    /// The attribute types this one is a subtype of, nearest first, up to the root. Empty for a
+    /// type with no supertype. A schema that declares [`TYPE`](Self::TYPE) declares these too.
+    const ANCESTORS: &'static [AttributeType] = &[];
 }

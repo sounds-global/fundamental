@@ -53,6 +53,26 @@ fn a_typedb_relation_refuses_roles_and_players_that_do_not_agree() {
     cases.compile_fail("tests/compile_fail/no_role_its_player_does_not_declare.rs");
 }
 
+/// A hierarchy TypeDB would refuse, or that the models could not be read back from, is refused
+/// where it is written: two supertypes, a subtype with an id of its own or a field it inherits,
+/// an abstract subtype of a concrete type, a variant that is no subtype, a role that specialises
+/// none or more than the one it names, and an abstract attribute type as a field or a concrete
+/// one as a supertype.
+#[test]
+fn a_typedb_subtype_refuses_a_hierarchy_that_does_not_hold() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_entity_with_two_supertypes.rs");
+    cases.compile_fail("tests/compile_fail/no_subtype_with_its_own_id.rs");
+    cases.compile_fail("tests/compile_fail/no_field_a_supertype_owns_already.rs");
+    cases.compile_fail("tests/compile_fail/no_abstract_subtype_of_a_concrete_entity.rs");
+    cases.compile_fail("tests/compile_fail/no_variant_that_is_no_subtype.rs");
+    cases.compile_fail("tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs");
+    cases.compile_fail("tests/compile_fail/no_role_wider_than_the_one_it_specialises.rs");
+    cases.compile_fail("tests/compile_fail/no_abstract_role_of_a_concrete_relation.rs");
+    cases.compile_fail("tests/compile_fail/no_attribute_subtype_of_another_value_type.rs");
+    cases.compile_fail("tests/compile_fail/no_field_of_an_abstract_attribute_type.rs");
+}
+
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
 /// and retires fails the build, naming the job.
 #[test]
