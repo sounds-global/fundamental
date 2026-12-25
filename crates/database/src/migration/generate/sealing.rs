@@ -6,6 +6,7 @@ use fundamental_core::model::sql::SealedColumn;
 
 use super::{Changes, SnapshotColumn, SnapshotTable};
 use crate::migration::StoredAs;
+use crate::migration::seal_record::wording::{became_encrypted, no_longer_encrypted};
 
 impl SnapshotTable {
     /// What `column` holds, as the framework's checks on it say.
@@ -46,10 +47,10 @@ impl Changes {
                     self.statements.push(mark(name, column));
                 }
                 (StoredAs::Plain, StoredAs::Sealed) => {
-                    self.refuse_resealed(name, became_encrypted(column, before));
+                    self.refuse_resealed(name, became_encrypted(&named(column, before)));
                 }
                 (StoredAs::Sealed, StoredAs::Plain) => {
-                    self.refuse_resealed(name, no_longer_encrypted(column, before));
+                    self.refuse_resealed(name, no_longer_encrypted(&named(column, before)));
                 }
                 _ if renamed => self.refuse(name, bound_to_its_name(column, before)),
                 (had, has) => self.converted(name, &column.name, had, has),
@@ -65,28 +66,6 @@ fn named(column: &SnapshotColumn, before: &str) -> String {
     } else {
         format!("column `{}`, which was `{before}`,", column.name)
     }
-}
-
-fn became_encrypted(column: &SnapshotColumn, before: &str) -> String {
-    format!(
-        "{} became encrypted, and what is stored in it is not ciphertext, so no stored value \
-         would be read. Convert it in place: mark the field `sealing`, migrate, seal what is \
-         stored with `seal_stored`, then remove `sealing`. Or keep the plain column, add the \
-         encrypted one under another name, move each value to it through a repository, then \
-         retire the plain one",
-        named(column, before)
-    )
-}
-
-fn no_longer_encrypted(column: &SnapshotColumn, before: &str) -> String {
-    format!(
-        "{} is no longer encrypted, and what is stored in it is ciphertext, which would be \
-         read as the value. Convert it in place: keep the field a `String` marked \
-         `unsealing`, migrate, open what is stored with `open_stored`, then remove \
-         `unsealing`. Or keep the encrypted column, add the plain one under another name, \
-         move each value to it through a repository, then retire the encrypted one",
-        named(column, before)
-    )
 }
 
 fn bound_to_its_name(column: &SnapshotColumn, before: &str) -> String {
