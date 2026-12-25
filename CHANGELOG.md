@@ -288,6 +288,10 @@ The first public release.
   `MigrationCheck::unrecorded` and fails. YCQL enforces none of this in the store: see "On
   YCQL" in `fundamental_db::migration::generate`. `stale` and `reseal` leave a YCQL column in
   transition and a rebinding model alone.
+- Fixed: `fun migrate status` on YSQL no longer logs an error (`42P01`, relation
+  `_fundamental_migration_resolutions` does not exist) on a database where no failed migration
+  was ever resolved. The table is made by the first resolution; the ledger now looks a table up
+  before reading it.
 - Fixed: `migrate check` on YCQL no longer reports the migrator's own lock table as drift.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and

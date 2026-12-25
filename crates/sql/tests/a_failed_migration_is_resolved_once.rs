@@ -249,6 +249,33 @@ async fn a_step_whose_answer_was_lost_is_retried_only_if_it_can_run_again() {
     assert!(failed.answer_lost, "{failed:?}");
 }
 
+/// The resolutions table is made by the first resolution: most ledgers have none.
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn a_ledger_without_a_resolutions_table_is_read_without_an_error() {
+    let schema = SqlSchema::mint().await.expect("a test schema");
+    let pool = pool(&schema, None).await;
+    let migrator = SqlMigrator::new(guard());
+    migrator
+        .apply_all(&pool, &[("0001_orders", ORDERS)])
+        .await
+        .expect("the first migration applies");
+
+    let ledger = migrator
+        .ledger(&pool, &[("0001_orders", ORDERS)])
+        .await
+        .expect("the ledger reads");
+
+    assert!(
+        matches!(ledger.entries()[0].state(), LedgerState::Applied { .. }),
+        "{ledger:?}"
+    );
+    assert!(
+        !logs_contain("does not exist"),
+        "a missing table is no error"
+    );
+}
+
 /// The retry runs on a new connection, and the step after a `SET` relies on it.
 #[tokio::test]
 async fn a_retry_makes_the_settings_of_the_steps_before_it_again() {
