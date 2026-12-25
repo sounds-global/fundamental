@@ -256,6 +256,18 @@ The first public release.
 - `fundamental_core::model::is_envelope` and `ENVELOPE_PATTERN`: one definition of a stored
   envelope for every backend. `KeyManager::rebind` and `BindingHint` in
   `fundamental_encryption`.
+- TypeDB: a build with the `typeql` feature has two TLS providers compiled into rustls:
+  aws-lc-rs, and ring, which the TypeDB driver's gRPC stack (`tonic` 0.12) turns on and no
+  feature of the driver turns off. With two, rustls picks neither for a
+  `rustls::ClientConfig::builder()` that names none, and the driver builds its own
+  configuration that way. `fundamental_typeql::install_tls_provider` makes aws-lc-rs the
+  provider of the process, unless it already has one, whenever a TypeDB connection is opened
+  and when an app built with `typeql` starts serving, so an encrypted TypeDB connection and
+  a `wss://` connection in such an app work. A binary of your own that speaks TLS before
+  either calls `fundamental::typeql::install_tls_provider()` at the top of `main`. One TLS
+  provider in every build without TypeDB is now held against cargo's own resolution: no
+  feature set of `fundamental` without `typeql` compiles ring into rustls, and in a build
+  with TypeDB nothing but TypeDB's driver and test engine does.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
