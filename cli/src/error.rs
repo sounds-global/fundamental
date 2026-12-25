@@ -157,6 +157,30 @@ pub(crate) enum CliError {
     )]
     KeyUnwritable { path: String, reason: String },
 
+    /// `fun keys stale` counted a value that is not under its field's current key.
+    #[error(
+        code = "CLI_130",
+        message = "Encrypted values are still under an older key version, or under a key the app does not hold, so no key version can be retired yet; the lines above say which models. Run `fun keys reseal`, then this again",
+        status = 409
+    )]
+    KeysStale,
+
+    /// `fun keys reseal` ran, and at least one model's run was not clean.
+    #[error(
+        code = "CLI_131",
+        message = "The reseal left values under an older key: their key is not held, they do not open, or --max-batches stopped the run first; the lines above say which models. Run it again once every key they name is held",
+        status = 409
+    )]
+    ResealNotClean,
+
+    /// The migrate binary could not run `stale` or `reseal`, and exited with a failure.
+    #[error(
+        code = "CLI_132",
+        message = "`{command}` failed (the migrate binary exited with code {code}); its output above says why",
+        status = 500
+    )]
+    KeysCommandFailed { command: String, code: i32 },
+
     /// `fun keys mint` was given a purpose that is not one plain name.
     #[error(
         code = "CLI_075",

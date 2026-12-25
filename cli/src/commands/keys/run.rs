@@ -1,5 +1,6 @@
 //! `fun keys mint`: a new key file and the configuration lines that read it, or with `--missing`
-//! every key file the settings read and the project does not hold.
+//! every key file the settings read and the project does not hold. `fun keys stale` and
+//! `fun keys reseal` run the app's migrate binary.
 
 use std::path::Path;
 
@@ -8,6 +9,7 @@ use fundamental_manifest::Manifest;
 use super::{KeysArgs, KeysCommand};
 use crate::commands::keys::mint::mint_key_file;
 use crate::commands::keys::missing::mint_missing;
+use crate::commands::keys::run_binary::run_binary;
 use crate::emit::emit;
 use crate::helpers::Project;
 use crate::{CliResult, CommandContext};
@@ -24,7 +26,11 @@ const SECRETS: &str = "secrets";
 /// [`CliError::KeyExists`](crate::CliError::KeyExists) or
 /// [`CliError::KeyUnwritable`](crate::CliError::KeyUnwritable); with `--missing` also
 /// [`CliError::NotInProject`](crate::CliError::NotInProject) and
-/// [`CliError::Manifest`](crate::CliError::Manifest).
+/// [`CliError::Manifest`](crate::CliError::Manifest). `stale` and `reseal` give what
+/// `run_binary` does: [`CliError::KeysStale`](crate::CliError::KeysStale),
+/// [`CliError::ResealNotClean`](crate::CliError::ResealNotClean),
+/// [`CliError::KeysCommandFailed`](crate::CliError::KeysCommandFailed), or what choosing and
+/// starting the app's migrate binary gives.
 pub(crate) fn run(args: &KeysArgs, ctx: &CommandContext) -> CliResult<()> {
     match &args.command {
         KeysCommand::Mint {
@@ -54,5 +60,7 @@ pub(crate) fn run(args: &KeysArgs, ctx: &CommandContext) -> CliResult<()> {
             }
             Ok(())
         }
+        KeysCommand::Stale(args) => run_binary("stale", args, &args.words("stale"), ctx),
+        KeysCommand::Reseal(args) => run_binary(args.command(), &args.run, &args.words(), ctx),
     }
 }

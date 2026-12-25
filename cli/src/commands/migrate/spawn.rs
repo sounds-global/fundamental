@@ -1,6 +1,6 @@
 //! Launches an app's `migrate` binary via `cargo run`, where its models and connections exist.
 
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use tracing::{debug, instrument};
 
@@ -24,6 +24,29 @@ pub(crate) fn run(
     words: &[&str],
     ctx: &CommandContext,
 ) -> CliResult<()> {
+    let heading = format!("Migrate ({})", words.first().copied().unwrap_or_default());
+    let status = spawn(app, bin, &heading, words, ctx)?;
+    if !status.success() {
+        return Err(CliError::MigrateFailed {
+            code: status.code().unwrap_or(1),
+        });
+    }
+    Ok(())
+}
+
+/// Runs the binary as [`run`] does, under `heading`, and gives its exit status for the caller
+/// to read: `fun keys stale` and `reseal` tell a finding (`3`) from a failure.
+///
+/// # Errors
+/// As [`run`], but for [`CliError::MigrateFailed`]: an exit status is no error here.
+#[instrument(skip(ctx))]
+pub(crate) fn spawn(
+    app: Option<&str>,
+    bin: Option<&str>,
+    heading: &str,
+    words: &[&str],
+    ctx: &CommandContext,
+) -> CliResult<ExitStatus> {
     let discovered = found(Project::discover());
     let project = discovered.as_ref();
     let package = resolve_package(app, project)?;
@@ -40,26 +63,15 @@ pub(crate) fn run(
     cargo_args.extend(words.iter().map(|word| (*word).to_string()));
 
     let ui = ctx.ui();
-    ui.section(format!(
-        "Migrate ({})",
-        words.first().copied().unwrap_or_default()
-    ));
+    ui.section(heading);
     ui.detail(format!("cargo {}", cargo_args.join(" ")));
 
-    let status =
-        run_program("cargo", Command::new("cargo").args(&cargo_args)).map_err(|error| {
-            spawn_failure_as(error, |source| CliError::MigrateSpawn {
-                bin: bin.clone(),
-                source,
-            })
-        })?;
-
-    if !status.success() {
-        return Err(CliError::MigrateFailed {
-            code: status.code().unwrap_or(1),
-        });
-    }
-    Ok(())
+    run_program("cargo", Command::new("cargo").args(&cargo_args)).map_err(|error| {
+        spawn_failure_as(error, |source| CliError::MigrateSpawn {
+            bin: bin.clone(),
+            source,
+        })
+    })
 }
 
 /// The project `discovered` found, or `None` outside one, which runs the bare role; which way it

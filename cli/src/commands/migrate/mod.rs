@@ -23,6 +23,7 @@ mod verify;
 
 pub(crate) use migrate_args::MigrateArgs;
 pub(crate) use run::run;
+pub(crate) use spawn::spawn as spawn_migrate_binary;
 pub(crate) use timestamp::migration_timestamp;
 
 pub(super) use migrate_command::MigrateCommand;
