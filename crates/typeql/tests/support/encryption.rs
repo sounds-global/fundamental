@@ -22,7 +22,8 @@ use fundamental_encryption::{
 use fundamental_macros::{Entity, Relation};
 use fundamental_typeql::migration::{TypeqlMigrationError, TypeqlSchema};
 use fundamental_typeql::{
-    Concept, Query, Snapshot, TypeqlConnections, TypeqlError, TypeqlPool, TypeqlResult,
+    Concept, Query, Snapshot, TypeqlConnections, TypeqlError, TypeqlPool, TypeqlResult, TypeqlRow,
+    typeql,
 };
 use uuid::Uuid;
 
@@ -235,6 +236,10 @@ macro_rules! encryption_cases {
             a_transaction_seals_and_opens_with_its_pools_key_manager,
             the_generic_transaction_traits_seal_and_open,
             a_registry_hands_its_key_manager_to_the_pools_it_serves,
+            a_hand_written_tuple_opens_the_secrets_of_the_entity_it_reads,
+            a_hand_written_row_opens_the_secrets_of_a_subtype_and_of_a_relation,
+            a_hand_written_query_reads_no_model_with_secrets_without_a_key_manager,
+            a_hand_written_query_still_answers_the_envelope_of_an_attribute_it_selects,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {
@@ -546,6 +551,134 @@ pub async fn a_registry_hands_its_key_manager_to_the_pools_it_serves(pool: Typeq
 
     let found = patients.find(&ada.id).await.expect("read");
     assert_eq!(found.as_ref().map(exposed), Some(exposed(&ada)));
+}
+
+/// An inpatient with the treatment they are given, as a hand-written query selects them.
+#[derive(TypeqlRow)]
+struct Admitted {
+    w: Inpatient,
+    t: Treatment,
+}
+
+/// The clinic, with Ada a patient, and Eve an inpatient whom Grace treats.
+async fn ward(pool: &TypeqlPool) -> (TypeqlPool, Patient, Inpatient, Treatment) {
+    let ada = patient("Ada", "influenza");
+    let clinic = clinic_with(pool, &ada).await;
+    let eve = Inpatient {
+        patient: patient("Eve", "asthma"),
+        ward_note: Some(secret("bed 4")),
+    };
+    let stored = clinic.repository::<Inpatient>().insert(&eve).await;
+    stored.expect("stored");
+    let grace = Doctor {
+        id: "grace".to_owned(),
+    };
+    let stored = clinic.repository::<Doctor>().insert(&grace).await;
+    stored.expect("stored");
+    let treatment = Treatment {
+        id: Uuid::new_v4(),
+        patient: eve.patient.id,
+        doctor: grace.id,
+        notes: secret("rest"),
+    };
+    let stored = clinic.relations::<Treatment>().insert(&treatment).await;
+    stored.expect("stored");
+    (clinic, ada, eve, treatment)
+}
+
+/// The patients called `name`, each read whole into a tuple by a hand-written query.
+async fn patients_called(pool: &TypeqlPool, name: &str) -> TypeqlResult<Vec<(Patient,)>> {
+    let named = typeql! {
+        match $p isa {Patient}, has {Patient::name} == {name};
+        select $p;
+    };
+    pool.query(&named).tuples().await
+}
+
+/// Every inpatient with a treatment of theirs, each read whole into a row.
+async fn admitted(pool: &TypeqlPool) -> TypeqlResult<Vec<Admitted>> {
+    let treated = typeql! {
+        match
+            $w isa {Inpatient};
+            $t isa {Treatment}, links ({Treatment::patient}: $w);
+        select $w, $t;
+    };
+    pool.query(&treated).rows().await
+}
+
+pub async fn a_hand_written_tuple_opens_the_secrets_of_the_entity_it_reads(pool: TypeqlPool) {
+    let (clinic, ada, _, _) = ward(&pool).await;
+
+    let read = patients_called(&clinic, "Ada").await.expect("read");
+
+    let read: Vec<_> = read.iter().map(|(patient,)| exposed(patient)).collect();
+    assert_eq!(read, [exposed(&ada)]);
+    // Inside a transaction the tuple is opened with the pool's key manager too.
+    let inside: TypeqlResult<Vec<(Patient,)>> = clinic
+        .transaction(async |tx| {
+            let name = "Ada";
+            let named = typeql! {
+                match $p isa {Patient}, has {Patient::name} == {name};
+                select $p;
+            };
+            tx.query(&named).tuples().await
+        })
+        .await;
+    let inside: Vec<_> = inside
+        .expect("read")
+        .iter()
+        .map(|(p,)| exposed(p))
+        .collect();
+    assert_eq!(inside, [exposed(&ada)]);
+}
+
+pub async fn a_hand_written_row_opens_the_secrets_of_a_subtype_and_of_a_relation(pool: TypeqlPool) {
+    let (clinic, _, eve, treatment) = ward(&pool).await;
+
+    let rows = admitted(&clinic).await.expect("read");
+
+    let [row] = rows.as_slice() else {
+        panic!("one inpatient is treated, not {}", rows.len());
+    };
+    assert_eq!(exposed(&row.w.patient), exposed(&eve.patient));
+    let note = row.w.ward_note.as_ref().map(|note| note.expose().clone());
+    assert_eq!(note, Some("bed 4".to_owned()));
+    assert_eq!((row.t.id, row.t.patient), (treatment.id, eve.patient.id));
+    assert_eq!(row.t.notes.expose(), "rest");
+}
+
+pub async fn a_hand_written_query_reads_no_model_with_secrets_without_a_key_manager(
+    pool: TypeqlPool,
+) {
+    ward(&pool).await;
+
+    let entity = patients_called(&pool, "Ada").await;
+    let subtype_and_relation = admitted(&pool).await;
+
+    assert_eq!(refusal(entity), ("TYPEQL_031", None));
+    assert_eq!(refusal(subtype_and_relation), ("TYPEQL_031", None));
+    let other_material = patients_called(&rekeyed(&pool), "Ada").await;
+    let not_opened = ("TYPEQL_032", Some(SealRefusal::Decrypt));
+    assert_eq!(refusal(other_material), not_opened);
+}
+
+pub async fn a_hand_written_query_still_answers_the_envelope_of_an_attribute_it_selects(
+    pool: TypeqlPool,
+) {
+    let (clinic, _, _, _) = ward(&pool).await;
+
+    let sealed = typeql!(
+        "match $p isa patient, has patient-name == $n, has patient-diagnosis $d; select $d;",
+        n = "Ada",
+    );
+    let selected: Vec<(String,)> = clinic.query(&sealed).tuples().await.expect("read");
+
+    let [(envelope,)] = selected.as_slice() else {
+        panic!("one diagnosis, not {}", selected.len());
+    };
+    assert!(!envelope.contains("influenza"), "{envelope}");
+    let named: EncryptedBytes = decode_envelope(envelope).expect("an envelope");
+    assert_eq!((named.key_id(), named.key_version()), ("pii", 1));
 }
 
 /// The label `renamed_to` is refused under, when the registry says it was once `old`.

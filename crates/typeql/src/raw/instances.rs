@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use fundamental_core::model::typeql::{OwnedValues, RolePlayer, RolePlayers, Value, check_label};
 use tracing::debug;
 
+use crate::sealer::Sealer;
 use crate::{Concept, Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
 /// How many instances one reading query names.
@@ -18,14 +19,18 @@ type Read = (Vec<(String, Value)>, Vec<(String, Value)>);
 #[derive(Debug, Default)]
 pub(crate) struct Instances {
     read: HashMap<(String, String), Read>,
+    /// What opens the encrypted fields of the models read: the transaction's.
+    sealer: Sealer,
 }
 
 impl Instances {
-    /// The players and the attributes read for the `instance` that `variable` holds.
+    /// The players and the attributes read for the `instance` that `variable` holds. The
+    /// attributes open the ciphertext of the model's encrypted fields, as a repository's do.
     pub(crate) fn of(&self, variable: &str, instance: &str) -> (RolePlayers, OwnedValues) {
         let key = (variable.to_owned(), instance.to_owned());
         let (players, owned) = self.read.get(&key).cloned().unwrap_or_default();
-        (RolePlayers::new(players), OwnedValues::new(owned))
+        let owned = self.sealer.opening(OwnedValues::new(owned));
+        (RolePlayers::new(players), owned)
     }
 
     /// Reads, inside `tx`, what the instances `rows` hold for each of `models` own and are
@@ -35,7 +40,10 @@ impl Instances {
         rows: &[Row],
         models: &[(&'static str, &'static [RolePlayer])],
     ) -> TypeqlResult<Self> {
-        let mut instances = Self::default();
+        let mut instances = Self {
+            read: HashMap::new(),
+            sealer: tx.sealer().clone(),
+        };
         for (variable, players) in models {
             let wanted = held(rows, variable)?;
             for batch in wanted.chunks(BATCH) {

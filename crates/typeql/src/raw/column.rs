@@ -31,8 +31,10 @@ pub trait Column<K>: Sized {
     /// The value of `concept`, what the row holds for `variable`.
     ///
     /// # Errors
-    /// [`TypeqlError::Column`] when `concept` is not what this type reads, and
-    /// [`TypeqlError::Decode`] when an instance's attributes are not its model.
+    /// [`TypeqlError::Column`] when `concept` is not what this type reads,
+    /// [`TypeqlError::Decode`] when an instance's attributes are not its model, and
+    /// [`TypeqlError::NoKeyManager`] or [`TypeqlError::Sealed`] when an encrypted field of the
+    /// model is not opened.
     fn read(reader: &RowReader<'_>, variable: &str, concept: &Concept) -> TypeqlResult<Self>;
 }
 
@@ -81,10 +83,7 @@ impl<M: Queryable> Column<Concept> for M {
             ));
         };
         let (players, owned) = reader.instance(variable, instance);
-        M::from_parts(players, owned).map_err(|refusal| TypeqlError::Decode {
-            entity: M::LABEL,
-            refusal,
-        })
+        M::from_parts(players, owned).map_err(|refusal| TypeqlError::decode(M::LABEL, refusal))
     }
 }
 
