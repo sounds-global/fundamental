@@ -1,3 +1,4 @@
+use fundamental_core::model::ENVELOPE_PATTERN;
 use serde::{Deserialize, Serialize};
 
 use crate::{EncryptionAlgorithm, EncryptionMetadata};
@@ -27,6 +28,33 @@ pub struct EncryptedEnvelope {
 }
 
 impl EncryptedEnvelope {
+    /// What every stored envelope starts with, as a regular expression: the pattern a store
+    /// marks an encrypted field with, so it takes nothing else. It is
+    /// [`ENVELOPE_PATTERN`], held to what this type serializes to.
+    pub const PATTERN: &'static str = ENVELOPE_PATTERN;
+
+    /// Whether `stored` starts as an envelope does: exactly what [`PATTERN`](Self::PATTERN)
+    /// matches, decided without a regular expression. It is how a column that is being
+    /// sealed or unsealed in place tells a stored envelope from a stored plain value, and it
+    /// agrees with the store's own check, so a row is one or the other to both.
+    ///
+    /// A plain value that itself starts as an envelope does is taken for one: such a value
+    /// cannot be told apart, and is refused when it is opened.
+    #[must_use]
+    pub fn starts(stored: &str) -> bool {
+        let Some(rest) = stored.strip_prefix("{\"ciphertext\":\"") else {
+            return false;
+        };
+        let base64 = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/');
+        let ciphertext = rest.bytes().take_while(|byte| base64(byte)).count();
+        let Some(rest) = rest.get(ciphertext..) else {
+            return false;
+        };
+        let padding = rest.bytes().take_while(|byte| *byte == b'=').count();
+        let after = rest.get(padding..).unwrap_or_default();
+        ciphertext > 0 && padding <= 2 && after.starts_with("\",\"key_id\":\"")
+    }
+
     /// Creates a new encrypted envelope.
     pub fn new(ciphertext: &[u8], metadata: &EncryptionMetadata) -> Self {
         use base64::{Engine, engine::general_purpose::STANDARD};
@@ -89,5 +117,74 @@ impl EncryptedEnvelope {
             iv,
             format: self.format,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use regex::Regex;
+
+    use super::EncryptedEnvelope;
+    use crate::{KeyManager, RowBinding, encode_envelope};
+
+    #[test]
+    fn every_envelope_a_key_manager_seals_starts_as_the_pattern_says() {
+        let keys = KeyManager::builder()
+            .with_local_key("pii", &[1; 32])
+            .build()
+            .expect("a key manager");
+        let row = RowBinding::new("accounts", "token", &[]);
+        let pattern = Regex::new(EncryptedEnvelope::PATTERN).expect("a pattern");
+        let text = keys.encrypt_string("078-05-1120", "pii", &row);
+        let empty = keys.encrypt_string("", "pii", &row);
+        let bytes = keys.encrypt_bytes(&[0, 255, 7], "pii", &row);
+        let json = keys.encrypt_json_to_string(&vec!["a", "b"], "pii", &row);
+        for stored in [
+            encode_envelope(&text.expect("sealed")),
+            encode_envelope(&empty.expect("sealed")),
+            encode_envelope(&bytes.expect("sealed")),
+            encode_envelope(&json.expect("sealed")),
+        ] {
+            assert!(pattern.is_match(&stored), "{stored}");
+            assert!(EncryptedEnvelope::starts(&stored), "{stored}");
+        }
+    }
+
+    #[test]
+    fn what_a_plain_column_holds_is_not_taken_for_an_envelope() {
+        let pattern = Regex::new(EncryptedEnvelope::PATTERN).expect("a pattern");
+        for plain in [
+            "078-05-1120",
+            "",
+            r#"{"key_id":"default"}"#,
+            r#"{"ciphertext":"","key_id":"pii"}"#,
+            " {\"ciphertext\":\"QQ==\",\"key_id\":\"",
+            "note\n{\"ciphertext\":\"QQ==\",\"key_id\":\"",
+        ] {
+            assert!(!pattern.is_match(plain), "{plain}");
+            assert!(!EncryptedEnvelope::starts(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_value_starts_as_an_envelope_exactly_when_the_pattern_matches_it() {
+        let pattern = Regex::new(EncryptedEnvelope::PATTERN).expect("a pattern");
+        for stored in [
+            r#"{"ciphertext":"QQ==","key_id":"pii"}"#,
+            r#"{"ciphertext":"QQ","key_id":""#,
+            r#"{"ciphertext":"Q+/9=","key_id":"x"#,
+            r#"{"ciphertext":"QQ===","key_id":"pii"}"#,
+            r#"{"ciphertext":"Q=Q=","key_id":"pii"}"#,
+            r#"{"ciphertext":"Q Q","key_id":"pii"}"#,
+            r#"{"ciphertext":"QQ==", "key_id":"pii"}"#,
+            r#"{"ciphertext":"QQ==","key_id":1}"#,
+            r#"{"ciphertext":"é","key_id":"pii"}"#,
+            r#"{"ciphertext":"QQ"#,
+            r#"{"ciphertext":""#,
+            "{",
+        ] {
+            let matched = pattern.is_match(stored);
+            assert_eq!(EncryptedEnvelope::starts(stored), matched, "{stored}");
+        }
     }
 }

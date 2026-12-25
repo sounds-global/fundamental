@@ -1,6 +1,7 @@
 //! [`SealedField`]: an encrypted field of a model, and what its ciphertext is bound to.
 
 use super::ValueConstraint;
+use crate::model::ENVELOPE_PATTERN;
 
 /// One encrypted field of a TypeDB model: where its ciphertext is stored, the key it is
 /// encrypted under, and what the ciphertext is bound to.
@@ -27,8 +28,8 @@ impl SealedField {
     /// brace, its base64 ciphertext and the name of the member after it.
     ///
     /// Every envelope matches, whatever its key, key version or algorithm, and ordinary text
-    /// does not.
-    pub const ENVELOPE: &'static str = r#"^[{]"ciphertext":"[A-Za-z0-9+/]+={0,2}","key_id":""#;
+    /// does not. It is [`ENVELOPE_PATTERN`], the definition every backend shares.
+    pub const ENVELOPE: &'static str = ENVELOPE_PATTERN;
 
     /// The constraint the attribute type of every encrypted field carries, which is how a
     /// schema tells it from a plain `string` attribute: TypeDB refuses a value that is no

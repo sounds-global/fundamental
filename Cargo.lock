@@ -3637,6 +3637,7 @@ dependencies = [
  "fundamental_macros",
  "fundamental_secrets",
  "fundamental_test_containers",
+ "regex",
  "ring",
  "serde",
  "serde_json",
