@@ -1,0 +1,75 @@
+error[E0277]: this relation has no key to be addressed by: it is identified by its players
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:47:12
+   |
+47 |     find::<Employment>(&7);
+   |            ^^^^^^^^^^ a relation with no `#[relation(id)]` field
+   |
+   = help: the trait `KeyIdentity` is not implemented for `ByPlayers`
+   = note: Address it by its players, with `find_by_players` or `delete_by_players`, or list the relations one entity plays in with `of_player`.
+   = note: To address it by a key, give the model a field marked `#[relation(id)]`.
+help: the trait `KeyIdentity` is implemented for `ByKey<Id>`
+  --> $WORKSPACE/crates/core/src/model/typeql/by_key.rs
+   |
+   | impl<Id: OwnedField> KeyIdentity for ByKey<Id> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `find`
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:32:18
+   |
+30 | fn find<R: TypeqlRelation>(_id: &<R::Identity as KeyIdentity>::Id)
+   |    ---- required by a bound in this function
+31 | where
+32 |     R::Identity: KeyIdentity,
+   |                  ^^^^^^^^^^^ required by this bound in `find`
+
+error[E0277]: this relation is addressed by its key: its players identify no single one
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:48:23
+   |
+48 |     find_by_players::<Marriage>();
+   |                       ^^^^^^^^ a relation with a `#[relation(id)]` field
+   |
+   = help: the trait `PlayerIdentity` is not implemented for `ByKey<i64>`
+   = note: Several relations with a key may have exactly the same players. Address one by its key, with `find` or `delete`, or list those one entity plays in with `of_player`.
+help: the trait `PlayerIdentity` is implemented for `ByPlayers`
+  --> $WORKSPACE/crates/core/src/model/typeql/by_players.rs
+   |
+   | impl PlayerIdentity for ByPlayers {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `find_by_players`
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:39:18
+   |
+37 | fn find_by_players<R: TypeqlRelation>()
+   |    --------------- required by a bound in this function
+38 | where
+39 |     R::Identity: PlayerIdentity,
+   |                  ^^^^^^^^^^^^^^ required by this bound in `find_by_players`
+
+error[E0308]: mismatched types
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:49:22
+   |
+49 |     find::<Marriage>(&"seven".to_owned());
+   |     ---------------- ^^^^^^^^^^^^^^^^^^^ expected `&i64`, found `&String`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected reference `&i64`
+              found reference `&std::string::String`
+note: function defined here
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:30:4
+   |
+30 | fn find<R: TypeqlRelation>(_id: &<R::Identity as KeyIdentity>::Id)
+   |    ^^^^                    --------------------------------------
+
+error[E0277]: this relation has no key to be addressed by: it is identified by its players
+  --> tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs:47:24
+   |
+47 |     find::<Employment>(&7);
+   |                        ^^ a relation with no `#[relation(id)]` field
+   |
+   = help: the trait `KeyIdentity` is not implemented for `ByPlayers`
+   = note: Address it by its players, with `find_by_players` or `delete_by_players`, or list the relations one entity plays in with `of_player`.
+   = note: To address it by a key, give the model a field marked `#[relation(id)]`.
+help: the trait `KeyIdentity` is implemented for `ByKey<Id>`
+  --> $WORKSPACE/crates/core/src/model/typeql/by_key.rs
+   |
+   | impl<Id: OwnedField> KeyIdentity for ByKey<Id> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

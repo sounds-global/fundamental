@@ -99,6 +99,11 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             fn from(inner: #inner_ty) -> Self { Self(inner) }
         }
 
+        // A TypeDB query compares, sorts and searches a field that holds the id as the value it wraps.
+        impl #core::model::typeql::ValueNewtype for #name {
+            type Inner = #inner_ty;
+        }
+
         impl #core::model::sql::SqlType for #name {
             const SQL: &'static str = <#inner_ty as #core::model::sql::SqlType>::SQL;
         }

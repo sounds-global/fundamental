@@ -1,0 +1,160 @@
+error[E0277]: a field that holds `Active` has no order to compare or sort by
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:37:26
+   |
+37 |     filter::<Person>(|p| p.active.gt(false));
+   |                          ^^^^^^^^ `Active` is not ordered
+   |
+help: the trait `Ordered` is not implemented for `Active`
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:8:1
+   |
+ 8 | struct Active(bool);
+   | ^^^^^^^^^^^^^
+   = note: Numbers, strings, ids and dates are ordered, and so is a `#[derive(Attribute)]` newtype or a typed id over one of them. A `bool` is not.
+   = note: `eq`, `ne` and `one_of` compare any field.
+   = help: the following other types implement trait `Ordered`:
+             DateTime<FixedOffset>
+             DateTime<Utc>
+             NaiveDate
+             NaiveDateTime
+             f64
+             fundamental::fundamental_sql::sqlx::types::Uuid
+             i16
+             i32
+           and $N others
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::gt`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn gt(&self, value: impl Operand<T>) -> Predicate
+   |                    -- required by a bound in this associated function
+   |             where
+   |                 T: Ordered,
+   |                    ^^^^^^^ required by this bound in `Field::<T>::gt`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a field that holds `Active` has no order to compare or sort by
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:38:27
+   |
+38 |     sort_by::<Person>(|p| p.active.asc());
+   |                           ^^^^^^^^ `Active` is not ordered
+   |
+help: the trait `Ordered` is not implemented for `Active`
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:8:1
+   |
+ 8 | struct Active(bool);
+   | ^^^^^^^^^^^^^
+   = note: Numbers, strings, ids and dates are ordered, and so is a `#[derive(Attribute)]` newtype or a typed id over one of them. A `bool` is not.
+   = note: `eq`, `ne` and `one_of` compare any field.
+   = help: the following other types implement trait `Ordered`:
+             DateTime<FixedOffset>
+             DateTime<Utc>
+             NaiveDate
+             NaiveDateTime
+             f64
+             fundamental::fundamental_sql::sqlx::types::Uuid
+             i16
+             i32
+           and $N others
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::asc`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn asc(&self) -> SortKey
+   |                    --- required by a bound in this associated function
+   |             where
+   |                 T: Ordered,
+   |                    ^^^^^^^ required by this bound in `Field::<T>::asc`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: a field that holds `Age` is not text to search
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:39:26
+   |
+39 |     filter::<Person>(|p| p.age.starts_with("1"));
+   |                          ^^^^^ `Age` is not text
+   |
+help: the trait `fundamental_core::model::typeql::query::Text` is not implemented for `Age`
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:14:1
+   |
+14 | struct Age(i64);
+   | ^^^^^^^^^^
+   = note: `contains`, `starts_with` and `like` search a `String` field, or one that holds a `#[derive(Attribute)]` newtype or a typed id over a `String`.
+help: the trait `fundamental_core::model::typeql::query::Text` is implemented for `std::string::String`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/text.rs
+   |
+   | impl Text for String {}
+   | ^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::starts_with`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn starts_with(&self, prefix: impl Into<String>) -> Predicate
+   |                    ----------- required by a bound in this associated function
+   |             where
+   |                 T: Text,
+   |                    ^^^^ required by this bound in `Field::<T>::starts_with`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0599]: the method `sum` exists for struct `fundamental_core::model::typeql::query::Field<Email>`, but its trait bounds were not satisfied
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:40:40
+   |
+40 |     aggregate::<Person, _>(|p| p.email.sum());
+   |                                        ^^^ method cannot be called due to unsatisfied trait bounds
+   |
+  ::: $RUST/alloc/src/string.rs
+   |
+   | pub struct String {
+   | ----------------- doesn't satisfy `std::string::String: ValueNewtype`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | pub struct Field<T> {
+   | ------------------- doesn't satisfy `_: Iterator`
+   |
+   = note: the following trait bounds were not satisfied:
+           `std::string::String: ValueNewtype`
+           `fundamental_core::model::typeql::query::Field<Email>: Iterator`
+           which is required by `&mut fundamental_core::model::typeql::query::Field<Email>: Iterator`
+
+error[E0277]: a field that holds `Age` cannot be compared with `&str`
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:41:35
+   |
+41 |     filter::<Person>(|p| p.age.eq("eighteen"));
+   |                                -- ^^^^^^^^^^ expected `Age`, found `&str`
+   |                                |
+   |                                required by a bound introduced by this call
+   |
+   = help: the trait `Operand<Age>` is not implemented for `&str`
+   = note: A comparison takes a value of the type the model's field holds: `Age`, or a reference to one.
+help: `&str` implements trait `Operand<T>`
+  --> tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs:10:10
+   |
+10 | #[derive(Attribute)]
+   |          ^^^^^^^^^ `Operand<Email>`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/operand.rs
+   |
+   | impl Operand<String> for &str {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Operand<std::string::String>`
+note: required by a bound in `fundamental_core::model::typeql::query::Field::<T>::eq`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn eq(&self, value: impl Operand<T>) -> Predicate {
+   |                                          ^^^^^^^^^^ required by this bound in `Field::<T>::eq`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | single_valued!(Field, false);
+   | ---------------------------- in this macro invocation
+   = note: this error originates in the derive macro `Attribute` which comes from the expansion of the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -2,7 +2,9 @@
 
 use super::{BoundTo, TypeqlDb};
 use crate::Model;
-use crate::model::typeql::{AttributeType, DecodeRefusal, EntityType, OwnedValues, Value};
+use crate::model::typeql::{
+    AttributeType, DecodeRefusal, EntityType, OwnedValues, TypeChanges, Value,
+};
 
 /// Extension trait for models stored as TypeDB entities.
 ///
@@ -40,6 +42,16 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
     /// the entity's own is listed here alone; a shared one, declared by a
     /// [`TypeqlAttribute`](super::TypeqlAttribute), is listed by every model that owns it.
     const ATTRIBUTES: &'static [AttributeType];
+
+    /// The supertypes of each of [`ATTRIBUTES`](Self::ATTRIBUTES), nearest first, in the same
+    /// order: those a `#[derive(Attribute)]` newtype names with `sub(...)`. A schema that
+    /// declares this entity declares them too. Shorter than `ATTRIBUTES` when the last ones
+    /// have no supertype.
+    const ATTRIBUTE_ANCESTORS: &'static [&'static [AttributeType]] = &[];
+
+    /// What the model says was renamed or retired, for the next migration: `was = "…"` on the
+    /// struct or a field, and `retired(owns = [...])`.
+    const CHANGES: TypeChanges = TypeChanges::NONE;
 
     /// Calls `visit` with every attribute value this entity owns, each under its attribute
     /// type's label: one per required field, none or one per `Option`, one per member of a set.

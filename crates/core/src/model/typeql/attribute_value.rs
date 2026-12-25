@@ -3,12 +3,17 @@
 use alloc::string::{String, ToString as _};
 
 use super::{Value, ValueRefusal, ValueType};
+use crate::model::Identifier;
 
 /// A Rust type whose values a TypeDB attribute can hold, and the value type it is stored as.
 ///
 /// Implemented for the types below. `u64` and wider have no impl: a TypeDB `integer` is 64-bit
 /// signed and would not hold every one of them. `f32` has none either: a `double` read back
 /// would have to be narrowed.
+///
+/// A typed id from `#[derive(Identifier)]` is one too, stored as the value it wraps: an
+/// entity's `#[entity(id)]` field and the role fields that hold it can be a `PersonId` where
+/// they would be a `Uuid`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be stored in a TypeDB attribute",
     label = "not a TypeDB attribute value",
@@ -197,9 +202,57 @@ impl AttributeValue for chrono::DateTime<chrono::Utc> {
     }
 }
 
+/// A typed id is stored as the value it wraps, and read back as the id of that value.
+impl<I> AttributeValue for I
+where
+    I: Identifier,
+    I::Inner: AttributeValue,
+{
+    const VALUE_TYPE: ValueType = <I::Inner as AttributeValue>::VALUE_TYPE;
+
+    fn to_value(&self) -> Value {
+        self.as_inner().to_value()
+    }
+
+    fn from_value(value: Value) -> Result<Self, ValueRefusal> {
+        <I::Inner as AttributeValue>::from_value(value).map(Self::from_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct PersonId(uuid::Uuid);
+
+    impl Identifier for PersonId {
+        type Inner = uuid::Uuid;
+
+        fn from_inner(inner: uuid::Uuid) -> Self {
+            Self(inner)
+        }
+
+        fn as_inner(&self) -> &uuid::Uuid {
+            &self.0
+        }
+
+        fn into_inner(self) -> uuid::Uuid {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_typed_id_is_stored_as_the_value_it_wraps() {
+        let id = PersonId(uuid::Uuid::from_u128(7));
+        assert_eq!(<PersonId as AttributeValue>::VALUE_TYPE, ValueType::String);
+        assert_eq!(id.to_value(), id.0.to_value());
+        assert_eq!(PersonId::from_value(id.to_value()), Ok(id));
+        assert_eq!(
+            PersonId::from_value(Value::String("nope".into())),
+            Err(ValueRefusal::Malformed { expected: "a UUID" })
+        );
+    }
 
     #[test]
     fn a_rust_type_names_the_value_type_it_is_stored_as() {

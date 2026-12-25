@@ -9,6 +9,7 @@
 
 mod aggregated;
 mod comparator;
+mod descends_from;
 mod field;
 mod field_handle;
 mod group_key;
@@ -26,12 +27,14 @@ mod set_field;
 mod single_valued;
 mod sort_key;
 mod subject;
+mod supertypes;
 mod text;
 mod traversal;
 mod var;
 
 pub use aggregated::Aggregated;
 pub use comparator::Comparator;
+pub use descends_from::descends_from;
 pub use field::Field;
 pub use field_handle::FieldHandle;
 pub use group_key::GroupKey;
@@ -48,6 +51,7 @@ pub use reduction_kind::ReductionKind;
 pub use set_field::SetField;
 pub use sort_key::SortKey;
 pub use subject::Subject;
+pub use supertypes::supertypes;
 pub use text::Text;
 pub use traversal::Traversal;
 pub use var::Var;

@@ -1,6 +1,8 @@
 //! [`TypeqlSchema`]: the models of an application, collected into one schema.
 
-use fundamental_core::model::typeql::{AttributeType, EntityType, RelationType, check_label};
+use fundamental_core::model::typeql::{
+    AttributeType, EntityType, RelationType, TypeChanges, check_label,
+};
 use fundamental_core::model::{TypeqlAttribute, TypeqlEntity, TypeqlRelation};
 
 use super::attribute_model::AttributeModel;
@@ -14,8 +16,8 @@ use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
 /// generated from.
 ///
 /// List every model once. An entity or a relation brings the attribute types of its fields
-/// with it; [`attribute`](Self::attribute) is for one no registered model owns, such as an
-/// abstract supertype.
+/// with it, and the supertypes of each; [`attribute`](Self::attribute) is for one no
+/// registered model owns.
 ///
 /// ```
 /// use fundamental_macros::{Attribute, Entity};
@@ -47,6 +49,28 @@ use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
 /// - [`retired`](Self::retired), [`retired_owns`](Self::retired_owns) and
 ///   [`retired_role`](Self::retired_role): it is gone on purpose and may be dropped.
 ///
+/// A model says most of these itself, beside what changed, and registering it forwards them:
+/// `was = "…"` on the struct, on a field or on a role, and
+/// `retired(owns = […], roles = […])` on the struct. A whole type that is gone has no model
+/// left to say so, and is [`retired`](Self::retired) here.
+///
+/// ```
+/// use fundamental_macros::Entity;
+/// use fundamental_typeql::migration::TypeqlSchema;
+///
+/// #[derive(Entity)]
+/// #[entity(was = "user", retired(owns = ["user-fax"]))]
+/// struct Person {
+///     #[entity(id, was = "user-id")]
+///     id: String,
+/// }
+///
+/// // As `.renamed("user", "person").renamed("user-id", "person-id")
+/// //     .retired_owns("person", "user-fax")` beside the model would.
+/// let schema = TypeqlSchema::new().entity::<Person>();
+/// assert!(schema.model().is_ok());
+/// ```
+///
 /// A declaration stays in the registry after its migration is written: it does nothing once
 /// the snapshot has caught up, and it keeps a database that is several migrations behind
 /// explained.
@@ -65,21 +89,74 @@ impl TypeqlSchema {
         Self::default()
     }
 
-    /// Registers the attribute type `A` stands for.
-    pub fn attribute<A: TypeqlAttribute>(self) -> Self {
+    /// Registers the attribute type `A` stands for, its supertypes, and what it says it was
+    /// called.
+    pub fn attribute<A: TypeqlAttribute>(mut self) -> Self {
+        self.attributes.extend_from_slice(A::ANCESTORS);
+        if let Some(was) = A::WAS {
+            self.rename(was, A::TYPE.label);
+        }
         self.attribute_type(A::TYPE)
     }
 
-    /// Registers the entity type of `E` and the attribute types of its fields.
+    /// Registers the entity type of `E`, the attribute types of its fields with their
+    /// supertypes, and what the model says was renamed or retired.
     pub fn entity<E: TypeqlEntity>(mut self) -> Self {
         self.attributes.extend_from_slice(E::ATTRIBUTES);
+        for ancestors in E::ATTRIBUTE_ANCESTORS {
+            self.attributes.extend_from_slice(ancestors);
+        }
+        self.changed(E::TYPE.label, E::ATTRIBUTES, &E::CHANGES);
         self.entity_type(E::TYPE)
     }
 
-    /// Registers the relation type of `R` and the attribute types of its fields.
+    /// Registers the relation type of `R`, the attribute types of its fields with their
+    /// supertypes, and what the model says was renamed or retired.
     pub fn relation<R: TypeqlRelation>(mut self) -> Self {
         self.attributes.extend_from_slice(R::ATTRIBUTES);
+        for ancestors in R::ATTRIBUTE_ANCESTORS {
+            self.attributes.extend_from_slice(ancestors);
+        }
+        self.changed(R::TYPE.label, R::ATTRIBUTES, &R::CHANGES);
         self.relation_type(R::TYPE)
+    }
+
+    /// Declares what the model labelled `label`, whose fields are stored under `attributes`,
+    /// says was renamed or retired.
+    fn changed(&mut self, label: &str, attributes: &[AttributeType], changes: &TypeChanges) {
+        if let Some(was) = changes.was {
+            self.rename(was, label);
+        }
+        for (attribute, was) in attributes.iter().zip(changes.attributes_were) {
+            if let Some(was) = was {
+                self.rename(was, attribute.label);
+            }
+        }
+        for (old, new) in changes.roles_were {
+            let renamed = (label.to_owned(), (*old).to_owned(), (*new).to_owned());
+            if !self.declared.renamed_roles.contains(&renamed) {
+                self.declared.renamed_roles.push(renamed);
+            }
+        }
+        for attribute in changes.retired_owns {
+            self.declared
+                .retired_owns
+                .insert((label.to_owned(), (*attribute).to_owned()));
+        }
+        for role in changes.retired_roles {
+            self.declared
+                .retired_roles
+                .insert((label.to_owned(), (*role).to_owned()));
+        }
+    }
+
+    /// Declares once that the type labelled `new` was labelled `old`: several models share an
+    /// attribute type, and each says what it was.
+    fn rename(&mut self, old: &str, new: &str) {
+        let renamed = (old.to_owned(), new.to_owned());
+        if !self.declared.renamed.contains(&renamed) {
+            self.declared.renamed.push(renamed);
+        }
     }
 
     /// Registers an attribute type written out by hand, for one no Rust type stands for.
@@ -772,5 +849,117 @@ mod tests {
             steps[0].safety(),
             fundamental_db::migration::SafetyTier::Destructive
         );
+    }
+
+    mod declared_on_the_model {
+        use fundamental_macros::{Attribute, Entity, Relation};
+
+        use super::super::TypeqlSchema;
+
+        #[derive(Attribute)]
+        #[attribute(abstract)]
+        struct Contact(String);
+
+        #[derive(Attribute, Debug, Clone, PartialEq)]
+        #[attribute(sub(Contact), was = "mail")]
+        struct Email(String);
+
+        #[derive(Entity)]
+        #[entity(was = "user", retired(owns = ["user-fax"]), plays(Job::worker))]
+        struct Person {
+            #[entity(id, was = "user-id")]
+            id: String,
+            email: Email,
+        }
+
+        #[derive(Relation)]
+        #[relation(was = "employment", retired(owns = ["job-grade"], roles = ["witness"]))]
+        struct Job {
+            #[relation(role(Person), was = "employee")]
+            worker: String,
+            #[relation(was = "job-from")]
+            since: i64,
+        }
+
+        fn pair(old: &str, new: &str) -> (String, String) {
+            (old.to_owned(), new.to_owned())
+        }
+
+        #[test]
+        fn a_model_forwards_what_it_says_was_renamed_and_retired() {
+            let schema = TypeqlSchema::new().entity::<Person>().relation::<Job>();
+            assert_eq!(
+                schema.declared.renamed,
+                [
+                    pair("user", "person"),
+                    pair("user-id", "person-id"),
+                    pair("mail", "email"),
+                    pair("employment", "job"),
+                    pair("job-from", "job-since"),
+                ]
+            );
+            assert_eq!(
+                schema.declared.renamed_roles,
+                [("job".to_owned(), "employee".to_owned(), "worker".to_owned())]
+            );
+            assert!(
+                schema
+                    .declared
+                    .retired_owns
+                    .contains(&pair("person", "user-fax"))
+            );
+            assert!(
+                schema
+                    .declared
+                    .retired_owns
+                    .contains(&pair("job", "job-grade"))
+            );
+            assert!(
+                schema
+                    .declared
+                    .retired_roles
+                    .contains(&pair("job", "witness"))
+            );
+        }
+
+        #[test]
+        fn a_models_declarations_are_those_the_builder_calls_make() {
+            let declared = TypeqlSchema::new().entity::<Person>().relation::<Job>();
+            let by_hand = TypeqlSchema::new()
+                .renamed("user", "person")
+                .renamed("user-id", "person-id")
+                .renamed("mail", "email")
+                .renamed("employment", "job")
+                .renamed("job-from", "job-since")
+                .renamed_role("job", "employee", "worker")
+                .retired_owns("person", "user-fax")
+                .retired_owns("job", "job-grade")
+                .retired_role("job", "witness");
+            assert_eq!(
+                format!("{:?}", declared.declared),
+                format!("{:?}", by_hand.declared)
+            );
+        }
+
+        #[test]
+        fn an_attribute_brings_its_supertype_and_says_what_it_was_once() {
+            let schema = TypeqlSchema::new()
+                .attribute::<Email>()
+                .entity::<Person>()
+                .relation::<Job>();
+            assert_eq!(
+                schema
+                    .declared
+                    .renamed
+                    .iter()
+                    .filter(|(old, _)| old == "mail")
+                    .count(),
+                1
+            );
+            let model = schema
+                .model()
+                .expect("the supertype is registered with its subtype");
+            assert!(model.labels().any(|label| label == "contact"));
+        }
     }
 }

@@ -74,16 +74,22 @@ impl TypeqlDefinition {
         }
     }
 
-    /// Adds the entity `E`: its attribute types and its entity type.
+    /// Adds the entity `E`: its attribute types, their supertypes and its entity type.
     pub fn entity<E: TypeqlEntity>(mut self) -> Self {
         self.attributes(E::TYPE.label, E::ATTRIBUTES);
+        for ancestors in E::ATTRIBUTE_ANCESTORS {
+            self.attributes(E::TYPE.label, ancestors);
+        }
         self.entities.push(E::TYPE.to_string());
         self
     }
 
-    /// Adds the relation `R`: its attribute types and its relation type.
+    /// Adds the relation `R`: its attribute types, their supertypes and its relation type.
     pub fn relation<R: TypeqlRelation>(mut self) -> Self {
         self.attributes(R::TYPE.label, R::ATTRIBUTES);
+        for ancestors in R::ATTRIBUTE_ANCESTORS {
+            self.attributes(R::TYPE.label, ancestors);
+        }
         self.relations.push(R::TYPE.to_string());
         self
     }

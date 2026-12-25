@@ -8,10 +8,11 @@
 //! [`Selector`]: every relation of the type, the one with a key, those one entity plays a role
 //! in, or the one with exactly a set of players.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use fundamental_core::model::TypeqlRelation;
+use fundamental_core::model::typeql::query::Queryable;
 use fundamental_core::model::typeql::{OwnedValues, RolePlayer, RolePlayers, Value, check_label};
+use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
 use tracing::debug;
 
 use crate::entity_ops::{attribute_of, count_of};
@@ -163,14 +164,18 @@ fn links(players: &[Player]) -> String {
 
 /// The pattern of the `R` bound to `$<variable>` whose players are exactly `players`, already
 /// matched as `$p<n>`: it links every one of them, and no role of it has any other player.
+///
+/// Its roles are those it declares and those it inherits and does not specialise. An abstract
+/// role of its own takes no player, so it is left out.
 fn exactly<R: TypeqlRelation>(variable: &str, players: &[Player]) -> TypeqlResult<String> {
     let mut pattern = format!(
         "${variable} isa! {}, {};",
         type_label::<R>()?,
         links(players)
     );
-    for (at, role) in R::TYPE.relates.iter().enumerate() {
-        let name = checked::<R>(role.name)?;
+    let takes_players = R::PLAYERS.iter().filter(|role| !role.is_abstract);
+    for (at, role) in takes_players.enumerate() {
+        let name = checked::<R>(role.role)?;
         let named: String = players
             .iter()
             .enumerate()
@@ -266,11 +271,13 @@ fn values(owned: Vec<(&'static str, Value)>) -> impl Iterator<Item = (String, Va
         .map(|(n, (_, value))| (format!("v{n}"), value))
 }
 
-/// The `define` declaring `R`'s attribute types, each once, then its relation type.
+/// The `define` declaring `R`'s attribute types and their supertypes, each once, then its
+/// relation type.
 pub(crate) fn define_query<R: TypeqlRelation>() -> TypeqlResult<Query> {
     type_label::<R>()?;
     let mut statements: Vec<String> = Vec::with_capacity(R::ATTRIBUTES.len() + 1);
-    for attribute in R::ATTRIBUTES {
+    let above = R::ATTRIBUTE_ANCESTORS.iter().flat_map(|above| above.iter());
+    for attribute in R::ATTRIBUTES.iter().chain(above) {
         checked::<R>(attribute.label)?;
         let statement = attribute.to_string();
         if !statements.contains(&statement) {
@@ -306,14 +313,34 @@ fn insert_query<R: TypeqlRelation>(relation: &R, players: &[Player]) -> TypeqlRe
 
 /// The role and the key of every player of the relations `selector` names.
 fn players_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> {
-    let label = type_label::<R>()?;
-    let mut roles = Vec::with_capacity(R::PLAYERS.len());
-    for player in R::PLAYERS {
-        roles.push(format!(
-            "$role label {label}:{}; $k isa {};",
+    type_label::<R>()?;
+    players_among::<R>(selector, R::PLAYERS.iter())
+}
+
+/// The role and the key of every player, among `players`, of the relations `selector` names.
+///
+/// A role type is labelled by the relation type that declares it, so one a subtype inherits
+/// is matched under its supertype's label. An abstract role has no player of its own and is
+/// left out: TypeDB refuses a pattern nothing can match.
+///
+/// The players are read in a stage of their own, after the one that names the relations:
+/// within one stage TypeDB matches two `links` of a relation to two different players, so a
+/// selector that names one player would hide it from the listing.
+fn players_among<'p, R: TypeqlRelation>(
+    selector: &Selector,
+    players: impl Iterator<Item = &'p RolePlayer>,
+) -> TypeqlResult<Query> {
+    let mut roles: Vec<String> = Vec::new();
+    for player in players.filter(|player| !player.is_abstract) {
+        let role = format!(
+            "$role label {}:{}; $k isa {};",
+            checked::<R>(player.relation)?,
             checked::<R>(player.role)?,
             checked::<R>(player.key)?
-        ));
+        );
+        if !roles.contains(&role) {
+            roles.push(role);
+        }
     }
     let keyed = match roles.as_slice() {
         [] => {
@@ -326,7 +353,7 @@ fn players_query<R: TypeqlRelation>(selector: &Selector) -> TypeqlResult<Query> 
         several => format!("{{ {} }};", several.join(" } or { ")),
     };
     Ok(selector.query(&format!(
-        "$r links ($role: $p); $p has $k; {keyed} select $r, $role, $k;"
+        "select $r; match $r links ($role: $p); $p has $k; {keyed} select $r, $role, $k;"
     )))
 }
 
@@ -418,25 +445,97 @@ fn role_of(row: &Row) -> TypeqlResult<String> {
 /// The players and the owned values of each instance the rows are about, in the order the
 /// engine first answers for each. Rows are grouped by the instance their relation is.
 fn instances(linked: &[Row], owned: &[Row]) -> TypeqlResult<Vec<(Pairs, Pairs)>> {
+    let told = told_apart(linked, owned)?;
+    Ok(told.into_iter().map(|(_, parts)| parts).collect())
+}
+
+/// As [`instances`], each with the backend's token for the instance it is.
+fn told_apart(linked: &[Row], owned: &[Row]) -> TypeqlResult<Vec<(String, (Pairs, Pairs))>> {
     let mut index: HashMap<String, usize> = HashMap::new();
-    let mut parts: Vec<(Pairs, Pairs)> = Vec::new();
-    let mut at = |row: &Row, parts: &mut Vec<(Pairs, Pairs)>| -> TypeqlResult<usize> {
+    let mut parts: Vec<(String, (Pairs, Pairs))> = Vec::new();
+    let mut at = |row: &Row, parts: &mut Vec<(String, (Pairs, Pairs))>| -> TypeqlResult<usize> {
         let instance = instance_of(row)?;
         Ok(*index.entry(instance.to_owned()).or_insert_with(|| {
-            parts.push((Vec::new(), Vec::new()));
+            parts.push((instance.to_owned(), (Vec::new(), Vec::new())));
             parts.len() - 1
         }))
     };
     for row in linked {
         let instance = at(row, &mut parts)?;
         let (_, id) = attribute_of(row, "k")?;
-        parts[instance].0.push((role_of(row)?, id));
+        parts[instance].1.0.push((role_of(row)?, id));
     }
     for row in owned {
         let instance = at(row, &mut parts)?;
-        parts[instance].1.push(attribute_of(row, "a")?);
+        parts[instance].1.1.push(attribute_of(row, "a")?);
     }
     Ok(parts)
+}
+
+/// The label of the exact type of each instance `rows` are about, by the instance's token.
+fn exact_types(rows: &[Row]) -> TypeqlResult<HashMap<String, String>> {
+    rows.iter()
+        .map(|row| {
+            let label =
+                row.get("t")
+                    .and_then(|ty| ty.label())
+                    .ok_or(TypeqlError::UnexpectedAnswer {
+                        expected: "the type of the relation in every row",
+                    })?;
+            Ok((instance_of(row)?.to_owned(), label.to_owned()))
+        })
+        .collect()
+}
+
+/// Every `R` and every instance of a subtype of it.
+fn everything_under<R: TypeqlRelation>() -> TypeqlResult<Selector> {
+    Ok(Selector {
+        pattern: format!("$r isa {};", type_label::<R>()?),
+        bindings: Vec::new(),
+    })
+}
+
+/// Reads every `R` and every instance of a subtype of it, each as the variant of `S` its exact
+/// type is.
+pub(crate) async fn all_as<R, S>(tx: &TypeqlTransaction) -> TypeqlResult<Vec<S>>
+where
+    R: TypeqlRelation,
+    S: TypeqlSubtypes,
+{
+    let selector = everything_under::<R>()?;
+    let types = selector.query("$r isa! $t; select $r, $t;");
+    let types = exact_types(&tx.query(&types).await?.into_rows())?;
+    if types.is_empty() {
+        return Ok(Vec::new());
+    }
+    let players = S::PLAYERS.iter().flat_map(|players| players.iter());
+    let linked = players_among::<R>(&selector, players)?;
+    let linked = tx.query(&linked).await?.into_rows();
+    let owned = tx.query(&owned_query(&selector)).await?.into_rows();
+    let decode = |label: &str, (players, owned): (Pairs, Pairs)| {
+        S::from_parts(label, RolePlayers::new(players), OwnedValues::new(owned)).map_err(
+            |refusal| TypeqlError::Decode {
+                entity: <S::Of as Queryable>::LABEL,
+                refusal,
+            },
+        )
+    };
+    let mut read = Vec::with_capacity(types.len());
+    let mut seen = HashSet::with_capacity(types.len());
+    for (token, parts) in told_apart(&linked, &owned)? {
+        let label = types.get(&token).ok_or(TypeqlError::UnexpectedAnswer {
+            expected: "the type of every relation read",
+        })?;
+        read.push(decode(label, parts)?);
+        seen.insert(token);
+    }
+    // An instance none of whose players was read is of a type no variant lists.
+    for (token, label) in &types {
+        if !seen.contains(token) {
+            read.push(decode(label, (Vec::new(), Vec::new()))?);
+        }
+    }
+    Ok(read)
 }
 
 /// The `R` of the players and the values read for one instance. The one place a relation is
@@ -811,7 +910,7 @@ mod tests {
         let every = everything::<Employment>().expect("selectable");
         assert_eq!(
             body(&players_query::<Employment>(&every).expect("readable")),
-            "match $r isa! employment; $r links ($role: $p); $p has $k; \
+            "match $r isa! employment; select $r; match $r links ($role: $p); $p has $k; \
              { $role label employment:employee; $k isa person-id; } or \
              { $role label employment:hirer; $k isa company-id; } or \
              { $role label employment:witnesses; $k isa person-id; }; select $r, $role, $k;"
@@ -832,7 +931,8 @@ mod tests {
         let query = players_query::<Marriage>(&one).expect("readable");
         assert_eq!(
             body(&query),
-            "match $r isa! marriage, has marriage-id == $id; $r links ($role: $p); $p has $k; \
+            "match $r isa! marriage, has marriage-id == $id; select $r; \
+             match $r links ($role: $p); $p has $k; \
              $role label marriage:spouses; $k isa person-id; select $r, $role, $k;"
         );
         assert_eq!(query.bindings(), [("id".to_owned(), text("m1"))]);

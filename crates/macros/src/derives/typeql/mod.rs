@@ -3,6 +3,7 @@
 
 pub mod attribute;
 mod constraints;
+mod declared;
 pub mod entity;
 mod entity_field;
 mod field_shape;

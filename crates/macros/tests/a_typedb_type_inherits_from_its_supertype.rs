@@ -298,21 +298,34 @@ fn a_subtype_missing_a_value_it_inherits_is_refused() {
     );
 }
 
+/// No players: what is read beside an entity.
+fn nobody() -> RolePlayers {
+    RolePlayers::new(Vec::new())
+}
+
+/// `entity` read as a variant of `S`, as an instance whose exact type is labelled `label`.
+fn read_as<S: TypeqlSubtypes, E: TypeqlEntity>(
+    label: &str,
+    entity: &E,
+) -> Result<S, DecodeRefusal> {
+    S::from_parts(label, nobody(), OwnedValues::new(owned_by(entity)))
+}
+
 #[test]
 fn a_choice_of_subtypes_lists_the_exact_type_of_each_variant() {
-    let labels: Vec<&str> = AnyContent::VARIANTS.iter().map(|ty| ty.label).collect();
-    assert_eq!(labels, ["post", "pinned-post", "page"]);
-    assert_eq!(AnyContent::VARIANTS[1], PinnedPost::TYPE);
+    assert_eq!(AnyContent::VARIANTS, ["post", "pinned-post", "page"]);
+    assert_eq!(AnyContent::VARIANTS[1], PinnedPost::TYPE.label);
     assert_eq!(<AnyContent as TypeqlSubtypes>::Of::TYPE.label, "content");
+    assert!(AnyContent::PLAYERS.iter().all(|players| players.is_empty()));
 }
 
 #[test]
 fn an_instance_is_read_as_the_variant_of_its_exact_type() {
     let pinned_post = pinned();
-    let read = AnyContent::from_owned("pinned-post", &mut OwnedValues::new(owned_by(&pinned_post)));
+    let read = read_as("pinned-post", &pinned_post);
     assert_eq!(read, Ok(AnyContent::Pinned(pinned())));
 
-    let read = AnyContent::from_owned("post", &mut OwnedValues::new(owned_by(&pinned_post.post)));
+    let read = read_as("post", &pinned_post.post);
     assert_eq!(read, Ok(AnyContent::Post(pinned().post)));
 
     let page = Page {
@@ -322,23 +335,22 @@ fn an_instance_is_read_as_the_variant_of_its_exact_type() {
         },
         slug: "about".to_owned(),
     };
-    let read = AnyContent::from_owned("page", &mut OwnedValues::new(owned_by(&page)));
+    let read = read_as("page", &page);
     assert_eq!(read, Ok(AnyContent::Page(page)));
 }
 
 #[test]
 fn a_concrete_supertype_is_a_variant_of_its_own_choice() {
     let post = pinned().post;
-    let read = AnyPost::from_owned("post", &mut OwnedValues::new(owned_by(&post)));
+    let read = read_as("post", &post);
     assert_eq!(read, Ok(AnyPost::Plain(post)));
-    let read = AnyPost::from_owned("pinned-post", &mut OwnedValues::new(owned_by(&pinned())));
+    let read = read_as("pinned-post", &pinned());
     assert_eq!(read, Ok(AnyPost::Pinned(pinned())));
 }
 
 #[test]
 fn an_instance_of_a_type_no_variant_lists_is_refused_by_its_label() {
-    let mut owned = OwnedValues::new(owned_by(&pinned()));
-    let refused = AnyContent::from_owned("video", &mut owned);
+    let refused: Result<AnyContent, _> = read_as("video", &pinned());
     assert_eq!(
         refused,
         Err(DecodeRefusal::UnlistedType {
@@ -347,7 +359,7 @@ fn an_instance_of_a_type_no_variant_lists_is_refused_by_its_label() {
         })
     );
     // The supertype itself is abstract and no variant: an instance is never exactly a `content`.
-    let refused = AnyContent::from_owned("content", &mut owned);
+    let refused: Result<AnyContent, _> = read_as("content", &pinned());
     assert_eq!(
         refused.map_err(|refusal| refusal.to_string()),
         Err(
@@ -360,12 +372,87 @@ fn an_instance_of_a_type_no_variant_lists_is_refused_by_its_label() {
 
 #[test]
 fn a_variant_whose_values_are_not_its_model_is_refused_as_the_model_is() {
-    let mut owned = OwnedValues::new(owned_by(&pinned().post.content));
+    let refused: Result<AnyContent, _> = read_as("page", &pinned().post.content);
     assert_eq!(
-        AnyContent::from_owned("page", &mut owned),
+        refused,
         Err(DecodeRefusal::Missing {
             attribute: "page-slug"
         })
+    );
+}
+
+/// The relations under a viewing, which is one of its own variants.
+#[derive(Subtypes, Debug, PartialEq)]
+#[subtypes(of = Viewing)]
+enum AnyViewing {
+    Once(Viewing),
+    Again(Rewatching),
+}
+
+#[test]
+fn a_choice_of_relation_subtypes_reads_each_with_the_players_of_its_exact_type() {
+    assert_eq!(AnyViewing::VARIANTS, ["viewing", "rewatching"]);
+    assert_eq!(AnyViewing::PLAYERS[0], Viewing::PLAYERS);
+    assert_eq!(AnyViewing::PLAYERS[1], Rewatching::PLAYERS);
+
+    let again = rewatching();
+    let read = AnyViewing::from_parts(
+        "rewatching",
+        RolePlayers::new(players_of(&again)),
+        OwnedValues::new(owned_by_relation(&again)),
+    );
+    assert_eq!(read, Ok(AnyViewing::Again(rewatching())));
+
+    let once = rewatching().viewing;
+    let read = AnyViewing::from_parts(
+        "viewing",
+        RolePlayers::new(players_of(&once)),
+        OwnedValues::new(owned_by_relation(&once)),
+    );
+    assert_eq!(read, Ok(AnyViewing::Once(once)));
+}
+
+#[test]
+fn a_subtypes_handle_reaches_what_it_inherits_as_its_own_and_through_its_supertype() {
+    use fundamental_core::model::typeql::query::{
+        FieldHandle as _, Predicate, Queryable, Subject, Var,
+    };
+
+    let attribute = |predicate: Predicate| match predicate {
+        Predicate::Compare {
+            subject: Subject::Attribute { attribute, .. },
+            ..
+        } => attribute,
+        other => panic!("not a comparison of an attribute: {other:?}"),
+    };
+    let pinned = <PinnedPost as Queryable>::Fields::at(Var::slot(0));
+    assert_eq!(attribute(pinned.rank.eq(1)), "pinned-post-rank");
+    assert_eq!(attribute(pinned.body.eq("x")), "post-body");
+    assert_eq!(attribute(pinned.title.eq("x")), "content-title");
+    assert_eq!(
+        attribute(pinned.post.content.title.eq("x")),
+        "content-title"
+    );
+    assert_eq!(attribute(pinned.id.eq(content_id("c1"))), "content-id");
+    // A traversal of a role a supertype plays.
+    let _ = pinned.viewing_viewed().exists();
+
+    let again = <Rewatching as Queryable>::Fields::at(Var::slot(0));
+    assert_eq!(attribute(again.times.gt(1)), "rewatching-times");
+    assert_eq!(attribute(again.at.gt(1)), "interaction-at");
+    let _ = again.viewed().exists();
+
+    assert_eq!(<PinnedPost as Queryable>::SUPERTYPES, ["post", "content"]);
+    assert_eq!(
+        [
+            <Content as Queryable>::IS_ABSTRACT,
+            <Post as Queryable>::IS_ABSTRACT
+        ],
+        [true, false]
+    );
+    assert_eq!(
+        <Rewatching as Queryable>::SUPERTYPES,
+        ["viewing", "interaction"]
     );
 }
 
@@ -413,10 +500,20 @@ fn a_role_played_by_a_subtype_finds_its_player_by_the_key_it_inherits() {
         Viewing::PLAYERS[1],
         RolePlayer {
             role: "viewed",
+            relation: "viewing",
+            is_abstract: false,
             entity: "post",
             key: "content-id",
         }
     );
+    assert_eq!(
+        Rewatching::PLAYERS[1].relation,
+        "viewing",
+        "an inherited role is labelled by the relation that declares it"
+    );
+    assert_eq!(Rewatching::PLAYERS[0].relation, "rewatching");
+    assert!(Interaction::PLAYERS[0].is_abstract);
+    assert!(!Viewing::PLAYERS[0].is_abstract);
     assert_eq!(Viewing::PLAYER_ANCESTORS[1], [Content::TYPE]);
     assert_eq!(Pinning::PLAYERS[0].entity, "pinned-post");
     assert_eq!(Pinning::PLAYERS[0].key, "content-id");

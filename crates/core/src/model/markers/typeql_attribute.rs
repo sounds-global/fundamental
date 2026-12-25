@@ -15,4 +15,8 @@ pub trait TypeqlAttribute {
     /// The attribute types this one is a subtype of, nearest first, up to the root. Empty for a
     /// type with no supertype. A schema that declares [`TYPE`](Self::TYPE) declares these too.
     const ANCESTORS: &'static [AttributeType] = &[];
+
+    /// The label the type had before it was renamed, which the next migration reads:
+    /// `#[attribute(was = "…")]`.
+    const WAS: Option<&'static str> = None;
 }

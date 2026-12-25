@@ -71,11 +71,13 @@ fn having<E: TypeqlEntity>(
     Ok(query)
 }
 
-/// The `define` declaring `E`'s attribute types, each once, then its entity type.
+/// The `define` declaring `E`'s attribute types and their supertypes, each once, then its
+/// entity type.
 pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
     type_label::<E>()?;
     let mut statements: Vec<String> = Vec::with_capacity(E::ATTRIBUTES.len() + 1);
-    for attribute in E::ATTRIBUTES {
+    let above = E::ATTRIBUTE_ANCESTORS.iter().flat_map(|above| above.iter());
+    for attribute in E::ATTRIBUTES.iter().chain(above) {
         checked::<E>(attribute.label)?;
         let statement = attribute.to_string();
         if !statements.contains(&statement) {

@@ -11,7 +11,9 @@ use fundamental_core::ReadinessProbe as _;
 use fundamental_core::model::typeql::{
     AttributeType, DecodeRefusal, EntityType, OwnedValues, Value,
 };
-use fundamental_core::model::{BoundTo, Connection, Primary, TypeqlDb, TypeqlEntity};
+use fundamental_core::model::{
+    BoundTo, Connection, Primary, TypeqlDb, TypeqlEntity, TypeqlRelation,
+};
 use fundamental_db::{HealthCheck, PoolProbe};
 use fundamental_macros::{Entity, Relation};
 use fundamental_typeql::{
@@ -35,8 +37,8 @@ struct Friendship {
     since: i64,
 }
 
-/// An entity of the `graph` domain, with `Person`'s shape. Written by hand: the derive names
-/// no domain.
+/// An entity of the `graph` domain, with `Person`'s shape. Written by hand, as a model with no
+/// derive is.
 struct Node(Person);
 
 impl Model for Node {
@@ -71,6 +73,22 @@ struct Graph;
 
 impl Connection for Graph {
     const NAME: &'static str = "graph";
+}
+
+/// An entity the derive routes to the `graph` domain by its name.
+#[derive(Entity, Debug, PartialEq)]
+#[entity(domain = "graph", plays(Edge::endpoint))]
+struct Vertex {
+    #[entity(id)]
+    id: String,
+}
+
+/// A relation the derive routes to the `graph` domain by the connection's type.
+#[derive(Relation)]
+#[relation(connection = Graph)]
+struct Edge {
+    #[relation(role(Vertex))]
+    endpoint: String,
 }
 
 /// Which engines were asked for a transaction, or told to close, in order.
@@ -146,6 +164,27 @@ async fn an_entity_is_stored_through_the_pool_of_its_domain() {
     let _ = nodes.find(&"ada".to_owned()).await;
 
     assert_eq!(asked(&seen), ["default", "graph"]);
+}
+
+#[tokio::test]
+async fn a_derived_model_is_stored_through_the_pool_of_the_domain_it_names() {
+    let (connections, seen) = registry();
+    assert_eq!(<Vertex as TypeqlEntity>::DOMAIN, "graph");
+    assert_eq!(<Edge as TypeqlRelation>::DOMAIN, "graph");
+    assert_eq!(<Person as TypeqlEntity>::DOMAIN, "default");
+    assert_eq!(<Friendship as TypeqlRelation>::DOMAIN, "default");
+
+    let vertices = connections.repository::<Vertex>().expect("routed");
+    let edges = connections.relations::<Edge>().expect("routed");
+    let _ = vertices.find(&"a".to_owned()).await;
+    let _ = edges.count().await;
+    let _ = connections
+        .repository::<Person>()
+        .expect("routed")
+        .count()
+        .await;
+
+    assert_eq!(asked(&seen), ["graph", "graph", "default"]);
 }
 
 #[tokio::test]

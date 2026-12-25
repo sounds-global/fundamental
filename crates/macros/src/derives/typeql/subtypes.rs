@@ -1,4 +1,5 @@
-//! `#[derive(Subtypes)]`: an enum as the entity types a read of their supertype is decoded into.
+//! `#[derive(Subtypes)]`: an enum as the entity or relation types a read of their supertype is
+//! decoded into.
 
 use proc_macro::TokenStream;
 use quote::{quote, quote_spanned};
@@ -36,16 +37,20 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let core = core_path();
     let typeql = quote!(#core::model::typeql);
-    let entity = quote!(#core::model::TypeqlEntity);
-    let types = listed.iter().map(|listed| {
+    let model = quote!(#typeql::query::Queryable);
+    let labels = listed.iter().map(|listed| {
         let ty = listed.ty;
-        quote!(<#ty as #entity>::TYPE)
+        quote!(<#ty as #model>::LABEL)
+    });
+    let players = listed.iter().map(|listed| {
+        let ty = listed.ty;
+        quote!(<#ty as #model>::PLAYERS)
     });
     let decodes = listed.iter().map(|listed| {
         let (variant, ty) = (listed.variant, listed.ty);
         quote! {
-            if label == <#ty as #entity>::TYPE.label {
-                return <#ty as #entity>::from_owned(owned).map(Self::#variant);
+            if label == <#ty as #model>::LABEL {
+                return <#ty as #model>::from_parts(players, owned).map(Self::#variant);
             }
         }
     });
@@ -55,15 +60,18 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         impl #core::model::TypeqlSubtypes for #name {
             type Of = #of;
 
-            const VARIANTS: &'static [#typeql::EntityType] = &[#(#types),*];
+            const VARIANTS: &'static [&'static str] = &[#(#labels),*];
 
-            fn from_owned(
+            const PLAYERS: &'static [&'static [#typeql::RolePlayer]] = &[#(#players),*];
+
+            fn from_parts(
                 label: &str,
-                owned: &mut #typeql::OwnedValues,
+                players: #typeql::RolePlayers,
+                owned: #typeql::OwnedValues,
             ) -> ::core::result::Result<Self, #typeql::DecodeRefusal> {
                 #(#decodes)*
                 ::core::result::Result::Err(#typeql::DecodeRefusal::unlisted_type(
-                    <#of as #entity>::TYPE.label,
+                    <#of as #model>::LABEL,
                     label,
                 ))
             }
@@ -75,7 +83,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     })
 }
 
-/// The compile-time checks of one variant of `name`: its entity is `of` or a subtype of it, and
+/// The compile-time checks of one variant of `name`: its model is `of` or a subtype of it, and
 /// is not abstract, so an instance can be of exactly that type.
 fn checks(
     name: &Ident,
@@ -87,11 +95,12 @@ fn checks(
     let variant = listed.variant;
     let written = listed.written();
     let supertype = quote!(#of).to_string().replace(' ', "");
-    let model = quote!(<#ty as #core::model::TypeqlEntity>);
+    let queryable = quote!(#core::model::typeql::query::Queryable);
+    let model = quote!(<#ty as #queryable>);
     let no_subtype = format!(
         "`{written}` is no subtype of `{supertype}`: a variant of `{name}` holds `{supertype}` \
-         or an entity that embeds it, or a subtype of it, with `#[entity(sub)]`. Remove the \
-         variant `{variant}`"
+         or a model that embeds it, or a subtype of it, with `#[entity(sub)]` or \
+         `#[relation(sub)]`. Remove the variant `{variant}`"
     );
     let no_instances = format!(
         "`{written}` is abstract, so no instance is of exactly that type: remove the variant \
@@ -99,13 +108,14 @@ fn checks(
     );
     quote_spanned! {ty.span()=>
         ::core::assert!(
-            #model::TYPE.is_or_descends_from(
-                #model::ANCESTORS,
-                <#of as #core::model::TypeqlEntity>::TYPE.label,
+            #core::model::typeql::query::descends_from(
+                #model::LABEL,
+                #model::SUPERTYPES,
+                <#of as #queryable>::LABEL,
             ),
             #no_subtype
         );
-        ::core::assert!(!#model::TYPE.is_abstract, #no_instances);
+        ::core::assert!(!#model::IS_ABSTRACT, #no_instances);
     }
 }
 

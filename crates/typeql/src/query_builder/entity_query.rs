@@ -2,17 +2,19 @@
 
 use std::marker::PhantomData;
 
+use fundamental_core::model::TypeqlSubtypes;
+use fundamental_core::model::typeql::RolePlayer;
 use fundamental_core::model::typeql::query::{
     FieldHandle, GroupKey, Predicate, Queryable, Reduced, Reducer, SortKey, Traversal,
 };
 use tracing::{debug, instrument};
 
-use super::instances::{parts, selections};
-use super::plan::{Owned, Plan, Reduce};
+use super::instances::{parts, selections, typed_instances};
+use super::plan::{Owned, Part, Plan, Reduce};
 use super::query_scope::QueryScope;
 use super::reduced::reducing;
 use super::{Aggregate, Grouped, Join, Selection};
-use crate::{Query, TypeqlPool, TypeqlResult, TypeqlTransaction};
+use crate::{Query, TypeqlError, TypeqlPool, TypeqlResult, TypeqlTransaction};
 
 /// A typed query of one entity: filtered, ordered and paged by its model's fields, which the
 /// compiler checks.
@@ -90,8 +92,12 @@ use crate::{Query, TypeqlPool, TypeqlResult, TypeqlTransaction};
 ///
 /// The root is matched with `isa`, so instances of the entity type's subtypes are answers
 /// too, where [`TypeqlRepository`](crate::TypeqlRepository)'s own reads match `isa!`, the
-/// exact type. An answer is read as the root's model, so a subtype must own what the model
-/// holds.
+/// exact type. [`all`](Self::all) reads an answer as the root's model: a subtype owns what
+/// its supertype does, and what it owns beside is left out. [`all_as`](Self::all_as) reads
+/// each answer as the variant of a `#[derive(Subtypes)]` enum its exact type is, whole.
+///
+/// A subtype's handle has what it inherits: `|post| post.title.eq("Notes")` names a field of
+/// the supertype `post` embeds, as `|post| post.content.title` does.
 ///
 /// # Conditions bind nothing for what follows
 ///
@@ -117,6 +123,89 @@ impl<'t, E: Queryable> EntityQuery<'t, (E,)> {
     /// The query of every `E`, run inside `tx`.
     pub(crate) const fn within(tx: &'t TypeqlTransaction) -> Self {
         Self::of(QueryScope::Transaction(tx), Plan::new(E::LABEL))
+    }
+
+    /// Runs the query and reads every answer as the variant of `A` its exact type is: an
+    /// instance of a subtype of `E` as that subtype's model, with everything it owns.
+    ///
+    /// ```no_run
+    /// # use fundamental_macros::{Entity, Subtypes};
+    /// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+    /// #[derive(Entity)]
+    /// #[entity(abstract)]
+    /// struct Content {
+    ///     #[entity(id)]
+    ///     id: String,
+    ///     title: String,
+    /// }
+    ///
+    /// #[derive(Entity)]
+    /// struct Post {
+    ///     #[entity(sub)]
+    ///     content: Content,
+    ///     body: String,
+    /// }
+    ///
+    /// #[derive(Entity)]
+    /// struct Page {
+    ///     #[entity(sub)]
+    ///     content: Content,
+    ///     slug: String,
+    /// }
+    ///
+    /// #[derive(Subtypes)]
+    /// #[subtypes(of = Content)]
+    /// enum AnyContent {
+    ///     Post(Post),
+    ///     Page(Page),
+    /// }
+    ///
+    /// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+    /// let notes: Vec<AnyContent> = pool
+    ///     .repository::<Content>()
+    ///     .query()
+    ///     .filter(|content| content.title.starts_with("Notes"))
+    ///     .sort_by(|content| content.title.asc())
+    ///     .all_as()
+    ///     .await?;
+    /// # let _ = notes;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`TypeqlError::Decode`](crate::TypeqlError::Decode) when an answer is of a type no
+    /// variant of `A` lists, or what is stored is not the variant's model; or the backend's
+    /// error.
+    #[instrument(level = "debug", skip_all, fields(op = "query.all_as", entity = self.plan.entity()))]
+    pub async fn all_as<A: TypeqlSubtypes<Of = E>>(&self) -> TypeqlResult<Vec<A>> {
+        let mut plan = self.plan.clone();
+        plan.typed();
+        let mut players: Vec<RolePlayer> = Vec::new();
+        for player in A::PLAYERS.iter().flat_map(|players| players.iter()) {
+            if !players.contains(player) {
+                players.push(*player);
+            }
+        }
+        let parts: Vec<_> = std::iter::once(Part {
+            slot: 0,
+            player: None,
+        })
+        .chain(players.into_iter().map(|player| Part {
+            slot: 0,
+            player: Some(player),
+        }))
+        .collect();
+        let rows = self.scope.rows(&plan.read(&parts)?).await?;
+        typed_instances(&rows, &parts)?
+            .into_iter()
+            .map(|(label, players, owned)| {
+                A::from_parts(&label, players, owned).map_err(|refusal| TypeqlError::Decode {
+                    entity: E::LABEL,
+                    refusal,
+                })
+            })
+            .collect()
     }
 }
 

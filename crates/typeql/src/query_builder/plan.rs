@@ -15,6 +15,9 @@ pub(crate) const PART: &str = "part";
 /// The variable a group's key is read into.
 pub(crate) const KEY: &str = "g";
 
+/// The variable the exact type of the root instance is read into, when it is asked for.
+pub(crate) const TYPE: &str = "t";
+
 /// The variable the reduced attribute is read into.
 const REDUCE_OVER: &str = "x";
 
@@ -30,6 +33,8 @@ pub(crate) struct Plan {
     sort: Vec<SortKey>,
     offset: Option<u64>,
     limit: Option<u64>,
+    /// Whether the exact type of each root instance is read beside it.
+    typed: bool,
 }
 
 /// One part of what is read for a selection: what an instance owns, or the ids of the players
@@ -72,7 +77,14 @@ impl Plan {
             sort: Vec::new(),
             offset: None,
             limit: None,
+            typed: false,
         }
+    }
+
+    /// Reads the exact type of each root instance beside it, so an instance of a subtype can
+    /// be told from one of the root's own type.
+    pub(crate) const fn typed(&mut self) {
+        self.typed = true;
     }
 
     pub(crate) const fn entity(&self) -> &'static str {
@@ -142,9 +154,15 @@ impl Plan {
         stages.extend(sort.clone());
         stages.extend(self.offset.map(|rows| format!("offset {rows};")));
         stages.extend(self.limit.map(|rows| format!("limit {rows};")));
-        stages.push(match_stage(&hydration(&lowering, parts)?));
+        let mut read = hydration(&lowering, parts)?;
+        let mut columns = read_columns(self.slots(), parts);
+        if self.typed {
+            read.push(format!("${} isa! ${TYPE};", lowering.slots()[0]));
+            columns.push_str(&format!(", ${TYPE}"));
+        }
+        stages.push(match_stage(&read));
         stages.extend(sort);
-        stages.push(format!("select {};", read_columns(self.slots(), parts)));
+        stages.push(format!("select {columns};"));
         Ok(lowering.into_query(stages.join("\n")))
     }
 

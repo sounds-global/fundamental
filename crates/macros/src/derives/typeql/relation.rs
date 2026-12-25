@@ -6,7 +6,9 @@ use quote::quote;
 use syn::spanned::Spanned as _;
 use syn::{DeriveInput, LitStr, parse_macro_input};
 
+use super::declared::Declared;
 use super::entity_field::EntityField;
+use super::handle::Lineage;
 use super::label::{checked_label, to_kebab_case};
 use super::owner::Owner;
 use super::role_field::RoleField;
@@ -36,6 +38,8 @@ struct RelationAttrs {
     name: Option<LitStr>,
     /// Where `abstract` is written, when the type has no instances of its own.
     is_abstract: Option<Span>,
+    /// The connection it is stored through, and what was renamed or retired.
+    declared: Declared,
 }
 
 fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
@@ -67,12 +71,12 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             parts.owned.push(owned);
         }
     }
-    check_roles(input, &parts, attrs.is_abstract)?;
+    check_roles(input, &parts)?;
     let key = the_key(&parts.owned)?;
 
     let core = core_path();
     let type_name = name.to_string();
-    let relation = relation_impl(name, &label, &parts, key, &attrs);
+    let relation = relation_impl(input, &label, &parts, key, &attrs);
     let role_checks = parts
         .roles
         .iter()
@@ -82,7 +86,11 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .parent
         .as_ref()
         .map(|parent| sub_checks(name, parent, &parts, key, attrs.is_abstract));
-    let handle = super::handle::relation(input, &parts.roles, &parts.owned, &core);
+    let lineage = Lineage {
+        parent: parts.parent.as_ref(),
+        is_abstract: attrs.is_abstract.is_some(),
+    };
+    let handle = super::handle::relation(input, &parts.roles, &parts.owned, &lineage);
 
     Ok(quote! {
         impl #core::Model for #name {
@@ -150,42 +158,161 @@ fn sub_checks(
     quote!(#abstract_check #one_key #(#own_names)* #(#specialising)*)
 }
 
-/// The `TypeqlRelation` impl of `name`: its type, and its players and values out and back in.
+/// The key of the relation and how one instance is identified: its own `#[relation(id)]`
+/// field, the `key`th it owns, its supertype's, or its players.
+fn identity_tokens(
+    parts: &Parts<'_>,
+    key: Option<usize>,
+    core: &proc_macro2::TokenStream,
+) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+    match (key, &parts.parent) {
+        (Some(index), _) => {
+            let label = parts.owned[index].label_at(core, index);
+            let id = &parts.owned[index].field.ty;
+            (
+                quote!(::core::option::Option::Some(#label)),
+                quote!(#core::model::typeql::ByKey<#id>),
+            )
+        }
+        (None, Some(parent)) => {
+            let above = parent.model(core);
+            (quote!(#above::KEY), quote!(#above::Identity))
+        }
+        (None, None) => (
+            quote!(::core::option::Option::None),
+            quote!(#core::model::typeql::ByPlayers),
+        ),
+    }
+}
+
+/// The struct that names the roles of the relation `input` declares for a repository's
+/// closures: a handle for each role field, and for a subtype its supertype's struct, which it
+/// dereferences to.
+fn roles_struct(
+    input: &DeriveInput,
+    parts: &Parts<'_>,
+    core: &proc_macro2::TokenStream,
+) -> (syn::Ident, proc_macro2::TokenStream) {
+    let name = &input.ident;
+    let vis = &input.vis;
+    let roles = quote::format_ident!("{name}Roles");
+    let doc = format!("The roles of `{name}`, as a repository's closures name them.");
+    let handles = parts.roles.iter().map(|role| role.handle(core));
+    let placed = parts
+        .roles
+        .iter()
+        .enumerate()
+        .map(|(index, role)| role.handle_placed(core, name, index));
+    let inherited = parts.parent.as_ref().map(|parent| {
+        let ident = parent.ident;
+        let above = parent.model(core);
+        let doc = format!("What the model inherits: the roles of its `{ident}`.");
+        let field = quote! {
+            #[doc = #doc]
+            pub #ident: #above::Roles,
+        };
+        let default = quote!(#ident: ::core::default::Default::default(),);
+        let deref = quote! {
+            impl ::core::ops::Deref for #roles {
+                type Target = #above::Roles;
+
+                fn deref(&self) -> &Self::Target {
+                    &self.#ident
+                }
+            }
+        };
+        (field, default, deref)
+    });
+    let (above, above_default, deref) =
+        inherited.map_or((None, None, None), |(f, d, r)| (Some(f), Some(d), Some(r)));
+    let tokens = quote! {
+        #[doc = #doc]
+        #[allow(dead_code, private_interfaces)]
+        #vis struct #roles {
+            #above
+            #(#handles,)*
+        }
+
+        impl ::core::default::Default for #roles {
+            fn default() -> Self {
+                Self { #above_default #(#placed,)* }
+            }
+        }
+
+        #deref
+    };
+    (roles, tokens)
+}
+
+/// What the relation's migrations read: the supertypes of its attribute types, what was
+/// renamed or retired, and the connection it is stored through.
+fn declared_tokens(
+    parts: &Parts<'_>,
+    attrs: &RelationAttrs,
+    core: &proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let typeql = quote!(#core::model::typeql);
+    let attribute_ancestors = parts
+        .owned
+        .iter()
+        .map(|field| field.attribute_ancestors(core));
+    let were: Vec<_> = parts
+        .owned
+        .iter()
+        .map(|field| field.attribute_was(core))
+        .collect();
+    let roles_were: Vec<_> = parts.roles.iter().filter_map(RoleField::renamed).collect();
+    let changes = attrs.declared.changes(core, &were, &roles_were);
+    let domain = attrs.declared.domain(core);
+    quote! {
+        const ATTRIBUTE_ANCESTORS: &'static [&'static [#typeql::AttributeType]] =
+            &[#(#attribute_ancestors),*];
+
+        #changes
+
+        #domain
+    }
+}
+
+/// The `TypeqlRelation` impl of the relation `input` declares: its type, and its players and
+/// values out and back in. It stands in an anonymous `const` beside the struct of its roles.
 fn relation_impl(
-    name: &syn::Ident,
+    input: &DeriveInput,
     label: &str,
     parts: &Parts<'_>,
     key: Option<usize>,
     attrs: &RelationAttrs,
 ) -> proc_macro2::TokenStream {
     let core = &core_path();
+    let name = &input.ident;
     let typeql = quote!(#core::model::typeql);
     let relation_type = type_tokens(name, label, parts, attrs.is_abstract.is_some());
     let ancestors = parts.parent.as_ref().map(|parent| parent.ancestors(core));
     let attributes = parts.owned.iter().map(|field| field.attribute_type(core));
     let role_fields = parts.roles.iter().map(RoleField::field_name);
-    let players = players_tokens(name, parts, core);
+    let players = players_tokens(name, label, parts);
     let player_ancestors = parts.roles.iter().map(|role| role.player_ancestors(core));
-    let key = match (key, &parts.parent) {
-        (Some(index), _) => {
-            let label = parts.owned[index].label_at(core, index);
-            quote!(::core::option::Option::Some(#label))
-        }
-        (None, Some(parent)) => {
-            let above = parent.model(core);
-            quote!(#above::KEY)
-        }
-        (None, None) => quote!(::core::option::Option::None),
-    };
+    let (key, identity) = identity_tokens(parts, key, core);
+    let (roles, roles_struct) = roles_struct(input, parts, core);
+    let declared = declared_tokens(parts, attrs, core);
     let values = values_impl(parts, core);
 
     quote! {
+        const _: () = {
+        #roles_struct
+
         impl #core::model::TypeqlRelation for #name {
+            type Identity = #identity;
+
+            type Roles = #roles;
+
             const TYPE: #typeql::RelationType = #relation_type;
 
             #ancestors
 
             const ATTRIBUTES: &'static [#typeql::AttributeType] = &[#(#attributes),*];
+
+            #declared
 
             const ROLE_FIELDS: &'static [&'static str] = &[#(#role_fields),*];
 
@@ -198,17 +325,15 @@ fn relation_impl(
 
             #values
         }
+        };
     }
 }
 
-/// The players of every role of `name`: those of its own roles, then, for a subtype, those of
-/// each role it inherits and does not specialise.
-fn players_tokens(
-    name: &syn::Ident,
-    parts: &Parts<'_>,
-    core: &proc_macro2::TokenStream,
-) -> proc_macro2::TokenStream {
-    let own = parts.roles.iter().map(|role| role.player(core));
+/// The players of every role of `name`, labelled `label`: those of its own roles, then, for a
+/// subtype, those of each role it inherits and does not specialise.
+fn players_tokens(name: &syn::Ident, label: &str, parts: &Parts<'_>) -> proc_macro2::TokenStream {
+    let core = &core_path();
+    let own = parts.roles.iter().map(|role| role.player(core, label));
     let own = quote!(&[#(#own),*]);
     let Some(parent) = &parts.parent else {
         return own;
@@ -369,9 +494,12 @@ fn parse_attrs(input: &DeriveInput) -> syn::Result<RelationAttrs> {
                 attrs.name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("abstract") {
                 attrs.is_abstract = Some(meta.path.span());
-            } else {
-                return Err(meta
-                    .error("unknown `#[relation(...)]` attribute; valid: name = \"…\", abstract"));
+            } else if !attrs.declared.take(&meta, Owner::Relation)? {
+                return Err(meta.error(
+                    "unknown `#[relation(...)]` attribute; valid: name = \"…\", abstract, \
+                     domain = \"…\", connection = Type, was = \"…\", \
+                     retired(owns = […], roles = […])",
+                ));
             }
             Ok(())
         })?;
@@ -379,13 +507,9 @@ fn parse_attrs(input: &DeriveInput) -> syn::Result<RelationAttrs> {
     Ok(attrs)
 }
 
-/// A relation relates at least one role, its own or inherited, and no two under one name; an
-/// abstract role is one of an abstract relation, and a role specialises one of a supertype.
-fn check_roles(
-    input: &DeriveInput,
-    parts: &Parts<'_>,
-    is_abstract: Option<Span>,
-) -> syn::Result<()> {
+/// A relation relates at least one role, its own or inherited, and no two under one name; a
+/// role specialises one of a supertype.
+fn check_roles(input: &DeriveInput, parts: &Parts<'_>) -> syn::Result<()> {
     let roles = &parts.roles;
     if roles.is_empty() && parts.parent.is_none() {
         return Err(syn::Error::new_spanned(
@@ -408,33 +532,18 @@ fn check_roles(
                 ),
             ));
         }
-        check_role(input, role, parts.parent.is_some(), is_abstract.is_some())?;
+        check_role(input, role, parts.parent.is_some())?;
     }
     Ok(())
 }
 
-/// An abstract `role` is one of an abstract relation, and a role specialises one of a
-/// supertype, which the relation then embeds.
-fn check_role(
-    input: &DeriveInput,
-    role: &RoleField<'_>,
-    is_subtype: bool,
-    is_abstract: bool,
-) -> syn::Result<()> {
+/// A role specialises one of a supertype, which the relation then embeds.
+///
+/// An abstract role needs no abstract relation: TypeDB lets a concrete relation relate one,
+/// which only a subtype's specialising role then takes players for.
+fn check_role(input: &DeriveInput, role: &RoleField<'_>, is_subtype: bool) -> syn::Result<()> {
     let relation = &input.ident;
     let field = role.ident;
-    if let Some(span) = role.is_abstract()
-        && !is_abstract
-    {
-        return Err(syn::Error::new(
-            span,
-            format!(
-                "`{field}` is an abstract role, and `{relation}` is not abstract: TypeDB gives \
-                 abstract roles to an abstract relation only. Mark `{relation}` \
-                 `#[relation(abstract)]`, or remove `abstract` from `{field}`"
-            ),
-        ));
-    }
     if let Some(span) = role.specialises()
         && !is_subtype
     {

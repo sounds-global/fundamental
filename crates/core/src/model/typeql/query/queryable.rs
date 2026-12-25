@@ -23,6 +23,12 @@ pub trait Queryable: Sized {
     /// Who plays each role of a relation model, read beside it. Empty for an entity.
     const PLAYERS: &'static [RolePlayer];
 
+    /// Whether the model's type is abstract: no instance is of exactly that type.
+    const IS_ABSTRACT: bool = false;
+
+    /// The labels of the types the model's type is a subtype of, nearest first.
+    const SUPERTYPES: &'static [&'static str] = &[];
+
     /// The model of the players and the attribute values read for one instance.
     ///
     /// # Errors

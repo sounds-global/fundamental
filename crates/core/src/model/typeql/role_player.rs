@@ -12,6 +12,12 @@ use super::{EntityType, Role};
 pub struct RolePlayer {
     /// The role's name within its relation.
     pub role: &'static str,
+    /// The label of the relation type that declares the role: the model's own, or for a role
+    /// it inherits the supertype's. TypeDB labels the role type `<relation>:<role>`.
+    pub relation: &'static str,
+    /// Whether the role is abstract: it takes no player itself, only through a role of a
+    /// subtype that specialises it, so no stored player is ever read under it.
+    pub is_abstract: bool,
     /// The label of the entity type that plays the role.
     pub entity: &'static str,
     /// The label of that entity type's `@key` attribute type, which holds a player's id.
@@ -103,6 +109,8 @@ impl RolePlayer {
         );
         let mut players = [Self {
             role: "",
+            relation: "",
+            is_abstract: false,
             entity: "",
             key: "",
         }; N];
@@ -156,11 +164,15 @@ mod tests {
     const PLAYERS: &[RolePlayer] = &[
         RolePlayer {
             role: "employee",
+            relation: "employment",
+            is_abstract: false,
             entity: "person",
             key: "person-id",
         },
         RolePlayer {
             role: "employer",
+            relation: "employment",
+            is_abstract: false,
             entity: "company",
             key: "company-id",
         },
@@ -187,6 +199,8 @@ mod tests {
 
     const VIEWED: &[RolePlayer] = &[RolePlayer {
         role: "viewed",
+        relation: "viewing",
+        is_abstract: false,
         entity: "post",
         key: "content-id",
     }];

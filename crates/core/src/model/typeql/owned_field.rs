@@ -22,6 +22,15 @@ pub trait OwnedField: Sized {
     /// gets an attribute type of its owner's own.
     const SHARED: Option<AttributeType>;
 
+    /// The attribute types the shared one is a subtype of, nearest first. Empty for a plain
+    /// value, and for a shared type with no supertype. A schema that declares the field's
+    /// owner declares these too.
+    const SHARED_ANCESTORS: &'static [AttributeType] = &[];
+
+    /// The label the shared attribute type had before it was renamed, which the next migration
+    /// reads. `None` for a plain value: its owner says what its own attribute type was.
+    const SHARED_WAS: Option<&'static str> = None;
+
     /// The field's value as TypeDB stores it.
     fn to_value(&self) -> Value;
 

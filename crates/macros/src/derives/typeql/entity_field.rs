@@ -22,6 +22,8 @@ pub(super) struct EntityField<'a> {
     owner: Owner,
     unique: bool,
     name: Option<LitStr>,
+    /// The label the owner's own attribute type for it had before it was renamed.
+    was: Option<LitStr>,
     constraints: Constraints,
     /// The label of the attribute type the owner declares for it, when its type is a plain value.
     label: String,
@@ -47,6 +49,7 @@ impl<'a> EntityField<'a> {
             owner,
             unique: false,
             name: None,
+            was: None,
             constraints: Constraints::default(),
             label: String::new(),
         };
@@ -78,6 +81,10 @@ impl<'a> EntityField<'a> {
             self.unique = true;
         } else if meta.path.is_ident("name") {
             self.name = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("was") {
+            let was: LitStr = meta.value()?.parse()?;
+            checked_label(&was.value(), was.span())?;
+            self.was = Some(was);
         } else if !self.constraints.take(meta)? {
             return Err(meta.error(format!(
                 "unknown `#[{}(...)]` field attribute; valid: {}",
@@ -131,6 +138,29 @@ impl<'a> EntityField<'a> {
                     constraints: &[],
                     independent: false,
                 },
+            }
+        }
+    }
+
+    /// The supertypes of the attribute type this field is stored under: its type's shared
+    /// one's, and none of the owner's own.
+    pub(super) fn attribute_ancestors(&self, core: &TokenStream) -> TokenStream {
+        let owned = self.owned_field(core);
+        quote!(#owned::SHARED_ANCESTORS)
+    }
+
+    /// The label this field's attribute type had before it was renamed: what its type's shared
+    /// one says, or what the field's own `was` does.
+    pub(super) fn attribute_was(&self, core: &TokenStream) -> TokenStream {
+        let owned = self.owned_field(core);
+        let own = self.was.as_ref().map_or_else(
+            || quote!(::core::option::Option::None),
+            |was| quote!(::core::option::Option::Some(#was)),
+        );
+        quote! {
+            match #owned::SHARED {
+                ::core::option::Option::Some(_) => #owned::SHARED_WAS,
+                ::core::option::Option::None => #own,
             }
         }
     }
@@ -237,6 +267,16 @@ impl<'a> EntityField<'a> {
                 );
             }
         };
-        quote!(#concrete #no_double #string_regex #own_name)
+        let own_was = self.was.as_ref().map(|was| {
+            let message = format!(
+                "`was` says what an attribute type of `{entity}`'s own was called, and \
+                 `{entity}::{field}` is stored under its type's shared one: write \
+                 `#[attribute(was = \"…\")]` on that type"
+            );
+            quote_spanned! {was.span()=>
+                ::core::assert!(#owned::SHARED.is_none(), #message);
+            }
+        });
+        quote!(#concrete #no_double #string_regex #own_name #own_was)
     }
 }

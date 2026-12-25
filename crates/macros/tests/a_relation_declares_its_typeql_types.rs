@@ -146,21 +146,29 @@ fn a_role_knows_the_entity_that_plays_it_and_the_key_it_is_found_by() {
         [
             RolePlayer {
                 role: "employee",
+                relation: "employment",
+                is_abstract: false,
                 entity: "person",
                 key: "person-id",
             },
             RolePlayer {
                 role: "hirer",
+                relation: "employment",
+                is_abstract: false,
                 entity: "organisation",
                 key: "company-id",
             },
             RolePlayer {
                 role: "witnesses",
+                relation: "employment",
+                is_abstract: false,
                 entity: "person",
                 key: "person-id",
             },
             RolePlayer {
                 role: "referee",
+                relation: "employment",
+                is_abstract: false,
                 entity: "person",
                 key: "person-id",
             },

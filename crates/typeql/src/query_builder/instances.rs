@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use fundamental_core::model::typeql::{OwnedValues, RolePlayer, RolePlayers, Value};
 
-use super::plan::{ATTRIBUTE, PART, Part};
+use super::plan::{ATTRIBUTE, PART, Part, TYPE};
 use crate::{Concept, Row, TypeqlError, TypeqlResult};
 
 /// What was read for one instance: its players' ids under their roles, and what it owns.
@@ -30,22 +30,53 @@ pub(crate) fn selections(
     parts: &[Part],
     slots: usize,
 ) -> TypeqlResult<Vec<Vec<(RolePlayers, OwnedValues)>>> {
+    let read = grouped(rows, parts, slots)?;
+    Ok(read.into_iter().map(|(_, read)| instances(read)).collect())
+}
+
+/// What `rows` hold for each root instance of a query that selects it alone and reads its
+/// exact type: the label of that type, then what was read for the instance, in the order each
+/// first appears.
+pub(crate) fn typed_instances(
+    rows: &[Row],
+    parts: &[Part],
+) -> TypeqlResult<Vec<(String, RolePlayers, OwnedValues)>> {
+    grouped(rows, parts, 1)?
+        .into_iter()
+        .map(|(label, read)| {
+            let label = label.ok_or(TypeqlError::UnexpectedAnswer {
+                expected: "the exact type of the instance in every row",
+            })?;
+            let (players, owned) = read.into_iter().next().unwrap_or_default();
+            Ok((label, RolePlayers::new(players), OwnedValues::new(owned)))
+        })
+        .collect()
+}
+
+/// The rows of each selection of `slots` instances, in the order each first appears, with the
+/// label of the root's exact type when the rows hold it.
+fn grouped(
+    rows: &[Row],
+    parts: &[Part],
+    slots: usize,
+) -> TypeqlResult<Vec<(Option<String>, Vec<Read>)>> {
     let mut index: HashMap<String, usize> = HashMap::new();
-    let mut read: Vec<Vec<Read>> = Vec::new();
+    let mut read: Vec<(Option<String>, Vec<Read>)> = Vec::new();
     for row in rows {
         let at = *index.entry(identity(row, slots)?).or_insert_with(|| {
-            read.push(vec![Read::default(); slots]);
+            let label = row.get(TYPE).and_then(Concept::label).map(str::to_owned);
+            read.push((label, vec![Read::default(); slots]));
             read.len() - 1
         });
         let part = part_of(row, parts)?;
         let (label, value) = attribute_of(row)?;
-        let (players, owned) = &mut read[at][part.slot];
+        let (players, owned) = &mut read[at].1[part.slot];
         match part.player {
             Some(player) => players.push((player.role.to_owned(), value)),
             None => owned.push((label, value)),
         }
     }
-    Ok(read.into_iter().map(instances).collect())
+    Ok(read)
 }
 
 /// What was read for one selection, as each model takes it.
@@ -121,6 +152,8 @@ mod tests {
 
     const EMPLOYEE: RolePlayer = RolePlayer {
         role: "employee",
+        relation: "employment",
+        is_abstract: false,
         entity: "person",
         key: "person-id",
     };
@@ -250,6 +283,52 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_typed_read_names_the_exact_type_of_each_instance() {
+        let parts = parts(&[&[]]);
+        let of = |iid_: &str, label: &str, value: i64| {
+            row(&[
+                ("i0", iid(iid_)),
+                ("a", attribute("n", Value::Integer(value))),
+                (
+                    "t",
+                    Concept::Type {
+                        label: label.to_owned(),
+                    },
+                ),
+            ])
+        };
+        let rows = [
+            of("0x1", "post", 1),
+            of("0x2", "page", 2),
+            of("0x1", "post", 3),
+        ];
+        let read = typed_instances(&rows, &parts).expect("read");
+        let labels: Vec<&str> = read.iter().map(|(label, ..)| label.as_str()).collect();
+        assert_eq!(labels, ["post", "page"]);
+        assert_eq!(
+            read[0].2,
+            OwnedValues::new(vec![
+                ("n".to_owned(), Value::Integer(1)),
+                ("n".to_owned(), Value::Integer(3)),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_typed_read_of_rows_with_no_type_is_an_unexpected_answer() {
+        let parts = parts(&[&[]]);
+        let rows = [row(&[
+            ("i0", iid("0x1")),
+            ("a", attribute("n", Value::Integer(1))),
+        ])];
+        let refused = typed_instances(&rows, &parts).expect_err("refused");
+        assert!(
+            matches!(refused, TypeqlError::UnexpectedAnswer { .. }),
+            "{refused:?}"
+        );
     }
 
     #[test]

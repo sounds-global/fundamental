@@ -42,12 +42,12 @@ impl Owner {
     pub(super) const fn field_attributes(self) -> &'static str {
         match self {
             Self::Entity => {
-                "id, sub, unique, name = \"…\", regex = \"…\", values(…), \
+                "id, sub, unique, name = \"…\", was = \"…\", regex = \"…\", values(…), \
                  range(min = …, max = …)"
             }
             Self::Relation => {
-                "role(Player), sub, id, unique, name = \"…\", regex = \"…\", values(…), \
-                 range(min = …, max = …)"
+                "role(Player), sub, id, unique, name = \"…\", was = \"…\", regex = \"…\", \
+                 values(…), range(min = …, max = …)"
             }
         }
     }

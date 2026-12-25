@@ -1,0 +1,5 @@
+error: `viewer` specialises a role, and `Viewing` has no supertype to inherit it from: embed the supertype's model in a field marked `#[relation(sub)]`
+  --> tests/compile_fail/no_specialising_role_without_a_supertype.rs:20:44
+   |
+20 |     #[relation(role(Person), specialises = Interaction::subject)]
+   |                                            ^^^^^^^^^^^

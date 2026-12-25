@@ -4,7 +4,7 @@ use super::{BoundTo, TypeqlDb};
 use crate::Model;
 use crate::model::typeql::{
     AttributeType, DecodeRefusal, EntityType, OwnedValues, RelationType, RolePlayer, RolePlayers,
-    Value,
+    TypeChanges, Value,
 };
 
 /// Extension trait for models stored as TypeDB relations.
@@ -25,6 +25,18 @@ use crate::model::typeql::{
             one `#[relation(sub)]` field that holds its supertype."
 )]
 pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
+    /// How one instance is told from every other: [`ByKey`](crate::model::typeql::ByKey) of
+    /// the type of the model's `#[relation(id)]` field, or
+    /// [`ByPlayers`](crate::model::typeql::ByPlayers) for a model with none. A subtype's is its
+    /// supertype's. It decides which of a repository's operations address one relation.
+    type Identity;
+
+    /// The model's roles as a repository's closures name them: a struct with a
+    /// [`RoleHandle`](crate::model::typeql::RoleHandle) for each role field, named as the
+    /// field. A subtype's holds its supertype's under the name of its `#[relation(sub)]` field,
+    /// and dereferences to it, so an inherited role is named as if it were the subtype's own.
+    type Roles: Default;
+
     /// The relation type as TypeQL declares it: what it relates and owns itself, and not what
     /// it inherits.
     const TYPE: RelationType;
@@ -39,6 +51,15 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// that owns it.
     const ATTRIBUTES: &'static [AttributeType];
 
+    /// The supertypes of each of [`ATTRIBUTES`](Self::ATTRIBUTES), nearest first, in the same
+    /// order. A schema that declares this relation declares them too. Shorter than
+    /// `ATTRIBUTES` when the last ones have no supertype.
+    const ATTRIBUTE_ANCESTORS: &'static [&'static [AttributeType]] = &[];
+
+    /// What the model says was renamed or retired, for the next migration: `was = "…"` on the
+    /// struct, a field or a role, and `retired(owns = [...], roles = [...])`.
+    const CHANGES: TypeChanges = TypeChanges::NONE;
+
     /// The name of the model's field that declares each role, in the order of
     /// [`TYPE`](Self::TYPE)'s roles. An entity names a role it plays by this field.
     const ROLE_FIELDS: &'static [&'static str];
@@ -47,8 +68,8 @@ pub trait TypeqlRelation: BoundTo<TypeqlDb> + Model + Sized {
     /// attribute type one of its instances is matched by.
     ///
     /// First [`TYPE`](Self::TYPE)'s own roles, in their order; then, for a subtype, every role
-    /// it inherits and does not specialise. These are the roles [`each_player`](Self::each_player)
-    /// names.
+    /// it inherits and does not specialise, each under the relation type that declares it.
+    /// These are the roles [`each_player`](Self::each_player) names.
     const PLAYERS: &'static [RolePlayer];
 
     /// The supertypes of the entity type that plays each of [`TYPE`](Self::TYPE)'s own roles,

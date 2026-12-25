@@ -4,18 +4,20 @@ error[E0277]: `u64` cannot be a field of a TypeDB model
 9 |     visits: u64,
   |             ^^^ not a TypeDB attribute value
   |
-  = help: the trait `AttributeValue` is not implemented for `u64`
+  = help: the trait `Identifier` is not implemented for `u64`
   = note: A field is a `bool`, an integer up to `i64` or `u32`, an `f64`, a `String`, a `Uuid`, a chrono date or time, or a `#[derive(Attribute)]` newtype over one of these.
   = note: TypeDB has no lists: a `Vec<T>` field is refused, a `BTreeSet<T>` is a set.
-  = help: the following other types implement trait `AttributeValue`:
-            f64
-            i16
-            i32
-            i64
-            i8
-            u16
-            u32
-            u8
+help: the following other types implement trait `Identifier`
+ --> $WORKSPACE/crates/core/src/identity/device_id.rs
+  |
+  | impl Identifier for DeviceId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DeviceId`
+  |
+ ::: $WORKSPACE/crates/core/src/identity/user_id.rs
+  |
+  | impl Identifier for UserId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `UserId`
+  = note: required for `u64` to implement `AttributeValue`
   = note: required for `u64` to implement `OwnedField`
 
 error[E0277]: `u64` cannot be a field of a TypeDB model
@@ -24,18 +26,20 @@ error[E0277]: `u64` cannot be a field of a TypeDB model
 5 | #[derive(Entity)]
   |          ^^^^^^ not a TypeDB attribute value
   |
-  = help: the trait `AttributeValue` is not implemented for `u64`
+  = help: the trait `Identifier` is not implemented for `u64`
   = note: A field is a `bool`, an integer up to `i64` or `u32`, an `f64`, a `String`, a `Uuid`, a chrono date or time, or a `#[derive(Attribute)]` newtype over one of these.
   = note: TypeDB has no lists: a `Vec<T>` field is refused, a `BTreeSet<T>` is a set.
-  = help: the following other types implement trait `AttributeValue`:
-            f64
-            i16
-            i32
-            i64
-            i8
-            u16
-            u32
-            u8
+help: the following other types implement trait `Identifier`
+ --> $WORKSPACE/crates/core/src/identity/device_id.rs
+  |
+  | impl Identifier for DeviceId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DeviceId`
+  |
+ ::: $WORKSPACE/crates/core/src/identity/user_id.rs
+  |
+  | impl Identifier for UserId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `UserId`
+  = note: required for `u64` to implement `AttributeValue`
   = note: required for `u64` to implement `OwnedField`
   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
@@ -45,18 +49,20 @@ error[E0277]: `u64` cannot be a field of a TypeDB model
 5 | #[derive(Entity)]
   |          ^^^^^^ not a TypeDB attribute value
   |
-  = help: the trait `AttributeValue` is not implemented for `u64`
+  = help: the trait `Identifier` is not implemented for `u64`
   = note: A field is a `bool`, an integer up to `i64` or `u32`, an `f64`, a `String`, a `Uuid`, a chrono date or time, or a `#[derive(Attribute)]` newtype over one of these.
   = note: TypeDB has no lists: a `Vec<T>` field is refused, a `BTreeSet<T>` is a set.
-  = help: the following other types implement trait `AttributeValue`:
-            f64
-            i16
-            i32
-            i64
-            i8
-            u16
-            u32
-            u8
+help: the following other types implement trait `Identifier`
+ --> $WORKSPACE/crates/core/src/identity/device_id.rs
+  |
+  | impl Identifier for DeviceId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `DeviceId`
+  |
+ ::: $WORKSPACE/crates/core/src/identity/user_id.rs
+  |
+  | impl Identifier for UserId {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^ `UserId`
+  = note: required for `u64` to implement `AttributeValue`
   = note: required for `u64` to implement `OwnedField`
 note: required by a bound in `OwnedValues::one`
  --> $WORKSPACE/crates/core/src/model/typeql/owned_values.rs

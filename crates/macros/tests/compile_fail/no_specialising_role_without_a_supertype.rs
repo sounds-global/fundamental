@@ -1,4 +1,5 @@
-//! An abstract role is one of an abstract relation, and a role specialises one of a supertype.
+//! A role specialises one of a supertype, which the relation embeds. The abstract role of the
+//! concrete `Interaction` is no error: TypeDB lets a concrete relation relate one.
 
 use fundamental_macros::{Entity, Relation};
 

@@ -2,8 +2,8 @@
 
 use std::marker::PhantomData;
 
-use fundamental_core::model::TypeqlRelation;
-use fundamental_core::model::typeql::OwnedField;
+use fundamental_core::model::typeql::{KeyIdentity, OwnedField, PlayerIdentity, RoleHandle};
+use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
 use tracing::instrument;
 
 use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relation_ops};
@@ -31,20 +31,30 @@ use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relati
 /// # Identity
 ///
 /// A relation with a `#[relation(id)]` field is addressed by that key: [`find`](Self::find),
-/// [`exists`](Self::exists), [`delete`](Self::delete). Several may have the same players.
+/// [`exists`](Self::exists), [`delete`](Self::delete), which take the type of that field and
+/// do not compile for a relation with none. Several may have the same players.
 ///
 /// A relation with none is identified by its players, all of them: storing a second one with
 /// exactly the same players is refused with
 /// [`DuplicateRelation`](crate::TypeqlError::DuplicateRelation), and it is addressed by
 /// [`RelationPlayers`]: [`find_by_players`](Self::find_by_players),
-/// [`delete_by_players`](Self::delete_by_players). Two transactions that store the same
-/// players at once are not told apart, and both commit.
+/// [`delete_by_players`](Self::delete_by_players), which do not compile for a relation with a
+/// key. Two transactions that store the same players at once are not told apart, and both
+/// commit.
+///
+/// # Roles
+///
+/// A role is named as the model's field that declares it, on the struct of the model's roles
+/// a closure is handed: `of_player(|roles| roles.employee, &id)`. The id is of the type that
+/// field holds, so a role the relation does not have and an id of another type do not compile.
+/// A subtype names the roles it inherits the same way.
 ///
 /// [`update`](Self::update) and [`remove`](Self::remove) take the relation itself and address
 /// it by whichever identity it has.
 ///
-/// Only instances of exactly `R`'s type are read, not those of its subtypes. Every value is
-/// bound to its query, never written into it.
+/// Only instances of exactly `R`'s type are read, not those of its subtypes:
+/// [`all_as`](Self::all_as) reads those too, each as the variant of its exact type. Every value
+/// is bound to its query, never written into it.
 ///
 /// ```no_run
 /// # use fundamental_macros::{Entity, Relation};
@@ -73,7 +83,7 @@ use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relati
 /// };
 /// employments.insert(&employment).await?;
 ///
-/// let of_ada = employments.of_player("employee", &"ada".to_owned()).await?;
+/// let of_ada = employments.of_player(|roles| roles.employee, &"ada".to_owned()).await?;
 /// assert_eq!(of_ada, [Employment { employee: "ada".to_owned(), employer: "acme".to_owned(), since: 1843 }]);
 ///
 /// employment.since = 1844;
@@ -173,11 +183,13 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// Reads the relation keyed `id`, or `None` when none is stored.
     ///
     /// # Errors
-    /// [`InvalidModel`](crate::TypeqlError::InvalidModel) when `R` has no key,
     /// [`Decode`](crate::TypeqlError::Decode) when what is stored is not the model, or the
     /// backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "find", relation = R::TYPE.label))]
-    pub async fn find(&self, id: &impl OwnedField) -> TypeqlResult<Option<R>> {
+    pub async fn find(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<Option<R>>
+    where
+        R::Identity: KeyIdentity,
+    {
         let id = id.to_value();
         self.reading(async |tx| relation_ops::find::<R>(tx, &id).await)
             .await
@@ -186,10 +198,12 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// Whether a relation keyed `id` is stored.
     ///
     /// # Errors
-    /// [`InvalidModel`](crate::TypeqlError::InvalidModel) when `R` has no key, or the
-    /// backend's error.
+    /// The backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "exists", relation = R::TYPE.label))]
-    pub async fn exists(&self, id: &impl OwnedField) -> TypeqlResult<bool> {
+    pub async fn exists(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
         let id = id.to_value();
         self.reading(async |tx| relation_ops::exists::<R>(tx, &id).await)
             .await
@@ -198,25 +212,31 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// Reads the relation whose players are exactly `players`, or `None` when none is stored.
     ///
     /// # Errors
-    /// [`InvalidModel`](crate::TypeqlError::InvalidModel) when `R` has a key, so that its
-    /// players identify no single one, or when a role named is not one of `R`'s;
-    /// [`NoPlayers`](crate::TypeqlError::NoPlayers) when `players` is empty; otherwise as
-    /// [`find`](Self::find).
+    /// [`NoPlayers`](crate::TypeqlError::NoPlayers) when `players` is empty,
+    /// [`Decode`](crate::TypeqlError::Decode) when what is stored is not the model, or the
+    /// backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "find_by_players", relation = R::TYPE.label))]
-    pub async fn find_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<Option<R>> {
+    pub async fn find_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<Option<R>>
+    where
+        R::Identity: PlayerIdentity,
+    {
         self.reading(async |tx| relation_ops::find_by_players::<R>(tx, players.pairs()).await)
             .await
     }
 
-    /// Reads every relation in which the entity with `id` plays `role`, in no promised order.
-    ///
-    /// `role` is the role's name, or the name of the model's field that declares it.
+    /// Reads every relation in which the entity with `id` plays the role `role` picks of the
+    /// model's, in no promised order.
     ///
     /// # Errors
-    /// [`InvalidModel`](crate::TypeqlError::InvalidModel) when `role` is not one of `R`'s,
-    /// otherwise as [`find`](Self::find).
-    #[instrument(level = "debug", skip_all, fields(op = "of_player", relation = R::TYPE.label, role))]
-    pub async fn of_player(&self, role: &str, id: &impl OwnedField) -> TypeqlResult<Vec<R>> {
+    /// [`Decode`](crate::TypeqlError::Decode) when what is stored is not the model, or the
+    /// backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "of_player", relation = R::TYPE.label))]
+    pub async fn of_player<Id: OwnedField>(
+        &self,
+        role: impl FnOnce(&R::Roles) -> RoleHandle<Id>,
+        id: &Id,
+    ) -> TypeqlResult<Vec<R>> {
+        let role = role(&R::Roles::default()).player().role;
         let id = id.to_value();
         self.reading(async |tx| relation_ops::of_player::<R>(tx, role, &id).await)
             .await
@@ -230,6 +250,18 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     #[instrument(level = "debug", skip_all, fields(op = "all", relation = R::TYPE.label))]
     pub async fn all(&self) -> TypeqlResult<Vec<R>> {
         self.reading(async |tx| relation_ops::all::<R>(tx).await)
+            .await
+    }
+
+    /// Reads every stored relation of `R`'s type and of its subtypes, each as the variant of
+    /// `S` its exact type is, in no promised order.
+    ///
+    /// # Errors
+    /// [`Decode`](crate::TypeqlError::Decode) when an instance is of a type no variant of `S`
+    /// lists, or what is stored is not the variant's model; or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "all_as", relation = R::TYPE.label))]
+    pub async fn all_as<S: TypeqlSubtypes<Of = R>>(&self) -> TypeqlResult<Vec<S>> {
+        self.reading(async |tx| relation_ops::all_as::<R, S>(tx).await)
             .await
     }
 
@@ -262,10 +294,12 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// Removes the relation keyed `id`. `true` when one was stored. Its players stay.
     ///
     /// # Errors
-    /// [`InvalidModel`](crate::TypeqlError::InvalidModel) when `R` has no key, or the
-    /// backend's error.
+    /// The backend's error.
     #[instrument(level = "debug", skip_all, fields(op = "delete", relation = R::TYPE.label))]
-    pub async fn delete(&self, id: &impl OwnedField) -> TypeqlResult<bool> {
+    pub async fn delete(&self, id: &<R::Identity as KeyIdentity>::Id) -> TypeqlResult<bool>
+    where
+        R::Identity: KeyIdentity,
+    {
         let id = id.to_value();
         self.writing(async |tx| relation_ops::delete::<R>(tx, &id).await)
             .await
@@ -277,7 +311,10 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     /// # Errors
     /// As [`find_by_players`](Self::find_by_players), without the decoding.
     #[instrument(level = "debug", skip_all, fields(op = "delete_by_players", relation = R::TYPE.label))]
-    pub async fn delete_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<bool> {
+    pub async fn delete_by_players(&self, players: &RelationPlayers<R>) -> TypeqlResult<bool>
+    where
+        R::Identity: PlayerIdentity,
+    {
         self.writing(async |tx| relation_ops::delete_by_players::<R>(tx, players.pairs()).await)
             .await
     }

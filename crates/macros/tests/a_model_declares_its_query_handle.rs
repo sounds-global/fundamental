@@ -146,11 +146,15 @@ fn a_model_is_queried_under_its_label_and_names_who_plays_its_roles() {
         [
             RolePlayer {
                 role: "employee",
+                relation: "employment",
+                is_abstract: false,
                 entity: "person",
                 key: "person-id"
             },
             RolePlayer {
                 role: "employer",
+                relation: "employment",
+                is_abstract: false,
                 entity: "firm",
                 key: "firm-id"
             },

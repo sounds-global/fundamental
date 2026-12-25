@@ -6,7 +6,9 @@ use quote::quote;
 use syn::spanned::Spanned as _;
 use syn::{DeriveInput, LitStr, parse_macro_input};
 
+use super::declared::Declared;
 use super::entity_field::EntityField;
+use super::handle::Lineage;
 use super::label::{checked_label, to_kebab_case};
 use super::owner::Owner;
 use super::plays_role::PlaysRole;
@@ -102,7 +104,11 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let sub_checks = identity
         .parent()
         .map(|parent| sub_checks(name, parent, &fields, attrs.is_abstract));
-    let handle = super::handle::entity(input, &fields, &attrs.plays, &core)?;
+    let lineage = Lineage {
+        parent: identity.parent(),
+        is_abstract: attrs.is_abstract.is_some(),
+    };
+    let handle = super::handle::entity(input, &fields, &attrs.plays, &lineage)?;
 
     Ok(quote! {
         impl #core::Model for #name {
@@ -176,6 +182,13 @@ fn entity_impl(
     let owns = fields.iter().map(|field| field.owns(core));
     let played = attrs.plays.iter().map(|role| role.plays(core, name));
     let attributes = fields.iter().map(|field| field.attribute_type(core));
+    let attribute_ancestors = fields.iter().map(|field| field.attribute_ancestors(core));
+    let were: Vec<_> = fields
+        .iter()
+        .map(|field| field.attribute_was(core))
+        .collect();
+    let changes = attrs.declared.changes(core, &were, &[]);
+    let domain = attrs.declared.domain(core);
     let values = values_impl(fields, parent, core);
 
     quote! {
@@ -197,6 +210,13 @@ fn entity_impl(
             #ancestors
 
             const ATTRIBUTES: &'static [#typeql::AttributeType] = &[#(#attributes),*];
+
+            const ATTRIBUTE_ANCESTORS: &'static [&'static [#typeql::AttributeType]] =
+                &[#(#attribute_ancestors),*];
+
+            #changes
+
+            #domain
 
             #values
         }
@@ -252,6 +272,8 @@ struct EntityAttrs {
     plays: Vec<PlaysRole>,
     /// Where `abstract` is written, when the type has no instances of its own.
     is_abstract: Option<Span>,
+    /// The connection it is stored through, and what was renamed or retired.
+    declared: Declared,
 }
 
 impl EntityAttrs {
@@ -265,10 +287,11 @@ impl EntityAttrs {
                 role.refuse_among(&self.plays)?;
                 self.plays.push(role);
             }
-        } else {
+        } else if !self.declared.take(meta, Owner::Entity)? {
             return Err(meta.error(
                 "unknown `#[entity(...)]` attribute; valid: name = \"…\", abstract, \
-                 plays(Relation::role, Relation::role as traversal, …)",
+                 plays(Relation::role, Relation::role as traversal, …), domain = \"…\", \
+                 connection = Type, was = \"…\", retired(owns = […])",
             ));
         }
         Ok(())

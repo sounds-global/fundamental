@@ -1,4 +1,5 @@
-//! An attribute subtype holds what its supertype does, and its supertype is abstract.
+//! An attribute subtype holds what its supertype does, and an abstract one has an abstract
+//! supertype. A concrete subtype of the concrete `Email` is no error.
 
 use fundamental_macros::Attribute;
 
@@ -16,5 +17,9 @@ struct Email(String);
 #[derive(Attribute)]
 #[attribute(sub(Email))]
 struct WorkEmail(String);
+
+#[derive(Attribute)]
+#[attribute(abstract, sub(Email))]
+struct AnyEmail(String);
 
 fn main() {}

@@ -26,6 +26,8 @@ pub(super) struct RoleField<'a> {
     is_abstract: Option<Span>,
     /// The supertype's role this one specialises, with the path that names it.
     specialises: Option<(Path, PlaysRole)>,
+    /// The name the role had before it was renamed.
+    was: Option<LitStr>,
 }
 
 /// What the `#[relation(...)]` of a role field says, before it is checked.
@@ -36,6 +38,7 @@ struct RoleAttrs {
     name: Option<LitStr>,
     is_abstract: Option<Span>,
     specialises: Option<Path>,
+    was: Option<LitStr>,
 }
 
 impl RoleAttrs {
@@ -54,11 +57,15 @@ impl RoleAttrs {
             self.is_abstract = Some(meta.path.span());
         } else if meta.path.is_ident("specialises") {
             self.specialises = Some(meta.value()?.parse()?);
+        } else if meta.path.is_ident("was") {
+            let was: LitStr = meta.value()?.parse()?;
+            checked_label(&was.value(), was.span())?;
+            self.was = Some(was);
         } else {
             return Err(meta.error(
-                "a role field takes `role(Player)`, `name = \"…\"`, `abstract` and \
-                 `specialises = Supertype::role` only: a role holds players, not values, so it \
-                 cannot be an `id`, `unique` or constrained",
+                "a role field takes `role(Player)`, `name = \"…\"`, `was = \"…\"`, `abstract` \
+                 and `specialises = Supertype::role` only: a role holds players, not values, so \
+                 it cannot be an `id`, `unique` or constrained",
             ));
         }
         Ok(())
@@ -145,6 +152,7 @@ impl<'a> RoleField<'a> {
             name_span,
             is_abstract: attrs.is_abstract,
             specialises: attrs.specialised(ident)?,
+            was: attrs.was,
         })
     }
 
@@ -156,11 +164,6 @@ impl<'a> RoleField<'a> {
     /// The field's name, by which an entity names the role it plays.
     pub(super) fn field_name(&self) -> String {
         self.ident.unraw().to_string()
-    }
-
-    /// Where `abstract` is written, when the role is abstract.
-    pub(super) const fn is_abstract(&self) -> Option<Span> {
-        self.is_abstract
     }
 
     /// Where `specialises` names a supertype's role, when the role specialises one.
@@ -211,11 +214,12 @@ impl<'a> RoleField<'a> {
         }
     }
 
-    /// The `RolePlayer` of this role: the player's entity type and its key, which a subtype
-    /// inherits from above.
-    pub(super) fn player(&self, core: &TokenStream) -> TokenStream {
+    /// The `RolePlayer` of this role of the relation labelled `relation`: the player's entity
+    /// type and its key, which a subtype inherits from above.
+    pub(super) fn player(&self, core: &TokenStream, relation: &str) -> TokenStream {
         let name = &self.name;
         let player = &self.player;
+        let is_abstract = self.is_abstract.is_some();
         let model = quote!(<#player as #core::model::TypeqlEntity>);
         let message = format!(
             "`{}` owns no `@key` attribute a player is found by: the player of a role is an \
@@ -225,12 +229,49 @@ impl<'a> RoleField<'a> {
         quote! {
             #core::model::typeql::RolePlayer {
                 role: #name,
+                relation: #relation,
+                is_abstract: #is_abstract,
                 entity: #model::TYPE.label,
                 key: match #model::TYPE.key_in(#model::ANCESTORS) {
                     ::core::option::Option::Some(key) => key,
                     ::core::option::Option::None => ::core::panic!(#message),
                 },
             }
+        }
+    }
+
+    /// The rename of this role, as the name it had and the name it has, when it says `was`.
+    pub(super) fn renamed(&self) -> Option<TokenStream> {
+        let was = self.was.as_ref()?;
+        let name = &self.name;
+        Some(quote!((#was, #name)))
+    }
+
+    /// The field of the relation's roles struct that names this role, typed by the id its
+    /// players are found by.
+    pub(super) fn handle(&self, core: &TokenStream) -> TokenStream {
+        let ident = self.ident;
+        let vis = &self.field.vis;
+        let value = self.shape.value();
+        let doc = format!("The model's `{ident}` role.");
+        quote! {
+            #[doc = #doc]
+            #vis #ident: #core::model::typeql::RoleHandle<#value>
+        }
+    }
+
+    /// The initialiser of that field: the handle on the `index`th player of `relation`.
+    pub(super) fn handle_placed(
+        &self,
+        core: &TokenStream,
+        relation: &Ident,
+        index: usize,
+    ) -> TokenStream {
+        let ident = self.ident;
+        quote! {
+            #ident: #core::model::typeql::RoleHandle::new(
+                <#relation as #core::model::TypeqlRelation>::PLAYERS[#index],
+            )
         }
     }
 

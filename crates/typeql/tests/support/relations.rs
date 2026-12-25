@@ -178,7 +178,6 @@ macro_rules! relation_cases {
             a_keyless_relation_is_identified_by_all_its_players,
             the_same_players_twice_is_a_duplicate_relation,
             relations_are_listed_by_one_player,
-            a_role_the_relation_does_not_relate_is_refused,
             an_update_replaces_what_a_keyless_relation_owns,
             an_update_of_a_keyed_relation_replaces_its_players_too,
             an_update_naming_a_player_that_is_not_stored_changes_nothing,
@@ -236,9 +235,9 @@ pub async fn a_relation_with_nothing_optional_round_trips(pool: TypeqlPool) {
 
     employments.insert(&employment).await.expect("stored");
 
-    let players = RelationPlayers::new()
-        .player("employee", &cast.bob.id)
-        .player("hirer", &cast.initech.id);
+    let players = RelationPlayers::<Employment>::new()
+        .player(|roles| roles.employee, &cast.bob.id)
+        .player(|roles| roles.employer, &cast.initech.id);
     assert_eq!(
         employments.find_by_players(&players).await.expect("read"),
         Some(employment)
@@ -399,10 +398,10 @@ pub async fn a_keyless_relation_is_identified_by_all_its_players(pool: TypeqlPoo
         .insert_many(&[alone.clone(), witnessed.clone()])
         .await
         .expect("one more player is another relation");
-    let two = RelationPlayers::new()
-        .player("employee", &cast.ada.id)
-        .player("employer", &cast.acme.id);
-    let three = two.clone().player("witnesses", &cast.bob.id);
+    let two = RelationPlayers::<Employment>::new()
+        .player(|roles| roles.employee, &cast.ada.id)
+        .player(|roles| roles.employer, &cast.acme.id);
+    let three = two.clone().player(|roles| roles.witnesses, &cast.bob.id);
 
     assert_eq!(
         employments.find_by_players(&two).await.expect("read"),
@@ -464,45 +463,33 @@ pub async fn relations_are_listed_by_one_player(pool: TypeqlPool) {
         .await
         .expect("stored");
 
-    let of_ada = employments.of_player("employee", &cast.ada.id).await;
+    let of_ada = employments
+        .of_player(|roles| roles.employee, &cast.ada.id)
+        .await;
     assert_eq!(
         by_year(of_ada.expect("read")),
         [ada_at_acme.clone(), ada_at_initech.clone()]
     );
-    let at_acme = employments.of_player("hirer", &cast.acme.id).await;
+    let at_acme = employments
+        .of_player(|roles| roles.employer, &cast.acme.id)
+        .await;
     assert_eq!(by_year(at_acme.expect("read")), [ada_at_acme, bob_at_acme]);
-    let by_field = employments.of_player("employer", &cast.initech.id).await;
-    assert_eq!(by_field.expect("read"), [ada_at_initech.clone()]);
-    let witnessed = employments.of_player("witnesses", &cast.bob.id).await;
+    let at_initech = employments
+        .of_player(|roles| roles.employer, &cast.initech.id)
+        .await;
+    assert_eq!(at_initech.expect("read"), [ada_at_initech.clone()]);
+    let witnessed = employments
+        .of_player(|roles| roles.witnesses, &cast.bob.id)
+        .await;
     assert_eq!(
         witnessed.expect("read"),
         [ada_at_initech],
         "every player is read, not only the one asked about"
     );
-    let of_nobody = employments.of_player("employee", &Uuid::new_v4()).await;
+    let of_nobody = employments
+        .of_player(|roles| roles.employee, &Uuid::new_v4())
+        .await;
     assert_eq!(of_nobody.expect("read"), []);
-}
-
-pub async fn a_role_the_relation_does_not_relate_is_refused(pool: TypeqlPool) {
-    let cast = cast(&pool).await;
-    let employments = pool.relations::<Employment>();
-
-    let listed = employments.of_player("boss", &cast.ada.id).await;
-    let players = RelationPlayers::new().player("boss", &cast.ada.id);
-    let found = employments.find_by_players(&players).await;
-
-    for refused in [
-        listed.expect_err("no such role"),
-        found.expect_err("no such role"),
-    ] {
-        assert!(
-            matches!(
-                &refused,
-                TypeqlError::InvalidModel { entity: "employment", reason } if reason.contains("`boss`")
-            ),
-            "{refused:?}"
-        );
-    }
 }
 
 pub async fn an_update_replaces_what_a_keyless_relation_owns(pool: TypeqlPool) {
@@ -724,7 +711,9 @@ pub async fn relation_values_are_bound_and_never_become_query_text(pool: TypeqlP
         .await
         .expect("stored as written");
 
-    let at_trap = employments.of_player("employer", &trap.id).await;
+    let at_trap = employments
+        .of_player(|roles| roles.employer, &trap.id)
+        .await;
     assert_eq!(at_trap.expect("read"), [employment.clone()]);
     employment.notes = BTreeSet::from([format!("{hostile}{hostile}")]);
     employments
@@ -794,7 +783,7 @@ pub async fn a_transaction_stores_a_relation_with_the_players_it_wrote(pool: Typ
     assert_eq!(counted.expect("committed"), 1);
     let of_dee = pool
         .relations::<Employment>()
-        .of_player("employee", &dee.id)
+        .of_player(|roles| roles.employee, &dee.id)
         .await;
     assert_eq!(of_dee.expect("read"), [employment]);
 }

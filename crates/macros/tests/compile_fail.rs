@@ -56,8 +56,8 @@ fn a_typedb_relation_refuses_roles_and_players_that_do_not_agree() {
 /// A hierarchy TypeDB would refuse, or that the models could not be read back from, is refused
 /// where it is written: two supertypes, a subtype with an id of its own or a field it inherits,
 /// an abstract subtype of a concrete type, a variant that is no subtype, a role that specialises
-/// none or more than the one it names, and an abstract attribute type as a field or a concrete
-/// one as a supertype.
+/// none or more than the one it names or that has no supertype to specialise one of, and an
+/// abstract attribute type as a field or as the subtype of a concrete one.
 #[test]
 fn a_typedb_subtype_refuses_a_hierarchy_that_does_not_hold() {
     let cases = trybuild::TestCases::new();
@@ -68,7 +68,7 @@ fn a_typedb_subtype_refuses_a_hierarchy_that_does_not_hold() {
     cases.compile_fail("tests/compile_fail/no_variant_that_is_no_subtype.rs");
     cases.compile_fail("tests/compile_fail/no_specialising_a_role_that_does_not_exist.rs");
     cases.compile_fail("tests/compile_fail/no_role_wider_than_the_one_it_specialises.rs");
-    cases.compile_fail("tests/compile_fail/no_abstract_role_of_a_concrete_relation.rs");
+    cases.compile_fail("tests/compile_fail/no_specialising_role_without_a_supertype.rs");
     cases.compile_fail("tests/compile_fail/no_attribute_subtype_of_another_value_type.rs");
     cases.compile_fail("tests/compile_fail/no_field_of_an_abstract_attribute_type.rs");
 }
@@ -84,6 +84,24 @@ fn a_typed_query_refuses_what_its_model_does_not_hold() {
     cases.compile_fail("tests/compile_fail/no_query_ordering_a_type_that_has_no_order.rs");
     cases.compile_fail("tests/compile_fail/no_query_through_a_role_the_entity_does_not_play.rs");
     cases.compile_fail("tests/compile_fail/no_two_traversals_under_one_name.rs");
+}
+
+/// A relation is addressed as the model says it can be: by a key or by its players, whichever
+/// identifies it, and by the roles it relates with the ids their fields hold.
+#[test]
+fn a_typedb_relation_is_addressed_by_the_identity_and_the_roles_it_has() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_key_of_a_relation_identified_by_its_players.rs");
+    cases.compile_fail("tests/compile_fail/no_role_the_relation_does_not_relate.rs");
+}
+
+/// What a model declares beside its type is checked where it is written, and an attribute
+/// newtype behaves in a query as the value it wraps.
+#[test]
+fn a_typedb_model_refuses_declarations_that_do_not_hold() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail("tests/compile_fail/no_domain_beside_a_connection.rs");
+    cases.compile_fail("tests/compile_fail/no_order_on_a_newtype_whose_value_has_none.rs");
 }
 
 /// A mount list is checked against stored names while the crate compiles: a job it both mounts
