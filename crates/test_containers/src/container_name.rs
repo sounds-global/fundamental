@@ -22,6 +22,7 @@ pub const ALL_CONTAINER_NAMES: &[&str] = &[
     ENGINE_FAULT,
     NATS_08_FAULT,
     NATS_09_BENCH,
+    TYPEDB,
 ];
 
 /// The one database node, shared by every suite that needs one.
@@ -73,6 +74,11 @@ pub const NATS_08_FAULT: &str = "fundamental-test-nats-08-fault";
 
 /// NATS for `fundamental_bench`'s load and soak runs.
 pub const NATS_09_BENCH: &str = "fundamental-test-nats-09-bench";
+
+/// The one TypeDB server, shared by every suite that needs one.
+///
+/// Each test provisions its own database on it.
+pub const TYPEDB: &str = "fundamental-test-typedb";
 
 /// OpenBao, in development mode, for the suites that lease database credentials from it.
 pub const OPENBAO_02_LEASES: &str = "fundamental-test-openbao-02-leases";

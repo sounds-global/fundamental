@@ -1,0 +1,465 @@
+//! TypeDB error type, classified by the server's error codes.
+
+use fundamental_core::AnyError;
+use fundamental_core::model::typeql::DecodeRefusal;
+use fundamental_db::DatabaseError;
+use fundamental_macros::Error;
+
+/// What can go wrong talking to TypeDB.
+///
+/// A server error is classified by its stable code (`CNT9`, `STC2`, …), never by its message.
+/// The codes a variant stands for are listed on it; a code with no variant of its own is
+/// [`Server`](Self::Server), which still carries it.
+#[derive(Debug, Error)]
+#[error_into(DatabaseError)]
+#[non_exhaustive]
+pub enum TypeqlError {
+    /// An error from a lower layer with no more specific variant.
+    Other(AnyError),
+
+    /// A value that must be unique is already owned by another instance: a `@key` or a
+    /// `@unique` ownership (`CNT9`). Refused by the statement that writes it.
+    #[error(
+        code = "TYPEQL_001",
+        message = "That value is already in use.",
+        developer_message = "unique or key violation [{code}]: {detail}",
+        status = 409
+    )]
+    UniqueViolation {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// An instance owns too few or too many of an attribute, such as a missing key (`CNT5`).
+    /// Checked when the transaction commits.
+    #[error(
+        code = "TYPEQL_002",
+        message = "A required value is missing, or there are too many of one.",
+        developer_message = "cardinality violation [{code}]: {detail}",
+        status = 400
+    )]
+    Cardinality {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// A value breaks its `@regex` (`CNT6`), `@range` (`CNT7`) or `@values` (`CNT8`)
+    /// constraint. Refused by the statement that writes it.
+    #[error(
+        code = "TYPEQL_003",
+        message = "A value is not one its field accepts.",
+        developer_message = "value constraint violation [{code}]: {detail}",
+        status = 400
+    )]
+    ValueConstraint {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// A value is not of the value type its attribute holds (`DVL15`).
+    #[error(
+        code = "TYPEQL_004",
+        message = "A value is of the wrong type.",
+        developer_message = "value type mismatch [{code}]: {detail}",
+        status = 400
+    )]
+    TypeMismatch {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// The transaction conflicts with one that committed first (`STC2`). Nothing was written:
+    /// run the whole transaction again, as [`TypeqlPool::transaction`](crate::TypeqlPool::transaction)
+    /// does.
+    #[error(
+        code = "TYPEQL_005",
+        message = "The change conflicted with another one. Try again.",
+        developer_message = "isolation conflict [{code}]: {detail}",
+        status = 409,
+        retryable
+    )]
+    Conflict {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// A transaction or a query outlived its time limit (`TXN1`, `TSV17`).
+    ///
+    /// Not retryable: the limit says nothing about what ran before it.
+    #[error(
+        code = "TYPEQL_006",
+        message = "The database took too long to answer.",
+        developer_message = "timeout [{code}]: {detail}",
+        status = 503
+    )]
+    Timeout {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// The schema lock was not free in time (`TXN2`): a schema transaction is open, or one was
+    /// asked for while others write. Nothing ran, so asking again is safe.
+    #[error(
+        code = "TYPEQL_007",
+        message = "The database is busy changing its schema. Try again shortly.",
+        developer_message = "schema lock not acquired [{code}]: {detail}",
+        status = 503,
+        retryable
+    )]
+    SchemaLocked {
+        /// The server's error code.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// The server could not be reached, or the connection or the transaction was closed.
+    ///
+    /// Not retryable: a commit whose answer was lost may have been applied.
+    #[error(
+        code = "TYPEQL_008",
+        message = "Something went wrong while connecting to the database.",
+        developer_message = "connection error: {detail}",
+        status = 503
+    )]
+    Connection {
+        /// The driver's own account.
+        detail: String,
+    },
+
+    /// What TypeDB returned for an instance is not its model: the stored schema and the model
+    /// have drifted apart.
+    #[error(
+        code = "TYPEQL_009",
+        message = "Something went wrong while reading stored data.",
+        developer_message = "a `{entity}` could not be decoded: {refusal}",
+        status = 500
+    )]
+    Decode {
+        /// The label of the entity type being read.
+        entity: &'static str,
+        /// Why the attributes read are not the model.
+        #[source]
+        refusal: DecodeRefusal,
+    },
+
+    /// The server refused with a code this crate gives no variant of its own.
+    #[error(
+        code = "TYPEQL_010",
+        message = "Something went wrong while executing the query.",
+        developer_message = "TypeDB error [{code}]: {detail}",
+        status = 500
+    )]
+    Server {
+        /// The server's error code, or empty when it gave none.
+        code: String,
+        /// The server's own account.
+        detail: String,
+    },
+
+    /// An answer holds a value of a type no model field can be: a `decimal`, a `duration` or a
+    /// struct.
+    #[error(
+        code = "TYPEQL_011",
+        message = "Something went wrong while reading stored data.",
+        developer_message = "a `{value_type}` value cannot be read: no model field holds one",
+        status = 500
+    )]
+    UnsupportedValue {
+        /// The value type's name in TypeQL.
+        value_type: String,
+    },
+
+    /// A [`Query`](crate::Query) binds a value under a name that is no plain identifier.
+    #[error(
+        code = "TYPEQL_012",
+        message = "Something went wrong while executing the query.",
+        developer_message = "`{name}` cannot name a bound variable",
+        status = 500
+    )]
+    InvalidBinding {
+        /// The refused name.
+        name: String,
+    },
+
+    /// A model's declared types cannot be queried: a label TypeQL cannot name, or no key.
+    #[error(
+        code = "TYPEQL_013",
+        message = "Something went wrong while executing the query.",
+        developer_message = "the model of `{entity}` cannot be queried: {reason}",
+        status = 500
+    )]
+    InvalidModel {
+        /// The label of the entity type.
+        entity: &'static str,
+        /// What is wrong with it.
+        reason: String,
+    },
+
+    /// An update named an instance that is not stored.
+    #[error(
+        code = "TYPEQL_014",
+        message = "Record not found.",
+        developer_message = "no `{entity}` has that key",
+        status = 404
+    )]
+    NotFound {
+        /// The label of the entity type.
+        entity: &'static str,
+    },
+
+    /// The configuration cannot open a connection.
+    #[error(
+        code = "TYPEQL_015",
+        message = "Something went wrong while trying to configure the database.",
+        developer_message = "configuration error: {reason}",
+        status = 500
+    )]
+    Config {
+        /// What is wrong with it.
+        reason: String,
+    },
+
+    /// A query answered in a shape its caller cannot read, such as a count with no row.
+    #[error(
+        code = "TYPEQL_016",
+        message = "Something went wrong while executing the query.",
+        developer_message = "the answer is not {expected}",
+        status = 500
+    )]
+    UnexpectedAnswer {
+        /// What the caller needed.
+        expected: &'static str,
+    },
+}
+
+impl TypeqlError {
+    /// The error a server refusal stands for.
+    ///
+    /// `codes` are the refusal's codes from the outermost in: a refusal is a chain of causes,
+    /// and the code that says what happened is often an inner one. The first code this crate
+    /// has a variant for decides; with none, the refusal is [`Server`](Self::Server) under its
+    /// outermost code.
+    ///
+    /// ```
+    /// use fundamental_typeql::TypeqlError;
+    ///
+    /// let refused = TypeqlError::from_server_codes(["QEX8", "CNT9"], "key taken");
+    /// assert!(matches!(refused, TypeqlError::UniqueViolation { .. }));
+    /// assert!(TypeqlError::from_server_codes(["STC2"], "conflict").is_retryable());
+    /// ```
+    #[must_use]
+    pub fn from_server_codes<'c>(
+        codes: impl IntoIterator<Item = &'c str>,
+        detail: impl Into<String>,
+    ) -> Self {
+        let detail = detail.into();
+        let mut outermost = None;
+        for code in codes {
+            let known = code.to_owned();
+            match code {
+                "CNT9" => {
+                    return Self::UniqueViolation {
+                        code: known,
+                        detail,
+                    };
+                }
+                "CNT5" => {
+                    return Self::Cardinality {
+                        code: known,
+                        detail,
+                    };
+                }
+                "CNT6" | "CNT7" | "CNT8" => {
+                    return Self::ValueConstraint {
+                        code: known,
+                        detail,
+                    };
+                }
+                "DVL15" => {
+                    return Self::TypeMismatch {
+                        code: known,
+                        detail,
+                    };
+                }
+                "STC2" => {
+                    return Self::Conflict {
+                        code: known,
+                        detail,
+                    };
+                }
+                "TXN1" | "TSV17" => {
+                    return Self::Timeout {
+                        code: known,
+                        detail,
+                    };
+                }
+                "TXN2" => {
+                    return Self::SchemaLocked {
+                        code: known,
+                        detail,
+                    };
+                }
+                _ => {
+                    outermost.get_or_insert(known);
+                }
+            }
+        }
+        Self::Server {
+            code: outermost.unwrap_or_default(),
+            detail,
+        }
+    }
+
+    /// Whether running the same work again can succeed: a [`Conflict`](Self::Conflict) or a
+    /// [`SchemaLocked`](Self::SchemaLocked), after which nothing was written.
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        fundamental_core::Error::is_retryable(self)
+    }
+
+    /// Whether this is the conflict a transaction is run again for.
+    #[must_use]
+    pub const fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict { .. })
+    }
+
+    /// The server's error code, for the variants that carry one.
+    #[must_use]
+    pub fn server_code(&self) -> Option<&str> {
+        match self {
+            Self::UniqueViolation { code, .. }
+            | Self::Cardinality { code, .. }
+            | Self::ValueConstraint { code, .. }
+            | Self::TypeMismatch { code, .. }
+            | Self::Conflict { code, .. }
+            | Self::Timeout { code, .. }
+            | Self::SchemaLocked { code, .. }
+            | Self::Server { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fundamental_core::Error as _;
+
+    use super::*;
+
+    fn classified(code: &'static str) -> TypeqlError {
+        TypeqlError::from_server_codes([code], "detail")
+    }
+
+    #[test]
+    fn a_key_or_unique_violation_is_a_conflict_status_and_not_retryable() {
+        let refused = classified("CNT9");
+        assert!(matches!(refused, TypeqlError::UniqueViolation { .. }));
+        assert_eq!(refused.error_code(), "TYPEQL_001");
+        assert_eq!(refused.http_status_code(), 409);
+        assert!(!refused.is_retryable());
+    }
+
+    #[test]
+    fn a_cardinality_violation_is_a_bad_request() {
+        let refused = classified("CNT5");
+        assert!(matches!(refused, TypeqlError::Cardinality { .. }));
+        assert_eq!(refused.error_code(), "TYPEQL_002");
+        assert_eq!(refused.http_status_code(), 400);
+    }
+
+    #[test]
+    fn a_regex_a_range_and_a_values_violation_are_one_variant() {
+        for code in ["CNT6", "CNT7", "CNT8"] {
+            let refused = classified(code);
+            assert!(matches!(refused, TypeqlError::ValueConstraint { .. }));
+            assert_eq!(refused.error_code(), "TYPEQL_003");
+            assert_eq!(refused.server_code(), Some(code));
+        }
+    }
+
+    #[test]
+    fn a_type_mismatch_is_a_bad_request() {
+        let refused = classified("DVL15");
+        assert!(matches!(refused, TypeqlError::TypeMismatch { .. }));
+        assert_eq!(refused.http_status_code(), 400);
+    }
+
+    #[test]
+    fn an_isolation_conflict_is_retryable() {
+        let refused = classified("STC2");
+        assert!(refused.is_conflict());
+        assert!(refused.is_retryable());
+        assert_eq!(refused.error_code(), "TYPEQL_005");
+        assert_eq!(refused.http_status_code(), 409);
+    }
+
+    #[test]
+    fn a_timeout_is_not_run_again() {
+        for code in ["TXN1", "TSV17"] {
+            let refused = classified(code);
+            assert!(matches!(refused, TypeqlError::Timeout { .. }));
+            assert!(!refused.is_retryable());
+            assert_eq!(refused.http_status_code(), 503);
+        }
+    }
+
+    #[test]
+    fn a_held_schema_lock_is_retryable_and_no_conflict() {
+        let refused = classified("TXN2");
+        assert!(matches!(refused, TypeqlError::SchemaLocked { .. }));
+        assert!(refused.is_retryable());
+        assert!(!refused.is_conflict());
+    }
+
+    #[test]
+    fn an_inner_code_decides_over_an_outer_one_with_no_variant() {
+        let refused = TypeqlError::from_server_codes(["TSV9", "QEX8", "CNT9"], "detail");
+        assert_eq!(refused.server_code(), Some("CNT9"));
+    }
+
+    #[test]
+    fn an_unknown_code_is_kept_as_the_outermost() {
+        let refused = TypeqlError::from_server_codes(["TSV9", "QEX8"], "detail");
+        assert!(matches!(refused, TypeqlError::Server { .. }));
+        assert_eq!(refused.server_code(), Some("TSV9"));
+        assert_eq!(refused.error_code(), "TYPEQL_010");
+        let bare = TypeqlError::from_server_codes([], "detail");
+        assert_eq!(bare.server_code(), Some(""));
+    }
+
+    #[test]
+    fn a_decode_refusal_is_kept_as_the_source() {
+        use std::error::Error as _;
+
+        let refused = TypeqlError::Decode {
+            entity: "person",
+            refusal: DecodeRefusal::Missing {
+                attribute: "person-name",
+            },
+        };
+        assert_eq!(refused.error_code(), "TYPEQL_009");
+        assert!(refused.source().is_some());
+        assert_eq!(refused.server_code(), None);
+    }
+
+    #[test]
+    fn it_becomes_a_database_error_that_keeps_its_code_and_status() {
+        let database: DatabaseError = classified("STC2").into();
+        assert_eq!(database.error_code(), "TYPEQL_005");
+        assert_eq!(database.http_status_code(), 409);
+        assert!(fundamental_core::Error::is_retryable(&database));
+    }
+}

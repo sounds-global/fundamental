@@ -1,0 +1,265 @@
+//! [`TypeqlTransaction`]: one open transaction.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fundamental_core::model::typeql::OwnedField;
+use fundamental_core::model::{TypeqlDb, TypeqlEntity};
+use fundamental_db::{
+    DatabaseError, DatabaseResult, KeyedRepositoryTransaction, RepositoryTransaction, Transaction,
+    TransactionScope,
+};
+use tokio::sync::Mutex;
+use tracing::instrument;
+
+use crate::{
+    Answer, BackendTransaction, Query, TransactionKind, TypeqlError, TypeqlRepository,
+    TypeqlResult, entity_ops,
+};
+
+/// One open TypeDB transaction.
+///
+/// Opened by [`TypeqlPool::begin`](crate::TypeqlPool::begin), or handed to the closure of
+/// [`TypeqlPool::transaction`](crate::TypeqlPool::transaction). Dropped without
+/// [`commit`](Self::commit), it is rolled back.
+///
+/// Its methods take `&self`, so repositories and queries can share one transaction; they run
+/// one at a time. After a write is refused the server has closed the transaction: roll it
+/// back and begin again.
+pub struct TypeqlTransaction {
+    /// A mutex and not `&mut self`: a repository borrows the transaction while the caller
+    /// still holds it.
+    inner: Mutex<Box<dyn BackendTransaction>>,
+    kind: TransactionKind,
+    /// Set when a query was refused as a conflict, so the retry loop sees it even when the
+    /// closure flattened the error.
+    conflicted: AtomicBool,
+}
+
+impl TypeqlTransaction {
+    /// Wraps a transaction a backend opened.
+    pub(crate) fn new(inner: Box<dyn BackendTransaction>, kind: TransactionKind) -> Self {
+        Self {
+            inner: Mutex::new(inner),
+            kind,
+            conflicted: AtomicBool::new(false),
+        }
+    }
+
+    /// What this transaction may do.
+    #[must_use]
+    pub const fn kind(&self) -> TransactionKind {
+        self.kind
+    }
+
+    /// Whether a query of this transaction was refused as an isolation conflict.
+    pub(crate) fn conflicted(&self) -> bool {
+        self.conflicted.load(Ordering::Acquire)
+    }
+
+    /// Runs `query` and reads its whole answer. Its bound values travel beside its text.
+    ///
+    /// # Errors
+    /// [`TypeqlError::InvalidBinding`] when a bound name is no identifier, otherwise the
+    /// backend's error, classified by the server's code.
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(op = "query", kind = %self.kind, query = query.body(), bound = query.bindings().len()),
+        err(level = "debug", Debug)
+    )]
+    pub async fn query(&self, query: &Query) -> TypeqlResult<Answer> {
+        if let Some(name) = query.invalid_binding() {
+            return Err(TypeqlError::InvalidBinding {
+                name: name.to_owned(),
+            });
+        }
+        let outcome = self.inner.lock().await.query(query).await;
+        if outcome.as_ref().is_err_and(TypeqlError::is_conflict) {
+            self.conflicted.store(true, Ordering::Release);
+        }
+        outcome
+    }
+
+    /// A repository of `E` that reads and writes inside this transaction.
+    #[must_use]
+    pub fn repository<E>(&self) -> TypeqlRepository<'_, E>
+    where
+        E: TypeqlEntity,
+        E::Id: OwnedField,
+    {
+        TypeqlRepository::within(self)
+    }
+
+    /// Declares `E`'s attribute types and its entity type. The transaction must be a
+    /// [`Schema`](TransactionKind::Schema) one. See
+    /// [`TypeqlPool::define`](crate::TypeqlPool::define).
+    ///
+    /// # Errors
+    /// A [`TypeqlError`] when the server refuses the definition.
+    pub async fn define<E: TypeqlEntity>(&self) -> TypeqlResult<()> {
+        self.query(&entity_ops::define_query::<E>()?).await?;
+        Ok(())
+    }
+
+    /// Commits what the transaction wrote, and ends it.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Cardinality`] for a missing key or required value,
+    /// [`TypeqlError::Conflict`] when another transaction committed a conflicting change
+    /// first, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "commit", kind = %self.kind), err(level = "debug", Debug))]
+    pub async fn commit(self) -> TypeqlResult<()> {
+        self.inner.into_inner().commit().await
+    }
+
+    /// Discards what the transaction wrote, and ends it.
+    ///
+    /// # Errors
+    /// The backend's error when it could not be told.
+    #[instrument(level = "debug", skip_all, fields(op = "rollback", kind = %self.kind), err(level = "debug", Debug))]
+    pub async fn rollback(self) -> TypeqlResult<()> {
+        self.inner.into_inner().rollback().await
+    }
+}
+
+impl std::fmt::Debug for TypeqlTransaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeqlTransaction")
+            .field("kind", &self.kind)
+            .field("conflicted", &self.conflicted())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TransactionScope<TypeqlDb> for TypeqlTransaction {}
+
+impl Transaction<TypeqlDb> for TypeqlTransaction {
+    async fn commit(self) -> DatabaseResult<()> {
+        Self::commit(self).await.map_err(Into::into)
+    }
+
+    async fn rollback(self) -> DatabaseResult<()> {
+        Self::rollback(self).await.map_err(Into::into)
+    }
+}
+
+impl<E> RepositoryTransaction<E, TypeqlDb> for TypeqlTransaction
+where
+    E: TypeqlEntity + Clone + Send + Sync,
+    E::Id: OwnedField + Send + Sync,
+{
+    type Id = E::Id;
+
+    async fn insert(&mut self, model: &E) -> DatabaseResult<E> {
+        entity_ops::insert(self, model).await?;
+        Ok(model.clone())
+    }
+
+    async fn update(&mut self, model: &E) -> DatabaseResult<E> {
+        entity_ops::update(self, model).await?;
+        Ok(model.clone())
+    }
+
+    async fn upsert(&mut self, model: &E) -> DatabaseResult<E> {
+        if entity_ops::exists::<E>(self, model.id()).await? {
+            entity_ops::update(self, model).await?;
+        } else {
+            entity_ops::insert(self, model).await?;
+        }
+        Ok(model.clone())
+    }
+
+    async fn insert_if_absent(&mut self, model: &E) -> DatabaseResult<Option<E>> {
+        if entity_ops::exists::<E>(self, model.id()).await? {
+            return Ok(None);
+        }
+        entity_ops::insert(self, model).await?;
+        Ok(Some(model.clone()))
+    }
+}
+
+impl<E> KeyedRepositoryTransaction<E, TypeqlDb> for TypeqlTransaction
+where
+    E: TypeqlEntity + Clone + Send + Sync,
+    E::Id: OwnedField + Send + Sync,
+{
+    async fn find(&mut self, id: &E::Id) -> DatabaseResult<Option<E>> {
+        Ok(entity_ops::find::<E>(self, id).await?)
+    }
+
+    async fn find_required(&mut self, id: &E::Id) -> DatabaseResult<E> {
+        entity_ops::find::<E>(self, id).await?.ok_or_else(|| {
+            DatabaseError::from(TypeqlError::NotFound {
+                entity: E::TYPE.label,
+            })
+        })
+    }
+
+    async fn exists(&mut self, id: &E::Id) -> DatabaseResult<bool> {
+        Ok(entity_ops::exists::<E>(self, id).await?)
+    }
+
+    async fn delete(&mut self, id: &E::Id) -> DatabaseResult<bool> {
+        Ok(entity_ops::delete::<E>(self, id).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use async_trait::async_trait;
+
+    use super::*;
+
+    /// A transaction that refuses every query as `refusal` makes it.
+    struct Refusing(fn() -> TypeqlError);
+
+    #[async_trait]
+    impl BackendTransaction for Refusing {
+        async fn query(&mut self, _query: &Query) -> TypeqlResult<Answer> {
+            Err((self.0)())
+        }
+
+        async fn commit(self: Box<Self>) -> TypeqlResult<()> {
+            Ok(())
+        }
+
+        async fn rollback(self: Box<Self>) -> TypeqlResult<()> {
+            Ok(())
+        }
+    }
+
+    fn refusing(refusal: fn() -> TypeqlError) -> TypeqlTransaction {
+        TypeqlTransaction::new(Box::new(Refusing(refusal)), TransactionKind::Write)
+    }
+
+    #[tokio::test]
+    async fn a_binding_that_is_no_identifier_never_reaches_the_backend() {
+        let tx = refusing(|| TypeqlError::from_server_codes(["STC2"], "never reached"));
+        let query = Query::new("match $p isa person;").bind(
+            "a; delete $p",
+            fundamental_core::model::typeql::Value::Integer(1),
+        );
+        let refused = tx.query(&query).await.expect_err("refused");
+        assert!(
+            matches!(&refused, TypeqlError::InvalidBinding { name } if name == "a; delete $p"),
+            "{refused:?}"
+        );
+        assert!(!tx.conflicted());
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_query_marks_the_transaction() {
+        let tx = refusing(|| TypeqlError::from_server_codes(["STC2"], "conflict"));
+        assert!(tx.query(&Query::new("match $p isa person;")).await.is_err());
+        assert!(tx.conflicted());
+        assert_eq!(tx.kind(), TransactionKind::Write);
+    }
+
+    #[tokio::test]
+    async fn any_other_refusal_leaves_it_unmarked() {
+        let tx = refusing(|| TypeqlError::from_server_codes(["CNT9"], "taken"));
+        assert!(tx.query(&Query::new("match $p isa person;")).await.is_err());
+        assert!(!tx.conflicted());
+        tx.rollback().await.expect("rolled back");
+    }
+}

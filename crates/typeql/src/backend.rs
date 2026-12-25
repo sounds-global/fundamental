@@ -1,0 +1,35 @@
+//! [`Backend`]: the seam every TypeDB engine plugs in under.
+
+use async_trait::async_trait;
+
+use crate::{BackendTransaction, TransactionKind, TypeqlResult};
+
+/// One TypeDB database, as everything above it sees it: a place to open transactions.
+///
+/// The pool, the transactions and the repositories of this crate are written against this
+/// trait and [`BackendTransaction`] alone. TypeQL text and bound values go in, rows or JSON
+/// documents come out, and no engine's own type crosses. [`DriverBackend`](crate::DriverBackend)
+/// implements it over the official driver; a test engine implements it in process.
+///
+/// Object-safe on purpose (`dyn`, not a generic): which engine a pool runs on is decided when
+/// the process starts, and a pool handle that carried the engine as a type parameter would
+/// put it in every signature that takes a pool.
+#[async_trait]
+pub trait Backend: Send + Sync + 'static {
+    /// Opens a transaction of `kind`.
+    ///
+    /// # Errors
+    /// A [`TypeqlError`](crate::TypeqlError) when the database cannot be reached, or the
+    /// schema lock a `kind` needs is held.
+    async fn begin(&self, kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>>;
+
+    /// Proves the database answers, with the cheapest round trip the engine has.
+    ///
+    /// # Errors
+    /// A [`TypeqlError`](crate::TypeqlError) when it does not.
+    async fn ping(&self) -> TypeqlResult<()>;
+
+    /// Releases what the backend holds. Transactions begun afterwards fail. The default does
+    /// nothing, for an engine that holds nothing to release.
+    async fn close(&self) {}
+}

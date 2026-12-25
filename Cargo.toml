@@ -196,6 +196,7 @@ fundamental_introspect = { path = "crates/introspect", default-features = false 
 fundamental_cql = { path = "crates/cql" }
 fundamental_sql = { path = "crates/sql" }
 fundamental_sql_memory = { path = "crates/sql_memory" }
+fundamental_typeql = { path = "crates/typeql" }
 fundamental_db = { path = "crates/database" }
 fundamental_db_migrator = { path = "crates/database_migrator" }
 fundamental_encryption = { path = "crates/encryption" }
@@ -269,6 +270,8 @@ tracing-opentelemetry = "0.33"
 trybuild = "1.0"
 # Exact: TypeQL's grammar moves with the server, and the pinned server is 3.15.0.
 typeql = "=3.15.0"
+# Exact: the driver speaks the pinned server's protocol version.
+typedb-driver = "=3.15.0"
 proptest = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # Exact: the gungraun-runner binary must be the same version.

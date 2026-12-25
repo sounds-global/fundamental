@@ -1,0 +1,591 @@
+//! The queries an entity is stored and read with, and the operations built on them.
+//!
+//! Every operation runs inside a transaction it is handed, so the repository, the pool's
+//! auto-transactions and the `fundamental_db` transaction traits all share one implementation.
+
+use std::collections::HashMap;
+
+use fundamental_core::model::TypeqlEntity;
+use fundamental_core::model::typeql::{OwnedField, OwnedValues, Value, check_label};
+
+use crate::{Concept, Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
+
+/// The variable an entity's key is bound to.
+const ID: &str = "id";
+
+/// `label`, once it is known to be one TypeQL can name: it is about to be written into text.
+fn checked<E: TypeqlEntity>(label: &'static str) -> TypeqlResult<&'static str> {
+    check_label(label).map_err(|refusal| TypeqlError::InvalidModel {
+        entity: E::TYPE.label,
+        reason: format!("`{label}` cannot be a label: {refusal}"),
+    })?;
+    Ok(label)
+}
+
+/// The label of `E`'s entity type.
+fn type_label<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
+    checked::<E>(E::TYPE.label)
+}
+
+/// The label of the attribute type `E` is keyed by.
+fn key_label<E: TypeqlEntity>() -> TypeqlResult<&'static str> {
+    let key =
+        E::TYPE
+            .owns
+            .iter()
+            .find(|owns| owns.key)
+            .ok_or_else(|| TypeqlError::InvalidModel {
+                entity: E::TYPE.label,
+                reason: "it owns no `@key` attribute".to_owned(),
+            })?;
+    checked::<E>(key.attribute)
+}
+
+/// The pattern matching the one `E` whose key is bound to `$id`.
+fn by_key<E: TypeqlEntity>() -> TypeqlResult<String> {
+    Ok(format!(
+        "$e isa! {}, has {} == ${ID};",
+        type_label::<E>()?,
+        key_label::<E>()?
+    ))
+}
+
+/// Every `(label, value)` `entity` owns, in field order.
+fn owned_by<E: TypeqlEntity>(entity: &E) -> Vec<(&'static str, Value)> {
+    let mut owned = Vec::new();
+    entity.each_owned(&mut |label, value| owned.push((label, value)));
+    owned
+}
+
+/// `has <label> == $v<n>` for each of `owned`, and `query` with each value bound.
+fn having<E: TypeqlEntity>(
+    owned: Vec<(&'static str, Value)>,
+    mut query: impl FnMut(String) -> Query,
+) -> TypeqlResult<Query> {
+    let mut clauses = Vec::with_capacity(owned.len());
+    for (index, (label, _)) in owned.iter().enumerate() {
+        clauses.push(format!("has {} == $v{index}", checked::<E>(label)?));
+    }
+    let mut query = query(clauses.join(", "));
+    for (index, (_, value)) in owned.into_iter().enumerate() {
+        query = query.bind(format!("v{index}"), value);
+    }
+    Ok(query)
+}
+
+/// The `define` declaring `E`'s attribute types, each once, then its entity type.
+pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
+    type_label::<E>()?;
+    let mut statements: Vec<String> = Vec::with_capacity(E::ATTRIBUTES.len() + 1);
+    for attribute in E::ATTRIBUTES {
+        checked::<E>(attribute.label)?;
+        let statement = attribute.to_string();
+        if !statements.contains(&statement) {
+            statements.push(statement);
+        }
+    }
+    statements.push(E::TYPE.to_string());
+    Ok(Query::new(format!("define\n{}", statements.join("\n"))))
+}
+
+/// The insert of `entity` with every value it owns.
+pub(crate) fn insert_query<E: TypeqlEntity>(entity: &E) -> TypeqlResult<Query> {
+    let label = type_label::<E>()?;
+    having::<E>(owned_by(entity), |has| {
+        Query::new(format!("insert $e isa {label}, {has};"))
+    })
+}
+
+/// The read of every attribute the `E` keyed `id` owns, one row each.
+fn find_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    Ok(Query::new(format!("match {} $e has $a; select $a;", by_key::<E>()?)).bind(ID, id))
+}
+
+/// The count of the `E`s keyed `id`: one or none.
+fn exists_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    Ok(Query::new(format!("match {} reduce $c = count;", by_key::<E>()?)).bind(ID, id))
+}
+
+/// The count of every `E`.
+fn count_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
+    Ok(Query::new(format!(
+        "match $e isa! {}; reduce $c = count;",
+        type_label::<E>()?
+    )))
+}
+
+/// The read of every `E`'s attributes, one row each, beside its owner's key.
+fn all_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
+    Ok(Query::new(format!(
+        "match $e isa! {}, has {} $k; $e has $a; select $k, $a;",
+        type_label::<E>()?,
+        key_label::<E>()?
+    )))
+}
+
+/// The delete of the `E` keyed `id`.
+fn delete_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    Ok(Query::new(format!("match {} delete $e;", by_key::<E>()?)).bind(ID, id))
+}
+
+/// The removal of everything the `E` keyed `id` owns but its key.
+fn disown_query<E: TypeqlEntity>(id: Value) -> TypeqlResult<Query> {
+    Ok(Query::new(format!(
+        "match {} $e has $a; not {{ $a isa {}; }}; delete has $a of $e;",
+        by_key::<E>()?,
+        key_label::<E>()?
+    ))
+    .bind(ID, id))
+}
+
+/// The giving of `owned`, which holds no key, to the `E` keyed `id`.
+fn own_query<E: TypeqlEntity>(id: Value, owned: Vec<(&'static str, Value)>) -> TypeqlResult<Query> {
+    let by_key = by_key::<E>()?;
+    Ok(having::<E>(owned, |has| {
+        Query::new(format!("match {by_key} insert $e {has};"))
+    })?
+    .bind(ID, id))
+}
+
+/// The count a `reduce $c = count` answered.
+fn count_of(rows: &[Row]) -> TypeqlResult<u64> {
+    match rows.first().and_then(|row| row.get("c")) {
+        Some(Concept::Value(Value::Integer(count))) => {
+            u64::try_from(*count).map_err(|_| TypeqlError::UnexpectedAnswer {
+                expected: "a count of zero or more",
+            })
+        }
+        _ => Err(TypeqlError::UnexpectedAnswer {
+            expected: "one row holding a count",
+        }),
+    }
+}
+
+/// The attribute `variable` holds in `row`, as the label and value a model takes.
+fn attribute_of(row: &Row, variable: &str) -> TypeqlResult<(String, Value)> {
+    match row.get(variable) {
+        Some(Concept::Attribute { label, value }) => Ok((label.clone(), value.clone())),
+        _ => Err(TypeqlError::UnexpectedAnswer {
+            expected: "an attribute in every row",
+        }),
+    }
+}
+
+/// The `E` of the attributes read for one instance.
+fn decoded<E: TypeqlEntity>(owned: Vec<(String, Value)>) -> TypeqlResult<E> {
+    E::from_owned(OwnedValues::new(owned)).map_err(|refusal| TypeqlError::Decode {
+        entity: E::TYPE.label,
+        refusal,
+    })
+}
+
+/// Stores `entity`.
+pub(crate) async fn insert<E: TypeqlEntity>(
+    tx: &TypeqlTransaction,
+    entity: &E,
+) -> TypeqlResult<()> {
+    tx.query(&insert_query(entity)?).await?;
+    Ok(())
+}
+
+/// Reads the `E` keyed `id`, if one is stored.
+pub(crate) async fn find<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<Option<E>>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    let rows = tx
+        .query(&find_query::<E>(id.to_value())?)
+        .await?
+        .into_rows();
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let owned = rows
+        .iter()
+        .map(|row| attribute_of(row, "a"))
+        .collect::<TypeqlResult<Vec<_>>>()?;
+    decoded(owned).map(Some)
+}
+
+/// Whether an `E` keyed `id` is stored.
+pub(crate) async fn exists<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<bool>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    let rows = tx
+        .query(&exists_query::<E>(id.to_value())?)
+        .await?
+        .into_rows();
+    Ok(count_of(&rows)? > 0)
+}
+
+/// How many `E`s are stored.
+pub(crate) async fn count<E: TypeqlEntity>(tx: &TypeqlTransaction) -> TypeqlResult<u64> {
+    let rows = tx.query(&count_query::<E>()?).await?.into_rows();
+    count_of(&rows)
+}
+
+/// Reads every `E`, in the order the engine first answers for each.
+pub(crate) async fn all<E: TypeqlEntity>(tx: &TypeqlTransaction) -> TypeqlResult<Vec<E>> {
+    let rows = tx.query(&all_query::<E>()?).await?.into_rows();
+    // A key is a boolean, an integer, a string or a date, so its `Debug` tells two keys apart.
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let mut instances: Vec<Vec<(String, Value)>> = Vec::new();
+    for row in &rows {
+        let (_, key) = attribute_of(row, "k")?;
+        let at = *index.entry(format!("{key:?}")).or_insert_with(|| {
+            instances.push(Vec::new());
+            instances.len() - 1
+        });
+        instances[at].push(attribute_of(row, "a")?);
+    }
+    instances.into_iter().map(decoded).collect()
+}
+
+/// Removes the `E` keyed `id`, and says whether one was stored.
+pub(crate) async fn delete<E>(tx: &TypeqlTransaction, id: &E::Id) -> TypeqlResult<bool>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    if !exists::<E>(tx, id).await? {
+        return Ok(false);
+    }
+    tx.query(&delete_query::<E>(id.to_value())?).await?;
+    Ok(true)
+}
+
+/// Replaces what the stored `E` of `entity`'s key owns with what `entity` owns.
+///
+/// Everything but the key is disowned and given again, in this one transaction: a required
+/// value is counted when it commits, so the moment between the two queries breaks nothing.
+pub(crate) async fn update<E>(tx: &TypeqlTransaction, entity: &E) -> TypeqlResult<()>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    let id = entity.id();
+    if !exists::<E>(tx, id).await? {
+        return Err(TypeqlError::NotFound {
+            entity: E::TYPE.label,
+        });
+    }
+    tx.query(&disown_query::<E>(id.to_value())?).await?;
+    let key = key_label::<E>()?;
+    let mut owned = owned_by(entity);
+    owned.retain(|(label, _)| *label != key);
+    if !owned.is_empty() {
+        tx.query(&own_query::<E>(id.to_value(), owned)?).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use fundamental_core::Model;
+    use fundamental_core::model::typeql::{
+        AttributeType, Cardinality, DecodeRefusal, EntityType, Owns, ValueType,
+    };
+    use fundamental_core::model::{BoundTo, TypeqlDb};
+
+    use super::*;
+
+    /// A model written by hand, so these tests need no derive.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Note {
+        id: String,
+        rank: Option<i64>,
+        tags: BTreeSet<String>,
+    }
+
+    const fn attribute(label: &'static str, value: ValueType) -> AttributeType {
+        AttributeType {
+            label,
+            sub: None,
+            is_abstract: false,
+            value,
+            constraints: &[],
+            independent: false,
+        }
+    }
+
+    const fn owns(attribute: &'static str, cardinality: Cardinality, key: bool) -> Owns {
+        Owns {
+            attribute,
+            cardinality,
+            key,
+            unique: key,
+            constraints: &[],
+        }
+    }
+
+    impl Model for Note {
+        const TYPE_NAME: &'static str = "Note";
+    }
+
+    impl BoundTo<TypeqlDb> for Note {}
+
+    impl TypeqlEntity for Note {
+        type Id = String;
+
+        fn id(&self) -> &String {
+            &self.id
+        }
+
+        const TYPE: EntityType = EntityType {
+            label: "note",
+            sub: None,
+            is_abstract: false,
+            owns: &[
+                owns("note-id", Cardinality::ONE, true),
+                owns("note-rank", Cardinality::OPTIONAL, false),
+                owns("tag", Cardinality::MANY, false),
+            ],
+            plays: &[],
+        };
+
+        const ATTRIBUTES: &'static [AttributeType] = &[
+            attribute("note-id", ValueType::String),
+            attribute("note-rank", ValueType::Integer),
+            attribute("tag", ValueType::String),
+            // A second field of one shared type lists it again.
+            attribute("tag", ValueType::String),
+        ];
+
+        fn each_owned(&self, visit: &mut dyn FnMut(&'static str, Value)) {
+            visit("note-id", Value::String(self.id.clone()));
+            if let Some(rank) = self.rank {
+                visit("note-rank", Value::Integer(rank));
+            }
+            for tag in &self.tags {
+                visit("tag", Value::String(tag.clone()));
+            }
+        }
+
+        fn from_owned(mut owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+            Ok(Self {
+                id: owned.one("note-id")?,
+                rank: owned.optional("note-rank")?,
+                tags: owned.set("tag")?,
+            })
+        }
+    }
+
+    fn note() -> Note {
+        Note {
+            id: "n\"1".to_owned(),
+            rank: Some(2),
+            tags: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+        }
+    }
+
+    fn id() -> Value {
+        Value::String("n\"1".to_owned())
+    }
+
+    #[test]
+    fn a_define_declares_each_attribute_type_once_then_the_entity() {
+        let query = define_query::<Note>().expect("definable");
+        assert_eq!(
+            query.body(),
+            "define\n\
+             attribute note-id, value string;\n\
+             attribute note-rank, value integer;\n\
+             attribute tag, value string;\n\
+             entity note, owns note-id @key, owns note-rank @card(0..1), owns tag @card(0..);"
+        );
+        assert!(query.bindings().is_empty());
+    }
+
+    #[test]
+    fn an_insert_binds_every_owned_value_and_writes_none() {
+        let query = insert_query(&note()).expect("insertable");
+        assert_eq!(
+            query.body(),
+            "insert $e isa note, has note-id == $v0, has note-rank == $v1, \
+             has tag == $v2, has tag == $v3;"
+        );
+        assert_eq!(
+            query.bindings(),
+            [
+                ("v0".to_owned(), id()),
+                ("v1".to_owned(), Value::Integer(2)),
+                ("v2".to_owned(), Value::String("a".to_owned())),
+                ("v3".to_owned(), Value::String("b".to_owned())),
+            ]
+        );
+        assert!(!query.to_typeql().contains("n\"1"));
+    }
+
+    #[test]
+    fn a_read_by_key_matches_the_exact_type_and_binds_the_key() {
+        let query = find_query::<Note>(id()).expect("readable");
+        assert_eq!(
+            query.to_typeql(),
+            "given $id: string;\nmatch $e isa! note, has note-id == $id; $e has $a; select $a;"
+        );
+        assert_eq!(query.bindings(), [("id".to_owned(), id())]);
+    }
+
+    #[test]
+    fn the_counting_and_listing_queries_name_the_type_and_its_key() {
+        assert_eq!(
+            exists_query::<Note>(id()).expect("countable").body(),
+            "match $e isa! note, has note-id == $id; reduce $c = count;"
+        );
+        assert_eq!(
+            count_query::<Note>().expect("countable").body(),
+            "match $e isa! note; reduce $c = count;"
+        );
+        assert_eq!(
+            all_query::<Note>().expect("listable").body(),
+            "match $e isa! note, has note-id $k; $e has $a; select $k, $a;"
+        );
+    }
+
+    #[test]
+    fn a_delete_and_an_update_address_the_instance_by_its_bound_key() {
+        assert_eq!(
+            delete_query::<Note>(id()).expect("deletable").body(),
+            "match $e isa! note, has note-id == $id; delete $e;"
+        );
+        assert_eq!(
+            disown_query::<Note>(id()).expect("updatable").body(),
+            "match $e isa! note, has note-id == $id; $e has $a; not { $a isa note-id; }; \
+             delete has $a of $e;"
+        );
+        let own =
+            own_query::<Note>(id(), vec![("note-rank", Value::Integer(3))]).expect("updatable");
+        assert_eq!(
+            own.body(),
+            "match $e isa! note, has note-id == $id; insert $e has note-rank == $v0;"
+        );
+        assert_eq!(
+            own.bindings(),
+            [
+                ("v0".to_owned(), Value::Integer(3)),
+                ("id".to_owned(), id())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_count_is_read_from_the_one_row() {
+        let row = Row::new(vec![("c".to_owned(), Concept::Value(Value::Integer(4)))]);
+        assert_eq!(count_of(&[row]).expect("a count"), 4);
+        let refused = count_of(&[]).expect_err("no row");
+        assert!(matches!(refused, TypeqlError::UnexpectedAnswer { .. }));
+    }
+
+    #[test]
+    fn rows_that_are_not_the_model_are_a_decode_error_naming_the_entity() {
+        let refused = decoded::<Note>(vec![("tag".to_owned(), Value::String("a".to_owned()))])
+            .expect_err("no id");
+        assert!(
+            matches!(
+                refused,
+                TypeqlError::Decode {
+                    entity: "note",
+                    refusal: DecodeRefusal::Missing {
+                        attribute: "note-id"
+                    }
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A model whose label would end the statement it is written into.
+    struct Hostile;
+
+    impl Model for Hostile {
+        const TYPE_NAME: &'static str = "Hostile";
+    }
+
+    impl BoundTo<TypeqlDb> for Hostile {}
+
+    impl TypeqlEntity for Hostile {
+        type Id = String;
+
+        fn id(&self) -> &String {
+            unreachable!("never stored")
+        }
+
+        const TYPE: EntityType = EntityType {
+            label: "note; delete $e isa note",
+            sub: None,
+            is_abstract: false,
+            owns: &[],
+            plays: &[],
+        };
+
+        const ATTRIBUTES: &'static [AttributeType] = &[];
+
+        fn each_owned(&self, _visit: &mut dyn FnMut(&'static str, Value)) {}
+
+        fn from_owned(_owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+            Ok(Self)
+        }
+    }
+
+    #[test]
+    fn a_label_typeql_cannot_name_is_refused_before_any_text_is_built() {
+        for refused in [
+            count_query::<Hostile>(),
+            define_query::<Hostile>(),
+            insert_query(&Hostile),
+        ] {
+            let refused = refused.expect_err("refused");
+            assert!(
+                matches!(refused, TypeqlError::InvalidModel { .. }),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_with_no_key_cannot_be_addressed() {
+        /// Keyless, under a label that is fine.
+        struct Keyless;
+
+        impl Model for Keyless {
+            const TYPE_NAME: &'static str = "Keyless";
+        }
+
+        impl BoundTo<TypeqlDb> for Keyless {}
+
+        impl TypeqlEntity for Keyless {
+            type Id = String;
+
+            fn id(&self) -> &String {
+                unreachable!("never stored")
+            }
+
+            const TYPE: EntityType = EntityType {
+                label: "keyless",
+                sub: None,
+                is_abstract: false,
+                owns: &[],
+                plays: &[],
+            };
+
+            const ATTRIBUTES: &'static [AttributeType] = &[];
+
+            fn each_owned(&self, _visit: &mut dyn FnMut(&'static str, Value)) {}
+
+            fn from_owned(_owned: OwnedValues) -> Result<Self, DecodeRefusal> {
+                Ok(Self)
+            }
+        }
+
+        let refused = find_query::<Keyless>(id()).expect_err("no key");
+        assert!(
+            matches!(&refused, TypeqlError::InvalidModel { entity: "keyless", reason } if reason.contains("@key")),
+            "{refused:?}"
+        );
+    }
+}

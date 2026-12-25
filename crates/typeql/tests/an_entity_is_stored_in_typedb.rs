@@ -1,0 +1,50 @@
+//! A model is stored in, and read back from, a real TypeDB server through the official driver.
+//!
+//! The cases are the ones every backend owes a repository; this binary runs them on a
+//! database of its own in the pinned container.
+
+mod support;
+
+use fundamental_test_containers::typeql::{TypedbServer, TypeqlDatabase};
+use fundamental_typeql::{DriverBackend, TypeqlPool};
+
+/// Runs `case` on an empty database of its own, deleted when the case ends.
+async fn on_typedb<C: AsyncFnOnce(TypeqlPool)>(case: C) {
+    let server = TypedbServer::shared().await.expect("a TypeDB server");
+    let database = TypeqlDatabase::mint(server).await.expect("a test database");
+    case(database.pool().clone()).await;
+}
+
+support::entity_cases!(on_typedb);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_database_is_deleted_when_its_fixture_drops() {
+    let server = TypedbServer::shared().await.expect("a TypeDB server");
+    let database = TypeqlDatabase::mint(server).await.expect("a test database");
+    let name = database.name().to_owned();
+    let admin = DriverBackend::connect(database.config())
+        .await
+        .expect("connected");
+    let names = admin.database_names().await.expect("listed");
+    assert!(names.contains(&name), "{name} among {names:?}");
+
+    drop(database);
+
+    let names = admin.database_names().await.expect("listed");
+    assert!(!names.contains(&name), "{name} among {names:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_does_not_exist_is_refused_at_connect() {
+    let server = TypedbServer::shared().await.expect("a TypeDB server");
+
+    let refused = TypeqlPool::connect(&server.config("t_never_created"))
+        .await
+        .expect_err("no such database");
+
+    assert_eq!(
+        fundamental_core::Error::error_code(&refused),
+        "TYPEQL_015",
+        "{refused:?}"
+    );
+}
