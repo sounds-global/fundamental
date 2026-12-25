@@ -46,21 +46,7 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
         let ident = &field.ident;
         quote!(#ident: reader.column(#variable)?)
     });
-    // Under the field's own span: an unselected variable is reported at the field. The type
-    // named after the variable is what the compiler's refusal calls it by.
-    let selects = columns.iter().map(|(field, variable)| {
-        let named = marker(variable);
-        quote_spanned!(syn::spanned::Spanned::span(&field.ident)=>
-            #typeql::Selects<{ #typeql::variable_hash(#variable) }, __reads::#named>)
-    });
-    let mut read: Vec<&str> = columns.iter().map(|(_, name)| name.as_str()).collect();
-    read.sort_unstable();
-    read.dedup();
-    let markers = read.into_iter().map(marker);
-    let mut selecting = input.generics.clone();
-    selecting.params.push(syn::parse_quote!(__Selected));
-    let (selecting, _, _) = selecting.split_for_impl();
-    let predicates = bounds.map(|bounds| &bounds.predicates);
+    let row_of = row_of(input, &columns, &typeql);
     Ok(quote! {
         impl #generics #typeql::TypeqlRow for #name #types #bounds {
             fn each_model(
@@ -77,6 +63,30 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
         }
 
+        #row_of
+    })
+}
+
+/// The `RowOf` impl of the row: it holds for a query that selects every variable in `columns`.
+fn row_of(input: &DeriveInput, columns: &[(&Field, String)], typeql: &TokenStream) -> TokenStream {
+    let name = &input.ident;
+    let (_, types, bounds) = input.generics.split_for_impl();
+    // Under the field's own span: an unselected variable is reported at the field. The type
+    // named after the variable is what the compiler's refusal calls it by.
+    let selects = columns.iter().map(|(field, variable)| {
+        let named = marker(variable);
+        quote_spanned!(syn::spanned::Spanned::span(&field.ident)=>
+            #typeql::Selects<{ #typeql::variable_hash(#variable) }, __reads::#named>)
+    });
+    let mut read: Vec<&str> = columns.iter().map(|(_, name)| name.as_str()).collect();
+    read.sort_unstable();
+    read.dedup();
+    let markers = read.into_iter().map(marker);
+    let mut selecting = input.generics.clone();
+    selecting.params.push(syn::parse_quote!(__Selected));
+    let (selecting, _, _) = selecting.split_for_impl();
+    let predicates = bounds.map(|bounds| &bounds.predicates);
+    quote! {
         const _: () = {
             // In a module of their own, so a variable named as a type of the row shadows nothing.
             mod __reads {
@@ -93,7 +103,7 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
             {
             }
         };
-    })
+    }
 }
 
 /// The name of the type that stands for `variable` in a `Selects` bound: the variable's own

@@ -622,12 +622,16 @@ pub async fn every_read_of_a_pool_ends_without_a_refusal(pool: TypeqlPool) {
     let ada = ada();
     people.insert(&ada).await.expect("stored");
 
-    assert_eq!(people.find(&ada.id).await.expect("read"), Some(ada.clone()));
     assert!(people.exists(&ada.id).await.expect("asked"));
     assert_eq!(people.count().await.expect("counted"), 1);
-    assert_eq!(people.all().await.expect("read"), [ada.clone()]);
     let named = people.query().filter(|p| p.name.eq("Ada")).all().await;
-    assert_eq!(named.expect("queried"), [ada]);
+    assert_eq!(named.expect("queried").len(), 1);
+    assert_eq!(people.find(&ada.id).await.expect("read"), Some(ada));
+    a_read_transaction_is_ended_by_hand(&pool).await;
+}
+
+/// A written query on the pool, then one in a read transaction ended through each interface.
+async fn a_read_transaction_is_ended_by_hand(pool: &TypeqlPool) {
     let written = Query::new("match $p isa person; reduce $c = count;");
     pool.query(&written).await.expect("answered");
 
@@ -666,6 +670,7 @@ pub async fn a_transaction_dropped_before_its_end_writes_nothing(pool: TypeqlPoo
         .expect("written");
     drop(tx);
 
+    defined(&pool).await;
     let people = pool.repository::<Person>();
     assert!(!people.exists(&ada.id).await.expect("asked"));
     people

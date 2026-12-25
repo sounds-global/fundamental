@@ -824,15 +824,21 @@ pub async fn an_entity_is_defined_alone_before_the_relations_whose_roles_it_play
     pool.define_relation::<Marriage>().await.expect("defined");
     pool.define::<Firm>().await.expect("defined after it too");
     let whole = pool.schema().await.expect("the schema");
-    for declared in [
+    let missing: Vec<&str> = [
         "relates employee @card(1..1)",
         "relates hirer @card(1..1)",
         "relates witnesses @card(0..)",
         "owns employment-since @card(1..1)",
-    ] {
-        assert!(whole.contains(declared), "{declared} is missing from {whole}");
-    }
+    ]
+    .into_iter()
+    .filter(|declared| !whole.contains(declared))
+    .collect();
+    assert!(missing.is_empty(), "{missing:?} missing from {whole}");
+    an_employment_is_stored(&pool).await;
+}
 
+/// Stores a worker, a firm and the employment between them, and reads it back.
+async fn an_employment_is_stored(pool: &TypeqlPool) {
     let ada = worker("Ada", None);
     let acme = firm("acme");
     pool.repository::<Worker>()

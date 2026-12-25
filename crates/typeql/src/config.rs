@@ -309,7 +309,11 @@ mod tests {
         }
         for environment in [Environment::Development, Environment::Test] {
             let local = TypeqlConfig::from_settings(&settings, environment);
-            assert_eq!(local.is_tls_enabled(), !cfg!(debug_assertions), "{environment}");
+            assert_eq!(
+                local.is_tls_enabled(),
+                !cfg!(debug_assertions),
+                "{environment}"
+            );
             assert_eq!(local.is_tls_enabled(), !plain_text_allowed(environment));
         }
     }

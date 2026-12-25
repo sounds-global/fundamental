@@ -64,8 +64,8 @@ async fn a_query_of_the_wrong_kind_is_refused_with_the_servers_code_and_ends_not
 
     let rollback = played("a read transaction is rolled back").await;
     assert_eq!(
-        rollback[2], "refused TYPEQL_010 [TSV3] TypeDB error [TSV3]: TSV3",
-        "a server refuses to roll a read transaction back; a pool's own reads only log it"
+        rollback[2], "ok ()",
+        "a server refuses to roll a read transaction back (TSV3), so one is closed instead"
     );
 }
 

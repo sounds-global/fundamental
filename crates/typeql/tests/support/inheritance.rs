@@ -742,7 +742,10 @@ pub async fn a_player_defined_alone_leaves_roles_their_relations_later_specialis
         "sub viewing",
         "sub review",
     ] {
-        assert!(whole.contains(declared), "{declared} is missing from {whole}");
+        assert!(
+            whole.contains(declared),
+            "{declared} is missing from {whole}"
+        );
     }
 
     let rewatchings = pool.relations::<Rewatching>();

@@ -526,7 +526,11 @@ mod listener_and_connection_tests {
         let mut config = deployed();
         config.database.typeql = Some(undeclared.clone());
 
-        let reasons = reasons(&config.validate().expect_err("a plaintext TypeDB connection"));
+        let reasons = reasons(
+            &config
+                .validate()
+                .expect_err("a plaintext TypeDB connection"),
+        );
         assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(reasons[0].contains("`typeql`"), "{reasons:?}");
 

@@ -128,20 +128,21 @@ impl TypeqlDefinition {
         self
     }
 
-    /// Adds the model labelled `model` and its `attributes`, each attribute type once.
     /// Records the roles `model` plays, refusing a relation or role TypeQL cannot name.
     fn plays(&mut self, model: &'static str, plays: &[Plays]) {
-        for played in plays {
-            for label in [played.relation, played.role] {
-                if let Err(refusal) = check_label(label) {
-                    self.refused
-                        .get_or_insert((model, format!("`{label}` cannot be a label: {refusal}")));
-                }
+        let labels = plays
+            .iter()
+            .flat_map(|played| [played.relation, played.role]);
+        for label in labels {
+            if let Err(refusal) = check_label(label) {
+                self.refused
+                    .get_or_insert((model, format!("`{label}` cannot be a label: {refusal}")));
             }
-            self.plays.push(*played);
         }
+        self.plays.extend_from_slice(plays);
     }
 
+    /// Adds the model labelled `model` and its `attributes`, each attribute type once.
     fn attributes(&mut self, model: &'static str, attributes: &[AttributeType]) {
         let labels =
             std::iter::once(model).chain(attributes.iter().map(|attribute| attribute.label));
@@ -207,17 +208,18 @@ impl TypeqlDefinition {
             self.live_functions().await?
         };
         for (name, definition) in &self.functions {
+            // A function the database has as written is left alone.
             match live.get(*name) {
                 None => statements.push(definition.clone()),
-                Some(have) if *have == written(definition) => {
-                    debug!(function = name, "the function is defined as written; left alone");
-                }
-                Some(_) => {
-                    debug!(function = name, "the function's text changed; redefining it");
-                    redefined.push(Query::new(format!("redefine {definition}")));
-                }
+                Some(have) if *have == written(definition) => {}
+                Some(_) => redefined.push(Query::new(format!("redefine {definition}"))),
             }
         }
+        debug!(
+            functions = self.functions.len(),
+            redefined = redefined.len(),
+            "the functions added were compared with the database's"
+        );
         let mut steps: Vec<Query> = define_of(&statements).into_iter().collect();
         steps.extend(redefined);
         Ok(steps)
