@@ -1,0 +1,16 @@
+[package]
+name = "fundamental_typeql_check"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What a TypeQL query must not hold to be sent to TypeDB, read from its parsed form: the one check the Fundamental macros make where a query is written and `fundamental_typeql` makes before one is sent. Support for those two crates."
+
+[lints]
+workspace = true
+
+[dependencies]
+typeql.workspace = true

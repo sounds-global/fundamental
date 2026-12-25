@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Page::id` is of an abstract attribute type, which has no values of its own: give the field the type of one of its subtypes
+  --> tests/compile_fail/no_field_of_an_abstract_attribute_type.rs:12:9
+   |
+12 |     id: Id,
+   |         ^^ evaluation of `_` failed here

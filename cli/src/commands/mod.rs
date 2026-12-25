@@ -95,7 +95,7 @@ pub enum Command {
     /// Work with the native authorization engine (validate a schema, …)
     Authz(AuthzArgs),
 
-    /// Write the key files a project's configuration reads its keyrings from
+    /// Write the key files a project's configuration reads, and reseal encrypted fields after a key rotation
     Keys(KeysArgs),
 
     /// Check each crate's messages: missing translations, stale ones, and unused ones

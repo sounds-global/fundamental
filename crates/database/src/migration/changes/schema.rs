@@ -1,7 +1,9 @@
 //! The [`SchemaChange`] enum over every individual change type.
 
+use fundamental_core::model::sql::SealedColumn;
+
 use super::*;
-use crate::migration::SafetyTier;
+use crate::migration::{SafetyTier, StoredAs};
 
 /// A single schema change.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,14 +115,8 @@ impl SchemaChange {
                 "Drop foreign key '{}' from '{}'",
                 c.constraint_name, c.table_name
             ),
-            Self::AddCheckConstraint(c) => format!(
-                "Add check constraint '{}' to '{}'",
-                c.constraint_name, c.table_name
-            ),
-            Self::DropCheckConstraint(c) => format!(
-                "Drop check constraint '{}' ({}) from '{}'",
-                c.constraint_name, c.expression, c.table_name
-            ),
+            Self::AddCheckConstraint(c) => added_check(c),
+            Self::DropCheckConstraint(c) => dropped_check(c),
             Self::CreateMaterializedView(c) => {
                 format!("Create materialized view '{}'", c.view_name)
             }
@@ -139,5 +135,166 @@ impl SchemaChange {
             Self::ChangeWriter(c) => c.description(),
             Self::ChangePlacement(c) => c.description(),
         }
+    }
+}
+
+/// A check the database lacks: a model's own, or what the framework's says of its column.
+fn added_check(change: &AddCheckConstraintChange) -> String {
+    let table = &change.table_name;
+    match StoredAs::of_check(&change.constraint_name) {
+        Some((StoredAs::Sealed, column)) => unmarked(table, SealedColumn::new(column)),
+        Some((stored, column)) => unrecorded(table, column, stored),
+        None => format!(
+            "Add check constraint '{}' to '{table}'",
+            change.constraint_name
+        ),
+    }
+}
+
+/// A check the models do not declare: a model's own, or what the framework's says of its
+/// column.
+fn dropped_check(change: &DropCheckConstraintChange) -> String {
+    match StoredAs::of_check(&change.constraint_name) {
+        Some((StoredAs::Sealed, column)) => {
+            marked_plain(&change.table_name, SealedColumn::new(column))
+        }
+        Some((_, column)) => left_in_transition(change, column),
+        None => format!(
+            "Drop check constraint '{}' ({}) from '{}'",
+            change.constraint_name, change.expression, change.table_name
+        ),
+    }
+}
+
+/// How the models say a column is in the transition `stored`.
+const fn attribute(stored: StoredAs) -> &'static str {
+    match stored {
+        StoredAs::Unsealing => "unsealing",
+        _ => "sealing",
+    }
+}
+
+/// A column the models convert in place while the database does not record it, as the
+/// statement that does.
+fn unrecorded(table: &str, column: &str, stored: StoredAs) -> String {
+    let check = stored.check(column).map_or_else(String::new, |check| {
+        format!("CONSTRAINT {} CHECK ({})", check.name, check.expression)
+    });
+    format!(
+        "Column '{column}' of '{table}' is `{}` in its model and the database does not record \
+         it; record it with `ALTER TABLE {table} ADD {check};`, which every value passes",
+        attribute(stored)
+    )
+}
+
+/// A column the database records as in transition while its model does not say so, as the
+/// statement that takes the record.
+fn left_in_transition(change: &DropCheckConstraintChange, column: &str) -> String {
+    format!(
+        "Column '{column}' of '{}' is recorded as converted in place and its model does not \
+         say so; its values may be plain or envelopes. Take the record with `ALTER TABLE {} \
+         DROP CONSTRAINT IF EXISTS {};` once they are what the model reads",
+        change.table_name, change.table_name, change.constraint_name
+    )
+}
+
+/// An encrypted column the database holds without its marker, as the statement that gives it.
+fn unmarked(table: &str, marker: SealedColumn<'_>) -> String {
+    format!(
+        "Encrypted column '{}' of '{table}' lacks its marker; give it with `ALTER TABLE {table} \
+         ADD {};`, which the database refuses while a stored value is no envelope",
+        marker.column(),
+        marker.constraint()
+    )
+}
+
+/// A plain column the database holds with the marker of an encrypted one, as the statement
+/// that takes it.
+fn marked_plain(table: &str, marker: SealedColumn<'_>) -> String {
+    format!(
+        "Column '{}' of '{table}' is not encrypted and carries the marker of an encrypted \
+         column; take it with `ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {};`",
+        marker.column(),
+        marker.check_name()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddCheckConstraintChange, DropCheckConstraintChange, SchemaChange};
+    use crate::migration::{SafetyTier, TableCheckConstraint};
+
+    #[test]
+    fn a_marker_the_database_lacks_or_holds_too_many_is_the_statement_that_settles_it() {
+        let marker = TableCheckConstraint::sealed("token");
+        let lacking = SchemaChange::AddCheckConstraint(AddCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: marker.name.clone(),
+            expression: marker.expression.clone(),
+        });
+        assert_eq!(lacking.safety_tier(), SafetyTier::Review);
+        assert_eq!(
+            lacking.description(),
+            "Encrypted column 'token' of 'accounts' lacks its marker; give it with `ALTER TABLE \
+             accounts ADD CONSTRAINT fundamental_sealed_token CHECK (token ~ \
+             '^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"');`, which the database \
+             refuses while a stored value is no envelope"
+        );
+        let left_over = SchemaChange::DropCheckConstraint(DropCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: marker.name,
+            expression: marker.expression,
+        });
+        assert_eq!(left_over.safety_tier(), SafetyTier::Review);
+        assert_eq!(
+            left_over.description(),
+            "Column 'token' of 'accounts' is not encrypted and carries the marker of an \
+             encrypted column; take it with `ALTER TABLE accounts DROP CONSTRAINT IF EXISTS \
+             fundamental_sealed_token;`"
+        );
+    }
+
+    #[test]
+    fn a_transition_the_database_and_the_models_disagree_on_is_described_as_one() {
+        let check = crate::migration::StoredAs::Sealing
+            .check("token")
+            .expect("a check");
+        let unrecorded = SchemaChange::AddCheckConstraint(AddCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: check.name.clone(),
+            expression: check.expression.clone(),
+        });
+        assert_eq!(unrecorded.safety_tier(), SafetyTier::Review);
+        assert_eq!(
+            unrecorded.description(),
+            "Column 'token' of 'accounts' is `sealing` in its model and the database does not \
+             record it; record it with `ALTER TABLE accounts ADD CONSTRAINT \
+             fundamental_sealing_token CHECK (token ~ '^|fundamental-sealing');`, which every \
+             value passes"
+        );
+        let left = SchemaChange::DropCheckConstraint(DropCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: check.name,
+            expression: check.expression,
+        });
+        assert!(
+            left.description()
+                .starts_with("Column 'token' of 'accounts' is recorded as converted in place"),
+            "{}",
+            left.description()
+        );
+    }
+
+    #[test]
+    fn a_declared_check_is_described_as_before() {
+        let added = SchemaChange::AddCheckConstraint(AddCheckConstraintChange {
+            table_name: "accounts".to_owned(),
+            constraint_name: "accounts_kind".to_owned(),
+            expression: "kind <> ''".to_owned(),
+        });
+        assert_eq!(
+            added.description(),
+            "Add check constraint 'accounts_kind' to 'accounts'"
+        );
     }
 }

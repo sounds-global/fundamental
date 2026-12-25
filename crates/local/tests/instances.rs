@@ -117,6 +117,33 @@ fn up_claims_once_and_issues_a_leaf_for_the_instances_own_names() {
 }
 
 #[test]
+fn a_project_that_uses_typedb_names_its_database_and_a_tests_machine_starts_no_node() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let machine =
+        LocalMachine::unmanaged(LocalState::at(dir.path().join("state")), Platform::Linux);
+    let root = dir.path().join("main");
+    fs::create_dir_all(&root).expect("a checkout");
+    fs::write(
+        root.join("fun.toml"),
+        "[project]\nname = \"acme\"\n\n[local]\napexes = [\"acme.test\"]\n\n[apps.main.database.typeql]\naddress = \"localhost:1729\"\ndatabase = \"library\"\ntls = \"disabled\"\nusername = \"admin\"\npassword = \"password\"\n",
+    )
+    .expect("a manifest");
+    let project = LocalProject::load(&root).expect("a project");
+    let named: Vec<&str> = project
+        .typedb()
+        .iter()
+        .map(|store| store.database())
+        .collect();
+    assert_eq!(named, ["library"]);
+
+    let report = machine
+        .up(&project, &main_of(&root), OffsetDateTime::now_utc())
+        .expect("up");
+
+    assert!(report.typedb.is_empty(), "{:?}", report.typedb);
+}
+
+#[test]
 fn a_changed_apex_set_or_a_lost_root_is_refused_until_trust() {
     let dir = tempfile::tempdir().expect("a directory");
     let state = LocalState::at(dir.path().join("state"));

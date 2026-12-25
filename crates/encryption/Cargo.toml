@@ -33,6 +33,7 @@ subtle.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+regex.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }
 tracing-subscriber.workspace = true
 tracing-test.workspace = true

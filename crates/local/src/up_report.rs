@@ -1,4 +1,4 @@
-use crate::{InstanceFacts, LocalError};
+use crate::{InstanceFacts, LocalError, TypedbStore};
 
 /// What `up` did, and what is still missing for a browser to reach the instance.
 #[derive(Debug)]
@@ -9,6 +9,9 @@ pub struct UpReport {
     pub issued: bool,
     /// Whether this run minted the project's root.
     pub minted: bool,
+    /// The TypeDB databases the machine's node now holds for the project; empty when the project
+    /// does not use TypeDB.
+    pub typedb: Vec<TypedbStore>,
     /// What a browser still lacks: the route (`LOCAL_004`), the trust (`LOCAL_005`), or why the stores could not be asked.
     pub warnings: Vec<LocalError>,
 }

@@ -5,6 +5,7 @@ mod counter;
 mod cql_ext;
 mod rate_limit;
 mod rate_limit_decision;
+mod reseal;
 mod wrapper;
 
 pub use counter::CounterOps;

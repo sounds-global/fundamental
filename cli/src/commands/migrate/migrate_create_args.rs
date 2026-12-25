@@ -9,7 +9,7 @@ pub(crate) struct MigrateCreateArgs {
     /// The app to create the migration under.
     #[arg(long, default_value = "main")]
     pub app: String,
-    /// The database engine subdirectory, e.g. `sql` or `cql`.
+    /// The database engine subdirectory, e.g. `sql` or `cql`; `typeql` writes one forward-only file
     #[arg(long, default_value = "sql")]
     pub engine: String,
 }

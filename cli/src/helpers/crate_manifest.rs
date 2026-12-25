@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{
-    Array, DocumentMut, InlineTable, Item, Key, RawString, Table, TableLike, Value, table, value,
+    Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, RawString, Table, TableLike, Value,
+    table, value,
 };
 use tracing::{debug, instrument, warn};
 
@@ -474,8 +475,101 @@ impl CrateManifest {
         &self.path
     }
 
+    /// Declares the target `name` at `path` in the `[[<kind>]]` list (`bin`, `test`), built
+    /// only with `required_features`. One of that name is kept as it is. Whether it was added.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the manifest's `kind` entry is not a list of tables.
+    pub(crate) fn ensure_target(
+        &mut self,
+        kind: &str,
+        name: &str,
+        path: &str,
+        required_features: &[&str],
+    ) -> Result<bool, CliError> {
+        let file = self.path.clone();
+        let targets = self
+            .doc
+            .entry(kind)
+            .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| not_a_table(kind, &file))?;
+        let declared = targets
+            .iter()
+            .any(|target| target.get("name").and_then(Item::as_str) == Some(name));
+        if !declared {
+            targets.push(target_table(name, path, required_features));
+        }
+        debug!(
+            kind,
+            name,
+            added = !declared,
+            "the manifest declares the target"
+        );
+        Ok(!declared)
+    }
+
+    /// Ensures `[dev-dependencies]` takes `name` with each of `features`: one already there
+    /// gains the features it lacks; a new one comes from where `[dependencies]` takes `name`,
+    /// else from the workspace when `from_workspace`, else at `version`.
+    ///
+    /// # Errors
+    /// [`CliError::TomlParse`] when the crate's `dev-dependencies` entry is not a table, or its
+    /// `name` entry is neither a table nor a version string.
+    #[instrument(skip(self), fields(path = %self.path.display()))]
+    pub(crate) fn ensure_dev_dependency(
+        &mut self,
+        name: &str,
+        features: &[&str],
+        from_workspace: bool,
+        version: &str,
+    ) -> Result<(), CliError> {
+        let file = self.path.clone();
+        let source = self.dependency_source(name).unwrap_or_else(|| {
+            let mut inline = InlineTable::new();
+            if from_workspace {
+                inline.insert("workspace", Value::from(true));
+            } else {
+                inline.insert("version", Value::from(version));
+            }
+            inline
+        });
+        let item = self
+            .doc
+            .entry("dev-dependencies")
+            .or_insert_with(table)
+            .as_table_mut()
+            .ok_or_else(|| not_a_table("dev-dependencies", &file))?
+            .entry(name)
+            .or_insert_with(|| value(Value::InlineTable(source)));
+        let list = dependency_features_mut(item).ok_or_else(|| CliError::TomlParse {
+            path: file.display().to_string(),
+            reason: format!("dev-dependency `{name}` is not a table or string"),
+        })?;
+        let lacking: Vec<&str> = features
+            .iter()
+            .copied()
+            .filter(|feature| !list.iter().any(|listed| listed.as_str() == Some(feature)))
+            .collect();
+        list.extend(lacking);
+        Ok(())
+    }
+
+    /// Where `[dependencies]` takes `name` from, as the keys of its entry that are not about
+    /// features: `None` when it does not take it, or takes it as a bare version.
+    fn dependency_source(&self, name: &str) -> Option<InlineTable> {
+        let entry = self.doc.get("dependencies")?.get(name)?.as_table_like()?;
+        let mut source = InlineTable::new();
+        for (key, item) in entry.iter() {
+            let about_features = matches!(key, "features" | "optional" | "default-features");
+            if let (false, Some(value)) = (about_features, item.as_value()) {
+                source.insert(key, value.clone());
+            }
+        }
+        Some(source)
+    }
+
     /// The manifest's text as [`Self::save`] would write it.
-    #[cfg(test)]
     pub(crate) fn text(&self) -> String {
         self.doc.to_string()
     }
@@ -745,6 +839,19 @@ fn off_wasm_key() -> Key {
 
 /// The `features` list of the dependency `item`, created when absent; a version string is first
 /// promoted to a table. `None` when the dependency is neither.
+/// A `[[bin]]` or `[[test]]` entry: the target `name` at `path`, built only with
+/// `required_features` when it names any.
+fn target_table(name: &str, path: &str, required_features: &[&str]) -> Table {
+    let mut target = Table::new();
+    target.insert("name", value(name));
+    target.insert("path", value(path));
+    if !required_features.is_empty() {
+        let features: Array = required_features.iter().copied().collect();
+        target.insert("required-features", value(Value::Array(features)));
+    }
+    target
+}
+
 fn dependency_features_mut(item: &mut Item) -> Option<&mut Array> {
     if let Some(version) = item.as_str() {
         let mut inline = InlineTable::new();
@@ -848,6 +955,63 @@ mod tests {
         let (_t, m) =
             manifest_with("[dependencies]\nserde = \"1\"\ndomain_shop = { workspace = true }\n");
         assert_eq!(m.dependency_names(), ["serde", "domain_shop"]);
+    }
+
+    #[test]
+    fn a_target_is_declared_once_with_the_features_it_needs() {
+        let (_dir, mut m) = manifest_with("[package]\nname = \"app\"\n");
+        assert!(
+            m.ensure_target("bin", "migrate", "src/bin/migrate.rs", &["ssr"])
+                .unwrap()
+        );
+        assert!(
+            !m.ensure_target("bin", "migrate", "src/bin/migrate.rs", &["ssr"])
+                .unwrap()
+        );
+        assert_eq!(
+            m.text(),
+            "[package]\nname = \"app\"\n\n[[bin]]\nname = \"migrate\"\npath = \"src/bin/migrate.rs\"\nrequired-features = [\"ssr\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_target_list_that_is_no_list_of_tables_is_refused() {
+        let (_dir, mut m) = manifest_with("bin = 1\n");
+        let err = m
+            .ensure_target("bin", "migrate", "src/bin/migrate.rs", &[])
+            .unwrap_err();
+        assert!(matches!(err, CliError::TomlParse { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_dev_dependency_comes_from_where_the_crate_already_takes_it() {
+        let (_dir, mut m) = manifest_with(
+            "[dependencies]\nfundamental = { workspace = true, features = [\"model\"] }\n",
+        );
+        m.ensure_dev_dependency("fundamental", &["typeql-memory"], false, "1")
+            .unwrap();
+        m.ensure_dev_dependency("tokio", &["rt-multi-thread", "macros"], true, "1")
+            .unwrap();
+        let text = m.text();
+        assert!(
+            text.contains(
+                "[dev-dependencies]\nfundamental = { workspace = true, features = [\"typeql-memory\"] }\ntokio = { workspace = true, features = [\"rt-multi-thread\", \"macros\"] }\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_dev_dependency_already_there_gains_only_the_features_it_lacks() {
+        let (_dir, mut m) = manifest_with(
+            "[dev-dependencies]\ntokio = { version = \"1\", features = [\"macros\"] }\n",
+        );
+        m.ensure_dev_dependency("tokio", &["rt-multi-thread", "macros"], true, "1")
+            .unwrap();
+        assert_eq!(
+            m.text(),
+            "[dev-dependencies]\ntokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }\n"
+        );
     }
 
     #[test]

@@ -1,0 +1,45 @@
+error: `$d_w` is the name `alive($w)` gives a deleted player of a relation: use another
+  --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:24:9
+   |
+24 | fn kept(d_w: &Author) -> Stream<Authorship> {
+   |         ^^^
+
+error: `$d_w` is the name `alive($w)` gives a deleted player of a relation: use another
+  --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:32:13
+   |
+32 |     let _ = typeql! { match $w isa {Authorship}, links ($d_w); {Authorship::alive($w)}; };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: what a soft delete asks of a variable is written `{Type::alive($v)}` or `{Type::deleted($v)}`: a model, and one variable
+  --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:33:46
+   |
+33 |     let _ = typeql! { match $a isa {Author}; {Author::living($a)}; };
+   |                                              ^
+
+error: what a soft delete asks of a variable is written `{Type::alive($v)}` or `{Type::deleted($v)}`: a model, and one variable
+  --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:34:46
+   |
+34 |     let _ = typeql! { match $a isa {Author}; {Author::alive($a, $b)}; };
+   |                                              ^
+
+error: this is not TypeQL: [TQL03] TypeQL Error: There is a syntax error
+       parsing error: expected identifier
+       Near 1:19:
+       --> match $a isa not { $a has fundamental_label_0 $_; };
+                              ^
+  --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:35:13
+   |
+35 |     let _ = typeql! { match $a isa {Author::alive($a)}; };
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: unused import: `fundamental::typeql::Stream`
+ --> tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs:6:5
+  |
+6 | use fundamental::typeql::Stream;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

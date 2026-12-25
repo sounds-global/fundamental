@@ -45,6 +45,25 @@ pub enum GenerateError {
         /// What, and what to declare.
         undeclared: Vec<UndeclaredChange>,
     },
+    /// A stored column became encrypted, or stopped being encrypted, under the name it had
+    /// ([`RESEALED`](Self::RESEALED)): what is stored in it is not what the models would read.
+    /// Nothing is generated, and no declaration lets it through.
+    Resealed {
+        /// The owner.
+        owner: &'static str,
+        /// Each column, and how its values move instead.
+        columns: Vec<UndeclaredChange>,
+    },
+    /// What a table's ciphertexts are sealed to changed ([`REBOUND`](Self::REBOUND)): a bound
+    /// column retired, renamed, added with values or made `unbound`, or the reverse. No stored
+    /// value would open again. Nothing is generated; the rows are rebound first
+    /// (`#[model(rebinding)]`).
+    Rebound {
+        /// The owner.
+        owner: &'static str,
+        /// Each table, what changed and how its rows are rebound.
+        tables: Vec<UndeclaredChange>,
+    },
     /// A file makes a role without looking it up in `pg_roles` first, which a migrator without
     /// `CREATEROLE` cannot run.
     RoleNotLookedUp {
@@ -157,15 +176,8 @@ impl std::fmt::Display for GenerateError {
                  generate <name>` to write:\n{}",
                 statements.join("\n")
             ),
-            Self::Refused { owner, undeclared } => {
-                write!(
-                    f,
-                    "{owner}: the models change what is not generated without saying so:"
-                )?;
-                for change in undeclared {
-                    write!(f, "\n  {}: {}", change.table, change.reason)?;
-                }
-                Ok(())
+            Self::Refused { .. } | Self::Resealed { .. } | Self::Rebound { .. } => {
+                self.fmt_refusal(f)
             }
             Self::RoleNotLookedUp { .. }
             | Self::NeedsNoCreaterole { .. }
@@ -198,6 +210,77 @@ impl std::fmt::Display for GenerateError {
 impl std::error::Error for GenerateError {}
 
 impl GenerateError {
+    /// The code of [`Resealed`](Self::Resealed), as its message carries it.
+    pub const RESEALED: &'static str = "MIGRATE_025";
+
+    /// The code the generated migration that ends a column's sealing in place
+    /// (`#[model(sealing)]` removed) refuses with while the column still holds a plain value.
+    pub const STILL_PLAIN: &'static str = "MIGRATE_026";
+
+    /// The code the generated migration that ends a column's unsealing in place
+    /// (`#[model(unsealing)]` removed) refuses with while the column still holds an envelope.
+    pub const STILL_SEALED: &'static str = "MIGRATE_027";
+
+    /// The code of [`Rebound`](Self::Rebound), as its message carries it.
+    pub const REBOUND: &'static str = "MIGRATE_028";
+
+    /// The code the generated migration that ends a table's rebinding
+    /// (`#[model(rebinding)]` removed) refuses with while a row is still sealed to the
+    /// binding before.
+    pub const STILL_BOUND: &'static str = "MIGRATE_029";
+
+    /// What refuses `undeclared`: [`Resealed`](Self::Resealed) when each is a column that
+    /// changed whether it is encrypted, [`Rebound`](Self::Rebound) when each is a table whose
+    /// binding changed, [`Refused`](Self::Refused) for any other.
+    pub(super) fn refusal(owner: &'static str, undeclared: Vec<UndeclaredChange>) -> Self {
+        if undeclared.iter().all(|change| change.resealed) {
+            Self::Resealed {
+                owner,
+                columns: undeclared,
+            }
+        } else if undeclared.iter().all(|change| change.rebound) {
+            Self::Rebound {
+                owner,
+                tables: undeclared,
+            }
+        } else {
+            Self::Refused { owner, undeclared }
+        }
+    }
+
+    fn fmt_refusal(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let changes = match self {
+            Self::Refused { owner, undeclared } => {
+                write!(
+                    f,
+                    "{owner}: the models change what is not generated without saying so:"
+                )?;
+                undeclared
+            }
+            Self::Resealed { owner, columns } => {
+                write!(
+                    f,
+                    "{owner}: {}: the models change whether a stored column is encrypted:",
+                    Self::RESEALED
+                )?;
+                columns
+            }
+            Self::Rebound { owner, tables } => {
+                write!(
+                    f,
+                    "{owner}: {}: the models change what stored ciphertexts are sealed to:",
+                    Self::REBOUND
+                )?;
+                tables
+            }
+            _ => return Ok(()),
+        };
+        for change in changes {
+            write!(f, "\n  {}: {}", change.table, change.reason)?;
+        }
+        Ok(())
+    }
+
     fn fmt_file(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RoleNotLookedUp {
@@ -359,7 +442,8 @@ fn committed(set: &EmbeddedMigrations) -> Result<Snapshot, GenerateError> {
         return Err(GenerateError::Stale { owner: set.owner() });
     }
     let snapshot = Snapshot::from_file(generated.snapshot).map_err(GenerateError::Unreadable)?;
-    if snapshot == Snapshot::default() && !set.migrations().is_empty() {
+    let empty = snapshot.tables.is_empty() && snapshot.parent.is_none();
+    if empty && !set.migrations().is_empty() {
         return Err(GenerateError::NoSnapshot { owner: set.owner() });
     }
     if snapshot.parent != last_hash(set) || shares_a_number(set) {
@@ -480,10 +564,7 @@ pub fn check(set: &EmbeddedMigrations) -> Result<(), GenerateError> {
             owner: set.owner(),
             statements,
         }),
-        Err(undeclared) => Err(GenerateError::Refused {
-            owner: set.owner(),
-            undeclared,
-        }),
+        Err(undeclared) => Err(GenerateError::refusal(set.owner(), undeclared)),
     }
 }
 
@@ -494,13 +575,8 @@ pub fn check(set: &EmbeddedMigrations) -> Result<(), GenerateError> {
 /// snapshot or a file that could not be written.
 pub fn write_next(set: &EmbeddedMigrations, name: &str) -> Result<PathBuf, GenerateError> {
     let before = committed(set)?;
-    let statements =
-        next_statements(&before, &models(set, None), &lints_of(set)?).map_err(|undeclared| {
-            GenerateError::Refused {
-                owner: set.owner(),
-                undeclared,
-            }
-        })?;
+    let statements = next_statements(&before, &models(set, None), &lints_of(set)?)
+        .map_err(|undeclared| GenerateError::refusal(set.owner(), undeclared))?;
     if statements.is_empty() {
         return Err(GenerateError::NothingToWrite { owner: set.owner() });
     }

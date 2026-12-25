@@ -1,0 +1,94 @@
+error[E0277]: an encrypted field cannot be compared, searched or sorted by in a query
+  --> tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs:20:31
+   |
+20 |     let _ = patient.diagnosis.eq("flu");
+   |                               ^^ stored as ciphertext
+   |
+   = help: the trait `Plaintext` is not implemented for `EncryptedField<Secret<std::string::String>>`
+   = note: TypeDB holds only the ciphertext of an encrypted field, and a new one each time it is written, so no query can read, match or order its value. Filter on another field, or read the instances and compare in the application. An optional encrypted field can be asked `is_some()` and `is_none()`.
+note: required by a bound in `EncryptedField::<T>::eq`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/sealed_handle.rs
+   |
+   |             @comparing $field; eq, ne, gt, gte, lt, lte, one_of, contains, starts_with, like
+   |                                -- required by a bound in this associated function
+...
+   |                     Self: Plaintext,
+   |                           ^^^^^^^^^ required by this bound in `EncryptedField::<T>::eq`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/encrypted_field.rs
+   |
+   | sealed_handle!(EncryptedField);
+   | ------------------------------ in this macro invocation
+   = note: this error originates in the macro `sealed_handle` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: an encrypted field cannot be compared, searched or sorted by in a query
+  --> tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs:21:31
+   |
+21 |     let _ = patient.insurance.contains("INS");
+   |                               ^^^^^^^^ stored as ciphertext
+   |
+   = help: the trait `Plaintext` is not implemented for `OptionalEncryptedField<Secret<std::string::String>>`
+   = note: TypeDB holds only the ciphertext of an encrypted field, and a new one each time it is written, so no query can read, match or order its value. Filter on another field, or read the instances and compare in the application. An optional encrypted field can be asked `is_some()` and `is_none()`.
+note: required by a bound in `OptionalEncryptedField::<T>::contains`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/sealed_handle.rs
+   |
+   |             @comparing $field; eq, ne, gt, gte, lt, lte, one_of, contains, starts_with, like
+   |                                                                  -------- required by a bound in this associated function
+...
+   |                     Self: Plaintext,
+   |                           ^^^^^^^^^ required by this bound in `OptionalEncryptedField::<T>::contains`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/optional_encrypted_field.rs
+   |
+   | sealed_handle!(OptionalEncryptedField);
+   | -------------------------------------- in this macro invocation
+   = note: this error originates in the macro `sealed_handle` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: an encrypted field cannot be compared, searched or sorted by in a query
+  --> tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs:22:31
+   |
+22 |     let _ = patient.diagnosis.asc();
+   |                               ^^^ stored as ciphertext
+   |
+   = help: the trait `Plaintext` is not implemented for `EncryptedField<Secret<std::string::String>>`
+   = note: TypeDB holds only the ciphertext of an encrypted field, and a new one each time it is written, so no query can read, match or order its value. Filter on another field, or read the instances and compare in the application. An optional encrypted field can be asked `is_some()` and `is_none()`.
+note: required by a bound in `EncryptedField::<T>::asc`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/sealed_handle.rs
+   |
+   |             @sorting $field; asc, desc
+   |                              --- required by a bound in this associated function
+...
+   |                     Self: Plaintext,
+   |                           ^^^^^^^^^ required by this bound in `EncryptedField::<T>::asc`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/encrypted_field.rs
+   |
+   | sealed_handle!(EncryptedField);
+   | ------------------------------ in this macro invocation
+   = note: this error originates in the macro `sealed_handle` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `OptionalEncryptedField<Secret<std::string::String>>` cannot key a group
+  --> tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs:23:11
+   |
+23 |     keyed(&patient.insurance);
+   |     ----- ^^^^^^^^^^^^^^^^^^ not a single-valued field
+   |     |
+   |     required by a bound introduced by this call
+   |
+   = help: the trait `GroupKey` is not implemented for `OptionalEncryptedField<Secret<std::string::String>>`
+   = note: `group_by` takes a reference to a required or an optional field of the handle, as `|p| &p.city`. A set field cannot key a group, and neither can an encrypted field, whose value TypeDB cannot read.
+help: the following other types implement trait `GroupKey`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/field.rs
+   |
+   | impl<T: OwnedField> GroupKey for Field<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `fundamental_core::model::typeql::query::Field<T>`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/optional_field.rs
+   |
+   | impl<T: OwnedField> GroupKey for OptionalField<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OptionalField<T>`
+note: required by a bound in `keyed`
+  --> tests/compile_fail/no_query_on_the_value_of_an_encrypted_field.rs:16:13
+   |
+16 | fn keyed<K: GroupKey>(_key: &K) {}
+   |             ^^^^^^^^ required by this bound in `keyed`

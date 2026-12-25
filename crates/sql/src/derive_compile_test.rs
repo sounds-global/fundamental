@@ -467,6 +467,129 @@ fn a_model_says_what_it_renamed_and_retired() {
     assert_eq!(table.retired.checks, ["moved_articles_body"]);
 }
 
+#[test]
+fn every_encrypted_column_carries_its_marker_and_a_plain_one_none() {
+    use fundamental_core::model::SqlDb;
+    use fundamental_db::migration::{ModelSchema, TableCheckConstraint};
+
+    let table = <SecretRow as ModelSchema<SqlDb>>::table_schema();
+    let mut marked: Vec<&str> = table
+        .check_constraints
+        .values()
+        .filter_map(TableCheckConstraint::sealed_column)
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, ["profile", "recovery_key", "ssn", "token"]);
+    assert_eq!(table.check_constraints.len(), 4, "and no other check");
+    assert_eq!(
+        table.check_constraints["fundamental_sealed_ssn"].expression,
+        "ssn ~ '^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"'"
+    );
+
+    let ddl = SecretRow::create_table_sql();
+    for column in marked {
+        let marker = format!("CONSTRAINT fundamental_sealed_{column} CHECK ({column} ~ '");
+        assert!(ddl.contains(&marker), "{ddl}");
+    }
+
+    let plain = <Widget as ModelSchema<SqlDb>>::table_schema();
+    assert!(plain.check_constraints.is_empty(), "{plain:?}");
+    assert!(!Widget::create_table_sql().contains("fundamental_sealed_"));
+}
+
+/// A model with a column converted in place each way.
+#[derive(Clone, Model)]
+#[model(sql, table = "moving_rows")]
+struct MovingRow {
+    #[model(id)]
+    id: uuid::Uuid,
+    #[model(encrypted = "pii", sealing)]
+    being_sealed: SecretString,
+    #[model(unsealing)]
+    being_unsealed: Option<String>,
+    #[model(encrypted = "pii")]
+    sealed: SecretString,
+}
+
+#[test]
+fn a_column_converted_in_place_carries_the_check_that_records_its_transition() {
+    use fundamental_core::Model;
+    use fundamental_core::model::SqlDb;
+    use fundamental_db::migration::{ModelSchema, StoredAs};
+
+    let table = <MovingRow as ModelSchema<SqlDb>>::table_schema();
+    let stored =
+        |column: &str| StoredAs::of(column, |check| table.check_constraints.contains_key(check));
+    assert_eq!(stored("being_sealed"), StoredAs::Sealing);
+    assert_eq!(stored("being_unsealed"), StoredAs::Unsealing);
+    assert_eq!(stored("sealed"), StoredAs::Sealed);
+    assert_eq!(stored("id"), StoredAs::Plain);
+    assert_eq!(table.check_constraints.len(), 3, "{table:?}");
+
+    assert_eq!(<MovingRow as Model>::sealing_columns(), &["being_sealed"]);
+    assert_eq!(
+        <MovingRow as Model>::unsealing_columns(),
+        &["being_unsealed"]
+    );
+    assert_eq!(<MovingRow as Model>::row_bound_columns(), &["id"]);
+    let ddl = MovingRow::create_table_sql();
+    for check in [
+        "CONSTRAINT fundamental_sealing_being_sealed CHECK (being_sealed ~ '^|fundamental-sealing')",
+        "CONSTRAINT fundamental_unsealing_being_unsealed CHECK (being_unsealed ~ \
+         '^|fundamental-unsealing')",
+        "CONSTRAINT fundamental_sealed_sealed CHECK (sealed ~ ",
+    ] {
+        assert!(ddl.contains(check), "{ddl}");
+    }
+}
+
+/// A model whose `region` is leaving what its token is sealed to, and whose `plan` enters it.
+#[derive(Clone, Model)]
+#[model(sql, table = "rebound_rows")]
+struct ReboundRow {
+    #[model(id)]
+    id: uuid::Uuid,
+    #[model(unbound, rebinding)]
+    region: String,
+    #[model(rebinding)]
+    plan: Option<String>,
+    #[model(unbound)]
+    seen: i64,
+    #[model(encrypted = "pii")]
+    token: SecretString,
+}
+
+#[test]
+fn a_model_that_is_rebinding_records_both_bindings_and_the_check_of_the_new_one() {
+    use fundamental_core::Model;
+    use fundamental_core::model::SqlDb;
+    use fundamental_core::model::sql::Rebinding;
+    use fundamental_db::migration::ModelSchema;
+
+    let table = <ReboundRow as ModelSchema<SqlDb>>::table_schema();
+    let listed = |columns: &Option<std::collections::BTreeSet<String>>| {
+        let columns = columns.clone().unwrap_or_default();
+        columns.into_iter().collect::<Vec<_>>().join(",")
+    };
+    assert_eq!(listed(&table.bound), "id,plan");
+    assert_eq!(listed(&table.bound_before), "id,region");
+    let id = Rebinding::id("rebound_rows", &["id", "plan"]);
+    assert_eq!(<ReboundRow as Model>::rebinding(), Some(id.as_str()));
+    let check = Rebinding::check_name(&id);
+    assert_eq!(table.check_constraints[&check].expression, "true");
+    let ddl = ReboundRow::create_table_sql();
+    assert!(
+        ddl.contains(&format!("CONSTRAINT {check} CHECK (true)")),
+        "{ddl}"
+    );
+
+    let settled = <MovingRow as ModelSchema<SqlDb>>::table_schema();
+    assert_eq!(listed(&settled.bound), "id");
+    assert_eq!(settled.bound_before, None);
+    assert_eq!(<MovingRow as Model>::rebinding(), None);
+    assert_eq!(<Widget as ModelSchema<SqlDb>>::table_schema().bound, None);
+}
+
 /// A customer whose code is unique per issuer, as a hand-written `CONSTRAINT … UNIQUE` made it.
 #[derive(Clone, Model)]
 #[model(

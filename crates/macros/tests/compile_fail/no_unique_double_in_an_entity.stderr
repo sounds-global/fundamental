@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: TypeDB cannot key or make unique a `double`: `Reading::value` is one
+  --> tests/compile_fail/no_unique_double_in_an_entity.rs:10:12
+   |
+10 |     value: f64,
+   |            ^^^ evaluation of `_` failed here

@@ -1,0 +1,23 @@
+error: `domain` and `connection` both name the connection the model is stored through: keep one
+  --> tests/compile_fail/no_domain_beside_a_connection.rs:17:41
+   |
+17 | #[entity(domain = "graph", connection = Graph)]
+   |                                         ^^^^^
+
+error: `retired` on an entity takes owns = ["attribute-label", …]: the labels the type had and gave up on purpose
+  --> tests/compile_fail/no_domain_beside_a_connection.rs:32:18
+   |
+32 | #[entity(retired(roles = ["witness"]))]
+   |                  ^^^^^
+
+error: `Old Name` cannot be a TypeQL label: a label holds ASCII letters, digits, `_` and `-` only, not ` `; name it with `name = "…"`
+  --> tests/compile_fail/no_domain_beside_a_connection.rs:39:16
+   |
+39 | #[entity(was = "Old Name")]
+   |                ^^^^^^^^^^
+
+error[E0080]: evaluation panicked: `was` says what an attribute type of `Person`'s own was called, and `Person::email` is stored under its type's shared one: write `#[attribute(was = "…")]` on that type
+  --> tests/compile_fail/no_domain_beside_a_connection.rs:27:20
+   |
+27 |     #[entity(was = "mail")]
+   |                    ^^^^^^ evaluation of `_` failed here

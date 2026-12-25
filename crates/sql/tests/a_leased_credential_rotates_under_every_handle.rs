@@ -9,6 +9,7 @@ use fundamental_config::settings::{
 use fundamental_core::Environment;
 use fundamental_core::Error as _;
 use fundamental_core::secrets::InMemorySecret;
+use fundamental_db::ConnectionPool;
 use fundamental_secrets::{SecretError, VaultClient, spawn_db_lease_renewer};
 use fundamental_sql::sqlx::Row;
 use fundamental_sql::{SqlConfig, SqlConnections, SqlPool};
@@ -204,6 +205,43 @@ async fn a_handle_taken_before_the_rotation_serves_on_the_new_credential() {
     assert!(logs_contain(
         "vault db lease is near its maximum TTL; rotating before it expires"
     ));
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_pool_held_without_its_registry_is_rotated_and_revokes_its_credential_when_closed() {
+    let engine = Engine::up().await;
+    let connections = SqlConnections::from_settings(
+        &engine.settings(),
+        Environment::Development,
+        Some(&engine.root),
+    )
+    .await
+    .expect("the registry connects on a leased credential");
+    let pool = connections
+        .pool_for_domain("default")
+        .expect("the default pool");
+    drop(connections);
+    let first = current_user(&pool).await;
+
+    eventually(
+        "a rotation reaching the pool that outlived its registry",
+        || {
+            let pool = pool.clone();
+            let first = first.clone();
+            async move { current_user(&pool).await != first }
+        },
+    )
+    .await;
+    let rotated = current_user(&pool).await;
+
+    ConnectionPool::close(&pool).await;
+
+    assert!(logs_contain("the credential in use at shutdown"));
+    assert!(
+        !engine.roles().await.contains(&rotated),
+        "closing the pool revokes the credential it ran on"
+    );
 }
 
 #[tokio::test]

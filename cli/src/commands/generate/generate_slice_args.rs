@@ -7,7 +7,8 @@ pub(crate) struct GenerateSliceArgs {
     /// The slice name, a Rust identifier such as `mine`; its PascalCase names the marker and model
     pub name: String,
 
-    /// The backend the example model targets, `sql` or `cql` (default: from `fun.toml`)
+    /// The backend the example model targets, `sql` or `cql` (default: from `fun.toml`); TypeDB
+    /// stores no slice
     #[arg(long)]
     pub db: Option<String>,
 

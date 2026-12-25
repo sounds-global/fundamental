@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `Viewing::viewer` may hold a number of players that `Interaction::subject` may not, and its players count as that role's: give it the shape of the supertype's field, or a narrower one (bare where that one is an `Option` or a set, an `Option` where it is a set)
+  --> tests/compile_fail/no_role_wider_than_the_one_it_specialises.rs:31:44
+   |
+31 |     #[relation(role(Person), specialises = Interaction::subject)]
+   |                                            ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `Robot` cannot play `Listening::listener`: a role that specialises `Interaction::subject` is played by that role's player or a subtype of it. Name one in `role(...)`
+  --> tests/compile_fail/no_role_wider_than_the_one_it_specialises.rs:39:43
+   |
+39 |     #[relation(role(Robot), specialises = Interaction::subject)]
+   |                                           ^^^^^^^^^^^ evaluation of `_` failed here

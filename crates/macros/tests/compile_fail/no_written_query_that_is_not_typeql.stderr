@@ -1,0 +1,16 @@
+error: this is not TypeQL: [TQL03] TypeQL Error: There is a syntax error
+       parsing error: expected list_index, PLUS, MINUS, TIMES, DIVIDE, POWER, or MODULO
+       Near 2:0:
+           match $p isa person, has name $n
+       --> select $p;
+           ^
+ --> tests/compile_fail/no_written_query_that_is_not_typeql.rs:6:13
+  |
+6 |       let _ = typeql! {
+  |  _____________^
+7 | |         match $p isa person, has name $n
+8 | |         select $p;
+9 | |     };
+  | |_____^
+  |
+  = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -1,14 +1,16 @@
 //! The [`ConnectionPool`] trait abstracting over backend pool implementations.
 
 use super::PoolStatus;
-use crate::{DatabaseResult, Transactional};
+use crate::DatabaseResult;
 use fundamental_core::model::Database;
 
 /// A database connection pool.
 ///
-/// Repository access lives on the concrete pools (`SqlPool::repository<M>()`), because the
-/// bounds cannot be expressed on this trait.
-pub trait ConnectionPool<D>: Transactional<D> + Send + Sync + Clone
+/// What every engine's pool can do: open, report, close and say whether it is reachable.
+/// Transactions are a capability of their own, [`Transactional`](crate::Transactional), so an
+/// engine without them still has a pool. Repository access lives on the concrete pools
+/// (`SqlPool::repository<M>()`), because the bounds cannot be expressed on this trait.
+pub trait ConnectionPool<D>: Send + Sync + Clone
 where
     D: Database,
 {
@@ -28,7 +30,4 @@ where
     ///
     /// Runs a trivial query.
     fn health_check(&self) -> impl Future<Output = DatabaseResult<()>> + Send;
-
-    /// Resizes the pool to have at least `min` idle connections.
-    fn resize(&self, min: u32, max: u32) -> impl Future<Output = DatabaseResult<()>> + Send;
 }

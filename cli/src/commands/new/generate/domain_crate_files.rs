@@ -8,6 +8,7 @@ use super::ProjectPlan;
 use super::scaffold_files::ScaffoldFiles;
 use super::templates::{domain_cargo_toml, domain_lib_rs};
 use crate::helpers::{DomainContentHome, DomainMessages, DomainModule};
+use crate::typedb::ModelRegistry;
 
 /// Adds the files of the plan's scaffolded domain crate under the workspace `root` to `files`,
 /// holding the plan's contents, as `fun new` and `fun add domain` both write them.
@@ -34,6 +35,8 @@ pub(super) fn domain_crate_files(plan: &ProjectPlan, root: &Path, files: &mut Sc
 /// Adds the files `module` starts with in the domain crate at `domain` to `files`, as the plan's
 /// [`ScaffoldedContents::module_files`](crate::helpers::ScaffoldedContents::module_files) gives
 /// them: the worker's sample for the events of a plan with a worker, the module's stub otherwise.
+/// The models of a plan that wires TypeDB also start with their [`ModelRegistry`], declared in
+/// their `mod.rs`.
 fn module_files(
     plan: &ProjectPlan,
     domain: &Path,
@@ -41,7 +44,22 @@ fn module_files(
     files: &mut ScaffoldFiles,
 ) {
     let dir = domain.join("src").join(module.name());
+    let registry = module == DomainModule::Models && plan.has_typedb_registry();
     for (name, source) in plan.contents.module_files(module) {
-        files.text(dir.join(name), source);
+        if registry && name == "mod.rs" {
+            files.text(
+                dir.join(name),
+                format!("{source}{}", ModelRegistry::declaration()),
+            );
+        } else {
+            files.text(dir.join(name), source);
+        }
+    }
+    if registry {
+        debug!("the plan wires TypeDB: the models start with their registry");
+        files.text(
+            dir.join(format!("{}.rs", ModelRegistry::MODULE)),
+            ModelRegistry::empty().text(),
+        );
     }
 }

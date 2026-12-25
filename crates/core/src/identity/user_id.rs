@@ -44,6 +44,10 @@ impl Identifier for UserId {
     }
 }
 
+impl crate::model::typeql::ValueNewtype for UserId {
+    type Inner = <Self as Identifier>::Inner;
+}
+
 impl From<String> for UserId {
     fn from(inner: String) -> Self {
         Self(inner)

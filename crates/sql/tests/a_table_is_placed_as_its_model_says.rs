@@ -37,7 +37,8 @@ async fn a_table_out_of_colocation_is_split_and_written_as_its_model_says() {
         .await
     {
         assert!(
-            error.to_string().contains("already exists"),
+            // The engine's words are in the cause, not in the public message.
+            format!("{error:?}").contains("already exists"),
             "a colocated database: {error:?}"
         );
     }

@@ -91,19 +91,7 @@ mod tests {
         }
     }
 
-    impl TransactionScope<TestDb> for FakeTx {
-        async fn savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-
-        async fn rollback_to_savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-
-        async fn release_savepoint(&mut self, _name: &str) -> DatabaseResult<()> {
-            Ok(())
-        }
-    }
+    impl TransactionScope<TestDb> for FakeTx {}
 
     #[derive(Default)]
     struct FakePool {
@@ -113,6 +101,7 @@ mod tests {
 
     impl Transactional<TestDb> for FakePool {
         type Transaction = FakeTx;
+        type Isolation = IsolationLevel;
 
         async fn begin_with(&self, _options: TransactionOptions) -> DatabaseResult<FakeTx> {
             self.recorder.record("begin");

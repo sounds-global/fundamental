@@ -1,0 +1,5 @@
+error: one entity type plays a role, and `employer` names several: declare one role field for each player type
+  --> tests/compile_fail/no_role_with_two_player_types.rs:19:29
+   |
+19 |     #[relation(role(Person, Company))]
+   |                             ^^^^^^^

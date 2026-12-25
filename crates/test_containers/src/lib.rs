@@ -50,6 +50,9 @@ pub mod openbao;
 // `fundamental_sql::test_support` exists only with `debug_assertions`.
 #[cfg(all(feature = "sql", debug_assertions))]
 pub mod sql;
+// `fundamental_typeql::test_support` exists only with `debug_assertions`.
+#[cfg(all(feature = "typeql", debug_assertions))]
+pub mod typeql;
 
 pub use auth_node::AuthNode;
 pub use dedicated_engine_node::DedicatedEngineNode;

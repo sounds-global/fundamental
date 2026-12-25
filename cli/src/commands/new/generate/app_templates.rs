@@ -27,13 +27,7 @@ pub(super) fn app_cargo_toml(plan: &ProjectPlan) -> String {
     let mut features = vec!["\"app\"".to_owned()];
     features.extend(surface_features(plan).map(|feature| format!("\"{feature}\"")));
     for engine in &plan.databases {
-        features.push(
-            match engine.feature() {
-                "cql" => "\"cql\"",
-                _ => "\"sql\"",
-            }
-            .to_owned(),
-        );
+        features.push(format!("\"{}\"", engine.feature()));
     }
     let features = features.join(", ");
     let domain_dep = plan.domains.dependencies(2, &plan.dependency_features());
@@ -72,11 +66,20 @@ pub(super) fn app_lib_rs(plan: &ProjectPlan) -> String {
     format!(
         "//! `{app}` app: its surfaces, declared once as the `App` that `main.rs` runs.\n\n\
          {surfaces}\n\
-         {app_fn}",
+         {app_fn}{typedb}",
         app = plan.app_name,
         surfaces = surface_items(&plan.app_surfaces(), ""),
         app_fn = app_fn(plan, ""),
+        typedb = typedb_declaration(plan),
     )
+}
+
+/// The declaration of the app's `typedb` module, for an app that stores models in TypeDB; empty
+/// otherwise.
+pub(super) fn typedb_declaration(plan: &ProjectPlan) -> String {
+    plan.typedb_app()
+        .map(|wiring| wiring.declaration())
+        .unwrap_or_default()
 }
 
 /// The imports and handlers of every surface but the pages, each item preceded by `gate`.
@@ -248,7 +251,7 @@ fn sync_store(plan: &ProjectPlan) -> (&'static str, &'static str) {
     let beside_sql = plan
         .databases
         .iter()
-        .any(|engine| engine.feature() != "cql");
+        .any(|engine| engine.feature() == "sql");
     match (over_cql, beside_sql) {
         (true, true) => (
             "        .sync_store(fundamental::app::SyncStore::Cql)\n",

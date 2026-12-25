@@ -557,7 +557,9 @@ where
 {
 }
 
-async fn begun<D: Transactional<SqlDb>>(database: &D) -> D::Transaction {
+async fn begun<D: Transactional<SqlDb, Isolation = IsolationLevel>>(
+    database: &D,
+) -> D::Transaction {
     database
         .begin(IsolationLevel::ReadCommitted)
         .await
@@ -581,7 +583,7 @@ pub async fn a_transaction_queries_committed_rows_and_its_own_writes<D>(
     database: D,
     notes: impl Notes,
 ) where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     holding(&notes, four()).await;
     let mut tx = begun(&database).await;
@@ -612,7 +614,7 @@ async fn reads_its_own_five(tx: &mut impl ModelTx<Note>) {
 
 async fn reads_only_the_committed_four<D>(database: &D)
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     let mut other = begun(database).await;
     assert_eq!(
@@ -627,7 +629,7 @@ pub async fn a_transaction_deletes_by_filter_for_itself_until_it_commits<D>(
     database: D,
     notes: impl Notes,
 ) where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     holding(&notes, four()).await;
     let tx = deleted_the_twos(&database, &notes).await;
@@ -641,7 +643,7 @@ pub async fn a_transaction_deletes_by_filter_for_itself_until_it_commits<D>(
 /// A transaction that deleted the rows ranked two, which only it no longer reads.
 async fn deleted_the_twos<D>(database: &D, notes: &impl Notes) -> D::Transaction
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     let mut tx = begun(database).await;
     assert_eq!(tx.delete_where(&ranked_two()).await.expect("delete"), 2);
@@ -652,7 +654,7 @@ where
 
 pub async fn a_transaction_soft_deletes_restores_and_purges<D>(database: D, drafts: impl Drafts)
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Draft>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Draft>>,
 {
     let [draft] = holding(&drafts, [Draft::new("draft")]).await;
 
@@ -674,7 +676,7 @@ where
 
 async fn purge_committed<D>(database: &D, drafts: &impl Drafts, draft: &Draft)
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Draft>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Draft>>,
 {
     let mut tx = begun(database).await;
     purged_in(&mut tx, draft).await;
@@ -722,7 +724,7 @@ pub async fn a_transaction_refuses_to_soft_delete_a_model_that_is_not_soft_delet
     notes: impl Notes,
 ) -> [DatabaseError; 2]
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     let [note] = holding(&notes, [Note::new("a", 1)]).await;
     let refused = refuses_soft_delete_and_restore(&database, note.id).await;
@@ -739,7 +741,7 @@ where
 /// Each refusal in its own transaction: a failed statement ends YugabyteDB's.
 async fn refuses_soft_delete_and_restore<D>(database: &D, id: Uuid) -> [DatabaseError; 2]
 where
-    D: Transactional<SqlDb, Transaction: ModelTx<Note>>,
+    D: Transactional<SqlDb, Isolation = IsolationLevel, Transaction: ModelTx<Note>>,
 {
     let mut tx = begun(database).await;
     let soft_delete = tx.soft_delete(&id).await.expect_err("soft delete");

@@ -13,11 +13,11 @@ use crate::build_error::BuildError;
 pub struct Migration {
     /// The migration stem, e.g. `0001_init`.
     pub name: String,
-    /// The engine directory it was found under, e.g. `sql` or `cql`.
+    /// The engine directory it was found under, e.g. `sql`, `cql` or `typeql`.
     pub engine: String,
-    /// The `*.up.sql` / `*.up.cql` file (absolute).
+    /// The `*.up.sql` / `*.up.cql` / `*.up.tql` file (absolute).
     pub up: PathBuf,
-    /// The matching `*.down.*` file, if one exists.
+    /// The matching `*.down.*` file, if one exists. Never for `typeql`, which is forward-only.
     pub down: Option<PathBuf>,
     /// The lexicographic ordering key (the file stem, e.g. `0001_init`).
     pub order_key: String,
@@ -86,7 +86,7 @@ fn collect_engine(
 }
 
 fn up_stem(file_name: &str) -> Option<String> {
-    for ext in [".up.sql", ".up.cql"] {
+    for ext in [".up.sql", ".up.cql", ".up.tql"] {
         if let Some(stem) = file_name.strip_suffix(ext) {
             return Some(stem.to_string());
         }
@@ -155,6 +155,18 @@ mod tests {
         assert_eq!(ms[0].engine, "cql");
         assert_eq!(ms[1].engine, "sql");
         assert!(ms[0].up.to_string_lossy().ends_with(".up.cql"));
+    }
+
+    #[test]
+    fn a_typedb_migration_is_found_under_its_engine_with_no_down() {
+        let d = TempDir::new().unwrap();
+        touch(d.path(), "migrations/typeql/0001_init.up.tql");
+        touch(d.path(), "migrations/schema.tql");
+        let ms = discover_migrations(d.path()).unwrap();
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].engine, "typeql");
+        assert_eq!(ms[0].name, "0001_init");
+        assert!(ms[0].down.is_none());
     }
 
     #[test]

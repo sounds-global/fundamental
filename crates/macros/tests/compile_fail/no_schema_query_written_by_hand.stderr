@@ -1,0 +1,7 @@
+error: a schema query is not run from code: `define`, `redefine` and `undefine` belong to migrations, which `TypeqlSchema` generates from the models
+ --> tests/compile_fail/no_schema_query_written_by_hand.rs:6:13
+  |
+6 |     let _ = typeql! { define entity person; };
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `typeql` (in Nightly builds, run with -Z macro-backtrace for more info)

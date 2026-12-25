@@ -1,0 +1,5 @@
+error: an entity has one supertype, and `asset` is a second `#[entity(sub)]`: a TypeDB type is a subtype of one type. Keep one, and make the other its supertype if both are meant
+  --> tests/compile_fail/no_entity_with_two_supertypes.rs:22:5
+   |
+22 |     asset: Asset,
+   |     ^^^^^

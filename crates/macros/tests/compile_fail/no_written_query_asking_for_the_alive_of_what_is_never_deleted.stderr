@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `Book` is not soft-deletable, and no player of it is: `{Book::alive($b)}` would leave nothing out. Declare the model `soft_delete`, or drop the statement
+  --> tests/compile_fail/no_written_query_asking_for_the_alive_of_what_is_never_deleted.rs:33:44
+   |
+33 |     let _ = typeql! { match $b isa {Book}; {Book::alive($b)}; };
+   |                                            ^ evaluation of `main::_` failed here
+
+error[E0080]: evaluation panicked: `Review` is not soft-deletable: `{Review::deleted($r)}` could match nothing. Declare the model `soft_delete`, or drop the statement
+  --> tests/compile_fail/no_written_query_asking_for_the_alive_of_what_is_never_deleted.rs:34:46
+   |
+34 |     let _ = typeql! { match $r isa {Review}; {Review::deleted($r)}; };
+   |                                              ^ evaluation of `main::_` failed here

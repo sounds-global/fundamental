@@ -2,8 +2,11 @@
 
 use fundamental_db::migration::Resolve;
 
+use crate::KeysArgs;
+
 /// The subcommand a migrate binary runs, with its arguments: `apply`, `status`, `check`,
-/// `verify <base>` or `resolve <name> (--retry | --applied) --reason <text>`.
+/// `verify <base>`, `resolve <name> (--retry | --applied) --reason <text>`, `stale [flags]` or
+/// `reseal [flags]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MigrateCommand {
     /// Apply every pending migration.
@@ -29,6 +32,13 @@ pub enum MigrateCommand {
         /// Why, as the resolution record keeps it; never empty.
         reason: String,
     },
+    /// Count, per model, the stored rows or instances that hold a value not under its field's
+    /// current key, and refuse while there is one (`ResealModels`, with an engine that seals).
+    /// Nothing is written.
+    Stale(KeysArgs),
+    /// Seal every such value again under its field's current key, and refuse unless every
+    /// model's run was clean.
+    Reseal(KeysArgs),
 }
 
 impl MigrateCommand {
@@ -48,6 +58,8 @@ impl MigrateCommand {
                 base: (*base).to_owned(),
             }),
             ["resolve", name, flags @ ..] => resolve(name, flags),
+            ["stale", flags @ ..] => KeysArgs::parse(flags, false).map(Self::Stale),
+            ["reseal", flags @ ..] => KeysArgs::parse(flags, true).map(Self::Reseal),
             _ => None,
         }
     }
@@ -61,6 +73,8 @@ impl MigrateCommand {
             Self::Check => "check",
             Self::Verify { .. } => "verify",
             Self::Resolve { .. } => "resolve",
+            Self::Stale(_) => "stale",
+            Self::Reseal(_) => "reseal",
         }
     }
 }
@@ -102,6 +116,39 @@ mod tests {
     use fundamental_db::migration::Resolve;
 
     use super::MigrateCommand;
+    use crate::{KeysArgs, ResealEngine};
+
+    #[test]
+    fn stale_and_reseal_take_their_flags_and_reseal_alone_the_batches() {
+        assert_eq!(
+            MigrateCommand::parse(&["stale"]),
+            Some(MigrateCommand::Stale(KeysArgs::default()))
+        );
+        let Some(MigrateCommand::Reseal(args)) = MigrateCommand::parse(&[
+            "reseal",
+            "--engine",
+            "sql",
+            "--model",
+            "users",
+            "--batch-size",
+            "100",
+        ]) else {
+            panic!("a reseal with its flags");
+        };
+        assert_eq!(args.engine(), Some(ResealEngine::Sql));
+        assert_eq!(
+            (args.models(), args.options().batch_size()),
+            (&["users".to_owned()][..], 100)
+        );
+        for refused in [
+            &["stale", "--batch-size", "100"][..],
+            &["stale", "users"],
+            &["reseal", "--dry-run"],
+            &["reseal", "--engine", "offline"],
+        ] {
+            assert_eq!(MigrateCommand::parse(refused), None, "{refused:?}");
+        }
+    }
 
     #[test]
     fn each_word_is_its_command_and_nothing_else_is() {

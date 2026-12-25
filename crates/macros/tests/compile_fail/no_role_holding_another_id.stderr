@@ -1,0 +1,23 @@
+error[E0277]: `i64` is not the id of `Person`, which plays this role
+  --> tests/compile_fail/no_role_holding_another_id.rs:15:15
+   |
+15 |     employee: i64,
+   |               ^^^ a role played by `Person` holds `Person`'s id
+   |
+   = help: the trait `fundamental_core::model::typeql::PlayerId<Person>` is not implemented for `i64`
+   = note: A `#[relation(role(Person))]` field holds the type of `Person`'s `#[entity(id)]` field: bare for exactly one player, in an `Option` for none or one, in a `BTreeSet` for any number.
+   = note: Change the field's type, or name the entity whose id it holds in `role(...)`.
+help: the trait `fundamental_core::model::typeql::PlayerId<Person>` is implemented for `std::string::String`
+  --> tests/compile_fail/no_role_holding_another_id.rs:5:10
+   |
+ 5 | #[derive(Entity)]
+   |          ^^^^^^
+note: required by a bound in `holds_the_id_of_its_player`
+  --> tests/compile_fail/no_role_holding_another_id.rs:12:10
+   |
+12 | #[derive(Relation)]
+   |          ^^^^^^^^ required by this bound in `holds_the_id_of_its_player`
+...
+15 |     employee: i64,
+   |               --- required by a bound in this function
+   = note: this error originates in the derive macro `Entity` which comes from the expansion of the derive macro `Relation` (in Nightly builds, run with -Z macro-backtrace for more info)

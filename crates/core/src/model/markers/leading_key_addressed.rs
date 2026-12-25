@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use super::{
     BoundTo, CqlDb, Database, HasLeadingKey, NoLeadingKey, Offline, Satisfied, SingleKeyModel,
-    SqlDb,
+    SqlDb, TypeqlDb,
 };
 
 /// Marker asserting a query addresses rows through a usable key prefix.
@@ -30,3 +30,6 @@ impl<M> Satisfied for LeadingKeyAddressed<M, Offline, NoLeadingKey> where M: Bou
 
 /// YCQL refuses an unpinned read through its own query builder's type state, so this marker does not judge it.
 impl<M> Satisfied for LeadingKeyAddressed<M, CqlDb, NoLeadingKey> where M: BoundTo<CqlDb> {}
+
+/// A TypeDB entity is identified by one `@key` attribute, so it has no key prefix to leave out.
+impl<M> Satisfied for LeadingKeyAddressed<M, TypeqlDb, NoLeadingKey> where M: BoundTo<TypeqlDb> {}

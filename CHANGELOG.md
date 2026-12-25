@@ -9,6 +9,377 @@ The first public release.
 
 ### Added
 
+- `fundamental_core::model::TypeqlDb` marks TypeDB as a database, beside `SqlDb` and `CqlDb`, with
+  the model traits `TypeqlEntity`, `TypeqlRelation` and `TypeqlAttribute`.
+  `fundamental_core::model::typeql` holds a model's types as TypeQL declares them (`AttributeType`,
+  `EntityType`, `RelationType`, `Owns`, `Role`, `Plays`, `Cardinality`, `ValueConstraint`,
+  `ValueType`), each written by its `Display` as its `define` statement, and `check_label`, which
+  says whether a name can be a TypeQL label. An attribute type can be abstract or a subtype of
+  another, and a role can be abstract or specialise a role of its relation's supertype
+  (`relates father as parent`). No backend reads them yet.
+- `#[derive(Entity)]` makes a struct a TypeDB entity type and `#[derive(Attribute)]` makes a newtype
+  an attribute type. An entity is labelled by its name in kebab case and identified by the one field
+  marked `#[entity(id)]`, stored as its `@key`. A plain field is stored under an attribute type of
+  the entity's own (`person-name`), so two entities with a `name` share nothing; a field of a derived
+  attribute newtype is stored under that one shared type. A field is required, an `Option<T>` holds
+  none or one and a `BTreeSet<T>` any number. `unique`, `regex`, `values` and `range` become the
+  TypeQL constraints of the same names, and `name = "…"` gives a label. A `Vec` field, a type TypeDB
+  has no value type for, a missing or second id, a unique `double`, a `regex` on a number and a
+  label TypeQL would not take are each refused when the model compiles.
+  `fundamental_core::model::typeql::AttributeValue` names the Rust types an attribute can hold. A
+  derived entity hands out every value it owns as a `Value` under its attribute type's label
+  (`each_owned`) and is read back from them (`from_owned`), refusing with a `DecodeRefusal` what
+  the model cannot hold.
+- `#[derive(Relation)]` makes a struct a TypeDB relation type. A field marked
+  `#[relation(role(Player))]` is a role played by the entity `Player` and holds that entity's id:
+  bare for exactly one player, in an `Option` for none or one, in a `BTreeSet` for any number.
+  Every other field is an attribute the relation owns, as on an entity, and `#[relation(id)]`
+  gives the relation a `@key` of its own. An entity declares the roles it plays with
+  `#[entity(plays(Employment::employee))]`, which fills `EntityType::plays`. Both sides are
+  checked while the crate compiles: a `plays` must name a role field whose player is that entity,
+  a role's player must declare the `plays`, and a role field must hold its player's id type.
+  `TypeqlRelation` gains `ROLE_FIELDS`, `PLAYERS` (each role's player entity and key attribute, as
+  `RolePlayer`), `KEY`, `each_player`, `each_owned` and `from_parts`, which reads a relation back
+  from `RolePlayers` and `OwnedValues`; `DecodeRefusal` gains `NoPlayer`, `TooManyPlayers` and
+  `PlayerId`.
+- TypeDB type inheritance in the derives. `#[entity(sub)]` and `#[relation(sub)]` mark the field
+  that embeds the supertype's model: a subtype declares only what it adds
+  (`entity post, sub content, …`), is identified by its supertype's id, and hands out and reads back
+  its supertype's values with its own, through chains of any depth. `#[entity(abstract)]`,
+  `#[relation(abstract)]` and `#[attribute(abstract)]` declare types with no instances of their own;
+  `#[attribute(sub(Supertype))]` an attribute subtype (`attribute page-id, sub id;`). A role may
+  narrow an inherited one with `#[relation(role(Player), specialises = Supertype::role)]`
+  (`relates viewer as subject`), or be `abstract`; the narrowing field is the one stored, and the
+  embedded supertype's field is read back as a copy of it. `#[derive(Subtypes)]` with
+  `#[subtypes(of = Supertype)]` on an enum implements the new `TypeqlSubtypes`, which reads an
+  instance as the variant of its exact type and refuses an unlisted type with
+  `DecodeRefusal::UnlistedType`. `TypeqlEntity`, `TypeqlRelation` and `TypeqlAttribute` gain
+  `ANCESTORS`, and `TypeqlRelation` gains `PLAYER_ANCESTORS`; a role is played by the entity it
+  names or any subtype, and may be declared by any supertype. A subtype's hierarchy is checked
+  while the crate compiles.
+- `fundamental_typeql`: a TypeDB adapter over the official driver (`typedb-driver` 3.15.0).
+  `TypeqlPool` connects to one database; `TypeqlRepository` stores, reads, updates, deletes, lists
+  and counts a `#[derive(Entity)]` model by its key, on the pool or inside a `TypeqlTransaction`;
+  `pool.transaction` runs work again when it conflicts with a concurrent commit;
+  `pool.define::<E>()` declares a model's types for tests and first runs. Values are always bound,
+  never written into query text. `TypeqlError` classifies server refusals by code (unique,
+  cardinality, value constraint, conflict, timeout, schema lock). Everything runs through the
+  object-safe `Backend` / `BackendTransaction` seam, so another engine can stand in through
+  `TypeqlPool::from_backend`.
+- `fundamental_typeql`: relations are stored and read. `TypeqlPool::relations::<R>()` and
+  `TypeqlTransaction::relations::<R>()` give a `TypeqlRelationRepository` for a
+  `#[derive(Relation)]` model: `insert` matches every player by its id and links it (a player
+  that is not stored is `TypeqlError::PlayerNotFound`, naming the role; a relation with no
+  player is `NoPlayers`), a relation with a `#[relation(id)]` is addressed by its key (`find`,
+  `exists`, `delete`), one without by all its players (`RelationPlayers`, `find_by_players`,
+  `delete_by_players`; the same players twice is `DuplicateRelation`), and `of_player`, `all`,
+  `count`, `update` and `remove` work for both. `TypeqlPool::define_relation::<R>()` declares a
+  relation type, and `TypeqlPool::definition()` defines several entities and relations in one
+  schema transaction, relations before the entities that play their roles.
+- `fundamental_typeql`: `Concept::Entity` and `Concept::Relation` carry an opaque `instance`
+  token (`Concept::instance()`), equal for two answers exactly when they are the same instance.
+  A backend written against the seam must fill it.
+- TypeDB schema migrations: the model is the schema. `fundamental_typeql::migration` collects an
+  application's `Entity`, `Relation` and `Attribute` models into one schema (`TypeqlSchema`), diffs
+  it against the recorded snapshot `migrations/schema.tql`, and writes the next forward-only
+  `migrations/typeql/NNNN_<name>.up.tql` with `fun migrate generate <name>`, one TypeQL schema
+  query per statement, each classified safe, review or destructive. `TypeqlMigrations::check`
+  fails CI while the models declare what no file makes; a type, ownership or role that disappears
+  is refused until it is declared `retired` or `renamed`. `TypeqlMigrations::apply` runs each
+  pending file in one schema transaction together with its row in an in-database ledger
+  (`fundamental-migration`), so a refused migration leaves nothing behind, an edited applied file
+  is refused, and instances starting together apply each migration exactly once. `Backend` gains a
+  required `schema()` method and `TypeqlPool::schema()` returns the live schema as TypeQL text.
+  Labels starting with `fundamental-` are reserved.
+- `fundamental_typeql_memory` (umbrella feature `typeql-memory`, for `[dev-dependencies]`):
+  TypeDB 3.15.0's own engine run inside the test process as a `Backend`.
+  `MemoryTypedb::new()?.pool()` is a `TypeqlPool` on an empty database of its own. Repositories,
+  relations, typed queries, hand-written TypeQL, functions, transactions and migrations run on it
+  with no server, with the server's error codes, conflicts, schema lock and timeouts.
+  `MemoryTypedb::connections` builds `TypeqlConnections` for named domains. The TypeDB suites run
+  every case on both the memory backend and the pinned container; a differential test replays
+  generated sequences on both and compares every answer and error code; a version test fails
+  when the engine, the driver and the container image are not one version.
+- `rustls-pemfile` (RUSTSEC-2025-0134) is permitted in the lockfile only where TypeDB's driver or
+  engine brings it; builds without the `typeql` feature still link none.
+- `fundamental_typeql::guide`: the TypeDB guide as rustdoc pages (setup, modelling, repositories,
+  typed queries, hand-written TypeQL, migrations, operations, testing, errors, coming from SQL
+  and CQL), with a worked example in `crates/typeql/examples/people_and_companies`.
+- TypeDB models can be soft-deleted: `#[entity(soft_delete)]` and `#[relation(soft_delete)]`
+  declare a `<label>-deleted-at` marker; repositories gain `soft_delete`, `soft_delete_at`,
+  `restore`, `purge`, `find_with_deleted`, `with_deleted()` and `only_deleted()`; typed queries
+  hide deleted instances and the relations of deleted players unless asked; `TypeqlTransaction`
+  implements `RepositoryTransactionSoftDelete`; `TypeqlError::NotSoftDeletable` (`TYPEQL_030`).
+  `delete` stays a removal, as in SQL.
+- TypeDB models can hold encrypted fields: a `SecretString` or `SecretBytes` field (bare or
+  `Option`) is stored as the framework's envelope in one `string` attribute, under the key
+  `#[entity(encrypted = "…")]` / `#[relation(encrypted = "…")]` names or `"default"`,
+  authenticated with the type label, the attribute label and the instance key. The cargo feature
+  `encryption` on `fundamental_typeql`, enabled by the umbrella's `encryption`, adds
+  `TypeqlPool::with_key_manager` and `TypeqlConnections::with_key_manager`. An encrypted field's
+  query handle refuses comparison, search, sort and grouping at compile time and offers only
+  `is_some()` / `is_none()`. Errors `TypeqlError::NoKeyManager` (`TYPEQL_031`) and
+  `TypeqlError::Sealed` (`TYPEQL_032`). A ciphertext is bound to those labels, so `was` on an
+  encrypted field, or on a type that has one, does not compile, and `TypeqlSchema::renamed`
+  refuses them (`TYPEQL_MIG_001`); `TypeqlEntity::SEALED` and `TypeqlRelation::SEALED` list
+  the labels.
+- `typeql!` and `#[typeql::function]` refuse a comparison of two literals (`match 1 == 0;`) in
+  any pattern of the query: TypeDB 3.15.0's planner panics on one, which ends a server. Bind one
+  side to a variable with `let` (`let $x = 1; $x == 0;`), or drop the statement. Such a query
+  is never sent at run time either: a `Query` built by hand (`Query::new`,
+  `TypedQuery::from_parts`) and each statement of a migration file, the functions a `define`
+  declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
+  (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
+  queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- TypeDB: the attribute type of an encrypted field carries a framework-owned marker, a
+  `@regex` only an envelope matches (`SealedField::MARKER`), so the schema, the snapshot and
+  the database tell an encrypted field from a plain `String`, and TypeDB refuses plain text
+  written under one by hand (`CNT6`, `TYPEQL_003`). A stored field that becomes encrypted, or
+  plain again, under the label it has is refused when its migration is generated or checked
+  (`TYPEQL_MIG_012`, `TypeqlMigrationError::Resealed`) instead of generating nothing: move the
+  values through a new field (guide: migrations, "Making a stored field encrypted").
+  `TypeqlSchema::drift_from` reports an encrypted attribute that lacks its marker.
+- TypeDB constraints are written and read as the server does. A `regex` reaches TypeDB with
+  each backslash once, so `#[entity(regex = r"^\d+$")]` constrains digits and not a literal
+  backslash; a schema written before holds the doubled pattern, which the next generated
+  migration corrects with a `redefine … @regex("…")` review step. The live schema is read as
+  the server prints it (`SchemaModel::parse_live`), so a `values` or `range` string with a
+  backslash or a line break, and a number or time spelled otherwise than the server spells
+  it, no longer drift forever; generated migrations and the snapshot write non-string
+  constraint values in the server's spelling. A `regex` that is empty, ends in a lone
+  backslash or holds a backslash before a double quote, and a constraint string with an odd run
+  of backslashes before a double quote or at its end, do not compile (`TYPEQL_MIG_001` when
+  registered by hand).
+- Every value a TypeDB `values` or `range` constraint names is compared as the server spells
+  it, whatever valid spelling the model uses, so no value kind drifts from its database:
+  integers (`+7`, `007`), doubles (`1e3`, `0.10`), decimals (`1dec`), dates and datetimes,
+  zoned datetimes (`Z`, `+0100`, zone names in any case) and durations (`P1W`, `P12M`,
+  `PT90S`). The derive writes numbers in that spelling. A literal TypeDB does not take is
+  refused when the models are read (`TYPEQL_MIG_001`) instead of failing a migration, and the
+  derive refuses an integer past 64 bits, a double that is not finite and a duplicated value at
+  compile time. `fundamental_typeql` now depends on `chrono-tz`, pinned to the version TypeDB
+  builds with (0.9.0) so that the zones it knows are the server's; a test holds the two
+  together.
+- An app opens the TypeDB pools its settings declare (`[database.typeql]`,
+  `[database.typeql.<domain>]`) when it serves, with the `app` and `typeql` features:
+  connected before the state is built, leased credentials taken from the app's vault session,
+  `fundamental_typeql_*` metrics on the admin port and a `typeql` readiness probe.
+  `Served::typeql_connections`, `Served::typeql_pool` and `Served::with_typeql` (for tests)
+  hand them to the state; `fundamental::app::typeql_pool` opens an app's pool for its migrate
+  binary; `TypeqlConnections::unconnected` checks TypeDB settings without connecting, which
+  `check-config` uses. A TypeDB credential that cannot be leased is
+  `TypeqlError::CredentialUnleased` (`TYPEQL_033`, was `TYPEQL_015`), which a served app
+  reports as `SERVE_011`. `fun new` / `fun add` no longer scaffold `typedb::connect`.
+- A TypeDB pool on a Vault-leased credential keeps its lease renewed and rotated for as long
+  as the pool, a clone of it or a repository taken from it is held, also after the
+  `TypeqlConnections` it came from is dropped, so the pool `fundamental::app::typeql_pool`
+  hands a migrate binary outlasts its first lease. `TypeqlPool::close` revokes the leased
+  credential the pool ran on. A pool built by `TypeqlConnections::unconnected` never
+  connects, and says so when used (`TypeqlError::Unconnected`, `TYPEQL_034`) instead of
+  answering as a lost connection.
+- Fixed: a SQL or CQL pool on a Vault-leased credential keeps its lease renewed and rotated
+  for as long as the pool, a clone of it or a repository from it is held, also after the
+  `SqlConnections` / `CqlConnections` it came from is dropped. Before, dropping the registry
+  stopped renewal and the pool failed once its lease expired. Closing a `SqlPool`
+  (`ConnectionPool::close`) or a `CqlPool` taken out of a registry now revokes the leased
+  credential it ran on.
+- Fixed: an app keeps renewing and rotating its pools' leased credentials for as long as it
+  serves, including when its state holds only one pool (SQL and TypeDB). It dropped the pool
+  registry once the runtime was assembled.
+- `fun keys stale` and `fun keys reseal` retire a key version for a whole app: they run the
+  app's migrate binary (`migrate stale`, `migrate reseal`) over every SQL, CQL and TypeDB
+  model that has an encrypted field, with the app's own key manager, and print one line per
+  model and a total. `stale` exits non-zero while any value is not under its field's current
+  key (`CLI_130`), so a pipeline can gate retiring a key on it; `reseal` exits non-zero unless
+  every model's run was clean (`CLI_131`), and names each key that is not held. `--model`,
+  `--engine`, `--batch-size`, `--max-batches`, and `--dry-run` for `reseal`.
+  `migrate_main!` takes `keys = <expr>`, the app's `SharedKeyManager`, for the two commands;
+  without it the key manager is built from the app's `[encryption]` settings
+  (`fundamental_db_migrator::key_manager`), and the commands refuse with `MIGRATE_KEYS_002`
+  when that yields none. `TypeqlSchema::sealed_models()` lists the registered entities and
+  relations that hold an encrypted field. **Breaking**: `MigrateCommand` has two more
+  variants, `Stale(KeysArgs)` and `Reseal(KeysArgs)`; a migrate binary exits `3` when `stale`
+  finds stale values or a `reseal` is not clean (`MIGRATE_KEYS_005`, `MIGRATE_KEYS_006`).
+  `fundamental_db_migrator`'s `sql`, `cql` and `typeql` features enable its new `keys`
+  feature, and `typeql` enables `fundamental_typeql/encryption`.
+- TypeDB: a stored field can be converted between plain text and ciphertext in place, under
+  its label, in three deploys. Mark the field `#[entity(sealing)]` (a `SecretString` that was
+  a `String`) or `#[entity(unsealing)]` (a `String` that was a `SecretString`), also on a
+  keyed relation: the model reads both forms and writes the new one, and its attribute type
+  carries the marker of the transition (`SealedField::SEALING`, `SealedField::UNSEALING`).
+  `repository.seal_stored(&options)` / `open_stored(&options)` convert what is stored in
+  batches, beside traffic, and `stored_plain()` / `stored_sealed()` count what is left. The
+  migration that ends a transition is refused while a value was not converted:
+  `TYPEQL_MIG_020` (`StillPlain`, the server's check) and `TYPEQL_MIG_021` (`StillSealed`, a
+  count the migrator makes before it drops the marker). `seal_stored`/`open_stored` on a
+  transaction's repository is `TYPEQL_050`. `TYPEQL_MIG_012` now names both routes, and a
+  migration that gives the encrypted-field marker over stored plain text reports
+  `TYPEQL_MIG_020` instead of `TYPEQL_MIG_010`. `stale`/`reseal` leave a field in transition
+  alone.
+- Fixed: reading a TypeDB relation's players no longer puts a `select` between its two
+  `match` stages. With it, TypeDB 3.15.0 panicked on the read under some query plans, which
+  ends a server.
+- TypeDB: a `try` block or `or` branch that joins can end a TypeDB 3.15.0 or 3.16.0-rc2
+  server (typedb/typedb#8128). Nothing refuses such a query: keep the join outside the block
+  with one statement in each branch, or ask two queries (guide: operations, "Known TypeDB
+  defects"). The in-process backend reports the engine panic of that defect by name, with
+  the issue, that a server would have exited, and what to write instead.
+- SQL: every encrypted column carries a framework-owned marker, the check
+  `fundamental_sealed_<column>`, which only an envelope passes. The `Model` derive declares
+  it, the snapshot records it, and a drift check reports a missing or stray one. A deployment
+  from before markers gains them in its next generated migration, which reads each table once
+  and fails while a stored value is no envelope. `fun migrate generate` refuses a stored SQL
+  column that changes between plain and encrypted in one step (`MIGRATE_025`), through a
+  declared rename too, and names the two routes: in place, or through a new column. An
+  encrypted SQL column's name is at most 41 bytes, so its checks fit the engine's 63-byte
+  names.
+- SQL: a `String` column is sealed where it is, and a `SecretString` column unsealed where it
+  is, over three deploys with `#[model(sealing)]` / `#[model(unsealing)]`. The transition is
+  recorded in the schema (`fundamental_sealing_<column>`, `fundamental_unsealing_<column>`).
+  `SqlRepository::seal_stored` / `open_stored` convert the stored values in batches beside the
+  application's writes, and `stored_plain` / `stored_sealed` count what is left without keys.
+  The migration that ends a transition refuses while a value is left (`MIGRATE_026`,
+  `MIGRATE_027`).
+- SQL: `fun migrate generate` refuses a change to the columns a table's ciphertexts are
+  sealed to (`MIGRATE_028`): a bound column retired, renamed, made `unbound` or encrypted, or
+  a column entering the binding with values. Previously such a change was generated and left
+  every encrypted value of the table unreadable. The snapshot records each table's bound
+  columns; a snapshot from before records them at the next generate and cannot refuse a
+  change made in that same step. The binding changes by a rebinding over three deploys with
+  `#[model(rebinding)]` (with `unbound` for a column leaving it): `SqlRepository::rebind`
+  seals the stored values to the new columns in batches, `rebind_pending` counts what is left
+  without keys, and the migration that ends a rebinding refuses while a row is still sealed
+  to the columns before (`MIGRATE_029`). Envelopes written during a rebinding carry a
+  `"binding"` member. `#[model(unbound)]` is refused on every column that holds envelopes.
+  `SqlRepository::stale` and `reseal` leave a column in transition and a model that is
+  rebinding alone.
+- `fundamental_core::model::is_envelope` and `ENVELOPE_PATTERN`: one definition of a stored
+  envelope for every backend. `KeyManager::rebind` and `BindingHint` in
+  `fundamental_encryption`.
+- TypeDB: a build with the `typeql` feature has two TLS providers compiled into rustls:
+  aws-lc-rs, and ring, which the TypeDB driver's gRPC stack (`tonic` 0.12) turns on and no
+  feature of the driver turns off. With two, rustls picks neither for a
+  `rustls::ClientConfig::builder()` that names none, and the driver builds its own
+  configuration that way. `fundamental_typeql::install_tls_provider` makes aws-lc-rs the
+  provider of the process, unless it already has one, whenever a TypeDB connection is opened
+  and when an app built with `typeql` starts serving, so an encrypted TypeDB connection and
+  a `wss://` connection in such an app work. A binary of your own that speaks TLS before
+  either calls `fundamental::typeql::install_tls_provider()` at the top of `main`. One TLS
+  provider in every build without TypeDB is now held against cargo's own resolution: no
+  feature set of `fundamental` without `typeql` compiles ring into rustls, and in a build
+  with TypeDB nothing but TypeDB's driver and test engine does. The WebSocket client names
+  aws-lc-rs for a `wss://` socket itself, with the same roots and protocol versions as
+  before, so a device-side binary that links TypeDB connects whether or not a provider was
+  installed, and `MemoryTypedb::new` installs the provider as opening a connection to a
+  server does.
+- Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
+  instances or rows that hold a value not under its field's current key id and version, and
+  `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic
+  and as often as needed, returning a `ResealReport` (rewritten, skipped, failed, with the keys
+  not held). A value whose key is not held is reported and left untouched. Shared as
+  `fundamental_db::RepositoryReseal`; `KeyManager::seal_state` and `KeyManager::reseal` in
+  `fundamental_encryption`. New errors `TYPEQL_045`, `SQL_021`, `CQL_021`. Reads are unchanged:
+  a value still opens under whichever held key its envelope names.
+- `typeql!` and `#[typeql::function]` bodies take `{Type::alive($v)}` and
+  `{Type::deleted($v)}`: the statements a repository and a typed query hide soft-deleted
+  instances by, and the one `only_deleted()` asks with, written by the same code. A relation is
+  hidden with any of its players; a subtype by its supertype's marker. `alive` of a model
+  nothing hides, `deleted` of a model with no marker, and a query that names the `$d_<v>`
+  variable `alive($v)` uses do not compile. Hand-written TypeQL is still sent as written.
+  `QueryPart::Alive`, `QueryPart::Deleted` and `SoftDelete::hides()` are new.
+- A model with encrypted fields read whole by hand-written TypeQL (`typeql!` rows, tuples,
+  functions returning models) is opened with the pool's key manager; without one it is refused
+  as `TYPEQL_031`. An attribute selected by its label still answers the stored envelope, and
+  naming an encrypted field as `{Type::field}` in `typeql!` fails with an error that says why.
+- The in-process TypeDB engine removes the database directories that killed test processes left
+  in `/dev/shm` and the temporary directory (Linux).
+- cli: TypeDB is a third backend. `fun new` and `fun add app` take `--db typeql` (alone or
+  beside `sql`/`cql`) and write the app's `[database.typeql]` settings, features,
+  `src/typedb.rs`, migrate binary and migrations test; `fun add migrations --engine typeql`
+  wires an existing app. `fun generate model <Name> --db typeql` writes an entity, or with
+  `--role name:Player` a relation, registers it in the crate's `models/typedb.rs`, makes each
+  player play its role, and writes a test that stores it in the in-process engine. `@unique`
+  and `@key` mark fields.
+- local: `fun local up` (and `fun dev`) start a TypeDB 3.15.0 node, `fundamental-local-typedb`,
+  on `127.0.0.1:1729` for a project whose apps have a `[database.typeql]` on this machine, and
+  create the database and user the settings name; `fun local status` says whether it runs.
+- TypeDB models are defined one at a time in any order: `pool.define::<E>()` and
+  `define_relation::<R>()` declare the roles a model plays in relations not defined yet, and
+  the relation's own define completes them. `pool.definition()…define()` is safe to repeat
+  with functions: a new one is defined, a changed one redefined, an unchanged one left alone.
+- A TypeDB read transaction is closed and not rolled back, which the server refuses: pool
+  reads log no `TSV3` warning and `rollback()` on a read succeeds. `BackendTransaction` has a
+  defaulted `close` for it. A transaction dropped without `commit` or `rollback` is counted
+  in the metrics as rolled back.
+- `#[derive(Identifier)]` needs no `#[identifier(no_sql, no_cql)]` in a crate that declares
+  neither feature, such as a TypeDB-only app.
+- `#[derive(TypeqlRow)]` names the variable a row reads and the query does not select;
+  `Selects` has a second, defaulted type parameter for it.
+- Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
+  compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
+  and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot
+  tokenise. `pool.query(&q)` and `tx.query(&q)` answer with `.rows()` into
+  `#[derive(TypeqlRow)]` structs, checked against the query's `select` at compile time,
+  `.tuples()`, and `.documents()` for nested `fetch`; a schema query is refused (`TYPEQL_020`).
+  `#[typeql::function]` declares a TypeDB function as a Rust signature with a TypeQL body,
+  callable from Rust and inside `typeql!`, registered with `TypeqlSchema::function` and migrated
+  with `define fun` / `redefine fun` / `undefine fun` (`retired_function`). Error codes
+  `TYPEQL_020`–`TYPEQL_024`.
+- TypeDB models, typed further. Relations are addressed with types: `TypeqlRelation::Identity`
+  (`ByKey<Id>` / `ByPlayers`) and generated `Roles` handles, as
+  `of_player(|roles| roles.employee, &id)`; relation subtypes with specialised roles are stored,
+  found, updated and deleted through the relation repository. A subtype's query handle exposes
+  its supertypes' fields and traversals, `all_as::<Enum>()` reads a supertype as a
+  `#[derive(Subtypes)]` enum, and `Subtypes` works for relations. `#[derive(Attribute)]` newtypes
+  and `#[derive(Identifier)]` ids are ordered, searched and summed in typed queries as the value
+  they wrap (`ValueNewtype`), and ids serve as `#[entity(id)]`, `#[relation(id)]` and role-field
+  types. `was`, `retired(owns = […], roles = […])`, role `was` and field `was` on a model are
+  forwarded to migrations as `TypeChanges`, and attribute supertypes are registered from a
+  model's `ATTRIBUTE_ANCESTORS`. `#[entity(domain = "…")]` and `#[entity(connection = Type)]`,
+  and the same on `#[relation(...)]`, route a model to a named connection. A concrete attribute
+  type may have subtypes and a concrete relation may relate an abstract role, as TypeDB 3.15
+  allows.
+- `fun migrate` runs TypeDB migrations. An app's migrate binary declares
+  `migrate_main!(…, typeql = (<connection>, <schema fn>))`, where the function returns the
+  `TypeqlSchema` its `tests/migrations.rs` generates from, and enables `fundamental`'s `typeql`
+  feature (`fundamental_db_migrator/typeql`); an app without it links no TypeDB driver. `apply`
+  runs the `migrations/typeql/*.up.tql` files the database's ledger does not name; `status` lists
+  each migration as applied, with its time and checksum, or pending; `check` refuses models no
+  file makes (`TYPEQL_MIG_005`, with the statements) and files not applied (`MIGRATE_008`), and
+  reports the statements the live schema is short of; `verify` checks that the models, the
+  snapshot and the files agree, without a replay. `resolve` of a TypeDB migration is refused with
+  `MIGRATE_TYPEQL_002`, since a failed file applied nothing; `regenerate` and `rebase` say they
+  rewrite SQL files only. `fun migrate list` lists TypeDB files, and
+  `fun migrate create <name> --engine typeql` writes the next numbered forward-only `.up.tql`
+  stub. `MigrateRunner` gains `typeql_schema`, `apply_typeql`, `applied_typeql`, `check_typeql`,
+  `status_typeql`, `verify_typeql` and `resolve_typeql`, with `TypeqlCheck`, `TypeqlStatus`,
+  `TypeqlStatusEntry` and `TypeqlCommandError`.
+- A failed migrate command prints the error's developer message under
+  `migrate failed [<code>]: …` when it says more than the user-safe one.
+- Typed TypeDB queries. `pool.repository::<E>().query()` (and the same inside a
+  `TypeqlTransaction`) starts an `EntityQuery`: filters (`eq`, `ne`, `gt`…, `one_of`, `contains`,
+  `starts_with`, `like`, `is_none`, set `contains`/`is_empty`, combined with `&`, `|`, `!`),
+  traversal through the relations an entity plays in (`p.employments().any(|e| …)`), joins into
+  tuples with `with`, `sort_by`/`limit`/`offset`, `count`, and aggregates (`sum`, `min`, `max`,
+  `mean`, `median`, `std`), grouped with `group_by` and filtered with `having`. Field names, value
+  types and roles are checked by the compiler through a handle that `#[derive(Entity)]` and
+  `#[derive(Relation)]` generate. Each query lowers to one TypeQL query with every value bound;
+  `to_query()` shows it. `#[entity(plays(Relation::role as name))]` names a role's traversal.
+- `fundamental_typeql`: operations for TypeDB connections. `TypeqlConnections` holds one pool per
+  named connection, loaded from `[database.typeql]` and `[database.typeql.<name>]`, and hands each
+  model the pool of its domain (`repository::<E>()`, `relations::<R>()`). Pools record queries,
+  transactions, conflict retries and errors through `DatabaseMetrics` (`PrometheusMetrics`,
+  `TypeqlMetrics`), log slow queries with their TypeQL text and never their bound values, and open
+  `db.typeql` tracing spans. `DriverBackend::rotate_credentials` moves every handle onto a new
+  credential while open transactions finish on the old connection. `TypeqlPool::begin_with_options`
+  and `BeginOptions` set a transaction's timeout and schema-lock wait. Health is reported per
+  connection. The server's account of a refusal is kept on the error (`server_detail()`) and logged
+  only at trace. The umbrella re-exports the crate as `fundamental::typeql` behind the `typeql`
+  feature.
+- `fundamental_db`: `DatabaseMetrics::record_error(operation, code)`, defaulted to a no-op.
+- `fundamental_config`: `TypeqlSettings`, `DatabaseSettings::typeql`, `NamedDatabaseSettings::typeql`.
+- `fundamental_test_containers`: a `typeql` feature with `TypedbServer` and a per-test
+  `TypeqlDatabase`.
 - `fun keys mint --missing` writes every key file the project's settings read as
   `${file:secrets/<purpose>/<version>.key}` that is not there yet, and prints each file it wrote. A
   file that is there is kept, so running it again writes nothing. It takes no purpose and no
@@ -1362,6 +1733,22 @@ The first public release.
 
 ### Changed
 
+- **Breaking**: savepoints are a capability of their own. `savepoint`, `rollback_to_savepoint` and
+  `release_savepoint` moved from `TransactionScope` to the new `fundamental_db::Savepoints`, which
+  `SqlTransaction` and `EffectTransaction` implement: import `Savepoints` where the three were
+  called through `TransactionScope`. `TransactionScope` keeps no method, so an engine without
+  savepoints implements it and leaves `Savepoints` out. `MemoryTransaction` does that: a savepoint
+  on it no longer compiles, where it was refused at run time with `DB_002`.
+- **Breaking**: an engine names its own isolation levels. `Transactional` has a new associated
+  type `Isolation`, which `begin` takes, and `TransactionOptions` is generic over it
+  (`TransactionOptions<I = IsolationLevel>`). `SqlPool` and `MemoryDatabase` name `IsolationLevel`,
+  so calls on them are unchanged; code generic over `Transactional<D>` that begins at an
+  `IsolationLevel` adds the bound `Transactional<D, Isolation = IsolationLevel>`, and an
+  implementation adds `type Isolation`. `TransactionOptions::deferrable` is offered at
+  `IsolationLevel` alone.
+- **Breaking**: `ConnectionPool` no longer requires `Transactional`, so a pool of an engine
+  without transactions implements it: `CqlPool` now does. Code generic over `ConnectionPool<D>`
+  that begins a transaction adds the bound `Transactional<D>`.
 - **Breaking**: `fun migrate apply`, `status`, `check` and `resolve` without `--app` run the one
   app of the project that has a migration binary, where they ran an app named `main` before. A
   project with several refuses with the new `CLI_111` (`AmbiguousMigrateApp`): pass
@@ -1846,6 +2233,9 @@ The first public release.
   `role="status"` line.
 
 ### Removed
+
+- `ConnectionPool::resize`: no pool could do it. `SqlPool`'s only logged a warning and answered
+  `Ok`, and nothing called it. Change a pool's size in its configuration.
 
 - `CLI_001` (`DirectoryExists`): `fun new` no longer refuses a directory for existing. Match
   `CLI_105` (`ScaffoldFilesExist`) instead, which it returns when a file it writes is in the way.

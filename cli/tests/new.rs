@@ -844,6 +844,164 @@ fn cql_writes_a_keyspace_stub_and_the_cql_feature() {
 }
 
 #[test]
+fn typeql_writes_a_local_typedb_stub_and_wires_the_app_to_migrate_from_its_models() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("graph");
+    let stdout = run_new_capture("graph", &root, &["--surfaces", "api", "--db", "typeql"]);
+
+    let toml = manifest_text(&root);
+    assert!(
+        toml.contains(
+            "[apps.main.database.typeql]\naddress = \"localhost:1729\"\ndatabase = \"main\"\ntls = \"disabled\"\nusername = \"admin\"\npassword = \"password\"\n"
+        ),
+        "{toml}"
+    );
+
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml
+            .contains("features = [\"app\", \"api\", \"typeql\", \"migrator\", \"observability\"]"),
+        "{app_toml}"
+    );
+    assert!(
+        app_toml.contains("tokio = { workspace = true }"),
+        "{app_toml}"
+    );
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(lib.ends_with("migrations.\npub mod typedb;\n"), "{lib}");
+    let schema = read(&root.join("apps/main/src/typedb.rs"));
+    assert!(
+        schema.contains("pub fn schema() -> TypeqlSchema"),
+        "{schema}"
+    );
+    assert!(
+        !schema.contains("fn connect("),
+        "the app opens the pool itself: {schema}"
+    );
+    assert!(
+        schema.contains("served.typeql_pool(\"default\")"),
+        "{schema}"
+    );
+    let migrate = read(&root.join("apps/main/src/bin/migrate.rs"));
+    assert!(
+        migrate.contains("typeql = (typeql_pool(app, \"default\").await?, schema),"),
+        "{migrate}"
+    );
+    assert!(
+        migrate.contains("migrations_dir = \"apps/main/migrations\""),
+        "{migrate}"
+    );
+    let test = read(&root.join("apps/main/tests/migrations.rs"));
+    assert!(
+        test.contains("fn the_models_are_their_migrations()"),
+        "{test}"
+    );
+    assert!(
+        stdout.contains("typeql"),
+        "the plan names the database: {stdout}"
+    );
+}
+
+#[test]
+fn typeql_with_models_starts_the_domain_with_its_registry_listed_by_the_app() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("graph");
+    run_new(
+        "graph",
+        &root,
+        &["--surfaces", "api", "--db", "typeql", "--with", "models"],
+    );
+
+    let models = read(&root.join("domain/graph/src/models/mod.rs"));
+    assert!(
+        models.ends_with("\n#[cfg(feature = \"typeql\")]\npub mod typedb;\n"),
+        "{models}"
+    );
+    let registry = read(&root.join("domain/graph/src/models/typedb.rs"));
+    assert!(
+        registry.contains("pub fn register(schema: TypeqlSchema) -> TypeqlSchema {\n    schema\n}"),
+        "{registry}"
+    );
+    let domain_toml = read(&root.join("domain/graph/Cargo.toml"));
+    assert!(
+        domain_toml.contains("typeql = [\"fundamental/typeql\"]"),
+        "{domain_toml}"
+    );
+    let schema = read(&root.join("apps/main/src/typedb.rs"));
+    assert!(
+        schema.contains("= &[domain_graph::models::typedb::register];"),
+        "{schema}"
+    );
+}
+
+#[test]
+fn a_web_apps_typedb_wiring_is_of_its_server_build() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("site");
+    run_new("site", &root, &["--surfaces", "web", "--db", "sql,typeql"]);
+
+    let toml = manifest_text(&root);
+    assert!(toml.contains("[apps.main.database.sql]"), "{toml}");
+    assert!(toml.contains("[apps.main.database.typeql]"), "{toml}");
+    let app_toml = read(&root.join("apps/main/Cargo.toml"));
+    assert!(
+        app_toml.contains(
+            "\"fundamental/typeql\", \"fundamental/migrator\", \"fundamental/observability\"]"
+        ),
+        "{app_toml}"
+    );
+    assert!(
+        app_toml.contains(
+            "[[bin]]\nname = \"migrate\"\npath = \"src/bin/migrate.rs\"\nrequired-features = [\"ssr\"]\n"
+        ),
+        "{app_toml}"
+    );
+    let lib = read(&root.join("apps/main/src/lib.rs"));
+    assert!(
+        lib.ends_with("#[cfg(feature = \"ssr\")]\npub mod typedb;\n"),
+        "{lib}"
+    );
+}
+
+#[test]
+fn a_native_only_app_with_typedb_gets_its_settings_and_no_migrate_binary() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("desk");
+    run_new("desk", &root, &["--surfaces", "native", "--db", "typeql"]);
+
+    assert!(manifest_text(&root).contains("[apps.main.database.typeql]"));
+    assert!(!root.join("apps/main/src/typedb.rs").exists());
+    assert!(!root.join("apps/main/src/bin/migrate.rs").exists());
+}
+
+#[test]
+fn typeql_is_refused_as_the_sync_store() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sy");
+    let out = Command::new(env!("CARGO_BIN_EXE_fun"))
+        .args(["new", "sy"])
+        .arg(&root)
+        .args([
+            "--surfaces",
+            "sync",
+            "--db",
+            "sql",
+            "--sync-store",
+            "typeql",
+        ])
+        .output()
+        .expect("spawn fun");
+
+    assert!(!out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("CLI_112"),
+        "expected NoSliceStore: {stderr}"
+    );
+    assert!(!root.exists(), "a refused project wrote something");
+}
+
+#[test]
 fn both_databases_can_be_selected_together() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("both");
@@ -1211,6 +1369,16 @@ fn generated_web_and_api_project_builds() {
 #[test]
 fn generated_web_worker_and_socket_project_builds() {
     assert_shape_builds_clean("web,worker,socket", &[]);
+}
+
+#[test]
+fn generated_api_project_with_typedb_builds() {
+    assert_shape_builds_clean("api", &["--db", "typeql", "--with", "models"]);
+}
+
+#[test]
+fn generated_web_project_with_typedb_beside_sql_builds() {
+    assert_shape_builds_clean("web", &["--db", "sql,typeql"]);
 }
 
 #[test]

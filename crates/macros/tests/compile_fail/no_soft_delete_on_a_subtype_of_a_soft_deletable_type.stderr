@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `Post` is soft-deletable already, as its supertype `Content` is: remove `soft_delete`
+  --> tests/compile_fail/no_soft_delete_on_a_subtype_of_a_soft_deletable_type.rs:13:10
+   |
+13 | #[entity(soft_delete)]
+   |          ^^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `Rewatching` is soft-deletable already, as its supertype `Viewing` is: remove `soft_delete`
+  --> tests/compile_fail/no_soft_delete_on_a_subtype_of_a_soft_deletable_type.rs:28:12
+   |
+28 | #[relation(soft_delete)]
+   |            ^^^^^^^^^^^ evaluation of `_` failed here

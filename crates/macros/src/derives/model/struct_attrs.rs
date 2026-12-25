@@ -1,6 +1,6 @@
 //! Struct-level `#[model(...)]` attributes.
 
-use fundamental_core::model::sql::{Lint, ShardKind};
+use fundamental_core::model::sql::{Lint, SealedColumn, ShardKind};
 use syn::{Attribute, Expr, Lit};
 
 /// The backends a model is bound to: at most one of `sql` and `cql`, plus optionally `offline`.
@@ -181,6 +181,15 @@ impl StructAttrs {
                         }
                         Ok(())
                     })?;
+                    if let Some(name) = name.as_ref().filter(|name| is_marker(name)) {
+                        return Err(syn::Error::new_spanned(
+                            name,
+                            "a check named `fundamental_sealed_…`, `fundamental_sealing_…` or \
+                             `fundamental_unsealing_…` is the marker of an encrypted column or \
+                             of one converted in place, which the framework declares itself; \
+                             give this check another name",
+                        ));
+                    }
                     result.checks.push((
                         name.ok_or_else(|| meta.error("`check(...)` needs `name = \"...\"`"))?,
                         expr.ok_or_else(|| meta.error("`check(...)` needs `expr = \"...\"`"))?,
@@ -280,6 +289,14 @@ impl StructAttrs {
                         } else if inner.path.is_ident("indexes") {
                             result.retired.indexes.extend(names);
                         } else if inner.path.is_ident("checks") {
+                            if let Some(marker) = names.iter().find(|name| is_marker(name)) {
+                                return Err(syn::Error::new_spanned(
+                                    marker,
+                                    "the marker of an encrypted column, or of one converted in \
+                                     place, is not retired: it goes with its column or with the \
+                                     end of the conversion",
+                                ));
+                            }
                             result.retired.checks.extend(names);
                         } else {
                             return Err(inner.error(
@@ -442,6 +459,11 @@ fn role_name(role: &syn::LitStr, what: &str) -> syn::Result<()> {
     Ok(())
 }
 
+/// Whether `name` is under a prefix reserved for the framework's own checks.
+fn is_marker(name: &syn::LitStr) -> bool {
+    SealedColumn::reserves(&name.value())
+}
+
 /// Whether `reason` says nothing: empty, or a word that stands in for a reason.
 fn is_placeholder(reason: &str) -> bool {
     let said = reason
@@ -560,6 +582,36 @@ mod tests {
         );
         assert_eq!(attrs.writers[0].value(), "importer");
         assert_eq!(attrs.accepted[0].0, Lint::HotShard);
+    }
+
+    #[test]
+    fn the_marker_of_an_encrypted_column_is_neither_declared_nor_retired() {
+        let declared = refused(syn::parse_quote!(#[model(
+            sql,
+            check(name = "fundamental_sealed_token", expr = "true")
+        )]));
+        assert!(
+            declared.contains("is the marker of an encrypted column"),
+            "{declared}"
+        );
+        let in_transition = refused(syn::parse_quote!(#[model(
+            sql,
+            check(name = "fundamental_unsealing_token", expr = "true")
+        )]));
+        assert!(
+            in_transition.contains("the framework declares itself"),
+            "{in_transition}"
+        );
+        for name in ["fundamental_sealed_token", "fundamental_sealing_token"] {
+            let retired = refused(syn::parse_quote!(#[model(sql, retired(checks = [#name]))]));
+            assert!(retired.contains("is not retired"), "{retired}");
+        }
+        parsed(syn::parse_quote!(#[model(
+            sql,
+            check(name = "accounts_token", expr = "token <> ''"),
+            retired(checks = ["accounts_sealed"])
+        )]))
+        .expect("any other name is the model's");
     }
 
     #[test]

@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Post::author` is stored under an attribute type a supertype of `Post` owns already, and `Post` inherits it: remove the field, or give it another type or `name`
+  --> tests/compile_fail/no_field_a_supertype_owns_already.rs:19:13
+   |
+19 |     author: Email,
+   |             ^^^^^ evaluation of `_` failed here

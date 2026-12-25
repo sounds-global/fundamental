@@ -57,7 +57,39 @@ use crate::{CqlConfig, CqlError, CqlPool, CqlRepository, CqlResult, FromRow, ToR
 const DEFAULT_DOMAIN: &str = "default";
 
 /// A swappable pool cell: a Vault-dynamic instance's session is replaced on rotation.
-type PoolSlot = Arc<ArcSwap<CqlPool>>;
+#[derive(Clone)]
+struct PoolSlot {
+    /// The pool the rotation moves onto each new session. It holds no lease itself: the
+    /// renewer keeps this cell, and would otherwise hold itself.
+    pool: Arc<ArcSwap<CqlPool>>,
+    /// The renewal of the instance's lease, handed to every pool read out of the slot.
+    lease: Option<Arc<RenewerHandle>>,
+}
+
+impl PoolSlot {
+    /// The slot of a pool on a credential that is not leased.
+    fn of(pool: CqlPool) -> Self {
+        Self {
+            pool: Arc::new(ArcSwap::from_pointee(pool)),
+            lease: None,
+        }
+    }
+
+    /// The slot of the pool in `pool`, on the credential `lease` keeps renewed.
+    fn leased(pool: Arc<ArcSwap<CqlPool>>, lease: Arc<RenewerHandle>) -> Self {
+        let lease = Some(lease);
+        Self { pool, lease }
+    }
+
+    /// A handle on the slot's pool, keeping its lease renewed for as long as it is held.
+    fn handed_out(&self) -> CqlPool {
+        let pool = CqlPool::clone(&self.pool.load());
+        match &self.lease {
+            Some(lease) => pool.leased(Arc::clone(lease)),
+            None => pool,
+        }
+    }
+}
 
 /// A registry of YCQL pools keyed by domain.
 ///
@@ -71,9 +103,9 @@ pub struct CqlConnections {
     ///
     /// Held here, not on a pool: a Vault-dynamic instance's pool is replaced on rotation.
     metrics: Option<Arc<dyn DatabaseMetrics>>,
-    /// Background lease-renewal tasks. Shared so the registry stays `Clone`; the
-    /// tasks live until the last clone is dropped, then abort.
-    renewers: Arc<Vec<RenewerHandle>>,
+    /// Background lease-renewal tasks, each shared with the pools read out of its slot: one
+    /// is aborted when this registry's last clone and the last such pool are both dropped.
+    renewers: Arc<Vec<Arc<RenewerHandle>>>,
 }
 
 impl std::fmt::Debug for CqlConnections {
@@ -141,10 +173,10 @@ impl CqlConnections {
     /// callers that construct pools directly).
     pub fn new(default: Option<CqlPool>, named: HashMap<String, CqlPool>) -> Self {
         Self {
-            default: default.map(|p| Arc::new(ArcSwap::from_pointee(p))),
+            default: default.map(PoolSlot::of),
             named: named
                 .into_iter()
-                .map(|(k, p)| (k, Arc::new(ArcSwap::from_pointee(p))))
+                .map(|(k, p)| (k, PoolSlot::of(p)))
                 .collect(),
             key_manager: None,
             metrics: None,
@@ -161,8 +193,7 @@ impl CqlConnections {
     where
         C: Connection,
     {
-        self.named
-            .insert(C::NAME.to_string(), Arc::new(ArcSwap::from_pointee(pool)));
+        self.named.insert(C::NAME.to_string(), PoolSlot::of(pool));
         self
     }
 
@@ -208,12 +239,12 @@ impl CqlConnections {
     #[expect(clippy::missing_errors_doc, reason = "readability baseline")]
     pub fn pool_for_domain(&self, domain: &str) -> CqlResult<CqlPool> {
         if let Some(slot) = self.named.get(domain) {
-            return Ok(self.attach_registry_context(CqlPool::clone(&slot.load())));
+            return Ok(self.attach_registry_context(slot.handed_out()));
         }
         if domain == DEFAULT_DOMAIN
             && let Some(slot) = &self.default
         {
-            return Ok(self.attach_registry_context(CqlPool::clone(&slot.load())));
+            return Ok(self.attach_registry_context(slot.handed_out()));
         }
         Err(CqlError::Config(format!(
             "no YCQL connection configured for domain '{domain}'"
@@ -249,12 +280,12 @@ async fn connect_slot(
     settings: &CqlSettings,
     environment: Environment,
     vault: Option<&VaultClient>,
-    renewers: &mut Vec<RenewerHandle>,
+    renewers: &mut Vec<Arc<RenewerHandle>>,
 ) -> CqlResult<PoolSlot> {
     match &settings.credentials {
         CredentialSource::Static => {
             let pool = CqlPool::connect(&CqlConfig::from_settings(settings, environment)).await?;
-            Ok(Arc::new(ArcSwap::from_pointee(pool)))
+            Ok(PoolSlot::of(pool))
         }
         CredentialSource::VaultDynamic { mount, role } => {
             let vault = vault.ok_or_else(|| {
@@ -279,7 +310,7 @@ async fn connect_slot(
                         return Err(error);
                     }
                 };
-            let slot: PoolSlot = Arc::new(ArcSwap::from_pointee(pool));
+            let slot = Arc::new(ArcSwap::from_pointee(pool));
 
             let rebuild_slot = slot.clone();
             let rebuild_settings = settings.clone();
@@ -307,9 +338,9 @@ async fn connect_slot(
                     }
                 },
             );
-            renewers.push(handle);
-
-            Ok(slot)
+            let lease = Arc::new(handle);
+            renewers.push(Arc::clone(&lease));
+            Ok(PoolSlot::leased(slot, lease))
         }
     }
 }
@@ -357,7 +388,7 @@ async fn drain(replaced: Arc<Session>, mount: &str, role: &str) {
 
 /// Revokes the leases of the instances already connected when a later one fails, so a boot
 /// that does not complete leaves no credential behind; returns the failure.
-async fn abandon<E>(renewers: Vec<RenewerHandle>, failure: E) -> E {
+async fn abandon<E>(renewers: Vec<Arc<RenewerHandle>>, failure: E) -> E {
     for renewer in &renewers {
         renewer.shutdown().await;
     }

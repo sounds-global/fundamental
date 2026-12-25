@@ -22,6 +22,8 @@ fundamental_db = { workspace = true, optional = true }
 fundamental_sql = { workspace = true, optional = true }
 fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
+fundamental_typeql = { workspace = true, optional = true }
+fundamental_typeql_memory = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
 fundamental_config = { workspace = true, optional = true }
 fundamental_manifest = { workspace = true, optional = true }
@@ -70,7 +72,7 @@ introspect = ["dep:fundamental_introspect", "fundamental_app?/introspect"]
 manifest = ["dep:fundamental_manifest"]
 config = ["dep:fundamental_config", "manifest"]
 db = ["dep:fundamental_db", "fundamental_runtime?/db"]
-encryption = ["dep:fundamental_encryption"]
+encryption = ["dep:fundamental_encryption", "fundamental_typeql?/encryption"]
 secrets = ["dep:fundamental_secrets"]
 secrets-transit = ["secrets", "keys", "fundamental_secrets/transit-signer"]
 sql = ["dep:fundamental_sql", "db", "encryption", "fundamental_authz?/sql", "fundamental_db_migrator?/sql"]
@@ -80,6 +82,12 @@ sql-test-support = ["sql", "fundamental_sql?/test-support", "fundamental_db_migr
 sql-memory = ["sql", "dep:fundamental_sql_memory", "fundamental_authz?/sql-memory", "fundamental_db_migrator?/memory", "fundamental_jobs?/sql-memory"]
 cql = ["dep:fundamental_cql", "db", "encryption", "fundamental_app?/cql", "fundamental_authz?/cql", "fundamental_db_migrator?/cql"]
 cql-test-support = ["cql", "fundamental_cql?/test-support", "fundamental_db_migrator?/test-support"]
+typeql = ["dep:fundamental_typeql", "db", "fundamental_app?/typeql", "fundamental_db_migrator?/typeql"]
+typeql-test-support = ["typeql", "fundamental_typeql?/test-support"]
+# TypeDB's own engine run inside the test process, for an app's tests: turn it on under
+# `[dev-dependencies]` only, since it builds the engine from source and a memory database forgets
+# everything when dropped.
+typeql-memory = ["typeql", "dep:fundamental_typeql_memory"]
 offline = ["dep:fundamental_offline", "db", "fundamental_authz?/offline", "fundamental_db_migrator?/offline"]
 migrator = ["dep:fundamental_db_migrator", "db"]
 i18n = ["dep:fundamental_i18n"]
@@ -134,7 +142,7 @@ native-client-tpm = ["native-client-identity", "fundamental_keys?/client-tpm"]
 web-hydrate-tauri = ["web-hydrate", "fundamental_web/tauri"]
 build = ["dep:fundamental_build"]
 
-full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host"]
+full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "typeql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host"]
 
 [lints]
 workspace = true
@@ -196,6 +204,9 @@ fundamental_introspect = { path = "crates/introspect", default-features = false 
 fundamental_cql = { path = "crates/cql" }
 fundamental_sql = { path = "crates/sql" }
 fundamental_sql_memory = { path = "crates/sql_memory" }
+fundamental_typeql = { path = "crates/typeql" }
+fundamental_typeql_memory = { path = "crates/typeql_memory" }
+fundamental_typeql_check = { path = "crates/typeql_check" }
 fundamental_db = { path = "crates/database" }
 fundamental_db_migrator = { path = "crates/database_migrator" }
 fundamental_encryption = { path = "crates/encryption" }
@@ -253,6 +264,7 @@ console = "0.16"
 dialoguer = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serde_path_to_error = "0.1"
 serde_urlencoded = "0.7"
 toml = "1.1"
 toml_edit = "0.25"
@@ -267,6 +279,10 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = ["
 opentelemetry-appender-tracing = "0.32"
 tracing-opentelemetry = "0.33"
 trybuild = "1.0"
+# Exact: TypeQL's grammar moves with the server, and the pinned server is 3.15.0.
+typeql = "=3.15.0"
+# Exact: the driver speaks the pinned server's protocol version.
+typedb-driver = "=3.15.0"
 proptest = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # Exact: the gungraun-runner binary must be the same version.
@@ -371,6 +387,11 @@ split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 debug = false
+
+# RocksDB's C++ is built at the profile's opt-level: unoptimised, a test database of
+# `fundamental_typeql_memory` opens in about twice the time.
+[profile.dev.package.librocksdb-sys]
+opt-level = 3
 
 [profile.dev.build-override]
 debug = false

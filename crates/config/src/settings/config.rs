@@ -469,9 +469,11 @@ mod listener_and_connection_tests {
         config.database = DatabaseSettings {
             sql: None,
             cql: None,
+            typeql: None,
             named: Some(NamedDatabaseSettings {
                 sql,
                 cql: HashMap::new(),
+                typeql: HashMap::new(),
             }),
         };
     }
@@ -516,6 +518,31 @@ mod listener_and_connection_tests {
             2,
             "an operator in a crash loop has only logs"
         );
+    }
+
+    #[test]
+    fn a_typedb_connection_without_a_posture_fails_a_deployed_load_and_passes_a_local_one() {
+        let undeclared = crate::settings::TypeqlSettings::default();
+        let mut config = deployed();
+        config.database.typeql = Some(undeclared.clone());
+
+        let reasons = reasons(
+            &config
+                .validate()
+                .expect_err("a plaintext TypeDB connection"),
+        );
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("`typeql`"), "{reasons:?}");
+
+        config.database.typeql = Some(crate::settings::TypeqlSettings {
+            tls: TlsPosture::Enabled,
+            ..undeclared.clone()
+        });
+        assert!(config.validate().is_ok());
+
+        let mut local = FundamentalConfig::new(Environment::Development);
+        local.database.typeql = Some(undeclared);
+        assert!(local.validate().is_ok(), "a local server needs no posture");
     }
 
     #[test]

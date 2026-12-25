@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `PageNumber` holds another value type than its supertype `Id`: an attribute subtype holds what its supertype does. Give `PageNumber` the inner type of `Id`
+  --> tests/compile_fail/no_attribute_subtype_of_another_value_type.rs:12:19
+   |
+12 | struct PageNumber(i64);
+   |                   ^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `AnyEmail` is abstract and its supertype `Email` is not: TypeDB has no abstract subtype of a concrete type. Mark `Email` `#[attribute(abstract)]` too, or remove `abstract` from `AnyEmail`
+  --> tests/compile_fail/no_attribute_subtype_of_another_value_type.rs:22:13
+   |
+22 | #[attribute(abstract, sub(Email))]
+   |             ^^^^^^^^ evaluation of `_` failed here

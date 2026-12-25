@@ -4,8 +4,8 @@ mod support;
 
 use fundamental_core::Error as _;
 use fundamental_core::model::{SqlDb, SqlModel};
-use fundamental_db::DatabaseError;
 use fundamental_db::migration::{ModelSchema, render};
+use fundamental_db::{DatabaseError, IsolationLevel, Savepoints as _, Transactional as _};
 use fundamental_sql::{FromRow, SqlPool, SqlRepository, ToRow};
 use fundamental_test_containers::sql::SqlSchema;
 use support::{Draft, Entry, Note, Piece, Slugged, transactions};
@@ -311,9 +311,17 @@ async fn a_read_only_transaction_refuses_a_write() {
     refused_as(&refused, "SQL_001", 500);
 }
 
+/// YugabyteDB only: the memory database keeps no savepoints, so it has no such method to call.
 #[tokio::test]
 async fn a_savepoint_never_opened_is_refused() {
     let (_schema, pool, _) = noted().await;
-    let refused = transactions::a_savepoint_never_opened_is_refused(pool).await;
+    let mut tx = pool
+        .begin(IsolationLevel::Serializable)
+        .await
+        .expect("begin");
+    let refused = tx
+        .rollback_to_savepoint("never_opened")
+        .await
+        .expect_err("no such savepoint");
     refused_as(&refused, "SQL_001", 500);
 }

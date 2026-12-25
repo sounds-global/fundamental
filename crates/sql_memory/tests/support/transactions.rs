@@ -5,7 +5,7 @@
 use fundamental_core::model::SqlDb;
 use fundamental_db::{
     DatabaseError, IsolationLevel, KeyedRepositoryTransaction, RepositoryTransaction as _,
-    Transaction as _, TransactionOptions, TransactionScope as _, Transactional,
+    Transaction as _, TransactionOptions, Transactional,
 };
 use uuid::Uuid;
 
@@ -13,12 +13,20 @@ use super::{Note, Notes, holding, refused_by};
 
 /// A database that opens transactions writing [`Note`]s.
 pub trait Transactions:
-    Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+    Transactional<
+        SqlDb,
+        Isolation = IsolationLevel,
+        Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+    >
 {
 }
 
 impl<D> Transactions for D where
-    D: Transactional<SqlDb, Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>>
+    D: Transactional<
+            SqlDb,
+            Isolation = IsolationLevel,
+            Transaction: KeyedRepositoryTransaction<Note, SqlDb, Id = Uuid>,
+        >
 {
 }
 
@@ -154,12 +162,4 @@ pub async fn a_read_only_transaction_refuses_a_write(database: impl Transactions
         .await
         .expect("begin");
     tx.insert(&Note::new("no", 1)).await.expect_err("read-only")
-}
-
-/// Hands back the refusal of a rollback to an unknown savepoint.
-pub async fn a_savepoint_never_opened_is_refused(database: impl Transactions) -> DatabaseError {
-    let mut tx = begun(&database).await;
-    tx.rollback_to_savepoint("never_opened")
-        .await
-        .expect_err("no such savepoint")
 }

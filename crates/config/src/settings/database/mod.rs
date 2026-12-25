@@ -5,12 +5,14 @@ mod cql;
 mod credentials;
 mod named;
 mod sql;
+mod typeql;
 
 pub use connection_ref::ConnectionRef;
 pub use cql::CqlSettings;
 pub use credentials::CredentialSource;
 pub use named::NamedDatabaseSettings;
 pub use sql::SqlSettings;
+pub use typeql::TypeqlSettings;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,12 +24,14 @@ pub struct DatabaseSettings {
     pub sql: Option<SqlSettings>,
     /// YCQL configuration (default pool).
     pub cql: Option<CqlSettings>,
+    /// TypeDB configuration (default pool).
+    pub typeql: Option<TypeqlSettings>,
     /// Named database connections for multi-domain routing (e.g. `[database.sql.partner]`).
     pub named: Option<NamedDatabaseSettings>,
 }
 
 impl DatabaseSettings {
-    /// Every instance this configuration will open: both engines' default pools and every named one.
+    /// Every instance this configuration will open: each engine's default pool and every named one.
     pub fn connections(&self) -> impl Iterator<Item = ConnectionRef<'_>> {
         let default_sql = self.sql.iter().map(|c| ConnectionRef {
             engine: SQL,
@@ -58,10 +62,18 @@ impl DatabaseSettings {
                 tls: s.tls,
                 max_connections: cql_connections(s),
             });
-            sql.chain(cql)
+            let typeql = named
+                .typeql
+                .iter()
+                .map(|(name, s)| typeql_ref(Some(name.as_str()), s));
+            sql.chain(cql).chain(typeql)
         });
+        let default_typeql = self.typeql.iter().map(|s| typeql_ref(None, s));
 
-        default_sql.chain(default_cql).chain(named)
+        default_sql
+            .chain(default_cql)
+            .chain(default_typeql)
+            .chain(named)
     }
 
     /// Whether any configured instance sources its credentials from a secret manager.
@@ -75,6 +87,19 @@ impl DatabaseSettings {
 const SQL: &str = "sql";
 
 const CQL: &str = "cql";
+
+const TYPEQL: &str = "typeql";
+
+/// One TypeDB instance: the driver multiplexes a single connection.
+fn typeql_ref<'a>(name: Option<&'a str>, settings: &'a TypeqlSettings) -> ConnectionRef<'a> {
+    ConnectionRef {
+        engine: TYPEQL,
+        name,
+        credentials: &settings.credentials,
+        tls: settings.tls,
+        max_connections: 1,
+    }
+}
 
 /// The driver keeps a pool per node, so the cluster sees the product, saturating.
 fn cql_connections(settings: &CqlSettings) -> u32 {
@@ -93,9 +118,11 @@ mod tests {
         DatabaseSettings {
             sql: None,
             cql: None,
+            typeql: None,
             named: Some(NamedDatabaseSettings {
                 sql,
                 cql: HashMap::new(),
+                typeql: HashMap::new(),
             }),
         }
     }
@@ -114,6 +141,7 @@ mod tests {
         let settings = DatabaseSettings {
             sql: Some(SqlSettings::default()),
             cql: Some(CqlSettings::default()),
+            typeql: None,
             named: None,
         };
         let labels: Vec<_> = settings.connections().map(|c| c.label()).collect();
@@ -130,6 +158,7 @@ mod tests {
         let settings = DatabaseSettings {
             sql: Some(sql),
             cql: None,
+            typeql: None,
             named: None,
         };
 
@@ -151,6 +180,7 @@ mod tests {
         let settings = DatabaseSettings {
             sql: None,
             cql: Some(cql),
+            typeql: None,
             named: None,
         };
 
@@ -173,5 +203,28 @@ mod tests {
 
         // Written out rather than compared as a set, because the sort is under test.
         assert_eq!(labels, vec!["cql", "cql.layer4", "sql.layer0"]);
+    }
+
+    #[test]
+    fn a_typedb_instance_is_enumerated_as_one_connection_under_its_name() {
+        let mut settings = named_sql("layer0");
+        settings.typeql = Some(TypeqlSettings::default());
+        if let Some(ref mut named) = settings.named {
+            named
+                .typeql
+                .insert("graph".to_string(), TypeqlSettings::default());
+        }
+
+        let mut seen: Vec<_> = settings
+            .connections()
+            .map(|c| (c.label(), c.max_connections))
+            .filter(|(label, _)| label.starts_with("typeql"))
+            .collect();
+        seen.sort();
+
+        assert_eq!(
+            seen,
+            vec![("typeql".to_string(), 1), ("typeql.graph".to_string(), 1)]
+        );
     }
 }

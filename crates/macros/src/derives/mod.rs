@@ -21,6 +21,7 @@ pub mod schema;
 pub mod scope;
 pub mod stream;
 pub(crate) mod template;
+pub mod typeql;
 pub mod validate;
 pub mod variant;
 

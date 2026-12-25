@@ -1,6 +1,6 @@
 //! Transaction-begin abstraction.
 
-use super::{DatabaseResult, IsolationLevel, Transaction, TransactionOptions};
+use super::{DatabaseResult, Transaction, TransactionOptions};
 use fundamental_core::model::Database;
 
 /// Trait for types that can begin transactions.
@@ -14,18 +14,25 @@ where
     /// The transaction type.
     type Transaction: Transaction<D>;
 
+    /// The isolation levels this engine offers.
+    ///
+    /// The engine's own type, so a level it does not have cannot be asked of it: the SQL wire
+    /// names [`IsolationLevel`](super::IsolationLevel), and an engine with one level names a
+    /// type with one value.
+    type Isolation: Send;
+
     /// Begins a new transaction with `options`.
     ///
     /// The one required form; [`begin`](Self::begin) is expressed in terms of it.
     fn begin_with(
         &self,
-        options: TransactionOptions,
+        options: TransactionOptions<Self::Isolation>,
     ) -> impl Future<Output = DatabaseResult<Self::Transaction>> + Send;
 
     /// Begins a new read-write transaction at `level`.
     fn begin(
         &self,
-        level: IsolationLevel,
+        level: Self::Isolation,
     ) -> impl Future<Output = DatabaseResult<Self::Transaction>> + Send {
         self.begin_with(TransactionOptions::new(level))
     }

@@ -8,7 +8,7 @@ use fundamental_db::{
     DatabaseResult, EffectModel, FilterValue, KeyedRepositoryTransaction,
     KeyedRepositoryTransactionBatch, QueryBuilder, RepositoryTransaction,
     RepositoryTransactionAggregate, RepositoryTransactionBatch, RepositoryTransactionQuery,
-    RepositoryTransactionSoftDelete, TransactionScope,
+    RepositoryTransactionSoftDelete, Savepoints, TransactionScope,
 };
 use sqlx::Postgres;
 
@@ -133,7 +133,9 @@ impl<'t> EffectTransaction<'t> {
     }
 }
 
-impl TransactionScope<SqlDb> for EffectTransaction<'_> {
+impl TransactionScope<SqlDb> for EffectTransaction<'_> {}
+
+impl Savepoints<SqlDb> for EffectTransaction<'_> {
     async fn savepoint(&mut self, name: &str) -> DatabaseResult<()> {
         self.tx.savepoint(name).await
     }

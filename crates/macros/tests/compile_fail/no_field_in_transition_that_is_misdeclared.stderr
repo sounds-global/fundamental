@@ -1,0 +1,65 @@
+error: `sealing` is for a field that was a `String` and is becoming encrypted: give the field the type `SecretString`, or remove `sealing`
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:14:14
+   |
+14 |     #[entity(sealing)]
+   |              ^^^^^^^
+
+error: `sealing` is for a field that was a `String`, whose stored values are text: give the field the type `SecretString`, or remove `sealing`
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:22:14
+   |
+22 |     #[entity(sealing)]
+   |              ^^^^^^^
+
+error: `unsealing` is for a field that was a `SecretString` and is becoming plain: give the field the type `String`, or remove `unsealing`
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:30:14
+   |
+30 |     #[entity(unsealing)]
+   |              ^^^^^^^^^
+
+error: `unsealing` is for a field that is no longer encrypted, and `encrypted` says it is: remove one. An envelope still stored opens under the key it names
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:38:14
+   |
+38 |     #[entity(encrypted = "pii", unsealing)]
+   |              ^^^^^^^^^
+
+error: a field goes one way at a time: `sealing` while it is being encrypted in place, or `unsealing` while it is being decrypted, once
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:46:23
+   |
+46 |     #[entity(sealing, unsealing)]
+   |                       ^^^^^^^^^
+
+error: an encrypted field cannot be the id: its ciphertext is new each time it is written, so it identifies nothing, and it is bound to the id
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:53:5
+   |
+53 |     value: SecretString,
+   |     ^^^^^
+
+error: a field being decrypted in place cannot be `unique`: TypeDB would compare ciphertexts, which differ for equal secrets
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:61:5
+   |
+61 |     tax_number: String,
+   |     ^^^^^^^^^^
+
+error: a field being decrypted in place takes no `regex`, `values` or `range`: TypeDB would check the ciphertext against it
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:69:5
+   |
+69 |     number: String,
+   |     ^^^^^^
+
+error: a field being decrypted in place holds one secret, or none in an `Option`: a set of them would be stored as ciphertexts TypeDB cannot tell apart
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:77:12
+   |
+77 |     codes: BTreeSet<String>,
+   |            ^^^^^^^^^^^^^^^^
+
+error: an encrypted field cannot be renamed with `was`: its ciphertext is bound to the attribute's label, so no stored value would decrypt under the new one. Keep the label with `name = "renamed-illness"`, or add a new field and move the secrets to it
+  --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:84:20
+   |
+84 |     #[entity(was = "renamed-illness", sealing)]
+   |                    ^^^^^^^^^^^^^^^^^
+
+error: `Treatment::notes` is encrypted, and its ciphertext is bound to the key of its instance: `Treatment` is identified by its players and has none. Give it a `#[relation(id)]` field, or keep the secret on an entity
+   --> tests/compile_fail/no_field_in_transition_that_is_misdeclared.rs:106:5
+    |
+106 |     notes: String,
+    |     ^^^^^

@@ -236,6 +236,24 @@ pub enum SqlError {
         schema: String,
     },
 
+    /// A reseal, or a count of what is stale, could not start: the repository has no key
+    /// manager, or the manager does not hold the key a `Secret` column names. Nothing was
+    /// read or written.
+    #[error(
+        code = "SQL_021",
+        message = "Stored data could not be re-encrypted",
+        developer_message = "`{table}.{column}` cannot be resealed: {reason}",
+        status = 500
+    )]
+    ResealRefused {
+        /// The table of the model.
+        table: &'static str,
+        /// The `Secret` column that could not be prepared.
+        column: &'static str,
+        /// What is missing.
+        reason: &'static str,
+    },
+
     /// The migration guard refused the set before any of it ran.
     #[error(transparent)]
     Refused(#[from] GuardError),

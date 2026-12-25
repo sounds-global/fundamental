@@ -1,0 +1,27 @@
+error[E0277]: a field that holds `u8` cannot be compared with `&str`
+  --> tests/compile_fail/no_query_comparing_a_field_with_another_type.rs:16:36
+   |
+16 |     filter::<Person>(|p| p.age.gte("eighteen"));
+   |                                --- ^^^^^^^^^^ expected `u8`, found `&str`
+   |                                |
+   |                                required by a bound introduced by this call
+   |
+   = note: A comparison takes a value of the type the model's field holds: `u8`, or a reference to one.
+help: the trait `Operand<u8>` is not implemented for `&str`
+      but trait `Operand<std::string::String>` is implemented for it
+  --> $WORKSPACE/crates/core/src/model/typeql/query/operand.rs
+   |
+   | impl Operand<String> for &str {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `std::string::String`, found `u8`
+note: required by a bound in `OptionalField::<T>::gte`
+  --> $WORKSPACE/crates/core/src/model/typeql/query/single_valued.rs
+   |
+   |             pub fn gte(&self, value: impl Operand<T>) -> Predicate
+   |                                           ^^^^^^^^^^ required by this bound in `OptionalField::<T>::gte`
+   |
+  ::: $WORKSPACE/crates/core/src/model/typeql/query/optional_field.rs
+   |
+   | single_valued!(OptionalField, true);
+   | ----------------------------------- in this macro invocation
+   = note: this error originates in the macro `single_valued` (in Nightly builds, run with -Z macro-backtrace for more info)

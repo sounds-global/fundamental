@@ -1,0 +1,11 @@
+error[E0080]: evaluation panicked: `regex` constrains a string, and `Score` does not hold one
+ --> tests/compile_fail/no_regex_on_a_number.rs:6:21
+  |
+6 | #[attribute(regex = "^[0-9]+$")]
+  |                     ^^^^^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: `regex` constrains a string, and `Person::age` does not hold one
+  --> tests/compile_fail/no_regex_on_a_number.rs:13:22
+   |
+13 |     #[entity(regex = "^[0-9]+$")]
+   |                      ^^^^^^^^^^ evaluation of `_` failed here

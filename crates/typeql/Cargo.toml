@@ -1,0 +1,66 @@
+[package]
+name = "fundamental_typeql"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "TypeDB (TypeQL) adapter for the Fundamental framework: entities stored and read through one backend seam, over the official driver."
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+fundamental_db.workspace = true
+fundamental_core = { workspace = true, features = ["chrono"] }
+fundamental_config.workspace = true
+fundamental_macros = { workspace = true, features = ["typeql"] }
+fundamental_secrets.workspace = true
+fundamental_typeql_check.workspace = true
+fundamental_encryption = { workspace = true, optional = true }
+typedb-driver.workspace = true
+typeql.workspace = true
+blake3.workspace = true
+arc-swap.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+# The zone names TypeDB prints: a constraint's `datetime-tz` value is compared by them. Pinned
+# to the version TypeDB itself builds with, not the workspace's, so that the zones known and
+# the local times a zone skips or repeats are the server's: bump it with TypeDB
+# (`the_zone_data_is_the_engines` in fundamental_typeql_memory holds the two together).
+chrono-tz = { version = "=0.9.0", default-features = false, features = ["std"] }
+futures.workspace = true
+prometheus.workspace = true
+# The driver's gRPC stack compiles ring into rustls beside the workspace's aws-lc-rs, and rustls
+# picks neither by itself: `install_tls_provider` names aws-lc-rs for the process.
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[features]
+# Never enabled in a release build.
+test-support = ["fundamental_db/ephemeral"]
+# Encrypted model fields: a pool takes a key manager, and seals a model's secrets with it.
+encryption = ["dep:fundamental_encryption"]
+
+[dev-dependencies]
+fundamental_typeql = { path = ".", features = ["test-support", "encryption"] }
+fundamental_encryption.workspace = true
+fundamental_test_containers = { workspace = true, features = ["typeql"] }
+fundamental_typeql_memory.workspace = true
+regex.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+toml.workspace = true
+tracing-test = { workspace = true, features = ["no-env-filter"] }
+typeql.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+tempfile.workspace = true

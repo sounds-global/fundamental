@@ -1,0 +1,5 @@
+error: a subtype is identified by its supertype's id, and `Post` embeds `Content` as `content`: remove `#[entity(id)]` from `slug`
+  --> tests/compile_fail/no_subtype_with_its_own_id.rs:16:5
+   |
+16 |     slug: String,
+   |     ^^^^

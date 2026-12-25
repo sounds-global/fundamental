@@ -1,0 +1,53 @@
+[package]
+name = "fundamental_typeql_memory"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "TypeDB's own engine run inside the test process: every TypeQL query answered as the server answers it, with no server and no container."
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fundamental_core = { workspace = true, features = ["chrono"] }
+fundamental_typeql.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+tracing.workspace = true
+
+# TypeDB 3.15.0's engine crates (MPL-2.0), unmodified, from the server's source tag. Their package
+# names are generic (`error`, `query`, `storage`), so each is renamed `typedb_*` here. `typeql` is
+# the engine's own parser from its git tag: the workspace's crates.io `typeql` is another source,
+# and the engine's types are only those of the git one.
+typedb_answer = { package = "answer", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_compiler = { package = "compiler", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_concept = { package = "concept", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_database = { package = "database", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_diagnostics = { package = "diagnostics", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_encoding = { package = "encoding", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_error = { package = "error", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_executor = { package = "executor", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_function = { package = "function", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_ir = { package = "ir", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_lending_iterator = { package = "lending_iterator", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_options = { package = "options", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_query = { package = "query", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_resource = { package = "resource", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_storage = { package = "storage", git = "https://github.com/typedb/typedb", tag = "3.15.0" }
+typedb_typeql = { package = "typeql", git = "https://github.com/typedb/typeql", tag = "3.15.0" }
+
+[dev-dependencies]
+fundamental_macros.workspace = true
+fundamental_test_containers = { workspace = true, features = ["typeql"] }
+proptest.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }

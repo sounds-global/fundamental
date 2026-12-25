@@ -20,6 +20,9 @@ mod batch;
 mod ext;
 mod keyed_batch;
 mod provider;
+mod reseal;
+mod reseal_options;
+mod reseal_report;
 mod soft_delete;
 mod translation;
 
@@ -28,6 +31,9 @@ pub use batch::RepositoryBatch;
 pub use ext::RepositoryExt;
 pub use keyed_batch::KeyedRepositoryBatch;
 pub use provider::RepositoryProvider;
+pub use reseal::RepositoryReseal;
+pub use reseal_options::ResealOptions;
+pub use reseal_report::ResealReport;
 pub use soft_delete::RepositorySoftDelete;
 pub use translation::RepositoryTranslation;
 

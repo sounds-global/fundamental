@@ -43,6 +43,14 @@ pub trait DatabaseMetrics: Send + Sync {
         let _ = sqlstate;
     }
 
+    /// Records one failed operation, labelled by the stable code of the error that failed it.
+    ///
+    /// `code` is the error's own code (`TYPEQL_005`), never its text. Defaults to doing nothing.
+    #[cfg(feature = "std")]
+    fn record_error(&self, operation: &str, code: &str) {
+        let _ = (operation, code);
+    }
+
     /// Records that a transaction began.
     ///
     /// Defaults to doing nothing; implement it for a collector that reports a gauge.

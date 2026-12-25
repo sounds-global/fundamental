@@ -1,0 +1,5 @@
+error: `soft_delete` declares the attribute type `draft-deleted-at` itself, to hold when an entity was deleted, and `deleted_at` would be stored under it too: remove the field, or give it another `name`
+  --> tests/compile_fail/no_field_under_the_soft_delete_marker.rs:10:5
+   |
+10 |     deleted_at: Option<String>,
+   |     ^^^^^^^^^^

@@ -20,7 +20,33 @@ use crate::{FromRow, SqlConfig, SqlError, SqlPool, SqlRepository, SqlResult, ToR
 const DEFAULT_DOMAIN: &str = "default";
 
 /// A pool cell; a Vault-dynamic instance's connections are swapped on credential rotation.
-type PoolSlot = Arc<ArcSwap<SqlPool>>;
+#[derive(Clone)]
+struct PoolSlot {
+    /// The pool the rotation swaps connections into. It holds no lease itself: the renewer
+    /// keeps this cell, and would otherwise hold itself.
+    pool: Arc<ArcSwap<SqlPool>>,
+    /// The renewal of the instance's lease, handed to every pool read out of the slot.
+    lease: Option<Arc<RenewerHandle>>,
+}
+
+impl PoolSlot {
+    /// The slot of a pool on a credential that is not leased.
+    fn of(pool: SqlPool) -> Self {
+        Self {
+            pool: Arc::new(ArcSwap::from_pointee(pool)),
+            lease: None,
+        }
+    }
+
+    /// A handle on the slot's pool, keeping its lease renewed for as long as it is held.
+    fn handed_out(&self) -> SqlPool {
+        let pool = SqlPool::clone(&self.pool.load());
+        match &self.lease {
+            Some(lease) => pool.leased(Arc::clone(lease)),
+            None => pool,
+        }
+    }
+}
 
 /// A registry of YSQL pools keyed by domain; the default pool serves the `"default"` domain.
 ///
@@ -59,8 +85,9 @@ pub struct SqlConnections {
     key_manager: Option<SharedKeyManager>,
     /// Here rather than on a pool, so every pool read out of the registry carries it.
     metrics: Option<Arc<dyn DatabaseMetrics>>,
-    /// Lease-renewal tasks, aborted when the last clone is dropped.
-    renewers: Arc<Vec<RenewerHandle>>,
+    /// Lease-renewal tasks, each shared with the pools read out of its slot: one is aborted
+    /// when this registry's last clone and the last such pool are both dropped.
+    renewers: Arc<Vec<Arc<RenewerHandle>>>,
 }
 
 impl std::fmt::Debug for SqlConnections {
@@ -161,10 +188,10 @@ impl SqlConnections {
     /// Creates a registry from already-built pools.
     pub fn new(default: Option<SqlPool>, named: HashMap<String, SqlPool>) -> Self {
         Self {
-            default: default.map(|p| Arc::new(ArcSwap::from_pointee(p))),
+            default: default.map(PoolSlot::of),
             named: named
                 .into_iter()
-                .map(|(k, p)| (k, Arc::new(ArcSwap::from_pointee(p))))
+                .map(|(k, p)| (k, PoolSlot::of(p)))
                 .collect(),
             key_manager: None,
             metrics: None,
@@ -178,8 +205,7 @@ impl SqlConnections {
     where
         C: Connection,
     {
-        self.named
-            .insert(C::NAME.to_string(), Arc::new(ArcSwap::from_pointee(pool)));
+        self.named.insert(C::NAME.to_string(), PoolSlot::of(pool));
         self
     }
 
@@ -220,12 +246,12 @@ impl SqlConnections {
     #[expect(clippy::missing_errors_doc, reason = "readability baseline")]
     pub fn pool_for_domain(&self, domain: &str) -> SqlResult<SqlPool> {
         if let Some(slot) = self.named.get(domain) {
-            return Ok(self.attach_registry_context(SqlPool::clone(&slot.load())));
+            return Ok(self.attach_registry_context(slot.handed_out()));
         }
         if domain == DEFAULT_DOMAIN
             && let Some(slot) = &self.default
         {
-            return Ok(self.attach_registry_context(SqlPool::clone(&slot.load())));
+            return Ok(self.attach_registry_context(slot.handed_out()));
         }
         Err(SqlError::Config(format!(
             "no YSQL connection configured for domain '{domain}'"
@@ -238,10 +264,10 @@ impl SqlConnections {
         let mut instances: Vec<(String, SqlPool)> = self
             .named
             .iter()
-            .map(|(name, slot)| (name.clone(), SqlPool::clone(&slot.load())))
+            .map(|(name, slot)| (name.clone(), slot.handed_out()))
             .collect();
         if let Some(slot) = &self.default {
-            instances.push((DEFAULT_DOMAIN.to_owned(), SqlPool::clone(&slot.load())));
+            instances.push((DEFAULT_DOMAIN.to_owned(), slot.handed_out()));
         }
         instances.sort_by(|left, right| left.0.cmp(&right.0));
         instances
@@ -280,13 +306,13 @@ async fn connect_slot(
     settings: &SqlSettings,
     environment: Environment,
     vault: Option<&VaultClient>,
-    renewers: &mut Vec<RenewerHandle>,
+    renewers: &mut Vec<Arc<RenewerHandle>>,
 ) -> SqlResult<PoolSlot> {
     match &settings.credentials {
         CredentialSource::Static => {
             let config = SqlConfig::from_fundamental_config(settings, environment)?;
             let pool = SqlPool::connect(&config).await?;
-            Ok(Arc::new(ArcSwap::from_pointee(pool)))
+            Ok(PoolSlot::of(pool))
         }
         CredentialSource::VaultDynamic { mount, role } => {
             let vault = vault.ok_or_else(|| {
@@ -319,7 +345,7 @@ async fn connect_slot(
                     return Err(error);
                 }
             };
-            let slot: PoolSlot = Arc::new(ArcSwap::from_pointee(pool));
+            let slot = Arc::new(ArcSwap::from_pointee(pool));
 
             let rebuild_slot = slot.clone();
             let rebuild_settings = settings.clone();
@@ -351,9 +377,13 @@ async fn connect_slot(
                     }
                 },
             );
-            renewers.push(handle);
+            let lease = Arc::new(handle);
+            renewers.push(Arc::clone(&lease));
 
-            Ok(slot)
+            Ok(PoolSlot {
+                pool: slot,
+                lease: Some(lease),
+            })
         }
     }
 }
@@ -382,7 +412,7 @@ fn unconnected_slot(settings: &SqlSettings, environment: Environment) -> SqlResu
             ))
         })?;
     }
-    Ok(Arc::new(ArcSwap::from_pointee(pool)))
+    Ok(PoolSlot::of(pool))
 }
 
 /// How long replaced connections may finish their work before they close and their credential is revoked.
@@ -405,7 +435,7 @@ async fn drain(replaced: sqlx::PgPool, mount: &str, role: &str) {
 }
 
 /// Revokes the leases of the instances already connected when a later one fails; returns the failure.
-async fn abandon<E>(renewers: Vec<RenewerHandle>, failure: E) -> E {
+async fn abandon<E>(renewers: Vec<Arc<RenewerHandle>>, failure: E) -> E {
     for renewer in &renewers {
         renewer.shutdown().await;
     }

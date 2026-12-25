@@ -102,6 +102,21 @@ pub use fundamental_sql_memory as sql_memory;
 #[cfg_attr(docsrs, doc(cfg(feature = "cql")))]
 pub use fundamental_cql as cql;
 
+/// The graph adapter, over TypeDB's driver. See [`fundamental_typeql`].
+///
+/// With the `app` feature too, an `App` opens the TypeDB pools its
+/// settings declare when it serves, and hands them to its state as
+/// `Served::typeql_connections`.
+#[cfg(feature = "typeql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "typeql")))]
+pub use fundamental_typeql as typeql;
+
+/// TypeDB's engine run inside the test process, for an app's tests. See
+/// [`fundamental_typeql_memory`].
+#[cfg(feature = "typeql-memory")]
+#[cfg_attr(docsrs, doc(cfg(feature = "typeql-memory")))]
+pub use fundamental_typeql_memory as typeql_memory;
+
 /// Offline SQLite storage (IndexedDB-backed on `wasm32`). See [`fundamental_offline`].
 #[cfg(feature = "offline")]
 #[cfg_attr(docsrs, doc(cfg(feature = "offline")))]
@@ -233,6 +248,9 @@ pub use fundamental_inbox as inbox;
 pub use fundamental_observability as observability;
 
 /// One app as one value. See [`fundamental_app`].
+///
+/// The app opens its SQL pools from its settings, and with the `typeql` feature its TypeDB
+/// pools too.
 #[cfg(feature = "app")]
 #[cfg_attr(docsrs, doc(cfg(feature = "app")))]
 pub use fundamental_app as app;

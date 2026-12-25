@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::migration::{
-    KeyPart, MigrationDatabase, Retired, TableCheckConstraint, TableColumn, TableForeignKey,
-    TableIndex,
+    KeyPart, MigrationDatabase, Retired, StoredAs, TableCheckConstraint, TableColumn,
+    TableForeignKey, TableIndex,
 };
 
 use fundamental_core::model::cql::{ClusteringOrder, TableOptions};
-use fundamental_core::model::sql::Lint;
+use fundamental_core::model::sql::{Lint, Rebinding};
 
 /// Represents a table schema.
 #[derive(Debug, Clone)]
@@ -52,6 +52,12 @@ pub struct TableSchema {
     pub tablets: Option<u32>,
     /// The lints the model accepts on this table, each with its reason.
     pub accepted: BTreeMap<Lint, String>,
+    /// The columns every encrypted column of the table is sealed to; none for a table with
+    /// no encrypted column.
+    pub bound: Option<BTreeSet<String>>,
+    /// The columns they were sealed to before, while the model changes it
+    /// (`#[model(rebinding)]`).
+    pub bound_before: Option<BTreeSet<String>>,
 }
 
 impl TableSchema {
@@ -76,6 +82,8 @@ impl TableSchema {
             colocated: None,
             tablets: None,
             accepted: BTreeMap::new(),
+            bound: None,
+            bound_before: None,
         }
     }
 
@@ -127,6 +135,41 @@ impl TableSchema {
     pub fn add_check_constraint(&mut self, constraint: TableCheckConstraint) {
         self.check_constraints
             .insert(constraint.name.clone(), constraint);
+    }
+
+    /// Says `column` is encrypted: the table carries its marker
+    /// ([`TableCheckConstraint::sealed`]), which is how the schema, its snapshot and the
+    /// database tell it from a plain `TEXT` column.
+    pub fn seal_column(&mut self, column: &str) {
+        self.add_check_constraint(TableCheckConstraint::sealed(column));
+    }
+
+    /// Says the table's encrypted columns are sealed to `columns`, the bound columns of
+    /// their row.
+    pub fn bind(&mut self, columns: &[&str]) {
+        self.bound = Some(columns.iter().map(|column| (*column).to_owned()).collect());
+    }
+
+    /// Says the table's encrypted columns were sealed to `before` and are moving to what
+    /// [`bind`](Self::bind) said: the table carries the check that records it
+    /// ([`Rebinding`]), named by the id of the new binding.
+    pub fn rebind_from(&mut self, before: &[&str]) {
+        let bound: Vec<&str> = self.bound.iter().flatten().map(String::as_str).collect();
+        let id = Rebinding::id(&self.name, &bound);
+        self.add_check_constraint(TableCheckConstraint {
+            name: Rebinding::check_name(&id),
+            expression: Rebinding::EXPRESSION.to_owned(),
+        });
+        self.bound_before = Some(before.iter().map(|column| (*column).to_owned()).collect());
+    }
+
+    /// Says what `column` holds while it is converted where it is ([`StoredAs::Sealing`],
+    /// [`StoredAs::Unsealing`]): the table carries the check that records it, which every
+    /// value passes.
+    pub fn store_as(&mut self, column: &str, stored: StoredAs) {
+        if let Some(check) = stored.check(column) {
+            self.add_check_constraint(check);
+        }
     }
 
     /// Sets the primary key.

@@ -10,7 +10,8 @@ pub(super) fn model_template(name: &ModelName, fields: &[Field], engine: &Engine
     let snake = name.snake();
     let (db_attr, id_attr) = match engine {
         Engine::CqlDb => ("cql", "partition_key"),
-        Engine::SqlDb | Engine::Other(_) => ("sql", "id"),
+        // A TypeDB model is an entity or a relation, which `TypedbModel` writes instead.
+        Engine::SqlDb | Engine::TypeDb | Engine::Other(_) => ("sql", "id"),
     };
 
     let mut out = String::new();

@@ -1,0 +1,7 @@
+error[E0609]: no field `surname` on type `&PersonFields`
+  --> tests/compile_fail/no_query_on_a_field_the_model_does_not_have.rs:16:28
+   |
+16 |     filter::<Person>(|p| p.surname.eq("Lovelace"));
+   |                            ^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `name`, `__var`

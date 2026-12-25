@@ -1,0 +1,37 @@
+error: the function is declared to return a `Stream`, and its body returns one answer: end the body in `return { $x };`, or return an `Option<T>` or a `T`
+ --> tests/compile_fail/no_function_whose_return_is_not_its_signature.rs:6:1
+  |
+6 | #[typeql::function]
+  | ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `typeql::function` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: the body returns a stream, `return { … };`: declare the function to return a `Stream<T>`, or end the body in `return first $x;`
+  --> tests/compile_fail/no_function_whose_return_is_not_its_signature.rs:11:1
+   |
+11 | #[typeql::function]
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `typeql::function` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: the function is declared to return 2 value(s) an answer, and its body's `return` hands back 1
+  --> tests/compile_fail/no_function_whose_return_is_not_its_signature.rs:16:1
+   |
+16 | #[typeql::function]
+   | ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `typeql::function` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: a function takes its values as arguments: name the argument's variable, as `$name`, where the body uses it
+  --> tests/compile_fail/no_function_whose_return_is_not_its_signature.rs:23:56
+   |
+23 |     typeql! { match $p isa person, has name $n; $n == {wanted}; return { $n }; }
+   |                                                        ^^^^^^
+
+warning: unused import: `fundamental::typeql::Stream`
+ --> tests/compile_fail/no_function_whose_return_is_not_its_signature.rs:4:5
+  |
+4 | use fundamental::typeql::Stream;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

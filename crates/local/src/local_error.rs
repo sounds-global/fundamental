@@ -165,6 +165,30 @@ pub enum LocalError {
         seconds: u64,
     },
 
+    /// An app's `[database.typeql]` names a database or a user the local node cannot be asked for.
+    #[error(
+        code = "LOCAL_027",
+        message = "`{name}` is not a TypeDB {what} name `fun local up` can make: a letter, then up to 62 letters, digits, underscores and hyphens",
+        status = 400
+    )]
+    TypedbNameInvalid {
+        /// What was written.
+        name: String,
+        /// What it names: a database or a user.
+        what: &'static str,
+    },
+
+    /// The local TypeDB node did not answer in time.
+    #[error(
+        code = "LOCAL_028",
+        message = "the local TypeDB node did not answer within {seconds} seconds; `docker logs fundamental-local-typedb` says why",
+        status = 503
+    )]
+    TypedbNotReady {
+        /// How long `up` waited.
+        seconds: u64,
+    },
+
     /// A tool `fun local` runs failed.
     #[error(
         code = "LOCAL_012",
@@ -361,6 +385,19 @@ mod tests {
                 true,
             ),
             (LocalError::InstanceNotUp, "LOCAL_021", false),
+            (
+                LocalError::TypedbNameInvalid {
+                    name: "lib/rary".into(),
+                    what: "database",
+                },
+                "LOCAL_027",
+                false,
+            ),
+            (
+                LocalError::TypedbNotReady { seconds: 120 },
+                "LOCAL_028",
+                false,
+            ),
         ];
         for (error, code, retryable) in cases {
             assert_eq!(error.error_code(), code);

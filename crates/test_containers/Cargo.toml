@@ -16,6 +16,7 @@ workspace = true
 default = []
 sql = ["dep:fundamental_sql", "dep:fundamental_db", "fundamental_db/ephemeral"]
 cql = ["dep:fundamental_cql", "dep:fundamental_db", "fundamental_db/ephemeral"]
+typeql = ["dep:fundamental_typeql", "dep:fundamental_db", "fundamental_db/ephemeral"]
 nats = ["dep:fundamental_nats", "dep:fundamental_db", "fundamental_db/ephemeral"]
 openbao = ["dep:reqwest", "dep:serde_json"]
 browser = ["dep:reqwest", "dep:serde_json"]
@@ -23,6 +24,7 @@ browser = ["dep:reqwest", "dep:serde_json"]
 [dependencies]
 fundamental_sql = { workspace = true, features = ["test-support"], optional = true }
 fundamental_cql = { workspace = true, features = ["test-support"], optional = true }
+fundamental_typeql = { workspace = true, features = ["test-support"], optional = true }
 fundamental_nats = { workspace = true, optional = true }
 fundamental_db = { workspace = true, optional = true }
 fundamental_core.workspace = true

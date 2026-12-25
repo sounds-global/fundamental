@@ -606,7 +606,7 @@
 //! - **Conflicts and retries.** Memory refuses by whole table, so it can refuse two writes that
 //!   a database would both commit, and only a pool runs the closure again.
 //! - **Lock waits.** No statement waits on another transaction's row.
-//! - **Savepoints.** They are refused with a typed error.
+//! - **Savepoints.** A memory transaction has none: asking it for one does not compile.
 //! - **Decisions inside a transaction.** `check_in`, `check_in_locked` and `expand_in`
 //!   (`TransactionalAuthorizer`) exist for the SQL store alone.
 

@@ -1,0 +1,11 @@
+error: `Treatment::notes` is encrypted, and its ciphertext is bound to the key of its instance: `Treatment` is identified by its players and has none. Give it a `#[relation(id)]` field, or keep the secret on an entity
+  --> tests/compile_fail/no_encrypted_field_on_a_relation_without_a_key.rs:18:5
+   |
+18 |     notes: SecretString,
+   |     ^^^^^
+
+error[E0080]: evaluation panicked: `Admission::reason` is encrypted, and its ciphertext is bound to the key of its instance: `Admission` is identified by its players and has none. Give it a `#[relation(id)]` field, or keep the secret on an entity
+  --> tests/compile_fail/no_encrypted_field_on_a_relation_without_a_key.rs:31:5
+   |
+31 |     reason: Option<SecretString>,
+   |     ^^^^^^ evaluation of `_` failed here

@@ -25,16 +25,24 @@ fundamental_i18n_keys.workspace = true
 fundamental_stored_names.workspace = true
 syn.workspace = true
 quote.workspace = true
-proc-macro2.workspace = true
+# `span-locations`: `typeql!` reads how its tokens were spaced, so `person-name` stays one label.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 proc-macro-crate.workspace = true
 darling.workspace = true
 unicode-normalization.workspace = true
+typeql = { workspace = true, optional = true }
+fundamental_typeql_check = { workspace = true, optional = true }
+
+[features]
+# TypeDB's grammar, for `typeql!` and `#[typeql::function]`: checked where the query is written.
+typeql = ["dep:typeql", "dep:fundamental_typeql_check"]
 
 [dev-dependencies]
 tempfile = { workspace = true }
-fundamental = { workspace = true, features = ["schema", "server", "db", "jobs", "sync_server"] }
+fundamental = { workspace = true, features = ["schema", "server", "db", "jobs", "sync_server", "typeql"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
 toml.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 trybuild.workspace = true
+typeql.workspace = true

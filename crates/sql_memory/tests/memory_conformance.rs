@@ -406,29 +406,6 @@ async fn a_read_only_transaction_refuses_to_delete_restore_or_purge() {
     assert_eq!(kept, Some(gone));
 }
 
-#[tokio::test]
-async fn a_savepoint_never_opened_is_refused() {
-    let refused = transactions::a_savepoint_never_opened_is_refused(MemoryDatabase::new()).await;
-    assert_refused_as_a_query(&refused);
-}
-
-/// Memory only: YugabyteDB keeps savepoints, the memory database refuses to open one.
-#[tokio::test]
-async fn a_savepoint_is_not_opened() {
-    use fundamental_db::{IsolationLevel, TransactionScope as _, Transactional as _};
-    let mut tx = MemoryDatabase::new()
-        .begin(IsolationLevel::Serializable)
-        .await
-        .expect("begin");
-    for refused in [
-        tx.savepoint("before").await,
-        tx.rollback_to_savepoint("before").await,
-        tx.release_savepoint("before").await,
-    ] {
-        assert_refused_as_a_query(&refused.expect_err("no savepoints"));
-    }
-}
-
 /// Memory only: it holds models, not columns, inside a transaction as outside one.
 #[tokio::test]
 async fn an_update_by_filter_is_refused_as_it_is_outside_a_transaction() {

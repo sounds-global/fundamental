@@ -35,6 +35,29 @@ pub(super) struct FieldAttrs {
     pub unbound: bool,
     /// An erasure may clear it, so it is left out of the outbox seal.
     pub erasable: bool,
+    /// How the stored column is converted between plain and encrypted where it is.
+    pub in_place: Option<InPlace>,
+    /// The column is entering the row binding, or with `unbound` leaving it, while the
+    /// stored rows are rebound.
+    pub rebinding: bool,
+}
+
+/// A step of converting a stored `sql` column between plain and encrypted where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InPlace {
+    /// `sealing`: a `SecretString` read as an envelope or a plain value, written sealed.
+    Sealing,
+    /// `unsealing`: a `String` read as an envelope or a plain value, written plain.
+    Unsealing,
+}
+
+impl InPlace {
+    /// The step `word` names in `#[model(...)]`.
+    fn named(word: &syn::Path) -> Option<Self> {
+        [("sealing", Self::Sealing), ("unsealing", Self::Unsealing)]
+            .into_iter()
+            .find_map(|(name, step)| word.is_ident(name).then_some(step))
+    }
 }
 
 impl FieldAttrs {
@@ -108,8 +131,17 @@ impl FieldAttrs {
                     result.owner = true;
                 } else if meta.path.is_ident("unbound") {
                     result.unbound = true;
+                } else if meta.path.is_ident("rebinding") {
+                    result.rebinding = true;
                 } else if meta.path.is_ident("erasable") {
                     result.erasable = true;
+                } else if let Some(step) = InPlace::named(&meta.path) {
+                    if result.in_place.replace(step).is_some() {
+                        return Err(meta.error(
+                            "a column is converted in place one way at a time: `sealing` or \
+                             `unsealing`",
+                        ));
+                    }
                 } else if meta.path.is_ident("r#enum") || meta.path.is_ident("enum") {
                     result.is_enum = true;
                 } else if meta.path.is_ident("variant") {
@@ -147,12 +179,15 @@ impl FieldAttrs {
                          - clustering_key - YCQL clustering key\n  \
                          - indexed - Create database index\n  \
                          - encrypted / encrypted = \"key\" - Field-level encryption\n  \
+                         - sealing - On a SecretString that was a String: its stored column is being sealed where it is (sql)\n  \
+                         - unsealing - On a String that was a SecretString: its stored column is being unsealed where it is (sql)\n  \
                          - column = \"name\" - Custom column name\n  \
                          - label = \"Name\" - Human-readable field label (i18n)\n  \
                          - skip - Skip in serialization\n  \
                          - no_sync - Exclude from offline sync (syncable models)\n  \
                          - owner - Slice scoping column (syncable models)\n  \
                          - unbound - Bookkeeping column left out of the row binding\n  \
+                         - rebinding - The column is entering the row binding, or with unbound leaving it, while `rebind` moves the stored rows (sql)\n  \
                          - erasable - Column an erasure may clear, left out of an outbox seal\n  \
                          - r#enum - Enum field (stored as string, parsed via FromStr)\n  \
                          - variant - A `Variant`, stored as its value\n  \

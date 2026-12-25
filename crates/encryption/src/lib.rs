@@ -22,6 +22,7 @@
 #![warn(rustdoc::all)]
 
 mod algorithm;
+mod binding_hint;
 mod encrypted;
 mod encryptor;
 mod fns;
@@ -29,12 +30,15 @@ mod key;
 mod keyring;
 mod metadata;
 mod row_binding;
+mod row_parts;
 mod stream;
 
 pub use algorithm::EncryptionAlgorithm;
+pub use binding_hint::BindingHint;
 pub use encryptor::Encryptor;
 pub use metadata::EncryptionMetadata;
 pub use row_binding::{ROW_BOUND_FORMAT, RowBinding};
+pub use row_parts::RowParts;
 
 pub use encrypted::*;
 pub use fns::*;

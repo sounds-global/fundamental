@@ -1,0 +1,80 @@
+# Generated from the models by `fun migrate generate`.
+
+define attribute company-id, value string;
+
+define attribute company-name, value string;
+
+define attribute contract-number, value string;
+
+define attribute contract-salary, value integer;
+
+define attribute email, value string @regex("^.+@.+$");
+
+define attribute employment-since, value integer;
+
+define attribute employment-title, value string;
+
+define attribute person-age, value integer;
+
+define attribute person-id, value string;
+
+define attribute person-name, value string;
+
+define attribute person-nickname, value string;
+
+define attribute person-skills, value string;
+
+define attribute startup-founded, value integer;
+
+define entity company;
+
+define relation contract, relates employee @card(1..1), relates employer @card(1..1), relates witnesses @card(0..);
+
+define relation employment, relates employee @card(1..1), relates employer @card(1..1);
+
+define entity person;
+
+define entity startup, sub company;
+
+define company owns company-id @key;
+
+define company owns company-name @card(1..1);
+
+define company owns email @card(0..1);
+
+define company plays contract:employer;
+
+define company plays employment:employer;
+
+define contract owns contract-number @key;
+
+define contract owns contract-salary @card(1..1);
+
+define employment owns employment-since @card(1..1);
+
+define employment owns employment-title @card(0..1);
+
+define person owns email @unique @card(1..1);
+
+define person owns person-age @card(0..1) @range(0..150);
+
+define person owns person-id @key;
+
+define person owns person-name @card(1..1);
+
+define person owns person-nickname @card(0..1);
+
+define person owns person-skills @card(0..);
+
+define person plays contract:employee;
+
+define person plays contract:witnesses;
+
+define person plays employment:employee;
+
+define startup owns startup-founded @card(1..1);
+
+define
+  fun colleagues($person: person) -> { person }: match $mine isa employment, links (employee: $person, employer: $c); $theirs isa employment, links (employee: $other, employer: $c); not { $other is $person; 
+}; return { $other };
+  fun head_count($company: company) -> integer: match $e isa employment, links (employer: $company); return count;

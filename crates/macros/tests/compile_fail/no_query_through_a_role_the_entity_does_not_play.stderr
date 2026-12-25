@@ -1,0 +1,5 @@
+error[E0599]: no method named `employments` found for reference `&CompanyFields` in the current scope
+  --> tests/compile_fail/no_query_through_a_role_the_entity_does_not_play.rs:31:29
+   |
+31 |     filter::<Company>(|c| c.employments().exists());
+   |                             ^^^^^^^^^^^ method not found in `&CompanyFields`

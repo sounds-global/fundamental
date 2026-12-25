@@ -2,7 +2,7 @@
 
 use sqlx::postgres::PgRow;
 
-use fundamental_encryption::KeyManager;
+use fundamental_encryption::{KeyManager, RowParts};
 
 use crate::SqlResult;
 
@@ -53,5 +53,30 @@ pub trait FromRow: Sized {
     fn from_row_encrypted(row: &PgRow, enc: Option<&KeyManager>) -> SqlResult<Self> {
         let _ = enc;
         Self::from_row(row)
+    }
+
+    /// What the `Secret` columns of `row` are bound to: the name and the bytes of each
+    /// row-bound column, `None` for a `NULL`. It reads the bound columns alone and opens no
+    /// secret, so it answers for a row whose key is not held: what a reseal authenticates a
+    /// stored envelope with. Empty for a model with no `Secret` column.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a bound column cannot be read.
+    fn row_bound_parts(row: &PgRow) -> SqlResult<RowParts> {
+        let _ = row;
+        Ok(Vec::new())
+    }
+
+    /// What the `Secret` columns of `row` were bound to before the model changed it
+    /// (`#[model(rebinding)]`): the binding a stored envelope without the new binding's mark
+    /// opens with. As [`row_bound_parts`](Self::row_bound_parts) for a model that is not
+    /// rebinding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a column of that binding cannot be read.
+    fn row_bound_parts_before(row: &PgRow) -> SqlResult<RowParts> {
+        Self::row_bound_parts(row)
     }
 }

@@ -1,0 +1,5 @@
+error: an entity's id is exactly one value: it cannot be an `Option` or a set
+ --> tests/compile_fail/no_optional_entity_id.rs:8:9
+  |
+8 |     id: Option<String>,
+  |         ^^^^^^^^^^^^^^

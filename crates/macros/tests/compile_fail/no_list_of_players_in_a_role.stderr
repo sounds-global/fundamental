@@ -1,0 +1,5 @@
+error: TypeDB has no lists: an owner holds a set of values, with no order and no duplicates. Use `BTreeSet<T>`
+  --> tests/compile_fail/no_list_of_players_in_a_role.rs:14:16
+   |
+14 |     witnesses: Vec<String>,
+   |                ^^^^^^^^^^^

@@ -11,6 +11,8 @@ mod derives;
 mod lints_macro;
 mod migrations_macro;
 mod slugs_macro;
+#[cfg(feature = "typeql")]
+mod typeql_macro;
 
 use proc_macro::TokenStream;
 
@@ -335,7 +337,21 @@ pub fn derive_validate(input: TokenStream) -> TokenStream {
 /// - `#[model(id)]` - Mark the primary-key field
 /// - `#[model(indexed)]` - Add a secondary index on the field
 /// - `#[model(partition_key)]` / `#[model(clustering_key)]` - YCQL key parts
-/// - `#[model(encrypted)]` - Encrypt the field at rest (see `fundamental_encryption`)
+/// - `#[model(encrypted)]` - Encrypt the field at rest (see `fundamental_encryption`). On
+///   `sql` the column carries the check `fundamental_sealed_<column>`, which only an envelope
+///   passes; a stored column that changes between plain and encrypted is refused
+/// - `#[model(sealing)]` - On a `SecretString` that was a `String`, on `sql`: its stored
+///   column is being sealed where it is. The field reads either form and writes envelopes,
+///   `seal_stored` on its repository seals what is stored, then `sealing` is removed
+/// - `#[model(unsealing)]` - On a `String` that was a `SecretString`, on `sql`: the other
+///   way, with `open_stored`. Both, and the route through a new column, are in
+///   `fundamental_db::migration::generate`
+/// - `#[model(unbound)]` - Leave a bookkeeping column out of what the model's encrypted
+///   fields are sealed to. On `sql`, changing which columns those are is refused
+/// - `#[model(rebinding)]` - On `sql`: the column is entering what the encrypted fields are
+///   sealed to, or with `unbound` leaving it. The model opens either binding and seals to the
+///   new one, `rebind` on its repository seals what is stored again, then `rebinding` is
+///   removed
 /// - `#[model(was = "old")]` - The column's previous name
 ///
 /// # Example
@@ -440,12 +456,652 @@ pub fn derive_scope(input: TokenStream) -> TokenStream {
     derives::scope::derive(input)
 }
 
+/// Derive [`TypeqlAttribute`](fundamental_core::model::TypeqlAttribute) for a newtype: one
+/// TypeDB attribute type, shared by every model with a field of this type.
+///
+/// A plain field (`name: String`) is stored under an attribute type of its owner's own. A field
+/// of a derived newtype is stored under the newtype's one type, so two models that own it share
+/// its values and its constraints. The label is the type's name in kebab case.
+///
+/// In a typed query a field of the newtype behaves as the value it wraps: it is ordered, text
+/// and a number exactly when that value is, and a comparison takes the newtype or the value
+/// (`p.email.eq("ada@example.com")`). The derive implements
+/// [`ValueNewtype`](fundamental_core::model::typeql::ValueNewtype) for that; an `Ordered` or
+/// `Text` impl written by hand for the newtype is one too many.
+///
+/// # Attributes
+/// - `#[attribute(name = "…")]` — the TypeQL label, instead of the type's name.
+/// - `#[attribute(was = "…")]` — the label the type had before it was renamed, which a
+///   migration reads as a rename and not as a new type.
+/// - `#[attribute(independent)]` — a value outlives its last owner.
+/// - `#[attribute(abstract)]` — the type has no values of its own, only its subtypes'. A model
+///   field of an abstract type does not compile: give it one of the subtypes.
+/// - `#[attribute(sub(Supertype))]` — the type is a subtype of `Supertype`, another derived
+///   attribute, abstract or not. Checked while the crate compiles: both hold the same value
+///   type, and an abstract type has an abstract supertype.
+/// - `#[attribute(regex = "…")]` — a string must match the pattern, written as the regex
+///   engine reads it (`regex = r"^\d+$"`). An empty pattern, one that ends in a lone backslash
+///   and a backslash before a double quote do not compile: TypeDB reads `\"` in a `@regex`
+///   as the quote alone, so write the quote bare.
+/// - `#[attribute(values("a", "b"))]` — the value is one of these. A string that holds one
+///   backslash (any odd run) right before a double quote, or ends in one, does not compile,
+///   here or as a bound of `range`: TypeDB prints the schema that holds it as text it cannot
+///   read back. A number is written as TypeDB spells it (`1e3` is `1000.0`); an integer past
+///   64 bits, a double that is not finite and a list naming one value twice do not compile.
+/// - `#[attribute(range(min = 0, max = 150))]` — the value lies between the bounds; either may
+///   be left out.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::model::TypeqlAttribute;
+/// use fundamental_macros::Attribute;
+///
+/// #[derive(Attribute)]
+/// #[attribute(regex = "^.+@.+$")]
+/// struct Email(String);
+///
+/// assert_eq!(
+///     Email::TYPE.to_string(),
+///     r#"attribute email, value string @regex("^.+@.+$");"#
+/// );
+/// ```
+///
+/// A subtype names its supertype, and holds what it does:
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlAttribute;
+/// use fundamental_macros::Attribute;
+///
+/// #[derive(Attribute)]
+/// #[attribute(abstract)]
+/// struct Id(String);
+///
+/// #[derive(Attribute)]
+/// #[attribute(sub(Id))]
+/// struct PageId(String);
+///
+/// assert_eq!(Id::TYPE.to_string(), "attribute id @abstract, value string;");
+/// assert_eq!(PageId::TYPE.to_string(), "attribute page-id, sub id;");
+/// ```
+#[proc_macro_derive(Attribute, attributes(attribute))]
+pub fn derive_attribute(input: TokenStream) -> TokenStream {
+    derives::typeql::attribute::derive(input)
+}
+
+/// Derive [`TypeqlEntity`](fundamental_core::model::TypeqlEntity) for a struct: a TypeDB entity
+/// type, with each field an attribute it owns.
+///
+/// The entity's label is the struct's name in kebab case, and a field's attribute type is named
+/// after both (`person-name`), so two entities with a `name` field share nothing. A field whose
+/// type derives [`Attribute`](macro@Attribute) is stored under that shared type instead. A field
+/// is required, an `Option<T>` holds none or one, and a `BTreeSet<T>` any number; a `Vec<T>` is
+/// refused, because TypeDB has no lists.
+///
+/// An entity declares the roles it plays in relations, each as the relation's type and the role's
+/// field: `#[entity(plays(Employment::employee))]`. Both sides are checked while the crate
+/// compiles: the role must be a `#[relation(role(...))]` field of a [`Relation`](macro@Relation)
+/// that names this entity as its player, and a relation whose role names this entity does not
+/// compile until the entity declares the role here.
+///
+/// # Subtypes
+/// An entity that is a subtype of another embeds that one's model in a field marked
+/// `#[entity(sub)]`, and declares only what it adds: TypeDB gives it everything its supertype
+/// owns and plays. Its id is its supertype's, so it has no `#[entity(id)]` of its own; its
+/// values are its supertype's, then its own. A chain may be as long as needed:
+/// [`ANCESTORS`](fundamental_core::model::TypeqlEntity::ANCESTORS) lists every type above one.
+///
+/// `#[entity(abstract)]` declares a type with no instances of its own. An abstract type cannot
+/// be a subtype of one that is not.
+///
+/// A role is played by the entity it names and by every subtype of it. The `plays` may be
+/// declared by the entity the role names or by any of its supertypes, and a role field holds
+/// the same id type whichever of them it names. A query on a supertype returns the instances of
+/// its subtypes: [`Subtypes`](macro@Subtypes) reads each as its own type.
+///
+/// # Soft delete
+/// `#[entity(soft_delete)]` makes the entity one that is deleted by marking it. The type owns
+/// one more attribute, `<label>-deleted-at`, a `datetime-tz` it holds none or one of, declared
+/// after the fields: it is part of [`TYPE`](fundamental_core::model::TypeqlEntity::TYPE) and
+/// [`ATTRIBUTES`](fundamental_core::model::TypeqlEntity::ATTRIBUTES), so a definition and a
+/// migration carry it, and no field holds it. A field stored under that label does not compile.
+/// [`SOFT_DELETE`](fundamental_core::model::TypeqlEntity::SOFT_DELETE) names the marker; the
+/// adapter sets it, takes it away, and leaves the instances that own it out of every read
+/// unless asked. A subtype is deleted by its supertype's marker, and repeating `soft_delete`
+/// on it does not compile.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// #[entity(soft_delete)]
+/// struct Draft {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// assert_eq!(
+///     Draft::TYPE.to_string(),
+///     "entity draft, owns draft-id @key, owns draft-deleted-at @card(0..1);"
+/// );
+/// assert_eq!(
+///     <Draft as TypeqlEntity>::SOFT_DELETE.marker(),
+///     Some("draft-deleted-at")
+/// );
+/// ```
+///
+/// # Encrypted fields
+/// A field whose type is a secret, `SecretString` or `SecretBytes`, bare or in an `Option`, is
+/// encrypted: the type alone says so, as for an SQL model. It is stored as ciphertext under one
+/// `string` attribute of the entity's own, and `#[entity(encrypted = "…")]` names the key it is
+/// sealed under, `"default"` when it names none. `encrypted` on a field of another type does
+/// not compile.
+///
+/// That attribute type carries the marker of an encrypted field,
+/// [`SealedField::MARKER`](fundamental_core::model::typeql::SealedField::MARKER): a `@regex`
+/// the derive writes, which only the envelope of a ciphertext matches. TypeDB then refuses
+/// plain text written there by hand, and the schema tells an encrypted field from a plain
+/// `String`: a stored field that becomes encrypted, or plain again, under the label it has is
+/// refused when its migration is generated (`TYPEQL_MIG_012`). The marker is not declared and
+/// cannot be taken away.
+///
+/// ## A field in transition
+/// A stored field changes between a `String` and a `SecretString` where it is, under its
+/// label, through a transition it declares while both forms are stored:
+///
+/// - `#[entity(sealing)]` on the `SecretString` a `String` is becoming, with `encrypted = "…"`
+///   beside it if it names a key: a stored value that is plain text is read as it is, an
+///   envelope is opened, and what is written is sealed.
+/// - `#[entity(unsealing)]` on the `String` a `SecretString` is becoming, without `encrypted`:
+///   both forms are read the same way, each envelope under the held key it names, and what is
+///   written is plain text.
+///
+/// Its attribute type carries the marker of the transition,
+/// [`SealedField::SEALING`](fundamental_core::model::typeql::SealedField::SEALING) or
+/// [`UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING), which every string
+/// matches, and the field is among
+/// [`each_field_in_transition`](fundamental_core::model::TypeqlEntity::each_field_in_transition).
+/// A stored value is an envelope when
+/// [`SealedField::is_envelope`](fundamental_core::model::typeql::SealedField::is_envelope)
+/// says so, and one that then does not open is refused, never read as text. A field in
+/// transition refuses what an encrypted field refuses, and `sealing` on a type other than
+/// `SecretString`, `unsealing` on one other than `String` or beside `encrypted`, or both on
+/// one field, do not compile.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_core::secrets::SecretString;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Patient {
+///     #[entity(id)]
+///     id: String,
+///     #[entity(sealing)]
+///     diagnosis: SecretString,
+///     #[entity(unsealing)]
+///     ward: Option<String>,
+/// }
+///
+/// assert_eq!(
+///     Patient::ATTRIBUTES[1].to_string(),
+///     r#"attribute patient-diagnosis, value string @regex("^|fundamental-sealing");"#
+/// );
+/// assert_eq!(
+///     Patient::ATTRIBUTES[2].to_string(),
+///     r#"attribute patient-ward, value string @regex("^|fundamental-unsealing");"#
+/// );
+/// ```
+///
+/// The plaintext is no [`Value`](fundamental_core::model::typeql::Value):
+/// [`each_owned`](fundamental_core::model::TypeqlEntity::each_owned) leaves the field out, and
+/// [`each_sealed`](fundamental_core::model::TypeqlEntity::each_sealed) hands it to the adapter
+/// with the [`SealedField`](fundamental_core::model::typeql::SealedField) it is bound to: the
+/// label of the type that declares it, the label of its attribute, and the entity's key.
+///
+/// TypeDB holds only the ciphertext, a new one for each write, so nothing it would check
+/// against the value can be declared: an encrypted field cannot be the id, `unique`,
+/// constrained with `regex`, `values` or `range`, or a set. Its query handle is an
+/// [`EncryptedField`](fundamental_core::model::typeql::query::EncryptedField) or an
+/// [`OptionalEncryptedField`](fundamental_core::model::typeql::query::OptionalEncryptedField):
+/// a comparison, a search or a sort key on it does not compile, and says why; an optional one
+/// answers `is_some()` and `is_none()`.
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_core::secrets::SecretString;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Patient {
+///     #[entity(id)]
+///     id: String,
+///     #[entity(encrypted = "pii")]
+///     diagnosis: SecretString,
+///     insurance_number: Option<SecretString>,
+/// }
+///
+/// // A `string` attribute that takes only the envelope of a ciphertext.
+/// assert_eq!(
+///     Patient::ATTRIBUTES[1].to_string(),
+///     r#"attribute patient-diagnosis, value string @regex("^[{]\"ciphertext\":\"[A-Za-z0-9+/]+={0,2}\",\"key_id\":\"");"#
+/// );
+/// assert_eq!(
+///     Patient::TYPE.to_string(),
+///     "entity patient, owns patient-id @key, owns patient-diagnosis @card(1..1), \
+///      owns patient-insurance-number @card(0..1);"
+/// );
+/// ```
+///
+/// # The query handle
+///
+/// The derive also implements
+/// [`Queryable`](fundamental_core::model::typeql::query::Queryable), whose `Fields` is a
+/// generated handle a typed query's closures are handed: a field for each field of the struct,
+/// named and typed as it is, and a method for each role the entity plays, which leads to the
+/// relations it plays it in. The handle is as visible as the struct, its fields as the struct's
+/// fields, and it has no name outside the derive: it adds nothing to the module or to the
+/// struct.
+///
+/// The method for a role is named after the relation and the role, both as written in `plays`
+/// and in snake case: `plays(Employment::employee)` gives `employment_employee()`. That is
+/// never a guess at a plural and never clashes when an entity plays two roles of one relation.
+/// `plays(Employment::employee as employments)` names it `employments()` instead; two roles
+/// under one name do not compile.
+///
+/// A subtype's handle has its supertypes' fields and role methods too, and
+/// `EntityQuery::all_as` reads a query on a supertype as a [`Subtypes`](macro@Subtypes) enum.
+///
+/// # Attributes
+/// - `#[entity(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[entity(abstract)]` on the struct — the type has no instances of its own.
+/// - `#[entity(soft_delete)]` on the struct — the entity is deleted by marking it with a
+///   `<label>-deleted-at` attribute the type then owns.
+/// - `#[entity(domain = "…")]` or `#[entity(connection = Type)]` on the struct — the named
+///   connection the model is stored through, as the SQL and CQL derives name it; not both.
+/// - `#[entity(was = "…")]` on the struct — the label the type had before it was renamed.
+///   Refused on an entity with an encrypted field, whose ciphertext is bound to the label.
+/// - `#[entity(retired(owns = ["label", …]))]` on the struct — attribute types the entity owned
+///   and gave up on purpose, which a migration may then remove.
+/// - `#[entity(was = "…")]` on a field — the label its attribute type had before. Only for a
+///   type of the entity's own: a shared one says it with `#[attribute(was = "…")]`. Refused
+///   on an encrypted field, whose ciphertext is bound to the label.
+/// - `#[entity(plays(Relation::role, …))]` on the struct — the roles the entity plays, written
+///   into its type in the order declared. The attribute may be repeated.
+/// - `#[entity(plays(Relation::role as name))]` — the same, with the query handle's method for
+///   the role named `name`.
+/// - `#[entity(id)]` on one field — the entity's id, stored as its `@key`. A typed id from
+///   [`Identifier`](macro@Identifier) is one, stored as the value it wraps.
+/// - `#[entity(sub)]` on one field — the model of the supertype, embedded whole, instead of an
+///   id.
+/// - `#[entity(unique)]` — no two entities share a value.
+/// - `#[entity(name = "…")]` on a field — the label of its attribute type.
+/// - `#[entity(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
+///   this entity owns. A `regex` is the pattern as the regex engine reads it
+///   (`regex = r"^\d{3}-\d{2}$"`), and is held to what
+///   [`#[attribute(regex = "…")]`](macro@Attribute) is.
+/// - `#[entity(encrypted)]`, `#[entity(encrypted = "…")]` on a field of a secret type — the id
+///   of the key it is sealed under, `"default"` without one.
+/// - `#[entity(sealing)]` on a `SecretString` — the field was a `String`, and is being
+///   encrypted where it is stored: plain text is read too.
+/// - `#[entity(unsealing)]` on a `String` — the field was a `SecretString`, and is being
+///   decrypted where it is stored: envelopes are read too.
+///
+/// # Example
+/// ```rust
+/// use std::collections::BTreeSet;
+///
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+///     nickname: Option<String>,
+///     tags: BTreeSet<String>,
+/// }
+///
+/// assert_eq!(
+///     Person::TYPE.to_string(),
+///     "entity person, owns person-id @key, owns person-name @card(1..1), \
+///      owns person-nickname @card(0..1), owns person-tags @card(0..);"
+/// );
+/// ```
+///
+/// A subtype embeds its supertype and declares what it adds:
+///
+/// ```rust
+/// use fundamental_core::model::TypeqlEntity;
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity)]
+/// #[entity(abstract)]
+/// struct Content {
+///     #[entity(id)]
+///     id: String,
+///     title: String,
+/// }
+///
+/// #[derive(Entity)]
+/// struct Post {
+///     #[entity(sub)]
+///     content: Content,
+///     body: String,
+/// }
+///
+/// assert_eq!(
+///     Content::TYPE.to_string(),
+///     "entity content @abstract, owns content-id @key, owns content-title @card(1..1);"
+/// );
+/// assert_eq!(
+///     Post::TYPE.to_string(),
+///     "entity post, sub content, owns post-body @card(1..1);"
+/// );
+/// assert_eq!(Post::ANCESTORS, [Content::TYPE]);
+///
+/// let post = Post {
+///     content: Content {
+///         id: "p1".to_owned(),
+///         title: "Notes".to_owned(),
+///     },
+///     body: "On engines.".to_owned(),
+/// };
+/// assert_eq!(post.id(), "p1");
+/// let mut labels = Vec::new();
+/// post.each_owned(&mut |label, _| labels.push(label));
+/// assert_eq!(labels, ["content-id", "content-title", "post-body"]);
+/// ```
+#[proc_macro_derive(Entity, attributes(entity))]
+pub fn derive_entity(input: TokenStream) -> TokenStream {
+    derives::typeql::entity::derive(input)
+}
+
+/// Derive [`TypeqlRelation`](fundamental_core::model::TypeqlRelation) for a struct: a TypeDB
+/// relation type, with a field for each role it relates and for each attribute it owns.
+///
+/// A role field is marked `#[relation(role(Player))]`, where `Player` is the
+/// [`Entity`](macro@Entity) that plays the role, and holds that entity's id: bare for exactly
+/// one player, in an `Option` for none or one, in a `BTreeSet` for any number. The role is
+/// named after its field in kebab case. Every other field is an attribute the relation owns,
+/// exactly as an entity's field is: under `employment-since` for a plain value, under the
+/// shared type for a field that derives [`Attribute`](macro@Attribute).
+///
+/// A relation is identified by its players. Mark one owned field `#[relation(id)]` to give it
+/// an id of its own, stored as its `@key`. Which of the two it is, is the model's
+/// [`Identity`](fundamental_core::model::TypeqlRelation::Identity): a repository finds and
+/// deletes a keyed relation by a value of the key's type, and one without a key by its players.
+///
+/// The derive generates the model's [`Roles`](fundamental_core::model::TypeqlRelation::Roles):
+/// a [`RoleHandle`](fundamental_core::model::typeql::RoleHandle) for each role field, named as
+/// the field and typed by the id it holds, which a repository's closures name a role by
+/// (`|roles| roles.employee`). A subtype's roles include its supertypes'.
+///
+/// What is checked while the crate compiles: a relation has at least one role; a role field's
+/// type is its player's id type; and the player, or a supertype of it, declares the role with
+/// `#[entity(plays(Relation::role))]`.
+///
+/// # Subtypes
+/// A relation that is a subtype of another embeds that one's model in a field marked
+/// `#[relation(sub)]`, and declares only the roles and attributes it adds. It inherits the
+/// others, and its id if its supertype has one. `#[relation(abstract)]` declares a type with
+/// no instances of its own, and `abstract` on a role a role that takes players only through a
+/// role that specialises it, so no entity has to declare that it plays it. A concrete relation
+/// may relate an abstract role too.
+///
+/// A role may narrow one the relation inherits: `specialises = Supertype::role` names the
+/// supertype's field. The relation's players are then in the narrowing role and no longer in
+/// the inherited one, so the two fields describe the same players, and **the subtype's field
+/// is the one that is stored**: the embedded supertype's field is not written, and is read
+/// back as a copy of the subtype's. Checked while the crate compiles: the named field is a
+/// role the relation inherits; the narrowing role's player is that role's player or a subtype
+/// of it; and it holds no number of players that role does not (a required role cannot be
+/// narrowed by an `Option`).
+///
+/// # Soft delete
+/// `#[relation(soft_delete)]` makes the relation one that is deleted by marking it, as
+/// `#[entity(soft_delete)]` does an entity: the type owns one more attribute,
+/// `<label>-deleted-at`, declared after what it owns. Its
+/// [`SOFT_DELETE`](fundamental_core::model::TypeqlRelation::SOFT_DELETE) also names the
+/// marker of each player that is soft-deletable, whether the relation is or not: a relation is
+/// left out of a read while any of its players is deleted.
+///
+/// # Encrypted fields
+/// An owned field whose type is a secret is encrypted, as [`Entity`](macro@Entity) says. Its
+/// ciphertext is bound to the relation's key, so the relation has a `#[relation(id)]`, its own
+/// or its supertype's: an encrypted field on a relation identified by its players does not
+/// compile. `#[relation(sealing)]` and `#[relation(unsealing)]` put an owned field in
+/// transition between a `String` and a `SecretString`, as on an entity, and need the key too.
+///
+/// # The query handle
+/// The derive also implements
+/// [`Queryable`](fundamental_core::model::typeql::query::Queryable), as [`Entity`](macro@Entity)
+/// does: its handle has a field for each owned field, and for each role a method named as the
+/// role's field, which leads to the role's players (`employment.employer()`).
+///
+/// # Attributes
+/// - `#[relation(name = "…")]` on the struct — the TypeQL label, instead of the struct's name.
+/// - `#[relation(abstract)]` on the struct — the type has no instances of its own.
+/// - `#[relation(soft_delete)]` on the struct — the relation is deleted by marking it with a
+///   `<label>-deleted-at` attribute the type then owns.
+/// - `#[relation(domain = "…")]` or `#[relation(connection = Type)]` on the struct — the named
+///   connection the model is stored through; not both.
+/// - `#[relation(was = "…")]` on the struct — the label the type had before it was renamed.
+///   Refused on a relation with an encrypted field, whose ciphertext is bound to the label.
+/// - `#[relation(retired(owns = ["label", …], roles = ["role", …]))]` on the struct — what the
+///   relation owned or related and gave up on purpose.
+/// - `#[relation(role(Player), was = "…")]` — the name the role had before it was renamed.
+/// - `#[relation(was = "…")]` on an owned field — the label its own attribute type had before.
+///   Refused on an encrypted field.
+/// - `#[relation(sub)]` on one field — the model of the supertype, embedded whole.
+/// - `#[relation(role(Player))]` on a field — a role, played by the entity `Player`.
+/// - `#[relation(role(Player), name = "…")]` — the role's name, instead of the field's.
+/// - `#[relation(role(Player), abstract)]` — an abstract role.
+/// - `#[relation(role(Player), specialises = Supertype::role)]` — the role narrows the one the
+///   field `role` of the supertype declares.
+/// - `#[relation(id)]` on at most one owned field — the relation's own id, stored as its `@key`.
+/// - `#[relation(unique)]` — no two relations share a value.
+/// - `#[relation(name = "…")]` on an owned field — the label of its attribute type.
+/// - `#[relation(regex = "…")]`, `values(…)`, `range(min = …, max = …)` — limits on the values
+///   this relation owns, as on an entity's field.
+/// - `#[relation(encrypted)]`, `#[relation(encrypted = "…")]` on an owned field of a secret type
+///   — the id of the key it is sealed under, `"default"` without one.
+/// - `#[relation(sealing)]` on a `SecretString`, `#[relation(unsealing)]` on a `String` — the
+///   owned field is being encrypted, or decrypted, where it is stored.
+///
+/// # Example
+/// ```rust
+/// use std::collections::BTreeSet;
+///
+/// use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employee, Employment::witnesses))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Employment::employer))]
+/// struct Company {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+///     #[relation(role(Company))]
+///     employer: String,
+///     #[relation(role(Person))]
+///     witnesses: BTreeSet<String>,
+///     since: i64,
+/// }
+///
+/// assert_eq!(
+///     Employment::TYPE.to_string(),
+///     "relation employment, relates employee @card(1..1), relates employer @card(1..1), \
+///      relates witnesses @card(0..), owns employment-since @card(1..1);"
+/// );
+/// assert_eq!(
+///     Person::TYPE.to_string(),
+///     "entity person, owns person-id @key, plays employment:employee, \
+///      plays employment:witnesses;"
+/// );
+/// // A player is matched as its entity type, by the attribute that is its key.
+/// let employer = Employment::PLAYERS[1];
+/// assert_eq!((employer.entity, employer.key), ("company", "company-id"));
+/// ```
+///
+/// A subtype embeds its supertype, and narrows a role of it:
+///
+/// ```rust
+/// use fundamental_core::model::typeql::{OwnedValues, RolePlayers, Value};
+/// use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity)]
+/// #[entity(plays(Viewing::viewer))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// #[relation(abstract)]
+/// struct Interaction {
+///     #[relation(role(Person), abstract)]
+///     subject: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Viewing {
+///     #[relation(sub)]
+///     interaction: Interaction,
+///     #[relation(role(Person), specialises = Interaction::subject)]
+///     viewer: String,
+/// }
+///
+/// assert_eq!(
+///     Interaction::TYPE.to_string(),
+///     "relation interaction @abstract, relates subject @abstract @card(1..1);"
+/// );
+/// assert_eq!(
+///     Viewing::TYPE.to_string(),
+///     "relation viewing, sub interaction, relates viewer as subject @card(1..1);"
+/// );
+///
+/// // The narrowing role is the one that is stored, and the supertype's field is read back
+/// // as a copy of it.
+/// let viewing = Viewing {
+///     interaction: Interaction { subject: "ada".to_owned() },
+///     viewer: "ada".to_owned(),
+/// };
+/// let mut players = Vec::new();
+/// viewing.each_player(&mut |role, id| players.push((role.to_owned(), id)));
+/// assert_eq!(players, [("viewer".to_owned(), Value::String("ada".to_owned()))]);
+/// let read = Viewing::from_parts(&mut RolePlayers::new(players), &mut OwnedValues::default());
+/// assert_eq!(read, Ok(viewing));
+/// ```
+#[proc_macro_derive(Relation, attributes(relation))]
+pub fn derive_relation(input: TokenStream) -> TokenStream {
+    derives::typeql::relation::derive(input)
+}
+
+/// Derive [`TypeqlSubtypes`](fundamental_core::model::TypeqlSubtypes) for an enum: the entity
+/// or relation types a read of their supertype is decoded into.
+///
+/// A TypeDB query on a type returns the instances of its subtypes too. The enum has one
+/// variant for each type an instance can be, which holds that type's [`Entity`](macro@Entity)
+/// or [`Relation`](macro@Relation) model; `from_parts` takes the label of an instance's exact
+/// type and builds the variant that holds it. A repository's and a typed query's `all_as` read
+/// a supertype this way.
+///
+/// What is checked while the crate compiles: every variant holds the supertype or a model
+/// below it, however many types lie between; none holds an abstract type, which no instance is
+/// of exactly; and no model is listed twice.
+///
+/// What cannot be checked is that the list is complete. Subtypes are open: another crate, or
+/// the database, may hold one the enum does not list. An instance of an unlisted type is
+/// refused when it is read, with
+/// [`DecodeRefusal::UnlistedType`](fundamental_core::model::typeql::DecodeRefusal::UnlistedType),
+/// which names the type.
+///
+/// # Attributes
+/// - `#[subtypes(of = Supertype)]` on the enum — the entity or relation whose subtypes the
+///   variants are.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::model::typeql::{DecodeRefusal, OwnedValues, RolePlayers, Value};
+/// use fundamental_core::model::{TypeqlEntity, TypeqlSubtypes};
+/// use fundamental_macros::{Entity, Subtypes};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(abstract)]
+/// struct Content {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Post {
+///     #[entity(sub)]
+///     content: Content,
+///     body: String,
+/// }
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Page {
+///     #[entity(sub)]
+///     content: Content,
+/// }
+///
+/// #[derive(Subtypes, Debug, PartialEq)]
+/// #[subtypes(of = Content)]
+/// enum AnyContent {
+///     Post(Post),
+///     Page(Page),
+/// }
+///
+/// assert_eq!(AnyContent::VARIANTS, ["post", "page"]);
+///
+/// let nobody = || RolePlayers::new(Vec::new());
+/// let owned = OwnedValues::new(vec![("content-id".to_owned(), Value::String("c1".to_owned()))]);
+/// let read = AnyContent::from_parts("page", nobody(), owned);
+/// assert_eq!(
+///     read,
+///     Ok(AnyContent::Page(Page { content: Content { id: "c1".to_owned() } }))
+/// );
+///
+/// // A subtype the enum does not list is refused by its label.
+/// let unlisted = AnyContent::from_parts("video", nobody(), OwnedValues::default());
+/// assert_eq!(unlisted, Err(DecodeRefusal::unlisted_type("content", "video")));
+/// ```
+#[proc_macro_derive(Subtypes, attributes(subtypes))]
+pub fn derive_subtypes(input: TokenStream) -> TokenStream {
+    derives::typeql::subtypes::derive(input)
+}
+
 /// Derive [`Identifier`](fundamental_core::model::Identifier) for a newtype id, with
-/// `From<Inner>`, `Display` and the detected sqlx and CQL bindings.
+/// `From<Inner>`, `Display`, the detected sqlx and CQL bindings, and
+/// [`ValueNewtype`](fundamental_core::model::typeql::ValueNewtype), so a TypeDB model's id or
+/// role field of this type is queried as the value it wraps.
 ///
 /// # Attributes
 /// - `#[identifier(generate = "uuid_v4" | "uuid_v7")]` — implement `GeneratedId`.
 /// - `#[identifier(no_display)]` / `no_sql` / `no_cql` — opt out of an impl.
+///
+/// # Backend bindings
+/// The sqlx and CQL bindings are written only where they can be used: in a crate that
+/// depends on `fundamental_sql` or `fundamental_cql` directly, or, through the umbrella, in
+/// a crate that declares a `sql` or `cql` feature of its own and builds with it on. A crate
+/// with neither, such as one that stores its ids in TypeDB alone, gets neither and needs no
+/// opt-out.
 #[proc_macro_derive(Identifier, attributes(identifier))]
 pub fn derive_identifier(input: TokenStream) -> TokenStream {
     derives::identifier::derive(input)
@@ -1450,7 +2106,7 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 }
 
 /// Generate a migration runner `fn main` for `src/bin/migrate.rs` with the `apply`, `status`,
-/// `check` and `verify <base>` subcommands.
+/// `check`, `verify <base>` and `resolve <name>` subcommands.
 ///
 /// Each backend's connection expression runs in an `async` block, may read `app`, and is
 /// evaluated only for the subcommand run. A failure exits `1` with its code; an unknown or
@@ -1464,21 +2120,360 @@ pub fn commands_main(input: TokenStream) -> TokenStream {
 /// - `guard = <MigrationGuard>` — required; its lint levels come from `lints!()?`.
 /// - `embedded = [&A, &B]` or a `&'static [&'static EmbeddedMigrations]` — libraries'
 ///   migrations, applied first, in order.
-/// - `sql = (<conn>, [Model, …])`, `cql = …`, `offline = …` — at least one backend;
-///   `verify` needs `sql`.
+/// - `sql = (<conn>, [Model, …])`, `cql = …`, `offline = …` — a table engine and its models.
+/// - `typeql = (<conn>, <schema fn>)` — a TypeDB pool and a `fn() -> TypeqlSchema`, the registry
+///   the crate's `tests/migrations.rs` generates `migrations/typeql/*.up.tql` from. Needs the
+///   migrator's `typeql` feature.
+/// - At least one backend. `verify` replays `sql`, and for `typeql` checks that the models, the
+///   snapshot and the files agree; with neither it is refused.
+/// - `keys = <expr>` — optional: the `SharedKeyManager` the app seals with, for `stale` and
+///   `reseal`. It may read `app` and may `.await?`, as a connection does.
+///
+/// # Encryption keys: `stale` and `reseal`
+/// The binary also runs the two commands that retire a key version (`fun keys stale` and
+/// `fun keys reseal` call them), over every model it already lists that has an encrypted
+/// field: the `sql` and `cql` models, and the entities and relations of the `typeql` schema
+/// (`TypeqlSchema::sealed_models`). No model is listed a second time, and one with no
+/// encrypted field is left out.
+///
+/// - `stale [--model <name>]… [--engine <sql | cql | typeql>]` prints, per model, how many
+///   rows or instances hold a value that is not under its field's current key, then the
+///   total. Nothing is decrypted or written.
+/// - `reseal [--model <name>]… [--engine …] [--batch-size <n>] [--max-batches <n>]` seals
+///   each such value again under the current key, in batches, and prints per model what was
+///   rewritten, skipped and failed, with each key that is not held.
+/// - Exit status: `0` when nothing is stale (`stale`) or every model's run was clean
+///   (`reseal`); `3` when values are stale or were left stale (`MIGRATE_KEYS_005`,
+///   `MIGRATE_KEYS_006`); `1` for a failure; `2` for a command line it cannot run.
+/// - The key manager is `keys = <expr>` when given. Without it one is built from the app's
+///   `[encryption]` settings (`KeyManager::from_settings`, with a Vault client when the keys
+///   are Vault-wrapped), and the commands refuse with `MIGRATE_KEYS_002` when that yields
+///   none. Keys carried as configuration values need their purposes, which only code
+///   declares: such an app gives `keys`.
+/// - A listed `sql` or `cql` model with an encrypted column and no row conversion
+///   (`no_from_row`) has no repository to be read through: it is reported on its line, and
+///   neither command is clean while it is listed.
+/// - Not covered: an `offline` store, whose rows are sealed on the device; the tables of an
+///   `embedded` set; a TypeDB type registered by hand.
+/// - A TypeDB subtype is a model of its own: its instances, with the fields they inherit,
+///   are read once, through it.
+///
+/// # TypeDB
+/// `apply` runs the files the database's ledger does not name, each in one schema transaction
+/// with its ledger row. `check` refuses models no file makes (`TYPEQL_MIG_005`, listing the
+/// statements) and files not applied (`MIGRATE_008`), and reports the statements the live
+/// schema is short of. `status` lists each migration as applied, with its time and checksum,
+/// or pending. `resolve` of a TypeDB migration is refused (`MIGRATE_TYPEQL_002`): a failed file
+/// applied nothing, so there is nothing to settle.
 ///
 /// # Example
-/// ```ignore
+/// The whole of a migrate binary, shown as text: it stands for `fn main`, and its
+/// connections and models are the app's own.
+///
+/// ```text
 /// // src/bin/migrate.rs
-/// fundamental::migrator::migrate_main! {
+/// fundamental::migrate_main! {
 ///     app = "main",
 ///     migrations_dir = "apps/main/migrations",
 ///     guard = MigrationGuard::new(1_000, lints!()?, &[]),
 ///     sql = (connect_pool(app).await?, [User, Post]),
 ///     offline = (open_offline().await?, [CachedDoc]),
+///     typeql = (connect_typedb(app).await?, my_app::graph::schema),
+///     keys = my_app::keys(app).await?,
 /// }
 /// ```
 #[proc_macro]
 pub fn migrate_main(input: TokenStream) -> TokenStream {
     attr::expand_migrate_main(input)
+}
+
+/// A hand-written TypeQL query, checked where it is written: its syntax by TypeDB's own
+/// grammar, its Rust paths by the compiler. A value is bound, never written into the text.
+///
+/// The result is a `TypedQuery`, which a pool or a transaction runs with `query`.
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(plays(Employment::employee))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+/// }
+///
+/// let name = "Ada";
+/// let query = typeql! {
+///     match
+///         $p isa {Person}, has {Person::name} $n;
+///         $e isa {Employment}, links ({Employment::employee}: $p);
+///         $n == {name};
+///     select $p, $n;
+/// };
+///
+/// assert_eq!(
+///     query.to_typeql(),
+///     "given $bound_0: string;\n\
+///      match\n\
+///      $p isa person, has person-name $n;\n\
+///      $e isa employment, links (employee: $p);\n\
+///      $n == $bound_0;\n\
+///      select $p, $n;"
+/// );
+/// ```
+///
+/// # What `{…}` means
+///
+/// A `{…}` holding Rust is read by where it stands:
+///
+/// - after `isa`, `isa!`, `has`, `sub`, `sub!`, `owns` or `label`, and after the `.` of a
+///   fetched attribute, it is a **label**: `{Type}` is the label of an entity, a relation or a
+///   `#[derive(Attribute)]` type, `{Type::field}` the attribute type the field is stored
+///   under;
+/// - before a `:`, and after `relates`, it is a **role**: `{Relation::role}`;
+/// - before a `(`, it is a **function**: `{colleagues}`, a `#[typeql::function]`;
+/// - everywhere else it is a **value**: any Rust expression of a type a model field can be,
+///   or a `&str`, bound under a variable of the macro's own. After `has` and its attribute
+///   type it is the value the attribute holds, as a literal there would be:
+///   `has {Person::age} {age}` is `has person-age == $bound_0`.
+///
+/// A `{…}` that is empty, holds a `$variable` or a `;` at its top level, or starts with
+/// `"key":` is a block of TypeQL, not Rust. An expression with a `;` of its own goes in
+/// parentheses.
+///
+/// # Soft delete
+///
+/// A hand-written query is sent as written: it matches a soft-deleted instance like any
+/// other. One statement asks for what a repository and a typed query leave out on their own.
+/// `{Type::alive($v)}` keeps `$v` when the instance of the model `Type` it stands for is not
+/// deleted, and `{Type::deleted($v)}` when it is. It is read by how it is written, wherever a
+/// statement may stand: in a `match`, inside a `not`, a `try` or a branch of an `or`, in a
+/// fetched subquery and in the body of a `#[typeql::function]`.
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(soft_delete, plays(Authorship::author))]
+/// struct Author {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// #[relation(soft_delete)]
+/// struct Authorship {
+///     #[relation(role(Author))]
+///     author: String,
+/// }
+///
+/// let alive = typeql! { match $a isa {Author}; {Author::alive($a)}; };
+/// assert_eq!(
+///     alive.to_typeql(),
+///     "match $a isa author; not { $a has author-deleted-at $_; };"
+/// );
+///
+/// // A relation is hidden with any of its players, as a typed query hides it.
+/// let kept = typeql! { match $w isa {Authorship}; {Authorship::alive($w)}; };
+/// assert_eq!(
+///     kept.to_typeql(),
+///     "match $w isa authorship; not { $w has authorship-deleted-at $_; }; \
+///      not { $w links ($d_w); $d_w has author-deleted-at $_; };"
+/// );
+///
+/// // Only what is deleted itself: what `only_deleted()` reads.
+/// let gone = typeql! { match $w isa {Authorship}; {Authorship::deleted($w)}; };
+/// assert_eq!(
+///     gone.to_typeql(),
+///     "match $w isa authorship; $w has authorship-deleted-at $_;"
+/// );
+/// ```
+///
+/// The statements are those a typed query writes, from the model's `SOFT_DELETE`: the marker
+/// is the supertype's for a subtype, and a relation has one denial more for each marker a
+/// player of it can have. The form does not check that the variable is an instance of the
+/// model it names, and the model is a type, not a generic parameter. What does not compile: `alive` of a model that is not soft-deletable and
+/// has no soft-deletable player, `deleted` of a model with no marker, and a query that names
+/// `$d_w` beside an `alive($w)`, the variable the form names a deleted player by.
+///
+/// # What is checked
+///
+/// - The syntax, by the grammar of the pinned TypeDB: an error is the parser's own message.
+/// - Every path: `{Persn}` is an unknown type, `{Person::nmae}` an unknown field.
+/// - Every value: a type TypeDB cannot hold does not compile.
+/// - A schema query (`define`, `redefine`, `undefine`) is refused: the schema changes through
+///   migrations.
+/// - A comparison of two literals (`1 == 0;`) is refused, in any pattern of the query: it
+///   crashes TypeDB 3.15.0. Bind one side with `let`, or drop the statement. A query built by
+///   hand with `Query::new` is refused the same way when it is run, before it is sent.
+/// - The variables of the last `select` or `reduce` are kept in the query's type, so a
+///   `#[derive(TypeqlRow)]` struct that reads another does not compile.
+///
+/// # What cannot be written in tokens
+///
+/// The query is lexed by Rust first. A `'single-quoted'` string, a `#` comment (write `//`)
+/// and a string with an escape Rust refuses (`\b`, `\f`) cannot be written. Hand such a
+/// query over as a string, and its values by name:
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+///
+/// let wanted = "Ada";
+/// let query = typeql!(
+///     "match $p isa person, has name $n; $n like '^[A-Z]'; $n == $wanted; # one name
+///      select $n;",
+///     wanted = wanted,
+/// );
+/// assert_eq!(query.bindings().len(), 1);
+/// ```
+///
+/// The string is checked by the grammar all the same; its labels are written out, and so is
+/// what `{Type::alive($v)}` stands for.
+#[cfg(feature = "typeql")]
+#[proc_macro]
+pub fn typeql(input: TokenStream) -> TokenStream {
+    typeql_macro::expand_query(input)
+}
+
+/// Derive `TypeqlRow` for a struct: one answer row of a TypeQL query, each field read from
+/// the variable of its name.
+///
+/// It implements the trait of the same name, `fundamental_typeql::TypeqlRow`
+/// (`fundamental::typeql::TypeqlRow`), which is re-exported beside this derive: one `use`
+/// brings both, as with `serde::Serialize`.
+///
+/// A field is a value (`String`, `i64`, a `#[derive(Attribute)]` newtype, …) for a variable
+/// that holds an attribute or a value, an entity or a relation model for one that holds an
+/// instance, or an `Option` of either for a variable a `try` block may leave unbound.
+///
+/// Read from a `typeql!` query, the struct is checked against the query's last `select` or
+/// `reduce`: a field named after no selected variable does not compile.
+///
+/// # Attributes
+/// - `#[row(variable = "…")]`: the variable the field is read from, instead of the field's
+///   name.
+///
+/// # Example
+/// ```rust,no_run
+/// use fundamental::typeql::{TypeqlError, TypeqlPool, TypeqlRow, typeql};
+/// use fundamental_macros::Entity;
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+///     name: String,
+///     age: Option<i64>,
+/// }
+///
+/// #[derive(TypeqlRow)]
+/// struct Named {
+///     p: Person,
+///     n: String,
+///     #[row(variable = "a")]
+///     age: Option<i64>,
+/// }
+///
+/// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+/// let query = typeql! {
+///     match $p isa {Person}, has {Person::name} $n; try { $p has {Person::age} $a; };
+///     select $p, $n, $a;
+/// };
+/// let rows: Vec<Named> = pool.query(&query).rows().await?;
+/// # let _ = rows;
+/// # Ok(())
+/// # }
+/// ```
+#[cfg(feature = "typeql")]
+#[proc_macro_derive(TypeqlRow, attributes(row))]
+pub fn derive_typeql_row(input: TokenStream) -> TokenStream {
+    typeql_macro::derive_row(input)
+}
+
+/// Declare a TypeDB function: a Rust signature, and a `typeql!` body that ends in a
+/// `return`. Used as `#[typeql::function]`.
+///
+/// Each argument is a variable of the body, `$name`. An argument and a returned type is a
+/// value (`i64` is `integer`, `String` is `string`, …), a `#[derive(Attribute)]` newtype (its
+/// attribute type) or a model (its entity or relation type; an argument only an entity). The
+/// return type says how many answers there are:
+///
+/// - `Stream<T>` is `-> { T }`, and the body ends in `return { $x };`;
+/// - `Option<T>` and `T` are `-> T`, and the body ends in `return first $x;`,
+///   `return last $x;`, `return check;` (a `bool`) or a reduction such as `return count;`;
+/// - a tuple returns several values an answer: `Stream<(Person, i64)>` is `-> { person,
+///   integer }`.
+///
+/// The attribute generates three things under the function's name:
+///
+/// - a type that implements `TypeqlFunction`, with the function's `fun` definition: register
+///   it with `TypeqlSchema::function::<name>()` and migrations define, redefine and undefine
+///   it;
+/// - an `async fn` that calls the function on a pool or a transaction, its arguments bound:
+///   `name(&pool, arguments…).await`. A `Stream` answers a `Vec`;
+/// - the name `{name}` in `typeql!`: `let $c in {colleagues}($p);`.
+///
+/// The body is checked as `typeql!` checks a query, and its `return` is held to the return
+/// type. It binds no value: what it needs, it takes as an argument. `typeql!` and `Stream`
+/// are in scope where the function is written, as for any other use of them.
+///
+/// # Attributes
+/// - `name = "…"`: the function's name in the schema, instead of the Rust name.
+///
+/// # Example
+/// ```rust
+/// // The module, for `#[typeql::function]`, and the macro `typeql!`, in one import.
+/// use fundamental::typeql;
+/// use fundamental::typeql::{Stream, TypeqlFunction};
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(plays(Employment::employee))]
+/// struct Person {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// struct Employment {
+///     #[relation(role(Person))]
+///     employee: String,
+/// }
+///
+/// /// Everyone employed alongside `person`.
+/// #[typeql::function]
+/// fn colleagues(person: &Person) -> Stream<Person> {
+///     typeql! {
+///         match
+///             $e isa {Employment}, links ({Employment::employee}: $person);
+///             $e links ({Employment::employee}: $c);
+///             not { $c is $person; };
+///         return { $c };
+///     }
+/// }
+///
+/// assert_eq!(
+///     colleagues::definition(),
+///     "fun colleagues($person: person) -> { person }:\n\
+///      match\n\
+///      $e isa employment, links (employee: $person);\n\
+///      $e links (employee: $c);\n\
+///      not { $c is $person; };\n\
+///      return { $c };"
+/// );
+/// // let found: Vec<Person> = colleagues(&pool, &ada).await?;
+/// ```
+#[cfg(feature = "typeql")]
+#[proc_macro_attribute]
+pub fn typeql_function(attr: TokenStream, item: TokenStream) -> TokenStream {
+    typeql_macro::expand_function(attr, item)
 }

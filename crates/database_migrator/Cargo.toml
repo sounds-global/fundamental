@@ -20,33 +20,45 @@ rustdoc-args = ["--cfg", "docsrs"]
 fundamental_core.workspace = true
 fundamental_db.workspace = true
 fundamental_macros.workspace = true
-# Optional per engine, so a YSQL-only app links no CQL driver.
+# Optional per engine, so a YSQL-only app links no CQL driver and no TypeDB driver.
 fundamental_sql = { workspace = true, optional = true }
 fundamental_cql = { workspace = true, optional = true }
 fundamental_offline = { workspace = true, optional = true }
+fundamental_typeql = { workspace = true, optional = true }
 fundamental_sql_memory = { workspace = true, optional = true }
 fundamental_sync = { workspace = true, optional = true }
+# What `stale` and `reseal` build the app's key manager from; only an engine that seals needs them.
+fundamental_config = { workspace = true, optional = true }
+fundamental_encryption = { workspace = true, optional = true }
+fundamental_secrets = { workspace = true, optional = true }
 chrono.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [features]
 default = []
-sql = ["dep:fundamental_sql"]
+sql = ["dep:fundamental_sql", "keys"]
 # Applies the SQL migrations to a memory database, for an app's tests.
 memory = ["sql", "dep:fundamental_sql_memory"]
-cql = ["dep:fundamental_cql"]
+cql = ["dep:fundamental_cql", "keys"]
 offline = ["dep:fundamental_offline"]
+# TypeDB: the schema is the models', and its files are TypeQL.
+typeql = ["dep:fundamental_typeql", "fundamental_typeql/encryption", "keys"]
+# `stale` and `reseal`: the encrypted fields of the registered models, moved to their current
+# keys. On with every engine that stores them.
+keys = ["dep:fundamental_config", "dep:fundamental_encryption", "dep:fundamental_secrets"]
 sync = ["dep:fundamental_sync", "offline"]
 # Never enabled in a release build.
 test-support = ["fundamental_db/ephemeral", "fundamental_sql?/test-support", "fundamental_cql?/test-support"]
 
 [dev-dependencies]
-fundamental_db_migrator = { path = ".", features = ["sql", "cql", "offline", "sync", "memory", "test-support"] }
+fundamental_db_migrator = { path = ".", features = ["sql", "cql", "offline", "typeql", "sync", "memory", "test-support"] }
 fundamental_macros.workspace = true
+fundamental_encryption.workspace = true
 tempfile.workspace = true
-fundamental_test_containers = { workspace = true, features = ["sql", "cql"] }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+fundamental_test_containers = { workspace = true, features = ["sql", "cql", "typeql"] }
+fundamental_typeql_memory.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 fundamental_db = { workspace = true, features = ["ephemeral"] }
 tracing-subscriber.workspace = true
 tracing-test.workspace = true

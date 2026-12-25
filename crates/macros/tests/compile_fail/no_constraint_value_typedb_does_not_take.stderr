@@ -1,0 +1,11 @@
+error: `values(…)` lists 0.1 twice: two spellings of one value are one value to TypeDB
+ --> tests/compile_fail/no_constraint_value_typedb_does_not_take.rs:8:13
+  |
+8 | #[attribute(values(0.1, 2.0, 0.10))]
+  |             ^^^^^^^^^^^^^^^^^^^^^^
+
+error: a TypeDB integer has 64 bits
+  --> tests/compile_fail/no_constraint_value_typedb_does_not_take.rs:15:26
+   |
+15 |     #[entity(range(max = 9223372036854775808))]
+   |                          ^^^^^^^^^^^^^^^^^^^

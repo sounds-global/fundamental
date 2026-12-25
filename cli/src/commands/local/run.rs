@@ -5,8 +5,8 @@ use std::net::ToSocketAddrs;
 
 use fundamental::Error as _;
 use fundamental_local::{
-    Checkout, InstanceNames, LocalError, LocalMachine, LocalProject, MachineResolver, MachineSetup,
-    RegistryStore,
+    Checkout, InstanceNames, LocalError, LocalMachine, LocalProject, LocalTypedb, MachineResolver,
+    MachineSetup, RegistryStore, TypedbLogin, TypedbStore,
 };
 use time::OffsetDateTime;
 use tracing::instrument;
@@ -89,6 +89,9 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
             if report.issued {
                 ui.detail(format!("issued and proved {}", report.facts.tls.display()));
             }
+            for store in &report.typedb {
+                ui.detail(typedb_line(store));
+            }
             for warning in &report.warnings {
                 ui.status(ui.warn(&format!("{}: {warning}", warning.error_code())));
             }
@@ -135,6 +138,17 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
                 })
                 .collect();
             ui.table(&["PROJECT", "INSTANCE", "ADDRESS", "CHECKOUT"], &rows);
+            if !project.typedb().is_empty() {
+                ui.detail(format!(
+                    "TypeDB node ({}) running: {}",
+                    LocalTypedb::CONTAINER,
+                    if LocalTypedb::running().unwrap_or(false) {
+                        ui.ok("yes")
+                    } else {
+                        ui.warn("no — run `fun local up`")
+                    }
+                ));
+            }
             match machine.facts(&project, &checkout) {
                 Ok(facts) => {
                     ui.section(format!(
@@ -185,6 +199,16 @@ pub(crate) fn run(args: LocalArgs, ctx: CommandContext) -> CliResult<()> {
         }
     }
     Ok(())
+}
+
+/// What `up` says of one TypeDB database the machine's node holds.
+fn typedb_line(store: &TypedbStore) -> String {
+    let user = store.login().map_or("admin", TypedbLogin::name);
+    format!(
+        "TypeDB on 127.0.0.1:1729 holds `{}` for `{user}` ({})",
+        store.database(),
+        LocalTypedb::CONTAINER
+    )
 }
 
 fn open(instance: &InstanceArgs) -> CliResult<(LocalMachine, LocalProject, Checkout)> {

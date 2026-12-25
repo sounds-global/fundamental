@@ -3,8 +3,9 @@
 use fundamental::{GeneratedId, Handle, HasHandle, Identifier};
 
 // No backend features here; the bindings are exercised in the backend regression crate.
+// This crate declares no `sql` or `cql` feature, so an id needs no opt-out to get none: a
+// warning from the derive would fail this build. `SessionId` still spells the opt-outs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Identifier)]
-#[identifier(no_sql, no_cql)]
 struct UserId(u64);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Identifier)]
@@ -12,11 +13,11 @@ struct UserId(u64);
 struct SessionId(uuid::Uuid);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Identifier)]
-#[identifier(generate = "uuid_v7", no_display, no_sql, no_cql)]
+#[identifier(generate = "uuid_v7", no_display)]
 struct EventId(uuid::Uuid);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Identifier)]
-#[identifier(generate = "uuid_v7", handle = "build_request", no_sql, no_cql)]
+#[identifier(generate = "uuid_v7", handle = "build_request")]
 struct BuildRequestId(uuid::Uuid);
 
 #[test]
