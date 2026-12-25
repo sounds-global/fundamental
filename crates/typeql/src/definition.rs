@@ -1,17 +1,20 @@
 //! [`TypeqlDefinition`]: several models defined together, in an order TypeDB accepts.
 
 use fundamental_core::Error as _;
-use fundamental_core::model::typeql::{AttributeType, check_label};
+use fundamental_core::model::typeql::{AttributeType, Plays, check_label};
 use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
 use tracing::{debug, instrument, warn};
 
+use crate::role_stubs::role_stubs;
 use crate::{Query, TransactionKind, TypeqlError, TypeqlFunction, TypeqlPool, TypeqlResult};
 
 /// The types of several models, declared by one `define` in one schema transaction.
 ///
 /// An entity's `plays` names a relation's role, so the relation must exist before the entity
 /// is defined. The models are listed in any order; the `define` declares every attribute type
-/// once, then the relation types, then the entity types.
+/// once, then the relation types, then the entity types. A role played in a relation that is
+/// not among the models is declared with it, as `relation <label>, relates <role>;`: enough
+/// for the player to be defined, and what the relation's own definition later completes.
 ///
 /// ```no_run
 /// # use fundamental_macros::{Entity, Relation};
@@ -59,6 +62,10 @@ pub struct TypeqlDefinition {
     relations: Vec<String>,
     entities: Vec<String>,
     functions: Vec<String>,
+    /// Every role a model added plays.
+    plays: Vec<Plays>,
+    /// The labels of the relations added: those need no stub.
+    declared: Vec<&'static str>,
     /// The first model that cannot be declared, and why.
     refused: Option<(&'static str, String)>,
 }
@@ -72,6 +79,8 @@ impl TypeqlDefinition {
             relations: Vec::new(),
             entities: Vec::new(),
             functions: Vec::new(),
+            plays: Vec::new(),
+            declared: Vec::new(),
             refused: None,
         }
     }
@@ -82,6 +91,7 @@ impl TypeqlDefinition {
         for ancestors in E::ATTRIBUTE_ANCESTORS {
             self.attributes(E::TYPE.label, ancestors);
         }
+        self.plays(E::TYPE.label, E::TYPE.plays);
         self.entities.push(E::TYPE.to_string());
         self
     }
@@ -92,6 +102,8 @@ impl TypeqlDefinition {
         for ancestors in R::ATTRIBUTE_ANCESTORS {
             self.attributes(R::TYPE.label, ancestors);
         }
+        self.plays(R::TYPE.label, R::TYPE.plays);
+        self.declared.push(R::TYPE.label);
         self.relations.push(R::TYPE.to_string());
         self
     }
@@ -111,6 +123,19 @@ impl TypeqlDefinition {
     }
 
     /// Adds the model labelled `model` and its `attributes`, each attribute type once.
+    /// Records the roles `model` plays, refusing a relation or role TypeQL cannot name.
+    fn plays(&mut self, model: &'static str, plays: &[Plays]) {
+        for played in plays {
+            for label in [played.relation, played.role] {
+                if let Err(refusal) = check_label(label) {
+                    self.refused
+                        .get_or_insert((model, format!("`{label}` cannot be a label: {refusal}")));
+                }
+            }
+            self.plays.push(*played);
+        }
+    }
+
     fn attributes(&mut self, model: &'static str, attributes: &[AttributeType]) {
         let labels =
             std::iter::once(model).chain(attributes.iter().map(|attribute| attribute.label));
@@ -140,9 +165,11 @@ impl TypeqlDefinition {
                 reason: reason.clone(),
             });
         }
+        let stubs = role_stubs(&self.plays, &self.declared);
         let statements: Vec<&str> = self
             .attributes
             .iter()
+            .chain(&stubs)
             .chain(&self.relations)
             .chain(&self.entities)
             .chain(&self.functions)
@@ -294,6 +321,40 @@ mod tests {
             let text = text(&schema);
             assert!(relation_at(&text) < entity_at(&text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_role_played_in_a_relation_that_was_not_added_is_declared_with_its_player() {
+        let alone = text(&schema().entity::<Company>().entity::<Person>());
+        assert_eq!(
+            alone,
+            "define\n\
+             attribute company-id, value string;\n\
+             attribute person-id, value string;\n\
+             attribute person-name, value string;\n\
+             relation employment, relates employer, relates employee, relates witnesses;\n\
+             entity company, owns company-id @key, plays employment:employer;\n\
+             entity person, owns person-id @key, owns person-name @card(1..1), \
+             plays employment:employee, plays employment:witnesses;"
+        );
+        let together = text(&schema().entity::<Company>().relation::<Employment>());
+        assert!(!together.contains("relates employer;"), "{together}");
+    }
+
+    #[test]
+    fn one_entity_is_defined_with_the_roles_it_plays() {
+        let query = crate::entity_ops::define_query::<Person>().expect("definable");
+        assert_eq!(
+            query.body(),
+            "define\n\
+             attribute person-id, value string;\n\
+             attribute person-name, value string;\n\
+             relation employment, relates employee, relates witnesses;\n\
+             entity person, owns person-id @key, owns person-name @card(1..1), \
+             plays employment:employee, plays employment:witnesses;"
+        );
+        let parsed = typeql::parse_query(query.body());
+        assert!(parsed.is_ok(), "{parsed:?}");
     }
 
     #[test]

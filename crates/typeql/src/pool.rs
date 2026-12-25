@@ -370,8 +370,14 @@ impl TypeqlPool {
     ///
     /// Enough to give a test or a first run its schema: `define` changes nothing that is
     /// already declared the same way, so it is safe to repeat. It is not a migration: it
-    /// never removes or changes a type, a supertype named by `E` must be defined before it,
-    /// and a relation `E` plays a role in must exist. Schema migrations are their own tool.
+    /// never removes or changes a type, and a supertype named by `E` must be defined before
+    /// it. Schema migrations are their own tool.
+    ///
+    /// A relation `E` plays a role in need not be defined first: each is declared with `E`
+    /// as `relation <label>, relates <role>;`, which is enough for TypeDB to accept the
+    /// player and changes nothing of a relation that exists. The relation's own definition,
+    /// by [`define_relation`](Self::define_relation) or [`definition`](Self::definition),
+    /// adds the rest to it; until then it has that one role and owns nothing.
     ///
     /// # Errors
     /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a
@@ -402,9 +408,9 @@ impl TypeqlPool {
     /// own.
     ///
     /// As [`define`](Self::define) for an entity: safe to repeat, and not a migration. A
-    /// relation needs nothing of the entities that play its roles, while an entity that plays
-    /// a role needs the relation: define the relation first, or everything together with
-    /// [`definition`](Self::definition).
+    /// relation needs nothing of the entities that play its roles, and may be defined before
+    /// or after them; a supertype named by `R` must be defined before it. A role `R` itself
+    /// plays in another relation is declared with it, as [`define`](Self::define) does.
     ///
     /// # Errors
     /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a

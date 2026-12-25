@@ -18,6 +18,7 @@ use tracing::debug;
 
 use crate::deleted::Deleted;
 use crate::entity_ops::{attribute_of, count_of};
+use crate::role_stubs::role_stubs;
 use crate::sealer::Sealer;
 use crate::{Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
@@ -318,8 +319,8 @@ fn values(owned: Vec<(&'static str, Value)>) -> impl Iterator<Item = (String, Va
         .map(|(n, (_, value))| (format!("v{n}"), value))
 }
 
-/// The `define` declaring `R`'s attribute types and their supertypes, each once, then its
-/// relation type.
+/// The `define` declaring `R`'s attribute types and their supertypes, each once, then the
+/// roles it plays in other relations, as [`role_stubs`] declares them, then its relation type.
 pub(crate) fn define_query<R: TypeqlRelation>() -> TypeqlResult<Query> {
     type_label::<R>()?;
     let mut statements: Vec<String> = Vec::with_capacity(R::ATTRIBUTES.len() + 1);
@@ -331,6 +332,11 @@ pub(crate) fn define_query<R: TypeqlRelation>() -> TypeqlResult<Query> {
             statements.push(statement);
         }
     }
+    for played in R::TYPE.plays {
+        checked::<R>(played.relation)?;
+        checked::<R>(played.role)?;
+    }
+    statements.extend(role_stubs(R::TYPE.plays, &[R::TYPE.label]));
     statements.push(R::TYPE.to_string());
     Ok(Query::vetted(format!("define\n{}", statements.join("\n"))))
 }

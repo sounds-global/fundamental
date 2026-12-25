@@ -24,7 +24,14 @@ pool.definition()
 ```
 
 The models are listed in any order: [`TypeqlDefinition`](crate::TypeqlDefinition) declares
-the attribute types, then the relations, then the entities that play their roles. A
+the attribute types, then the relations, then the entities that play their roles.
+
+One model is declared alone with [`TypeqlPool::define`](crate::TypeqlPool::define) or
+[`define_relation`](crate::TypeqlPool::define_relation), in any order too. TypeDB wants a
+relation to exist before a type plays one of its roles, so a model that plays a role
+declares that much of the relation with itself (`relation employment, relates employee;`),
+and the relation's own definition adds the rest: its supertype, its other roles, the
+cardinalities and what it owns. Only a supertype has to be defined before its subtype. A
 function can be added too, once: TypeDB refuses to define one that exists.
 
 # Entities

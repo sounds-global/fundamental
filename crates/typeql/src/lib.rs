@@ -302,6 +302,7 @@ mod relation_players;
 mod relation_repository;
 mod repository;
 mod result;
+mod role_stubs;
 mod row;
 mod sealer;
 mod snapshot;

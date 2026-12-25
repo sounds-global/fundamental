@@ -10,6 +10,7 @@ use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::{OwnedField, OwnedValues, Value, check_label};
 
 use crate::deleted::Deleted;
+use crate::role_stubs::role_stubs;
 use crate::sealer::Sealer;
 use crate::{Concept, Query, Row, TypeqlError, TypeqlResult, TypeqlTransaction};
 
@@ -99,8 +100,8 @@ fn having<E: TypeqlEntity>(
     Ok(query)
 }
 
-/// The `define` declaring `E`'s attribute types and their supertypes, each once, then its
-/// entity type.
+/// The `define` declaring `E`'s attribute types and their supertypes, each once, then the
+/// roles it plays, as [`role_stubs`] declares them, then its entity type.
 pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
     type_label::<E>()?;
     let mut statements: Vec<String> = Vec::with_capacity(E::ATTRIBUTES.len() + 1);
@@ -112,6 +113,11 @@ pub(crate) fn define_query<E: TypeqlEntity>() -> TypeqlResult<Query> {
             statements.push(statement);
         }
     }
+    for played in E::TYPE.plays {
+        checked::<E>(played.relation)?;
+        checked::<E>(played.role)?;
+    }
+    statements.extend(role_stubs(E::TYPE.plays, &[]));
     statements.push(E::TYPE.to_string());
     Ok(Query::vetted(format!("define\n{}", statements.join("\n"))))
 }

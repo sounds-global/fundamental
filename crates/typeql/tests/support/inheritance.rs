@@ -284,6 +284,7 @@ macro_rules! inheritance_cases {
             an_abstract_subtype_of_a_concrete_type_is_refused_by_the_server,
             an_attribute_newtype_is_compared_sorted_and_summed_as_its_value,
             a_typed_id_finds_its_entity_and_plays_its_roles,
+            a_player_defined_alone_leaves_roles_their_relations_later_specialise,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {
@@ -720,6 +721,38 @@ pub async fn an_attribute_newtype_is_compared_sorted_and_summed_as_its_value(poo
         .await
         .expect("read");
     assert_eq!(by_key, [pinned("c2", "Notes", 1).post]);
+}
+
+pub async fn a_player_defined_alone_leaves_roles_their_relations_later_specialise(
+    pool: TypeqlPool,
+) {
+    pool.define::<Reader>()
+        .await
+        .expect("the roles of three relation subtypes are declared with it");
+    pool.define::<Content>()
+        .await
+        .expect("a role of a relation already declared is added to it");
+
+    defined(&pool).await;
+    let whole = pool.schema().await.expect("the schema");
+    for declared in [
+        "relates viewer as subject @card(1..1)",
+        "relates rewatcher as viewer @card(1..1)",
+        "relates endorser as party @card(1..1)",
+        "relates viewed @card(1..1)",
+        "sub viewing",
+        "sub review",
+    ] {
+        assert!(whole.contains(declared), "{declared} is missing from {whole}");
+    }
+
+    let rewatchings = pool.relations::<Rewatching>();
+    let again = rewatching("ada", "c1", 3);
+    rewatchings.insert(&again).await.expect("stored");
+    assert_eq!(
+        rewatchings.all().await.expect("read"),
+        std::slice::from_ref(&again)
+    );
 }
 
 pub async fn a_typed_id_finds_its_entity_and_plays_its_roles(pool: TypeqlPool) {

@@ -25,7 +25,7 @@ async fn a_person_is_stored() {
     let server = TypedbServer::shared().await.expect("a TypeDB server");
     let database = TypeqlDatabase::mint(server).await.expect("a test database");
     let pool = database.pool();
-    // A person plays roles, so the relations are defined with it.
+    // The relations a person plays roles in are defined with it, whole.
     pool.definition()
         .entity::<Person>()
         .entity::<Company>()
@@ -60,9 +60,11 @@ test of this repository does: the database is deleted when the fixture is droppe
 
 ## The schema of a test
 
-Declare what the test uses, directly: [`define`](crate::TypeqlPool::define) for one entity
-that plays no role, or [`definition()`](crate::TypeqlPool::definition) for relations with
-the entities that play their roles, in any order. To test the migrations themselves, apply them to the minted database, as the
+Declare what the test uses, directly: [`define`](crate::TypeqlPool::define) for one
+entity, or [`definition()`](crate::TypeqlPool::definition) for several models together, in
+any order. An entity that plays a role is defined by either: the relation is declared with
+it, just enough to exist (`relation employment, relates employee;`), until the relation's
+own definition completes it. A test that stores the relation defines the relation too. To test the migrations themselves, apply them to the minted database, as the
 guide's own test does:
 
 ```rust,no_run

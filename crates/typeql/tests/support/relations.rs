@@ -191,7 +191,7 @@ macro_rules! relation_cases {
             a_rolled_back_transaction_leaves_no_relation,
             a_transaction_stores_a_relation_with_the_players_it_wrote,
             defining_the_models_together_twice_changes_nothing,
-            relations_are_defined_before_the_entities_that_play_their_roles,
+            an_entity_is_defined_alone_before_the_relations_whose_roles_it_plays,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {
@@ -806,19 +806,32 @@ pub async fn defining_the_models_together_twice_changes_nothing(pool: TypeqlPool
     assert_eq!(employments.all().await.expect("read"), [employment]);
 }
 
-pub async fn relations_are_defined_before_the_entities_that_play_their_roles(pool: TypeqlPool) {
-    let early = pool.define::<Firm>().await;
-    assert!(
-        early.is_err(),
-        "an entity cannot play a role of a relation that is not defined"
-    );
+pub async fn an_entity_is_defined_alone_before_the_relations_whose_roles_it_plays(
+    pool: TypeqlPool,
+) {
+    pool.define::<Firm>()
+        .await
+        .expect("the role it plays is declared with it");
+    pool.define::<Worker>().await.expect("defined");
+    pool.define::<Worker>().await.expect("defined again");
+    let stubbed = pool.schema().await.expect("the schema");
+    assert!(stubbed.contains("plays employment:hirer"), "{stubbed}");
+    assert!(!stubbed.contains("employment-since"), "{stubbed}");
 
     pool.define_relation::<Employment>()
         .await
-        .expect("a relation needs nothing of its players");
+        .expect("the relation's own definition completes it");
     pool.define_relation::<Marriage>().await.expect("defined");
-    pool.define::<Firm>().await.expect("defined");
-    pool.define::<Worker>().await.expect("defined");
+    pool.define::<Firm>().await.expect("defined after it too");
+    let whole = pool.schema().await.expect("the schema");
+    for declared in [
+        "relates employee @card(1..1)",
+        "relates hirer @card(1..1)",
+        "relates witnesses @card(0..)",
+        "owns employment-since @card(1..1)",
+    ] {
+        assert!(whole.contains(declared), "{declared} is missing from {whole}");
+    }
 
     let ada = worker("Ada", None);
     let acme = firm("acme");

@@ -158,7 +158,8 @@ impl TypeqlTransaction {
         TypeqlRepository::within(self)
     }
 
-    /// Declares `E`'s attribute types and its entity type. The transaction must be a
+    /// Declares `E`'s attribute types, the roles it plays and its entity type. The
+    /// transaction must be a
     /// [`Schema`](TransactionKind::Schema) one. See
     /// [`TypeqlPool::define`](crate::TypeqlPool::define).
     ///
@@ -175,7 +176,8 @@ impl TypeqlTransaction {
         TypeqlRelationRepository::within(self)
     }
 
-    /// Declares `R`'s attribute types and its relation type. The transaction must be a
+    /// Declares `R`'s attribute types, the roles it plays and its relation type. The
+    /// transaction must be a
     /// [`Schema`](TransactionKind::Schema) one. See
     /// [`TypeqlPool::define_relation`](crate::TypeqlPool::define_relation).
     ///
