@@ -65,7 +65,7 @@ These are a 500: the program or the schema is wrong, and a user can do nothing.
 
 | Code | Variant | Meaning | What to do |
 |---|---|---|---|
-| `TYPEQL_009` | `Decode` | What was stored for an instance is not its model. | The schema and the models drifted: run `fun migrate check`, and migrate. A hand-written row that reads a model with an encrypted field whole is refused this way too: read it with a repository ([`hand_written`](crate::guide::hand_written#encrypted-fields-stay-sealed)). |
+| `TYPEQL_009` | `Decode` | What was stored for an instance is not its model. | The schema and the models drifted: run `fun migrate check`, and migrate. |
 | `TYPEQL_010` | `Server` | The server refused with a code that has no variant of its own. | Read `server_code()` against TypeDB's error reference. |
 | `TYPEQL_011` | `UnsupportedValue` | An answer holds a `decimal`, a `duration` or a struct, which no model field can be. | Select something else, or convert it in the query. |
 | `TYPEQL_012` | `InvalidBinding` | A `Query` binds a value under a name that is no plain identifier. | Name it with letters, digits and `_`; or use `typeql!`. |
@@ -78,7 +78,7 @@ These are a 500: the program or the schema is wrong, and a user can do nothing.
 | `TYPEQL_023` | `Document` | A `fetch` document could not be read into the type asked for; names the path. | Make the type's fields the document's keys. |
 | `TYPEQL_024` | `FunctionRecursion` | A function recurses through a negation, a reduction or a single return (`FUN9`). | Rewrite the function so the recursion is in a stream. |
 | `TYPEQL_030` | `NotSoftDeletable` | `soft_delete`, `restore` or a read of `only_deleted()` was asked of a model that is not declared `soft_delete`. Nothing was sent. | `delete` it, or declare the model `#[entity(soft_delete)]` / `#[relation(soft_delete)]` and migrate. |
-| `TYPEQL_031` | `NoKeyManager` | A model with an encrypted field was written or read through a pool with no key manager, or by a build without the `encryption` feature. Nothing was written. | Attach one with `with_key_manager`, on the pool or on `TypeqlConnections`. |
+| `TYPEQL_031` | `NoKeyManager` | A model with an encrypted field was written or read through a pool with no key manager, or by a build without the `encryption` feature: by a repository, a typed query, or a hand-written row that reads the model whole ([`hand_written`](crate::guide::hand_written#encrypted-fields-open-only-in-their-model)). Nothing was written. | Attach one with `with_key_manager`, on the pool or on `TypeqlConnections`. |
 | `TYPEQL_032` | `Sealed` | An encrypted field was not sealed, or what is stored for it was not opened. Its `refusal` says why: `KeyNotHeld` (the key, or the version an envelope names, is not held by this process), `Decrypt` (the envelope does not authenticate: other key material, another instance or attribute, or a changed value), `Envelope` (the stored value is no envelope), `Unavailable` (the key store failed), `NoKey` (the instance has no key to bind to). | `KeyNotHeld`: give the process the key and every version still in use. `Decrypt`, `Envelope`: the value was written by hand, moved, or its label was changed; write the secret again through a repository. |
 
 # Migration errors

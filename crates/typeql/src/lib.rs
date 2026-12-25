@@ -222,8 +222,8 @@
 //! `unique` or constrained, and its handle has no comparison, search or sort key, which the
 //! compiler refuses with the reason. Keys rotate by version, as in the key manager: a value is
 //! opened with the key and the version it was sealed under, and written back under the
-//! current one. Hand-written TypeQL opens nothing: it answers the stored envelope, and a row
-//! that reads such a model whole is refused. See
+//! current one. Hand-written TypeQL opens a model it reads whole, as a repository does, and
+//! answers the stored envelope for an attribute it selects by itself. See
 //! [the guide](guide::modelling#encrypted-fields).
 //!
 //! # The backend seam

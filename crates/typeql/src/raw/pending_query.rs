@@ -115,11 +115,14 @@ impl<'a, S> PendingQuery<'a, S> {
     /// fields are named as the query's variables.
     ///
     /// A field that is a model is read whole: the attributes of every such instance, and a
-    /// relation's players, are read by a second query in the same transaction.
+    /// relation's players, are read by a second query in the same transaction, and its
+    /// encrypted fields are opened with the pool's key manager, as a repository opens them.
     ///
     /// # Errors
     /// What [`answer`](Self::answer) refuses, [`TypeqlError::Column`] when a row does not hold
-    /// what a field reads, and [`TypeqlError::Decode`] when an instance is not its model.
+    /// what a field reads, [`TypeqlError::Decode`] when an instance is not its model, and
+    /// [`TypeqlError::NoKeyManager`] or [`TypeqlError::Sealed`] when an encrypted field of a
+    /// model is not opened.
     pub async fn rows<R: RowOf<S>>(self) -> TypeqlResult<Vec<R>> {
         let mut models = Vec::new();
         R::each_model(&mut |variable, players| models.push((variable, players)));

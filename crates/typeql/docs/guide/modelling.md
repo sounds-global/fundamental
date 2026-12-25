@@ -483,9 +483,10 @@ whatever the field says today. So:
 TypeDB holds only ciphertext, so a query cannot read the value. A typed query reads the
 secrets of the instances it answers, and can ask of an optional encrypted field whether a
 value is there; a comparison, a search, a sort, a group key or a reduction on one does not
-compile: see [`queries`](crate::guide::queries#encrypted-fields). Hand-written TypeQL sees
-the stored envelope and never the secret: see
-[`hand_written`](crate::guide::hand_written#encrypted-fields-and-soft-delete).
+compile: see [`queries`](crate::guide::queries#encrypted-fields). Hand-written TypeQL opens
+the secrets of a model it reads whole, as a repository does, and answers the stored
+envelope for an attribute it selects by itself: see
+[`hand_written`](crate::guide::hand_written#encrypted-fields-open-only-in-their-model).
 
 # What the compiler catches
 

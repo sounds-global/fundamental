@@ -390,19 +390,20 @@ one more denial for each role whose player can be deleted:
 sends ([`to_query`](crate::EntityQuery::to_query)) shows the statements it adds. Leave the
 marker itself to the repository: `soft_delete` and `restore` set it and take it away.
 
-## Encrypted fields stay sealed
+## Encrypted fields open only in their model
 
-Nothing a hand-written query answers is opened, with or without a key manager on the pool:
+A model a hand-written query reads whole is opened as a repository opens it. An attribute
+it selects by itself stays as TypeDB holds it:
 
 | Written by hand | Answers |
 |---|---|
-| `{Patient::diagnosis}`, the field's path | does not compile: the handle of an encrypted field names no label for `typeql!` |
+| a row or a tuple field that reads the whole model (`select $p` into a `Patient`), and a function that returns one | the model, its encrypted fields opened with the pool's key manager: an entity, a subtype and a relation alike. Without a key manager it is refused as [`NoKeyManager`](crate::TypeqlError::NoKeyManager) (`TYPEQL_031`), and a value that does not open as [`Sealed`](crate::TypeqlError::Sealed) (`TYPEQL_032`), as in a repository |
 | the attribute by its label (`has patient-diagnosis $d`, `$p.patient-diagnosis` in a `fetch`) | the stored envelope, as a `String`: JSON that names the key, its version and the algorithm beside the ciphertext, and never the secret |
 | a pattern on whether the attribute is owned (`not { $p has patient-insurance $i; }`) | as for any attribute |
-| a row or a tuple field that reads the whole model (`select $p` into a `Patient`) | refused as [`Decode`](crate::TypeqlError::Decode) (`TYPEQL_009`), whose refusal says no key manager is attached: the instances a hand-written row reads are not opened |
+| `{Patient::diagnosis}`, the field's path | does not compile, and the error says why: a value would follow the label, and comparing it matches nothing while writing it stores the secret in clear. Write the label out |
 
-So a model with an encrypted field is read with a repository or a typed query. A
-hand-written query selects its key, and the repository reads the instance:
+So a hand-written query finds the instances by what TypeDB can read, and selects them
+whole to read their secrets:
 
 ```rust
 use std::sync::Arc;
@@ -417,6 +418,7 @@ use fundamental_typeql_memory::MemoryTypedb;
 struct Patient {
     #[entity(id)]
     id: String,
+    #[entity(encrypted = "pii")]
     diagnosis: SecretString,
     insurance: Option<SecretString>,
 }
@@ -425,10 +427,10 @@ struct Patient {
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let keys = KeyManager::builder()
     .with_local_key("default", &[2; 32])
+    .with_local_key("pii", &[3; 32])
     .build()?;
-let pool = MemoryTypedb::new()?
-    .pool()
-    .with_key_manager(Arc::new(keys));
+let keyless = MemoryTypedb::new()?.pool();
+let pool = keyless.clone().with_key_manager(Arc::new(keys));
 pool.define::<Patient>().await?;
 let patients = pool.repository::<Patient>();
 let ada = Patient {
@@ -438,24 +440,29 @@ let ada = Patient {
 };
 patients.insert(&ada).await?;
 
-// The query finds the instances; the repository opens them.
+// Selected whole, the patient comes back with the diagnosis opened.
 let uninsured = typeql! {
     match
-        $p isa {Patient}, has {Patient::id} $id;
+        $p isa {Patient};
         not { $p has patient-insurance $i; };
-    select $id;
-};
-let ids: Vec<(String,)> = pool.query(&uninsured).tuples().await?;
-let found = patients.find(&ids[0].0).await?.expect("stored");
-assert_eq!(found.diagnosis.expose(), "influenza");
-
-// Read whole by a hand-written row, the model is refused.
-let whole = typeql! {
-    match $p isa {Patient};
     select $p;
 };
-let refused: TypeqlResult<Vec<(Patient,)>> = pool.query(&whole).tuples().await;
-assert!(matches!(refused, Err(TypeqlError::Decode { .. })));
+let found: Vec<(Patient,)> = pool.query(&uninsured).tuples().await?;
+assert_eq!(found[0].0.diagnosis.expose(), "influenza");
+
+// Selected by its label, the attribute is the envelope TypeDB holds.
+let stored = typeql! {
+    match $p isa {Patient}, has patient-diagnosis $d;
+    select $d;
+};
+let envelopes: Vec<(String,)> = pool.query(&stored).tuples().await?;
+assert!(envelopes[0].0.contains(r#""key_id":"pii""#));
+assert!(!envelopes[0].0.contains("influenza"));
+
+// A pool with no key manager reads the envelope, and no patient.
+let refused: TypeqlResult<Vec<(Patient,)>> = keyless.query(&uninsured).tuples().await;
+assert!(matches!(refused, Err(TypeqlError::NoKeyManager { .. })));
+assert_eq!(keyless.query(&stored).tuples::<(String,), _>().await?.len(), 1);
 # Ok(())
 # }
 ```
@@ -469,6 +476,7 @@ repository seal a secret for the instance that holds it.
 
 - a query that is not TypeQL, with the parser's message;
 - a label no model declares, and a value TypeDB cannot hold;
+- an encrypted field named as a label, `{Patient::diagnosis}`, with what to write instead;
 - a schema query written by hand;
 - a row struct that reads a variable the query does not select, named in the error:
   ``this row reads `$age`, a variable the query does not select``;
