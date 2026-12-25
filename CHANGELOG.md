@@ -218,6 +218,38 @@ The first public release.
   alone.
 - Fixed: reading a TypeDB relation by its players no longer sends a query shape that panics
   TypeDB 3.15.0's engine and exits a server (a `select` between two `match` stages).
+- SQL: every encrypted column carries a framework-owned marker, the check
+  `fundamental_sealed_<column>`, which only an envelope passes. The `Model` derive declares
+  it, the snapshot records it, and a drift check reports a missing or stray one. A deployment
+  from before markers gains them in its next generated migration, which reads each table once
+  and fails while a stored value is no envelope. `fun migrate generate` refuses a stored SQL
+  column that changes between plain and encrypted in one step (`MIGRATE_025`), through a
+  declared rename too, and names the two routes: in place, or through a new column. An
+  encrypted SQL column's name is at most 41 bytes, so its checks fit the engine's 63-byte
+  names.
+- SQL: a `String` column is sealed where it is, and a `SecretString` column unsealed where it
+  is, over three deploys with `#[model(sealing)]` / `#[model(unsealing)]`. The transition is
+  recorded in the schema (`fundamental_sealing_<column>`, `fundamental_unsealing_<column>`).
+  `SqlRepository::seal_stored` / `open_stored` convert the stored values in batches beside the
+  application's writes, and `stored_plain` / `stored_sealed` count what is left without keys.
+  The migration that ends a transition refuses while a value is left (`MIGRATE_026`,
+  `MIGRATE_027`).
+- SQL: `fun migrate generate` refuses a change to the columns a table's ciphertexts are
+  sealed to (`MIGRATE_028`): a bound column retired, renamed, made `unbound` or encrypted, or
+  a column entering the binding with values. Previously such a change was generated and left
+  every encrypted value of the table unreadable. The snapshot records each table's bound
+  columns; a snapshot from before records them at the next generate and cannot refuse a
+  change made in that same step. The binding changes by a rebinding over three deploys with
+  `#[model(rebinding)]` (with `unbound` for a column leaving it): `SqlRepository::rebind`
+  seals the stored values to the new columns in batches, `rebind_pending` counts what is left
+  without keys, and the migration that ends a rebinding refuses while a row is still sealed
+  to the columns before (`MIGRATE_029`). Envelopes written during a rebinding carry a
+  `"binding"` member. `#[model(unbound)]` is refused on every column that holds envelopes.
+  `SqlRepository::stale` and `reseal` leave a column in transition and a model that is
+  rebinding alone.
+- `fundamental_core::model::is_envelope` and `ENVELOPE_PATTERN`: one definition of a stored
+  envelope for every backend. `KeyManager::rebind` and `BindingHint` in
+  `fundamental_encryption`.
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic

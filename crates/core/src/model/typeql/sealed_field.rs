@@ -71,22 +71,8 @@ impl SealedField {
     /// ```
     #[must_use]
     pub fn is_envelope(stored: &str) -> bool {
-        let Some(rest) = stored.strip_prefix(r#"{"ciphertext":""#) else {
-            return false;
-        };
-        let base64 = rest
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
-            .count();
-        if base64 == 0 {
-            return false;
-        }
-        // The pattern takes at most two `=`, and then the quote that ends the ciphertext.
-        let Some(padded) = rest.get(base64..) else {
-            return false;
-        };
-        let after = padded.trim_start_matches('=');
-        padded.len() - after.len() <= 2 && after.starts_with(r#"","key_id":""#)
+        // One definition for every backend.
+        crate::model::is_envelope(stored)
     }
 }
 

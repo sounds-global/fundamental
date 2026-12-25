@@ -64,4 +64,3 @@ tracing-subscriber.workspace = true
 tracing-test.workspace = true
 uuid.workspace = true
 fundamental_observability.workspace = true
-fundamental_encryption.workspace = true
