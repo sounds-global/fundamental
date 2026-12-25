@@ -127,12 +127,12 @@ impl std::fmt::Debug for Sealer {
 
 /// The one part a sealed value is bound to beside its labels: a name and its bytes.
 #[cfg(feature = "encryption")]
-type Bound = [(&'static str, Option<Vec<u8>>); 1];
+pub(crate) type Bound = [(&'static str, Option<Vec<u8>>); 1];
 
 /// What a sealed value of `field` is bound to beside its labels: the instance's `key`, under
 /// the key's label.
 #[cfg(feature = "encryption")]
-fn bound(field: &SealedField, key: &Value) -> Result<Bound, SealRefusal> {
+pub(crate) fn bound(field: &SealedField, key: &Value) -> Result<Bound, SealRefusal> {
     let label = field.key.ok_or(SealRefusal::NoKey)?;
     Ok([(label, Some(key_bytes(key)))])
 }
@@ -158,7 +158,7 @@ fn key_bytes(key: &Value) -> Vec<u8> {
 /// Why the key manager's `error` refuses a value. The error itself can name a key, and is
 /// kept out of what a caller is shown.
 #[cfg(feature = "encryption")]
-fn refusal_of(error: &KeyError) -> SealRefusal {
+pub(crate) fn refusal_of(error: &KeyError) -> SealRefusal {
     tracing::debug!(error = %error, "the key manager refused a sealed value");
     match error {
         KeyError::KeyNotFound(_) | KeyError::KeyVersionNotFound { .. } => SealRefusal::KeyNotHeld,

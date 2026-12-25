@@ -3,12 +3,20 @@
 use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
+#[cfg(feature = "encryption")]
+use fundamental_core::model::TypeqlDb;
 use fundamental_core::model::TypeqlEntity;
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::typeql::query::Queryable;
+#[cfg(feature = "encryption")]
+use fundamental_db::{DatabaseResult, RepositoryReseal, ResealOptions, ResealReport};
 use tracing::instrument;
 
+#[cfg(feature = "encryption")]
+use crate::TypeqlError;
 use crate::deleted::Deleted;
+#[cfg(feature = "encryption")]
+use crate::reseal_ops::Resealing;
 use crate::{EntityQuery, TypeqlPool, TypeqlResult, TypeqlTransaction, entity_ops};
 
 /// Stores and reads the entity `E` by its key.
@@ -313,6 +321,112 @@ impl<'t, E: Queryable> TypeqlRepository<'t, E> {
             Scope::Pool(pool) => EntityQuery::on(pool.clone(), self.deleted),
             Scope::Transaction(tx) => EntityQuery::within(tx, self.deleted),
         }
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl<E> TypeqlRepository<'_, E>
+where
+    E: TypeqlEntity,
+    E::Id: OwnedField,
+{
+    /// How many stored entities hold at least one encrypted value that is **stale**: not
+    /// under its field's key id at the version the key manager holds as that key's current
+    /// one. Zero means no entity of this type needs an older version, or a key no field names
+    /// any more.
+    ///
+    /// The server answers it from the envelopes' headers: nothing is decrypted and no value
+    /// leaves it. Soft-deleted entities are counted, whatever this repository's reads see,
+    /// and, as with every read of a repository, only instances of exactly `E`'s type: a
+    /// subtype's instances are counted by the subtype's repository, inherited fields included.
+    ///
+    /// # Errors
+    /// [`NoKeyManager`](crate::TypeqlError::NoKeyManager) when `E` has an encrypted field and
+    /// the pool no key manager, [`Sealed`](crate::TypeqlError::Sealed) when the manager does
+    /// not hold the key a field names, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stale", entity = E::TYPE.label))]
+    pub async fn stale(&self) -> TypeqlResult<u64> {
+        self.reading(async |tx| {
+            Resealing::of(E::TYPE.label, E::each_sealed_field, tx.sealer())?
+                .stale(tx)
+                .await
+        })
+        .await
+    }
+
+    /// Seals every [stale](Self::stale) value of the stored entities again, under its field's
+    /// key id at that key's current version, and reports what it did.
+    ///
+    /// Each value is opened with the held key its envelope names, sealed for the same entity
+    /// and field, and stored in place of the old envelope. The run goes a field at a time, in
+    /// the order of the entities' keys, [`batch_size`](ResealOptions::with_batch_size) values
+    /// a batch: one read transaction to find a batch, one write transaction to store it. It
+    /// can be stopped at any batch and run again, and a run that finds nothing stale writes
+    /// nothing. Soft-deleted entities are resealed too; a subtype's instances are resealed by
+    /// the subtype's repository.
+    ///
+    /// It is safe beside the application's own writes. A rewrite replaces an envelope only
+    /// if it is still the one that was read, inside its write transaction: a value another
+    /// transaction changed first is left to that write, which sealed it under the current key
+    /// itself, and is counted as [`skipped`](ResealReport::skipped). A batch that conflicts
+    /// with a concurrent commit is run again on what is stored by then.
+    ///
+    /// A value whose envelope names a key or a version the manager does not hold is counted
+    /// under [`not_held`](ResealReport::not_held) and left as it is, as is one that does not
+    /// open; neither stops the run.
+    ///
+    /// ```no_run
+    /// # use fundamental_core::secrets::SecretString;
+    /// # use fundamental_db::ResealOptions;
+    /// # use fundamental_macros::Entity;
+    /// # use fundamental_typeql::{TypeqlError, TypeqlPool};
+    /// #[derive(Entity)]
+    /// struct Patient {
+    ///     #[entity(id)]
+    ///     id: String,
+    ///     #[entity(encrypted = "pii")]
+    ///     diagnosis: SecretString,
+    /// }
+    ///
+    /// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+    /// let patients = pool.repository::<Patient>();
+    /// let report = patients.reseal(&ResealOptions::new().with_batch_size(200)).await?;
+    /// if report.is_clean() && patients.stale().await? == 0 {
+    ///     // No patient needs an older version of `pii` any more.
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`ResealInTransaction`](crate::TypeqlError::ResealInTransaction) on a transaction's
+    /// repository; otherwise as [`stale`](Self::stale). The batches committed before an error
+    /// stay committed.
+    #[instrument(level = "debug", skip_all, fields(op = "reseal", entity = E::TYPE.label))]
+    pub async fn reseal(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        let Scope::Pool(pool) = &self.scope else {
+            return Err(TypeqlError::ResealInTransaction {
+                entity: E::TYPE.label,
+            });
+        };
+        Resealing::of(E::TYPE.label, E::each_sealed_field, pool.sealer())?
+            .reseal(pool, options)
+            .await
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl<E> RepositoryReseal<E, TypeqlDb> for TypeqlRepository<'_, E>
+where
+    E: TypeqlEntity + Send + Sync,
+    E::Id: OwnedField,
+{
+    async fn stale(&self) -> DatabaseResult<u64> {
+        Self::stale(self).await.map_err(Into::into)
+    }
+
+    async fn reseal(&self, options: &ResealOptions) -> DatabaseResult<ResealReport> {
+        Self::reseal(self, options).await.map_err(Into::into)
     }
 }
 

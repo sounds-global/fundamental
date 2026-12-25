@@ -4,13 +4,15 @@
 //! pool and lists the cases once, with [`entity_cases`]; [`relations`] holds the cases of a
 //! relation repository, [`inheritance`] those of models that inherit, [`raw`] those of
 //! hand-written TypeQL, [`soft_delete`] those of models that are deleted by marking them,
-//! [`encryption`] those of models with encrypted fields, and [`timeouts`] those of the limits
-//! a transaction is opened with.
+//! [`encryption`] those of models with encrypted fields, [`reseal`] those of moving their
+//! stored values to the current keys, and [`timeouts`] those of the limits a transaction is
+//! opened with.
 
 pub mod encryption;
 pub mod inheritance;
 pub mod raw;
 pub mod relations;
+pub mod reseal;
 pub mod soft_delete;
 pub mod timeouts;
 

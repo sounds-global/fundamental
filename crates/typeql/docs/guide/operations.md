@@ -135,12 +135,71 @@ A key is rotated in the key manager, by adding a version; nothing in TypeDB chan
 is. An envelope names the key and the version that sealed it:
 
 - a process that holds the old and the new version opens both, and seals under the new;
-- a stored value moves to the new version when its instance is next written, and not
-  before: to retire an old version, `update` every instance that still names it, then drop
-  it from the key manager;
+- a stored value moves to the new version when its instance is next written, or when it
+  is resealed, and not before;
 - a process that does not hold the version an envelope names cannot read that instance
   ([`Sealed`](crate::TypeqlError::Sealed), `TYPEQL_032`), so roll a new version out to
   every process before any of them seals with it.
+
+## Retiring a key: `stale` and `reseal`
+
+A value is **stale** when its envelope names another key than its field names today, or
+another version than the newest the key manager holds. A repository counts the instances
+that hold one and rewrites them, with the `encryption` feature:
+
+```rust,no_run
+use fundamental_core::secrets::SecretString;
+use fundamental_db::ResealOptions;
+use fundamental_macros::Entity;
+use fundamental_typeql::{TypeqlError, TypeqlPool};
+
+#[derive(Entity)]
+struct Patient {
+    #[entity(id)]
+    id: String,
+    #[entity(encrypted = "pii")]
+    diagnosis: SecretString,
+}
+
+# async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+let patients = pool.repository::<Patient>();
+let report = patients.reseal(&ResealOptions::new().with_batch_size(200)).await?;
+// Nothing names the old version any more: it can leave the key manager.
+if report.is_clean() && patients.stale().await? == 0 {
+    println!("{} values moved", report.rewritten());
+}
+# Ok(())
+# }
+```
+
+- `stale()` asks TypeDB for the instances holding a value without the current key and
+  version in its envelope. Only the envelope's header is looked at, in the database:
+  nothing is decrypted and no value leaves it. The soft-deleted are counted.
+- `reseal(&options)` opens each stale value with the held key its envelope names, seals it
+  under the field's key at its current version, for the same instance and attribute, and
+  stores it in place of the old one. It works a field at a time, in batches of
+  `batch_size` values (500 unless set), each batch in a write transaction of its own.
+  `with_max_batches` stops a run early; its report then says it is not `complete()`.
+- **It can be run again, and beside traffic.** A run that stops, or fails, leaves every
+  finished batch stored, and the next run finds only what is still stale. A value is
+  replaced only if it is still the envelope that was read: one an application write changed
+  meanwhile is left to that write and counted as `skipped()`, and a batch that conflicts
+  with a concurrent commit is run again on what is stored by then. A write is never undone.
+- **A key that is not held is reported, not fatal.** A value whose envelope names a key or
+  a version this process does not hold is counted in `failed()` and listed by key and
+  version in `not_held()`; one that does not open though its key is held (it was moved, or
+  changed by hand) is counted in `refused()`. Neither is written, and both stay stale.
+- It is asked of the pool's repository: on a transaction's it is refused
+  ([`ResealInTransaction`](crate::TypeqlError::ResealInTransaction), `TYPEQL_045`). It
+  needs the pool's key manager (`TYPEQL_031`), which must hold every key the model's fields
+  name today (`TYPEQL_032`); nothing is written otherwise.
+- A repository reads exactly its own type: reseal a subtype through the subtype's
+  repository, which reaches the encrypted fields it inherits too, and a keyed relation
+  through its relation repository.
+
+To retire a version, or a key a field no longer names: give every process the new one,
+`reseal` every model that names the key, see `stale()` at 0 for each and every report
+`is_clean()`, then take the old one out of the key manager.
 
 Neither a secret nor an envelope is in a log, a span or a metric label: an encrypted value
 is bound to its query like any other value, and a refusal names the type and the attribute

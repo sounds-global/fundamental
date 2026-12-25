@@ -3,11 +3,19 @@
 use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
+#[cfg(feature = "encryption")]
+use fundamental_core::model::TypeqlDb;
 use fundamental_core::model::typeql::{KeyIdentity, OwnedField, PlayerIdentity, RoleHandle};
 use fundamental_core::model::{TypeqlRelation, TypeqlSubtypes};
+#[cfg(feature = "encryption")]
+use fundamental_db::{DatabaseResult, RepositoryReseal, ResealOptions, ResealReport};
 use tracing::instrument;
 
+#[cfg(feature = "encryption")]
+use crate::TypeqlError;
 use crate::deleted::Deleted;
+#[cfg(feature = "encryption")]
+use crate::reseal_ops::Resealing;
 use crate::{RelationPlayers, TypeqlPool, TypeqlResult, TypeqlTransaction, relation_ops};
 
 /// Stores and reads the relation `R`.
@@ -532,6 +540,66 @@ impl<'t, R: TypeqlRelation> TypeqlRelationRepository<'t, R> {
     pub async fn remove(&self, relation: &R) -> TypeqlResult<bool> {
         self.writing(async |tx| relation_ops::remove(tx, relation).await)
             .await
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl<R: TypeqlRelation> TypeqlRelationRepository<'_, R> {
+    /// How many stored relations hold at least one encrypted value that is **stale**: not
+    /// under its field's key id at the version the key manager holds as that key's current
+    /// one. As [`TypeqlRepository::stale`](crate::TypeqlRepository::stale): answered from the
+    /// envelopes' headers, soft-deleted relations counted, and only instances of exactly
+    /// `R`'s type.
+    ///
+    /// # Errors
+    /// [`NoKeyManager`](crate::TypeqlError::NoKeyManager) when `R` has an encrypted field and
+    /// the pool no key manager, [`Sealed`](crate::TypeqlError::Sealed) when the manager does
+    /// not hold the key a field names, or the backend's error.
+    #[instrument(level = "debug", skip_all, fields(op = "stale", relation = R::TYPE.label))]
+    pub async fn stale(&self) -> TypeqlResult<u64> {
+        self.reading(async |tx| {
+            Resealing::of(R::TYPE.label, R::each_sealed_field, tx.sealer())?
+                .stale(tx)
+                .await
+        })
+        .await
+    }
+
+    /// Seals every [stale](Self::stale) value of the stored relations again, under its
+    /// field's key id at that key's current version, and reports what it did. As
+    /// [`TypeqlRepository::reseal`](crate::TypeqlRepository::reseal): in batches, safe to stop
+    /// and to run again, and safe beside the application's own writes. A relation with an
+    /// encrypted field has a `#[relation(id)]`, which a batch is ordered and a rewrite
+    /// addressed by.
+    ///
+    /// # Errors
+    /// [`ResealInTransaction`](crate::TypeqlError::ResealInTransaction) on a transaction's
+    /// repository; otherwise as [`stale`](Self::stale). The batches committed before an error
+    /// stay committed.
+    #[instrument(level = "debug", skip_all, fields(op = "reseal", relation = R::TYPE.label))]
+    pub async fn reseal(&self, options: &ResealOptions) -> TypeqlResult<ResealReport> {
+        let Scope::Pool(pool) = &self.scope else {
+            return Err(TypeqlError::ResealInTransaction {
+                entity: R::TYPE.label,
+            });
+        };
+        Resealing::of(R::TYPE.label, R::each_sealed_field, pool.sealer())?
+            .reseal(pool, options)
+            .await
+    }
+}
+
+#[cfg(feature = "encryption")]
+impl<R> RepositoryReseal<R, TypeqlDb> for TypeqlRelationRepository<'_, R>
+where
+    R: TypeqlRelation + Send + Sync,
+{
+    async fn stale(&self) -> DatabaseResult<u64> {
+        Self::stale(self).await.map_err(Into::into)
+    }
+
+    async fn reseal(&self, options: &ResealOptions) -> DatabaseResult<ResealReport> {
+        Self::reseal(self, options).await.map_err(Into::into)
     }
 }
 

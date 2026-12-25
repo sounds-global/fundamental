@@ -288,27 +288,7 @@ fn values_impl(
         let model = parent.model(core);
         quote!(#field: #model::from_owned(owned)?,)
     });
-    let seals: Vec<_> = fields
-        .iter()
-        .enumerate()
-        .filter_map(|(index, field)| field.seal_visit(core, index))
-        .collect();
-    // A model with no encrypted field, and no supertype that may have one, keeps the default.
-    let each_sealed = (parent.is_some() || !seals.is_empty()).then(|| {
-        let parent_seals = parent.map(|parent| {
-            let field = parent.ident;
-            quote!(#core::model::TypeqlEntity::each_sealed(&self.#field, visit);)
-        });
-        quote! {
-            fn each_sealed(
-                &self,
-                visit: &mut dyn ::core::ops::FnMut(&#typeql::SealedField, &[::core::primitive::u8]),
-            ) {
-                #parent_seals
-                #(#seals)*
-            }
-        }
-    });
+    let each_sealed = sealed_impl(fields, parent, core);
 
     quote! {
         fn each_owned(&self, visit: &mut dyn ::core::ops::FnMut(&'static str, #typeql::Value)) {
@@ -324,6 +304,51 @@ fn values_impl(
             ::core::result::Result::Ok(Self { #parent_taken #(#takes),* })
         }
     }
+}
+
+/// The methods that hand out an entity's encrypted fields, with and without their plaintext:
+/// its supertype's, then its own. `None` for a model with no encrypted field and no supertype
+/// that may have one, which keeps the defaults.
+fn sealed_impl(
+    fields: &[EntityField<'_>],
+    parent: Option<&SuperField<'_>>,
+    core: &proc_macro2::TokenStream,
+) -> Option<proc_macro2::TokenStream> {
+    let typeql = quote!(#core::model::typeql);
+    let seals: Vec<_> = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.seal_visit(core, index))
+        .collect();
+    if parent.is_none() && seals.is_empty() {
+        return None;
+    }
+    let parent_seals = parent.map(|parent| {
+        let field = parent.ident;
+        quote!(#core::model::TypeqlEntity::each_sealed(&self.#field, visit);)
+    });
+    let parent_fields = parent.map(|parent| {
+        let model = parent.model(core);
+        quote!(#model::each_sealed_field(visit);)
+    });
+    let fields = fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.seal_field(core, index));
+    Some(quote! {
+        fn each_sealed(
+            &self,
+            visit: &mut dyn ::core::ops::FnMut(&#typeql::SealedField, &[::core::primitive::u8]),
+        ) {
+            #parent_seals
+            #(#seals)*
+        }
+
+        fn each_sealed_field(visit: &mut dyn ::core::ops::FnMut(&#typeql::SealedField)) {
+            #parent_fields
+            #(#fields)*
+        }
+    })
 }
 
 /// What `#[entity(...)]` says on the struct.

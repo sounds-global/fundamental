@@ -90,6 +90,14 @@ pub trait TypeqlEntity: BoundTo<TypeqlDb> + Model + Sized {
         let _ = visit;
     }
 
+    /// Calls `visit` with every encrypted field an instance holds, and what each is sealed
+    /// under today: a subtype hands out its supertype's, under the supertype's label, then its
+    /// own. It names the fields [`each_sealed`](Self::each_sealed) hands the plaintext of,
+    /// without an instance: what a reseal reads the stored envelopes by.
+    fn each_sealed_field(visit: &mut dyn FnMut(&SealedField)) {
+        let _ = visit;
+    }
+
     /// The entity of the attribute values read for one instance.
     ///
     /// Each field takes its values out of `owned` by its label and leaves the rest, which is

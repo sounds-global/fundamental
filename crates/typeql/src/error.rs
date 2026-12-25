@@ -404,6 +404,20 @@ pub enum TypeqlError {
         #[source]
         refusal: SealRefusal,
     },
+
+    /// A reseal was asked of a repository that runs inside a transaction. A reseal commits
+    /// batch by batch, each in a transaction of its own, so it runs on a pool's repository.
+    /// Nothing was read or written.
+    #[error(
+        code = "TYPEQL_045",
+        message = "Something went wrong while executing the query.",
+        developer_message = "the `{entity}` repository of a transaction cannot reseal: a reseal commits in batches, so ask the pool's repository",
+        status = 500
+    )]
+    ResealInTransaction {
+        /// The label of the entity or relation type.
+        entity: &'static str,
+    },
 }
 
 impl TypeqlError {

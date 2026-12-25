@@ -466,7 +466,7 @@ whatever the field says today. So:
 
 - **A new version of a key.** A key manager that holds versions 1 and 2 of `pii` opens
   what either sealed, and seals under 2. Nothing is rewritten on its own: an instance moves
-  to the new version when it is next written (`update`). A process that still holds only
+  to the new version when it is next written (`update`) or resealed. A process that still holds only
   version 1 cannot open what version 2 sealed
   ([`Sealed`](crate::TypeqlError::Sealed), `KeyNotHeld`), so give every process the new
   version before any of them writes with it, and keep the old one for as long as an
@@ -475,6 +475,12 @@ whatever the field says today. So:
   no rename and no schema change. Values sealed under `pii` still open, as long as the key
   manager holds `pii`: the binding (type, attribute, instance) is what must match, not the
   key the field names now. New writes are sealed under `records`.
+- **Retiring the old one.** A value under another key or version than its field's current
+  one is *stale*. `repository.stale()` counts the instances that hold one, and
+  `repository.reseal(&options)` rewrites them under the current key, in batches, beside
+  traffic and as often as needed; once nothing is stale the old key or version can leave
+  the key manager. See
+  [`operations`](crate::guide::operations#retiring-a-key-stale-and-reseal).
 - **Other material under the same name and version** opens nothing
   ([`Sealed`](crate::TypeqlError::Sealed), `Decrypt`).
 

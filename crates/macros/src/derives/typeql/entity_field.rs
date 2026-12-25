@@ -255,6 +255,13 @@ impl<'a> EntityField<'a> {
         Some(sealed.visit(core, self.owner, index, (self.ident, &self.shape)))
     }
 
+    /// The code that hands the field itself to `each_sealed_field`'s `visit`, when it is the
+    /// `index`th field of its owner and encrypted.
+    pub(super) fn seal_field(&self, core: &TokenStream, index: usize) -> Option<TokenStream> {
+        let sealed = self.sealed.as_ref()?;
+        Some(sealed.declared(core, self.owner, index))
+    }
+
     /// The statement that hands this field's values, under the label `owns[index]` gives it,
     /// to `visit`: none for an encrypted field, whose plaintext is no value.
     pub(super) fn visit(&self, core: &TokenStream, index: usize) -> TokenStream {

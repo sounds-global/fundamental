@@ -144,6 +144,12 @@ impl Sealed {
         }
     }
 
+    /// The code that hands the field, with no instance, to `each_sealed_field`'s `visit`.
+    pub(super) fn declared(&self, core: &TokenStream, owner: Owner, index: usize) -> TokenStream {
+        let sealed = self.field(core, owner, index);
+        quote!(visit(&#sealed);)
+    }
+
     /// The code that hands `ident`'s plaintext to `each_sealed`'s `visit`.
     pub(super) fn visit(
         &self,

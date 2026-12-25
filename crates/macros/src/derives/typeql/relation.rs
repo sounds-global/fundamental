@@ -485,6 +485,15 @@ fn sealed_impl(
         let field = parent.ident;
         quote!(#core::model::TypeqlRelation::each_sealed(&self.#field, visit);)
     });
+    let parent_fields = parts.parent.as_ref().map(|parent| {
+        let model = parent.model(core);
+        quote!(#model::each_sealed_field(visit);)
+    });
+    let fields = parts
+        .owned
+        .iter()
+        .enumerate()
+        .filter_map(|(index, field)| field.seal_field(core, index));
     Some(quote! {
         fn each_sealed(
             &self,
@@ -495,6 +504,13 @@ fn sealed_impl(
         ) {
             #parent_seals
             #(#seals)*
+        }
+
+        fn each_sealed_field(
+            visit: &mut dyn ::core::ops::FnMut(&#core::model::typeql::SealedField),
+        ) {
+            #parent_fields
+            #(#fields)*
         }
     })
 }
