@@ -131,6 +131,19 @@ The first public release.
   declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
   (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
   queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- `typeql!` and `#[typeql::function]` bodies take `{Type::alive($v)}` and
+  `{Type::deleted($v)}`: the statements a repository and a typed query hide soft-deleted
+  instances by, and the one `only_deleted()` asks with, written by the same code. A relation is
+  hidden with any of its players; a subtype by its supertype's marker. `alive` of a model
+  nothing hides, `deleted` of a model with no marker, and a query that names the `$d_<v>`
+  variable `alive($v)` uses do not compile. Hand-written TypeQL is still sent as written.
+  `QueryPart::Alive`, `QueryPart::Deleted` and `SoftDelete::hides()` are new.
+- A model with encrypted fields read whole by hand-written TypeQL (`typeql!` rows, tuples,
+  functions returning models) is opened with the pool's key manager; without one it is refused
+  as `TYPEQL_031`. An attribute selected by its label still answers the stored envelope, and
+  naming an encrypted field as `{Type::field}` in `typeql!` fails with an error that says why.
+- The in-process TypeDB engine removes the database directories that killed test processes left
+  in `/dev/shm` and the temporary directory (Linux).
 - cli: TypeDB is a third backend. `fun new` and `fun add app` take `--db typeql` (alone or
   beside `sql`/`cql`) and write the app's `[database.typeql]` settings, features,
   `src/typedb.rs`, migrate binary and migrations test; `fun add migrations --engine typeql`
