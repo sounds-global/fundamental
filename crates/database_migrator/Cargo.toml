@@ -58,7 +58,7 @@ fundamental_encryption.workspace = true
 tempfile.workspace = true
 fundamental_test_containers = { workspace = true, features = ["sql", "cql", "typeql"] }
 fundamental_typeql_memory.workspace = true
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time"] }
 fundamental_db = { workspace = true, features = ["ephemeral"] }
 tracing-subscriber.workspace = true
 tracing-test.workspace = true
