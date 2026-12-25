@@ -29,6 +29,13 @@ use crate::{TypeqlPool, TypeqlResult};
 pub struct SealedModel {
     label: &'static str,
     type_name: &'static str,
+    #[cfg_attr(
+        not(feature = "encryption"),
+        expect(
+            dead_code,
+            reason = "read by `stale` and `reseal`, which need the feature"
+        )
+    )]
     fields: EachSealedField,
 }
 

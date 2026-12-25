@@ -216,8 +216,14 @@ The first public release.
   migration that gives the encrypted-field marker over stored plain text reports
   `TYPEQL_MIG_020` instead of `TYPEQL_MIG_010`. `stale`/`reseal` leave a field in transition
   alone.
-- Fixed: reading a TypeDB relation by its players no longer sends a query shape that panics
-  TypeDB 3.15.0's engine and exits a server (a `select` between two `match` stages).
+- Fixed: reading a TypeDB relation's players no longer puts a `select` between its two
+  `match` stages. With it, TypeDB 3.15.0 panicked on the read under some query plans, which
+  ends a server.
+- TypeDB: a `try` block or `or` branch that joins can end a TypeDB 3.15.0 or 3.16.0-rc2
+  server (typedb/typedb#8128). Nothing refuses such a query: keep the join outside the block
+  with one statement in each branch, or ask two queries (guide: operations, "Known TypeDB
+  defects"). The in-process backend reports the engine panic of that defect by name, with
+  the issue, that a server would have exited, and what to write instead.
 - SQL: every encrypted column carries a framework-owned marker, the check
   `fundamental_sealed_<column>`, which only an envelope passes. The `Model` derive declares
   it, the snapshot records it, and a drift check reports a missing or stray one. A deployment
