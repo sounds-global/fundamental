@@ -51,6 +51,11 @@ A `{…}` holding Rust is read by where it stands:
 | before a `(` | a **function** | `{colleagues}` | `colleagues` |
 | everywhere else | a **value**, bound | `{from}`, `{age + 1}` | `$bound_0` |
 
+One form is read by how it is written, wherever a statement may stand:
+`{Person::alive($p)}` and `{Person::deleted($p)}`, a model and one variable, are the
+statements that keep `$p` when it is not
+[soft-deleted](#soft-deleted-instances-are-matched), or when it is.
+
 A label follows its model: rename a field, and the query follows or stops compiling. A
 value is any Rust expression of a type a model field can be, or a `&str`. It never becomes
 query text: it travels beside the query, and
@@ -330,9 +335,10 @@ and the body of a function do neither. What each needs is said in the query.
 
 A query written by hand matches a
 [soft-deleted](crate::guide::repositories#soft-delete) instance like any other, and the
-relations a deleted entity plays in. To leave them out, deny the marker. No field of the
-model holds it, so its label is written out: `<label>-deleted-at`, which is the
-supertype's for a subtype.
+relations a deleted entity plays in. Nothing is left out unless the query says so, and it
+says so with one statement, `{Type::alive($v)}`: the model, and the variable that stands
+for its instance. It is what a typed query adds on its own, written by the same code.
+`{Type::deleted($v)}` is the opposite, what `only_deleted()` asks.
 
 ```rust
 use fundamental_macros::Entity;
@@ -371,24 +377,62 @@ let everyone = typeql! {
 let names: Vec<(String,)> = pool.query(&everyone).tuples().await?;
 assert_eq!(names, [("Ada".to_owned(),), ("Bob".to_owned(),)]);
 
-// Deny the marker to leave the deleted out.
+// Ask for the alive to leave the deleted out.
 let live = typeql! {
     match
         $a isa {Author}, has {Author::name} $n;
-        not { $a has author-deleted-at $at; };
+        {Author::alive($a)};
     select $n;
 };
+assert_eq!(
+    live.to_typeql(),
+    "match\n\
+     $a isa author, has author-name $n;\n\
+     not { $a has author-deleted-at $_; };\n\
+     select $n;"
+);
 let names: Vec<(String,)> = pool.query(&live).tuples().await?;
 assert_eq!(names, [("Bob".to_owned(),)]);
+
+// And for the deleted, to read only them.
+let gone = typeql! {
+    match $a isa {Author}, has {Author::name} $n; {Author::deleted($a)};
+    select $n;
+};
+let names: Vec<(String,)> = pool.query(&gone).tuples().await?;
+assert_eq!(names, [("Ada".to_owned(),)]);
 # Ok(())
 # }
 ```
 
-A typed query also hides a relation while one of its players is deleted. By hand that is
-one more denial for each role whose player can be deleted:
-`not { $w links (author: $x); $x has author-deleted-at $at; };`. The text a typed query
-sends ([`to_query`](crate::EntityQuery::to_query)) shows the statements it adds. Leave the
-marker itself to the repository: `soft_delete` and `restore` set it and take it away.
+What each form becomes, for an `Author` declared `soft_delete`, an `Essayist` that is a
+subtype of it, and an `Authorship` declared `soft_delete` whose `author` role an `Author`
+plays:
+
+| Written | Becomes |
+|---|---|
+| `{Author::alive($a)}` | `not { $a has author-deleted-at $_; }` |
+| `{Essayist::alive($e)}` | `not { $e has author-deleted-at $_; }`: the marker is the supertype's |
+| `{Authorship::alive($w)}` | `not { $w has authorship-deleted-at $_; }; not { $w links ($d_w); $d_w has author-deleted-at $_; }`: a relation is hidden with any of its players, one denial for each marker a player can have |
+| `{Author::deleted($a)}` | `$a has author-deleted-at $_` |
+| `{Authorship::deleted($w)}` | `$w has authorship-deleted-at $_`: a relation that is only hidden by a deleted player is not deleted itself |
+
+- **Where.** Wherever a statement may stand, followed by its `;`: in a `match`, inside a
+  `not`, a `try` or a branch of an `or`, in the `match` of a fetched subquery, and in the
+  body of a [function](#functions). Anywhere else the grammar refuses it. The string form,
+  `typeql!("…")`, has no `{…}`: there the pattern above is written out.
+- **Which model.** The form takes the markers from the model it names, and does not check
+  that the variable is an instance of it: name the model the variable is matched as.
+- **What does not compile.** `alive` of a model that is not soft-deletable and has no
+  soft-deletable player, since it would leave nothing out; `deleted` of a model with no
+  marker; and a query that names `$d_w` itself beside an `alive($w)`, or a function that
+  takes it as an argument, since that is the variable the form names a deleted player by.
+- **What is not covered.** The form speaks of the one variable it is given. A typed query
+  also hides what it traverses to and joins; by hand, each variable that should be alive
+  is asked for.
+
+Leave the marker itself to the repository: `soft_delete` and `restore` set it and take it
+away.
 
 ## Encrypted fields open only in their model
 
@@ -478,6 +522,8 @@ repository seal a secret for the instance that holds it.
 - a label no model declares, and a value TypeDB cannot hold;
 - an encrypted field named as a label, `{Patient::diagnosis}`, with what to write instead;
 - a schema query written by hand;
+- `{Type::alive($v)}` of a model nothing hides, `{Type::deleted($v)}` of a model with no
+  marker, and a variable named as the one `alive` names itself;
 - a row struct that reads a variable the query does not select, named in the error:
   ``this row reads `$age`, a variable the query does not select``;
 - a function whose `return` is not its signature, or whose signature names a type TypeQL

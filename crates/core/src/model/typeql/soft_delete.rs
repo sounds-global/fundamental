@@ -61,6 +61,34 @@ impl SoftDelete {
         }
         markers
     }
+
+    /// Whether a default read hides any instance of the model: it has a
+    /// [`marker`](Self::marker), or a soft-deletable entity type plays one of its roles.
+    #[must_use]
+    pub const fn hides(&self) -> bool {
+        let mut at = self;
+        loop {
+            if at.own.is_some() || any_marked(at.players) {
+                return true;
+            }
+            match at.inherited {
+                Some(above) => at = above,
+                None => return false,
+            }
+        }
+    }
+}
+
+/// Whether one of `players` is soft-deletable.
+const fn any_marked(players: &[Option<&'static str>]) -> bool {
+    let mut at = 0;
+    while at < players.len() {
+        if players[at].is_some() {
+            return true;
+        }
+        at += 1;
+    }
+    false
 }
 
 /// Adds `marker` to `markers` unless it is there: one entity type may play two roles.
@@ -116,5 +144,30 @@ mod tests {
             ["company-deleted-at", "person-deleted-at"]
         );
         assert_eq!(CONTRACT.marker(), Some("contract-deleted-at"));
+    }
+
+    #[test]
+    fn a_default_read_hides_what_has_a_marker_or_a_soft_deletable_player() {
+        const REVIEW: SoftDelete = SoftDelete {
+            own: None,
+            players: &[None, Some("person-deleted-at")],
+            inherited: None,
+        };
+        const SEQUEL: SoftDelete = SoftDelete {
+            own: None,
+            players: &[None, None],
+            inherited: None,
+        };
+        const REREVIEW: SoftDelete = SoftDelete {
+            own: None,
+            players: &[],
+            inherited: Some(&REVIEW),
+        };
+        assert!(!SoftDelete::NONE.hides());
+        assert!(!SEQUEL.hides());
+        assert!(CONTENT.hides());
+        assert!(POST.hides());
+        assert!(REVIEW.hides());
+        assert!(REREVIEW.hides());
     }
 }

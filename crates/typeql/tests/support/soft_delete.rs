@@ -12,8 +12,8 @@ use fundamental_db::{
 };
 use fundamental_macros::{Entity, Relation};
 use fundamental_typeql::{
-    Concept, EntityQuery, Query, RelationPlayers, Snapshot, TransactionKind, TypeqlError,
-    TypeqlPool, TypeqlRelationRepository, TypeqlRepository, TypeqlResult,
+    Concept, EntityQuery, Query, RelationPlayers, Snapshot, Stream, TransactionKind, TypeqlError,
+    TypeqlPool, TypeqlRelationRepository, TypeqlRepository, TypeqlResult, function, typeql,
 };
 use uuid::Uuid;
 
@@ -68,6 +68,17 @@ pub struct Review {
     #[relation(role(Book))]
     pub book: String,
     pub stars: i64,
+}
+
+/// The authorships of `author` that a default read keeps.
+#[function]
+fn kept_authorships(author: &Author) -> Stream<Authorship> {
+    typeql! {
+        match
+            $w isa {Authorship}, links ({Authorship::author}: $author);
+            {Authorship::alive($w)};
+        return { $w };
+    }
 }
 
 /// What every case starts with: Ada wrote Engines (a share of 100) and most of Notes (60), Bob
@@ -125,6 +136,7 @@ async fn library(pool: &TypeqlPool) -> Library {
         .entity::<Book>()
         .relation::<Authorship>()
         .relation::<Review>()
+        .function::<kept_authorships>()
         .define()
         .await
         .expect("the schema is defined");
@@ -276,6 +288,12 @@ macro_rules! soft_delete_cases {
             a_typed_query_does_not_join_the_soft_deleted,
             a_typed_query_reads_the_soft_deleted_when_asked,
             a_typed_query_of_only_the_deleted_reads_what_they_lead_to_whole,
+            a_written_query_that_asks_for_the_alive_reads_what_a_typed_query_reads,
+            a_written_query_that_asks_for_the_deleted_reads_what_only_deleted_reads,
+            a_written_query_hides_a_subtype_by_the_marker_it_inherits,
+            a_written_query_hides_a_relation_by_its_marker_and_by_a_deleted_player,
+            a_written_query_asks_for_the_alive_inside_a_not_and_an_or,
+            a_function_asks_for_the_alive_as_a_written_query_does,
         }
     };
     (@each $with_pool:path; $($case:ident),* $(,)?) => {
@@ -834,4 +852,205 @@ pub async fn a_typed_query_of_only_the_deleted_reads_what_they_lead_to_whole(poo
     assert_eq!((all, hers.expect("counted")), (vec![library.ada], 2));
     assert_eq!(bob.count().await.expect("counted"), 0);
     assert_eq!(from_repository.expect("counted"), 1);
+}
+
+/// The one value of each row, in the order read.
+fn firsts<T>(rows: Vec<(T,)>) -> Vec<T> {
+    rows.into_iter().map(|(first,)| first).collect()
+}
+
+/// The names of `authors`, sorted.
+fn sorted_names(authors: Vec<Author>) -> Vec<String> {
+    let mut names: Vec<_> = authors.into_iter().map(|author| author.name).collect();
+    names.sort();
+    names
+}
+
+pub async fn a_written_query_that_asks_for_the_alive_reads_what_a_typed_query_reads(
+    pool: TypeqlPool,
+) {
+    library_without_ada(&pool).await;
+    let literal = typeql! { match $a isa {Author}, has {Author::name} $n; select $n; sort $n; };
+    let alive = typeql! {
+        match $a isa {Author}, has {Author::name} $n; {Author::alive($a)};
+        select $n;
+        sort $n;
+    };
+    assert_eq!(
+        alive.to_typeql(),
+        "match $a isa author, has author-name $n; not { $a has author-deleted-at $_; };\n\
+         select $n;\n\
+         sort $n;"
+    );
+
+    let every: Vec<(String,)> = pool.query(&literal).tuples().await.expect("read");
+    let kept: Vec<(String,)> = pool.query(&alive).tuples().await.expect("read");
+    let typed = pool.repository::<Author>().query().all().await;
+
+    // What is written is what is asked: without the form, the deleted are matched.
+    assert_eq!(firsts(every), names(["Ada", "Bob"]));
+    assert_eq!(firsts(kept), sorted_names(typed.expect("queried")));
+}
+
+pub async fn a_written_query_that_asks_for_the_deleted_reads_what_only_deleted_reads(
+    pool: TypeqlPool,
+) {
+    library_without_ada(&pool).await;
+    let deleted = typeql! {
+        match $a isa {Author}, has {Author::name} $n; {Author::deleted($a)};
+        select $n;
+    };
+    assert_eq!(
+        deleted.to_typeql(),
+        "match $a isa author, has author-name $n; $a has author-deleted-at $_;\nselect $n;"
+    );
+
+    let found: Vec<(String,)> = pool.query(&deleted).tuples().await.expect("read");
+    let authors = pool.repository::<Author>();
+    let typed = authors.query().only_deleted().all().await;
+
+    assert_eq!(firsts(found), names(["Ada"]));
+    assert_eq!(names(["Ada"]), sorted_names(typed.expect("queried")));
+}
+
+pub async fn a_written_query_hides_a_subtype_by_the_marker_it_inherits(pool: TypeqlPool) {
+    library(&pool).await;
+    let essayists = pool.repository::<Essayist>();
+    let (cy, di) = (author("Cy", 0), author("Di", 0));
+    let (id, essays) = (cy.id, 7);
+    let stored = [
+        Essayist { author: cy, essays },
+        Essayist { author: di, essays },
+    ];
+    essayists.insert_many(&stored).await.expect("stored");
+    let deleted = essayists.soft_delete_at(&id, then()).await;
+    assert!(deleted.expect("soft-deleted"));
+    let alive = typeql! {
+        match $e isa {Essayist}, has {Author::name} $n; {Essayist::alive($e)};
+        select $n;
+    };
+    let gone = typeql! {
+        match $e isa {Essayist}, has {Author::name} $n; {Essayist::deleted($e)};
+        select $n;
+    };
+    assert_eq!(
+        alive.to_typeql(),
+        "match $e isa essayist, has author-name $n; not { $e has author-deleted-at $_; };\n\
+         select $n;"
+    );
+
+    let kept: Vec<(String,)> = pool.query(&alive).tuples().await.expect("read");
+    let marked: Vec<(String,)> = pool.query(&gone).tuples().await.expect("read");
+    let typed = essayists.query().all().await.expect("queried");
+    let typed_gone = essayists.query().only_deleted().all().await;
+
+    let named = |essayists: Vec<Essayist>| -> Vec<String> {
+        let authors = essayists.into_iter().map(|essayist| essayist.author);
+        sorted_names(authors.collect())
+    };
+    assert_eq!(
+        (firsts(kept), firsts(marked)),
+        (names(["Di"]), names(["Cy"]))
+    );
+    assert_eq!(named(typed), names(["Di"]));
+    assert_eq!(named(typed_gone.expect("queried")), names(["Cy"]));
+}
+
+/// The shares of the authorships the written queries of the alive and of the deleted read,
+/// and those a typed query does of each.
+async fn written_and_typed_shares(pool: &TypeqlPool) -> [Vec<i64>; 4] {
+    let alive = typeql! {
+        match $w isa {Authorship}, has {Authorship::share} $s; {Authorship::alive($w)};
+        select $s;
+        sort $s;
+    };
+    let deleted = typeql! {
+        match $w isa {Authorship}, has {Authorship::share} $s; {Authorship::deleted($w)};
+        select $s;
+        sort $s;
+    };
+    let kept: Vec<(i64,)> = pool.query(&alive).tuples().await.expect("read");
+    let marked: Vec<(i64,)> = pool.query(&deleted).tuples().await.expect("read");
+    let authorships = pool.relations::<Authorship>();
+    let typed = authorships.all().await.expect("read");
+    let typed_marked = authorships.only_deleted().all().await.expect("read");
+    [
+        firsts(kept),
+        shares(typed),
+        firsts(marked),
+        shares(typed_marked),
+    ]
+}
+
+pub async fn a_written_query_hides_a_relation_by_its_marker_and_by_a_deleted_player(
+    pool: TypeqlPool,
+) {
+    let library = library(&pool).await;
+    let alive = typeql! { match $w isa {Authorship}; {Authorship::alive($w)}; select $w; };
+    assert_eq!(
+        alive.to_typeql(),
+        "match $w isa authorship; not { $w has authorship-deleted-at $_; }; \
+         not { $w links ($d_w); $d_w has author-deleted-at $_; }; select $w;"
+    );
+    let authorships = pool.relations::<Authorship>();
+    let deleted = authorships.soft_delete_at(&library.bob_notes.id, then());
+    assert!(deleted.await.expect("soft-deleted"));
+
+    // Bob's authorship is deleted itself.
+    let by_marker = written_and_typed_shares(&pool).await;
+    assert_eq!(
+        by_marker,
+        [vec![60, 100], vec![60, 100], vec![40], vec![40]]
+    );
+
+    let authors = pool.repository::<Author>();
+    let deleted = authors.soft_delete_at(&library.ada.id, then()).await;
+    assert!(deleted.expect("soft-deleted"));
+
+    // Ada's are hidden with her, and are not deleted themselves.
+    let by_player = written_and_typed_shares(&pool).await;
+    assert_eq!(by_player, [vec![], vec![], vec![40], vec![40]]);
+}
+
+pub async fn a_written_query_asks_for_the_alive_inside_a_not_and_an_or(pool: TypeqlPool) {
+    library_without_ada(&pool).await;
+    let unwritten = typeql! {
+        match
+            $b isa {Book}, has {Book::title} $t;
+            not {
+                $w isa {Authorship}, links ({Authorship::book}: $b);
+                {Authorship::alive($w)};
+            };
+        select $t;
+    };
+    let either = typeql! {
+        match
+            $a isa {Author}, has {Author::name} $n;
+            { {Author::deleted($a)}; } or { $a has {Author::books} == 1; {Author::alive($a)}; };
+        select $n;
+        sort $n;
+    };
+
+    let found: Vec<(String,)> = pool.query(&unwritten).tuples().await.expect("read");
+    let both: Vec<(String,)> = pool.query(&either).tuples().await.expect("read");
+    let books = pool.repository::<Book>();
+    let typed = books.query().filter(|b| !b.authorship_book().exists());
+
+    // Engines was written by Ada alone, whose authorship is hidden with her.
+    assert_eq!(firsts(found), names(["Engines"]));
+    assert_eq!(titles(typed).await, ["Engines"]);
+    assert_eq!(firsts(both), names(["Ada", "Bob"]));
+}
+
+pub async fn a_function_asks_for_the_alive_as_a_written_query_does(pool: TypeqlPool) {
+    let library = library(&pool).await;
+    let authorships = pool.relations::<Authorship>();
+    let deleted = authorships.soft_delete_at(&library.ada_notes.id, then());
+    assert!(deleted.await.expect("soft-deleted"));
+
+    let of_ada = kept_authorships(&pool, &library.ada).await.expect("called");
+    let typed = authorships.of_player(|roles| roles.author, &library.ada.id);
+
+    assert_eq!(of_ada, [library.ada_engines]);
+    assert_eq!(of_ada, typed.await.expect("read"));
 }

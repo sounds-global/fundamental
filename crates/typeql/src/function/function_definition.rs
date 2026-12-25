@@ -54,9 +54,9 @@ pub fn function_definition(
     };
     let mut text = format!("fun {name}({}) -> {returned}:\n", arguments.join(", "));
     for part in body {
-        match part {
-            QueryPart::Text(written) => text.push_str(written),
-            QueryPart::Label(declared) => text.push_str(label(declared)),
+        match part.written() {
+            Ok(written) => text.push_str(&written),
+            Err(_) => text.push_str(REFUSED),
         }
     }
     text

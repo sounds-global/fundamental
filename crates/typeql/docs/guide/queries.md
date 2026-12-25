@@ -322,7 +322,8 @@ let hers = authors
     .with(|a| a.authorship_author());
 assert_eq!(hers.all().await?, [(ada, written)]);
 
-// What a query denies is in its text: this is what a hand-written query must say itself.
+// What a query denies is in its text: a hand-written query says it with
+// `{Author::alive($e)}`, which `typeql!` writes as these statements.
 let live = authors.query().count().to_query()?;
 assert_eq!(
     live.body(),

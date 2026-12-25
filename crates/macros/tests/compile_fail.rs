@@ -140,6 +140,19 @@ fn a_soft_deletable_typedb_model_declares_its_marker_once() {
         .compile_fail("tests/compile_fail/no_soft_delete_on_a_subtype_of_a_soft_deletable_type.rs");
 }
 
+/// What a hand-written query asks of a soft delete is checked where it is written: the alive
+/// of a model nothing hides, the deleted of a model with no marker, a variable or an argument
+/// named as the one the form names itself, and a form that is not a model and one variable, do
+/// not compile.
+#[test]
+fn a_written_query_asks_only_what_a_soft_delete_holds() {
+    let cases = trybuild::TestCases::new();
+    cases.compile_fail(
+        "tests/compile_fail/no_written_query_asking_for_the_alive_of_what_is_never_deleted.rs",
+    );
+    cases.compile_fail("tests/compile_fail/no_written_query_naming_the_variable_alive_names.rs");
+}
+
 /// An encrypted field is a secret, stored as ciphertext TypeDB cannot read: `encrypted` on a
 /// plain field, a key, uniqueness, a constraint or a set on a secret, a secret on a relation
 /// with no key, a rename of what the ciphertext is bound to, and a query that reads the value,

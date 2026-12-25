@@ -166,7 +166,9 @@
 //! and `restore` takes it away. Every read of a repository or a typed query leaves the deleted
 //! out, and with them the relations a deleted entity plays in; `with_deleted()` and
 //! `only_deleted()`, on a repository or on a typed query, read them. `delete` stays a removal.
-//! Hand-written TypeQL is sent as written and matches the deleted too. See
+//! Hand-written TypeQL is sent as written and matches the deleted too, unless it asks: in
+//! [`typeql!`], `{Type::alive($v)}` is the statements a typed query hides the deleted by, and
+//! `{Type::deleted($v)}` the one `only_deleted()` asks with. See
 //! [`TypeqlRepository`], [`TypeqlRelationRepository`] and
 //! [the guide](guide::repositories#soft-delete).
 //!

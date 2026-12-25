@@ -7,6 +7,7 @@ mod function;
 mod hole;
 mod lower;
 mod paths;
+mod presence;
 mod query;
 mod row;
 mod shape;

@@ -38,6 +38,7 @@ fn expand(options: TokenStream, item: &ItemFn) -> Result<TokenStream> {
     let shape = Shape::of(&item.sig.output)?;
     let written = body_macro(&item.block)?;
     let body = Body::of(written.tokens.clone(), false)?;
+    unreserved(&arguments, &body)?;
     checked(&name, &arguments, &shape, &body)?;
 
     let registered = registered(item, &name, &arguments, (&shape, &body));
@@ -223,6 +224,17 @@ fn body_macro(block: &Block) -> Result<&Macro> {
         })
 }
 
+/// Refuses an argument named as a variable a `{Type::alive($v)}` of the body names itself.
+fn unreserved(arguments: &[Argument], body: &Body) -> Result<()> {
+    for argument in arguments {
+        let taken = body.reserved.iter().find(|(name, _)| argument.name == name);
+        if let Some((_, refusal)) = taken {
+            return Err(Error::new(argument.name.span(), refusal));
+        }
+    }
+    Ok(())
+}
+
 /// Asks the grammar about the function, and holds its `return` to the Rust return type.
 fn checked(name: &str, arguments: &[Argument], shape: &Shape, body: &Body) -> Result<()> {
     let taken: Vec<String> = arguments
@@ -364,6 +376,32 @@ mod tests {
             fn f() -> (String, i64) { typeql! { match $p isa person; return first $p; } }
         };
         assert!(refused(&item).contains("2 value(s)"));
+    }
+
+    #[test]
+    fn a_body_asks_what_a_soft_delete_does_and_no_argument_takes_the_name_it_uses() {
+        let item: ItemFn = parse_quote! {
+            fn written(author: &Author) -> Stream<Authorship> {
+                typeql! {
+                    match $w isa {Authorship}, links ({Authorship::author}: $author);
+                    {Authorship::alive($w)};
+                    return { $w };
+                }
+            }
+        };
+        let code = expand(TokenStream::new(), &item)
+            .expect("expanded")
+            .to_string();
+        assert!(code.contains("QueryPart :: Alive"), "{code}");
+        let item: ItemFn = parse_quote! {
+            fn written(d_w: &Author) -> Stream<Authorship> {
+                typeql! {
+                    match $w isa {Authorship}; {Authorship::alive($w)};
+                    return { $w };
+                }
+            }
+        };
+        assert!(refused(&item).contains("`$d_w` is the name `alive($w)` gives"));
     }
 
     #[test]

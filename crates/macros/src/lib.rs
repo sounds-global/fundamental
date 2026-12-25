@@ -2130,6 +2130,62 @@ pub fn migrate_main(input: TokenStream) -> TokenStream {
 /// `"key":` is a block of TypeQL, not Rust. An expression with a `;` of its own goes in
 /// parentheses.
 ///
+/// # Soft delete
+///
+/// A hand-written query is sent as written: it matches a soft-deleted instance like any
+/// other. One statement asks for what a repository and a typed query leave out on their own.
+/// `{Type::alive($v)}` keeps `$v` when the instance of the model `Type` it stands for is not
+/// deleted, and `{Type::deleted($v)}` when it is. It is read by how it is written, wherever a
+/// statement may stand: in a `match`, inside a `not`, a `try` or a branch of an `or`, in a
+/// fetched subquery and in the body of a `#[typeql::function]`.
+///
+/// ```rust
+/// use fundamental::typeql::typeql;
+/// use fundamental_macros::{Entity, Relation};
+///
+/// #[derive(Entity, Debug, PartialEq)]
+/// #[entity(soft_delete, plays(Authorship::author))]
+/// struct Author {
+///     #[entity(id)]
+///     id: String,
+/// }
+///
+/// #[derive(Relation, Debug, PartialEq)]
+/// #[relation(soft_delete)]
+/// struct Authorship {
+///     #[relation(role(Author))]
+///     author: String,
+/// }
+///
+/// let alive = typeql! { match $a isa {Author}; {Author::alive($a)}; };
+/// assert_eq!(
+///     alive.to_typeql(),
+///     "match $a isa author; not { $a has author-deleted-at $_; };"
+/// );
+///
+/// // A relation is hidden with any of its players, as a typed query hides it.
+/// let kept = typeql! { match $w isa {Authorship}; {Authorship::alive($w)}; };
+/// assert_eq!(
+///     kept.to_typeql(),
+///     "match $w isa authorship; not { $w has authorship-deleted-at $_; }; \
+///      not { $w links ($d_w); $d_w has author-deleted-at $_; };"
+/// );
+///
+/// // Only what is deleted itself: what `only_deleted()` reads.
+/// let gone = typeql! { match $w isa {Authorship}; {Authorship::deleted($w)}; };
+/// assert_eq!(
+///     gone.to_typeql(),
+///     "match $w isa authorship; $w has authorship-deleted-at $_;"
+/// );
+/// ```
+///
+/// The statements are those a typed query writes, from the model's `SOFT_DELETE`: the marker
+/// is the supertype's for a subtype, and a relation has one denial more for each marker a
+/// player of it can have. The form does not check that the variable is an instance of the
+/// model it names, and the model is a type, not a generic parameter. What does not compile: `alive` of a model that is not soft-deletable and
+/// has no soft-deletable player, `deleted` of a model with no marker, and a query that names
+/// `$d_w` beside an `alive($w)`, the variable the form names a deleted player by.
+///
 /// # What is checked
 ///
 /// - The syntax, by the grammar of the pinned TypeDB: an error is the parser's own message.
@@ -2161,7 +2217,8 @@ pub fn migrate_main(input: TokenStream) -> TokenStream {
 /// assert_eq!(query.bindings().len(), 1);
 /// ```
 ///
-/// The string is checked by the grammar all the same; its labels are written out.
+/// The string is checked by the grammar all the same; its labels are written out, and so is
+/// what `{Type::alive($v)}` stands for.
 #[cfg(feature = "typeql")]
 #[proc_macro]
 pub fn typeql(input: TokenStream) -> TokenStream {

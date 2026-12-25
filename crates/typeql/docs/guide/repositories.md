@@ -491,8 +491,10 @@ soft delete that is rolled back deletes nothing. For code written over any engin
   (`TYPEQL_030`). `with_deleted()` and `find_with_deleted` read it as usual: it has no
   deleted instances.
 - **Hand-written TypeQL is not filtered.** A `typeql!` query and a function match deleted
-  instances like any other; say what is wanted in the query, as
-  [`hand_written`](crate::guide::hand_written#encrypted-fields-and-soft-delete) shows.
+  instances like any other, unless the query asks: `{Author::alive($a)}` in `typeql!` is
+  what a repository leaves the deleted out by, and `{Author::deleted($a)}` what
+  `only_deleted()` asks, as
+  [`hand_written`](crate::guide::hand_written#soft-deleted-instances-are-matched) shows.
 
 What typed queries do with the deleted is in
 [`queries`](crate::guide::queries#soft-deleted-instances).

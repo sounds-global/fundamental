@@ -6,8 +6,9 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Error, Expr, Ident, LitStr, Result, Token};
 
 use super::hole::{Filled, bound as bind, fill};
-use super::lower::{Piece, Position, lower};
+use super::lower::{Hole, Piece, Position, lower};
 use super::paths::typeql_path;
+use super::presence::Presence;
 
 /// A query, lowered.
 pub(crate) struct Body {
@@ -17,6 +18,9 @@ pub(crate) struct Body {
     pub(crate) check: String,
     /// The values bound, each under its variable's name.
     pub(crate) bound: Vec<(String, TokenStream)>,
+    /// The variables its `{Type::alive($v)}` name themselves, each with why the query, or a
+    /// function it is the body of, may not.
+    pub(crate) reserved: Vec<(String, String)>,
 }
 
 /// The string form: `"…", name = value, …`.
@@ -74,31 +78,54 @@ impl Body {
             parts: Vec::new(),
             check: String::new(),
             bound: Vec::new(),
+            reserved: Vec::new(),
         };
         let mut text = String::new();
         let mut labels = 0_usize;
         for piece in pieces {
-            let hole = match piece {
-                Piece::Text(written) => {
-                    text.push_str(&written);
-                    continue;
-                }
-                Piece::Hole(hole) => hole,
-            };
-            match fill(&hole)? {
-                Filled::Value(value) => {
-                    text.push_str(&body.bind(value, hole.position == Position::Owned));
-                }
-                Filled::Label(label) => {
-                    body.text(&typeql, &mut text);
-                    body.check.push_str(&format!("fundamental_label_{labels}"));
-                    body.parts.push(quote!(#typeql::QueryPart::Label(#label)));
-                    labels += 1;
-                }
+            match piece {
+                Piece::Text(written) => text.push_str(&written),
+                Piece::Hole(hole) => body.hole(&hole, &mut text, &mut labels)?,
             }
         }
         body.text(&typeql, &mut text);
-        Ok(body)
+        match body
+            .reserved
+            .iter()
+            .find(|(name, _)| variables.contains(name))
+        {
+            Some((_, refusal)) => Err(Error::new(Span::call_site(), refusal)),
+            None => Ok(body),
+        }
+    }
+
+    /// Writes `hole` after `text`: a part of its own, with a placeholder numbered from
+    /// `labels` in the checked text, unless it is a value, which is a variable of the text.
+    fn hole(&mut self, hole: &Hole, text: &mut String, labels: &mut usize) -> Result<()> {
+        let typeql = typeql_path();
+        let placeholder = format!("fundamental_label_{labels}");
+        let (part, check) = if let Some(presence) = Presence::of(hole) {
+            let presence = presence?;
+            if let Some(reserved) = presence.reserved() {
+                let refusal = presence.refusal(&reserved);
+                self.reserved.push((reserved, refusal));
+            }
+            let check = presence.check(&placeholder);
+            (presence.part, check)
+        } else {
+            match fill(hole)? {
+                Filled::Value(value) => {
+                    text.push_str(&self.bind(value, hole.position == Position::Owned));
+                    return Ok(());
+                }
+                Filled::Label(label) => (quote!(#typeql::QueryPart::Label(#label)), placeholder),
+            }
+        };
+        self.text(&typeql, text);
+        self.check.push_str(&check);
+        self.parts.push(part);
+        *labels += 1;
+        Ok(())
     }
 
     /// Binds `value` under the next name, and answers what stands for it in the text: the
@@ -142,6 +169,7 @@ impl Body {
             parts: vec![quote!(#typeql::QueryPart::Text(#text))],
             check: text,
             bound,
+            reserved: Vec::new(),
         })
     }
 }
@@ -214,6 +242,52 @@ mod tests {
     fn a_variable_named_as_a_bound_value_is_refused() {
         let refused = body("match $bound_0 isa person;").err().expect("refused");
         assert!(refused.to_string().contains("$bound_0"), "{refused}");
+    }
+
+    #[test]
+    fn what_a_soft_delete_asks_is_a_part_checked_as_the_statements_of_a_marker() {
+        let body = body(
+            "match $a isa {Author}; {Author::alive($a)}; \
+             not { $b isa {Author}; {Author::deleted($b)}; }; select $a;",
+        )
+        .expect("a body");
+        assert_eq!(
+            body.check,
+            "match $a isa fundamental_label_0; not { $a has fundamental_label_1 $_; }; \
+             not { $b isa fundamental_label_2; $b has fundamental_label_3 $_; }; select $a;"
+        );
+        assert_eq!(body.parts.len(), 9);
+        let parts: Vec<String> = body.parts.iter().map(ToString::to_string).collect();
+        assert!(parts[3].contains("QueryPart :: Alive"), "{}", parts[3]);
+        assert!(parts[7].contains("QueryPart :: Deleted"), "{}", parts[7]);
+        assert!(body.bound.is_empty());
+        assert_eq!(body.reserved.len(), 1);
+        assert_eq!(body.reserved[0].0, "d_a");
+    }
+
+    #[test]
+    fn the_variable_alive_names_a_deleted_player_by_is_refused() {
+        let refused = body("match $w links ($d_w); {Authorship::alive($w)};")
+            .err()
+            .expect("refused");
+        assert!(
+            refused
+                .to_string()
+                .contains("`$d_w` is the name `alive($w)` gives"),
+            "{refused}"
+        );
+        body("match $w links ($d_w); {Authorship::deleted($w)};").expect("no name is taken");
+        body("match $w links ($d_x); {Authorship::alive($w)};").expect("another name");
+    }
+
+    #[test]
+    fn what_a_soft_delete_asks_is_refused_where_no_statement_stands() {
+        let body = body("match $a isa {Author::alive($a)};").expect("a body");
+        assert_eq!(
+            body.check,
+            "match $a isa not { $a has fundamental_label_0 $_; };"
+        );
+        typeql::parse_query(&body.check).expect_err("the grammar refuses it");
     }
 
     #[test]

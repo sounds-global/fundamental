@@ -3,7 +3,7 @@
 use std::marker::PhantomData;
 use std::ops::Deref;
 
-use fundamental_core::model::typeql::{Value, check_label};
+use fundamental_core::model::typeql::Value;
 
 use super::{AsQuery, QueryPart, Unchecked};
 use crate::{Query, TypeqlError, TypeqlResult};
@@ -57,8 +57,8 @@ impl<S> TypedQuery<S> {
 
     /// The query whose text is `parts`, one after another.
     ///
-    /// A [`QueryPart::Label`] that cannot be a TypeQL label is not written: the query is kept,
-    /// and refused as a [`TypeqlError::InvalidQuery`] when it is run. The text is read then as
+    /// A part that cannot be written, such as a [`QueryPart::Label`] that cannot be a TypeQL
+    /// label, is left out: the query is kept, and refused as a [`TypeqlError::InvalidQuery`] when it is run. The text is read then as
     /// that of [`Query::new`] is: one that compares two literals is refused too.
     pub fn from_parts(parts: &[QueryPart<'_>]) -> Self {
         Self::written(parts, Query::new)
@@ -75,16 +75,9 @@ impl<S> TypedQuery<S> {
         let mut body = String::new();
         let mut refused = None;
         for part in parts {
-            let (QueryPart::Text(written) | QueryPart::Label(written)) = part;
-            let checked = match part {
-                QueryPart::Text(_) => Ok(()),
-                QueryPart::Label(label) => check_label(label),
-            };
-            match checked {
-                Ok(()) => body.push_str(written),
-                Err(refusal) if refused.is_none() => {
-                    refused = Some(format!("`{written}` cannot be a label: {refusal}"));
-                }
+            match part.written() {
+                Ok(written) => body.push_str(&written),
+                Err(refusal) if refused.is_none() => refused = Some(refusal),
                 Err(_) => {}
             }
         }
