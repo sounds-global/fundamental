@@ -469,9 +469,11 @@ mod listener_and_connection_tests {
         config.database = DatabaseSettings {
             sql: None,
             cql: None,
+            typeql: None,
             named: Some(NamedDatabaseSettings {
                 sql,
                 cql: HashMap::new(),
+                typeql: HashMap::new(),
             }),
         };
     }

@@ -1,6 +1,8 @@
 //! Parser for the `[database]` section: each engine key's default pool and its named pools.
 
-use crate::settings::{CqlSettings, DatabaseSettings, NamedDatabaseSettings, SqlSettings};
+use crate::settings::{
+    CqlSettings, DatabaseSettings, NamedDatabaseSettings, SqlSettings, TypeqlSettings,
+};
 use crate::{ConfigError, ConfigResult};
 
 use fundamental_core::secrets::DatabaseUrl;
@@ -49,6 +51,21 @@ pub const CQL_RESERVED: &[&str] = &[
     "connections_per_host",
     "token_aware_routing",
     "tls_enabled",
+];
+
+/// The default pool's own keys on `[database.typeql]`; any other key is a named pool.
+pub const TYPEQL_RESERVED: &[&str] = &[
+    "address",
+    "database",
+    "tls",
+    "tls_ca_cert_path",
+    "username",
+    "password",
+    "credentials",
+    "request_timeout_secs",
+    "transaction_timeout_secs",
+    "schema_lock_timeout_secs",
+    "slow_query_threshold_ms",
 ];
 
 /// Still reserved, so a live `tls_enabled` is never read as a pool of that name.
@@ -154,7 +171,39 @@ pub(crate) fn parse_database_settings(value: &toml::Value) -> ConfigResult<Datab
         }
     }
 
+    if let Some(typeql) = table.get("typeql") {
+        parse_typeql(typeql, &mut settings)?;
+    }
+
     Ok(settings)
+}
+
+/// Reads `[database.typeql]`: the default pool's own keys, and a named pool per other key.
+fn parse_typeql(typeql: &toml::Value, settings: &mut DatabaseSettings) -> ConfigResult<()> {
+    let engine = typeql
+        .as_table()
+        .ok_or_else(|| ConfigError::invalid_value("database.typeql", "expected table"))?;
+    let (default_fields, named) = split_pools(engine, TYPEQL_RESERVED);
+
+    if !default_fields.is_empty() {
+        let default: TypeqlSettings =
+            toml::Value::Table(default_fields)
+                .try_into()
+                .map_err(|e: toml::de::Error| {
+                    ConfigError::invalid_value("database.typeql", e.to_string())
+                })?;
+        settings.typeql = Some(default);
+    }
+
+    for (name, value) in named {
+        let pool: TypeqlSettings = parse_named_pool("typeql", name, value)?;
+        settings
+            .named
+            .get_or_insert_with(NamedDatabaseSettings::default)
+            .typeql
+            .insert(name.clone(), pool);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -362,6 +411,80 @@ mod tests {
             token_aware_routing: false,
         };
         assert_reserved_matches(&settings, CQL_RESERVED, &[]);
+    }
+
+    #[test]
+    fn reserved_typeql_keys_match_settings() {
+        // A new struct field fails to compile here, forcing the reserved set along.
+        let settings = TypeqlSettings {
+            address: "localhost:1729".to_string(),
+            database: "app".to_string(),
+            tls: TlsPosture::Enabled,
+            tls_ca_cert_path: Some("/etc/ssl/certs/typedb-ca.pem".to_string()),
+            username: Some("app".to_string()),
+            password: InMemorySecretString::new("s3cret".to_string()),
+            credentials: CredentialSource::Static,
+            request_timeout_secs: 30,
+            transaction_timeout_secs: Some(60),
+            schema_lock_timeout_secs: Some(10),
+            slow_query_threshold_ms: 1000,
+        };
+        let value = toml::Value::try_from(&settings).expect("settings serialize");
+        let emitted: std::collections::BTreeSet<&str> = value
+            .as_table()
+            .expect("settings serialize to a table")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let reserved: std::collections::BTreeSet<&str> = TYPEQL_RESERVED.iter().copied().collect();
+        assert_eq!(reserved, emitted);
+    }
+
+    #[test]
+    fn a_typedb_section_holds_its_default_pool_and_its_named_ones() {
+        let toml = r#"
+            [typeql]
+            address = "typedb.internal:1729"
+            database = "library"
+            username = "app"
+            password = "from-a-secret-file"
+
+            [typeql.graph]
+            database = "graph"
+            transaction_timeout_secs = 60
+
+            [typeql.graph.credentials]
+            source = "vault_dynamic"
+            mount = "database"
+            role = "app-typeql"
+        "#;
+        let value: toml::Value = toml::from_str(toml).unwrap();
+        let settings = parse_database_settings(&value).unwrap();
+
+        let default = settings.typeql.as_ref().expect("default typeql pool");
+        assert_eq!(default.address, "typedb.internal:1729");
+        assert_eq!(
+            default.password.expose().map(String::as_str),
+            Some("from-a-secret-file")
+        );
+
+        let named = settings.named.as_ref().expect("named pools parsed");
+        assert_eq!(named.typeql.len(), 1, "{:?}", named.typeql.keys());
+        let graph = named.typeql.get("graph").expect("graph pool");
+        assert_eq!(graph.database, "graph");
+        assert_eq!(graph.transaction_timeout_secs, Some(60));
+        assert!(graph.credentials.requires_secret_manager());
+    }
+
+    #[test]
+    fn a_scalar_where_a_typedb_pool_belongs_is_refused_by_its_path() {
+        let value: toml::Value =
+            toml::from_str("[typeql]\ndatabase = \"app\"\ngraph = 1\n").unwrap();
+        let err = parse_database_settings(&value).expect_err("a scalar named pool");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidValue { ref field, .. } if field == "database.typeql.graph"
+        ));
     }
 
     fn assert_reserved_matches<T: serde::Serialize>(

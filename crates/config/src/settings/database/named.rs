@@ -1,6 +1,6 @@
 //! Named database connections for multi-domain routing ([`NamedDatabaseSettings`]).
 
-use super::{CqlSettings, SqlSettings};
+use super::{CqlSettings, SqlSettings, TypeqlSettings};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,4 +15,7 @@ pub struct NamedDatabaseSettings {
     /// Named YCQL connections by domain.
     #[serde(default)]
     pub cql: HashMap<String, CqlSettings>,
+    /// Named TypeDB connections by domain.
+    #[serde(default)]
+    pub typeql: HashMap<String, TypeqlSettings>,
 }
