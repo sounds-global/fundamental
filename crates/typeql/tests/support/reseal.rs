@@ -17,6 +17,7 @@ use fundamental_encryption::{
     EncryptedBytes, EncryptionAlgorithm, KeyManager, KeyManagerBuilder, decode_envelope,
 };
 use fundamental_macros::{Entity, Relation};
+use fundamental_typeql::migration::TypeqlSchema;
 use fundamental_typeql::{
     Answer, Backend, BackendTransaction, BeginOptions, Concept, Query, TransactionKind,
     TypeqlError, TypeqlPool, TypeqlResult, TypeqlTransaction,
@@ -364,6 +365,7 @@ macro_rules! reseal_cases {
             a_value_under_a_key_that_is_not_held_is_reported_and_left_as_it_is,
             a_value_that_does_not_open_is_reported_and_left_as_it_is,
             a_reseal_reaches_subtypes_relations_and_the_soft_deleted,
+            the_registry_reseals_every_sealed_model_once_and_no_other,
             a_reseal_needs_a_pool_that_holds_the_keys_the_fields_name,
         }
     };
@@ -629,6 +631,43 @@ pub async fn a_reseal_reaches_subtypes_relations_and_the_soft_deleted(pool: Type
     assert_eq!(rewritten, [0, 3, 1, 1], "{of_inpatients:?}");
     let clean = of_inpatients.is_clean() && of_treatments.is_clean() && of_referrals.is_clean();
     assert!(clean, "nothing was skipped or failed");
+
+    every_secret_opens(&retired(&pool), &ward, &treatment, &referral).await;
+}
+
+pub async fn the_registry_reseals_every_sealed_model_once_and_no_other(pool: TypeqlPool) {
+    let clinic = clinic(&pool).await;
+    let (ward, treatment, referral) = a_ward_in(&clinic).await;
+    let schema = TypeqlSchema::new()
+        .entity::<Patient>()
+        .entity::<Inpatient>()
+        .entity::<Doctor>()
+        .entity::<Referral>()
+        .relation::<Treatment>();
+    // The doctor has no encrypted field; the inpatient is listed for those it inherits too.
+    let listed: Vec<_> = schema
+        .sealed_models()
+        .iter()
+        .map(|model| (model.label(), model.type_name()))
+        .collect();
+    let expected = [
+        ("patient", "Patient"),
+        ("inpatient", "Inpatient"),
+        ("referral", "Referral"),
+        ("treatment", "Treatment"),
+    ];
+    assert_eq!(listed, expected);
+
+    let rotated = rotated(&pool);
+    let mut stale = Vec::new();
+    let mut rewritten = Vec::new();
+    for model in schema.sealed_models() {
+        stale.push(model.stale(&rotated).await.expect("counted"));
+        let report = model.reseal(&rotated, &ResealOptions::new()).await;
+        rewritten.push(report.expect("resealed").rewritten());
+    }
+    // As the repositories count them: each instance through the model of exactly its type.
+    assert_eq!((stale, rewritten), (vec![0, 1, 1, 1], vec![0, 3, 1, 1]));
 
     every_secret_opens(&retired(&pool), &ward, &treatment, &referral).await;
 }

@@ -11,7 +11,7 @@ use super::diff::diff;
 use super::object_kind::ObjectKind;
 use super::object_model::ObjectModel;
 use super::resealing::Resealing;
-use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, TypeqlMigrationError};
+use super::{MigrationStep, RESERVED_PREFIX, SchemaModel, SealedModel, TypeqlMigrationError};
 use crate::TypeqlFunction;
 
 /// The registry of an application's TypeDB models: the source of truth its migrations are
@@ -94,6 +94,8 @@ pub struct TypeqlSchema {
     /// The labels ciphertexts are bound to: each type with an encrypted field, and the
     /// attribute type of each such field. None is renamed.
     sealed: Vec<&'static str>,
+    /// The entities and relations that hold an encrypted field, in registration order.
+    sealed_models: Vec<SealedModel>,
 }
 
 impl TypeqlSchema {
@@ -121,6 +123,7 @@ impl TypeqlSchema {
         }
         self.changed(E::TYPE.label, E::ATTRIBUTES, &E::CHANGES);
         E::each_sealed_label(&mut |label| self.seals(label));
+        self.holds_sealed(SealedModel::of_entity::<E>());
         self.entity_type(E::TYPE)
     }
 
@@ -133,6 +136,7 @@ impl TypeqlSchema {
         }
         self.changed(R::TYPE.label, R::ATTRIBUTES, &R::CHANGES);
         R::each_sealed_label(&mut |label| self.seals(label));
+        self.holds_sealed(SealedModel::of_relation::<R>());
         self.relation_type(R::TYPE)
     }
 
@@ -171,6 +175,58 @@ impl TypeqlSchema {
         if !self.sealed.contains(&label) {
             self.sealed.push(label);
         }
+    }
+
+    /// Lists `model` once among those a key rotation reseals, when it holds an encrypted field.
+    fn holds_sealed(&mut self, model: Option<SealedModel>) {
+        let listed = |model: &SealedModel| {
+            self.sealed_models
+                .iter()
+                .any(|known| known.label() == model.label())
+        };
+        if let Some(model) = model.filter(|model| !listed(model)) {
+            self.sealed_models.push(model);
+        }
+    }
+
+    /// The registered entities and relations that hold an encrypted field, their own or an
+    /// inherited one, in registration order: every model a key rotation has to reseal, and
+    /// what an app's migrate binary runs `stale` and `reseal` over.
+    ///
+    /// A model registered by hand ([`entity_type`](Self::entity_type),
+    /// [`relation_type`](Self::relation_type)) has no Rust type to say what it seals, and is
+    /// never listed.
+    ///
+    /// ```
+    /// use fundamental_core::secrets::SecretString;
+    /// use fundamental_macros::Entity;
+    /// use fundamental_typeql::migration::TypeqlSchema;
+    ///
+    /// #[derive(Entity)]
+    /// struct Patient {
+    ///     #[entity(id)]
+    ///     id: String,
+    ///     #[entity(encrypted = "pii")]
+    ///     diagnosis: SecretString,
+    /// }
+    ///
+    /// #[derive(Entity)]
+    /// struct Ward {
+    ///     #[entity(id)]
+    ///     id: String,
+    /// }
+    ///
+    /// let schema = TypeqlSchema::new().entity::<Ward>().entity::<Patient>();
+    /// let sealed: Vec<_> = schema
+    ///     .sealed_models()
+    ///     .iter()
+    ///     .map(|model| (model.label(), model.type_name()))
+    ///     .collect();
+    /// assert_eq!(sealed, [("patient", "Patient")]);
+    /// ```
+    #[must_use]
+    pub fn sealed_models(&self) -> &[SealedModel] {
+        &self.sealed_models
     }
 
     /// Declares once that the type labelled `new` was labelled `old`: several models share an
