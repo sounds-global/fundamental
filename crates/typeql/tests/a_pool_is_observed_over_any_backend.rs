@@ -175,6 +175,35 @@ async fn a_read_is_a_query_and_no_transaction_to_count() {
 }
 
 #[tokio::test]
+async fn a_transaction_dropped_before_its_end_is_counted_as_rolled_back() {
+    let (pool, metrics) = exporting(Engine::default());
+
+    let tx = pool.begin(TransactionKind::Write).await.expect("begun");
+    tx.query(&insert()).await.expect("written");
+    drop(tx);
+
+    assert_exported(&metrics, "probe_typeql_transactions_total 1");
+    assert_exported(&metrics, "probe_typeql_transactions_committed_total 0");
+    assert_exported(&metrics, "probe_typeql_transactions_rolled_back_total 1");
+    assert_exported(
+        &metrics,
+        r#"probe_typeql_transaction_duration_seconds_count{outcome="rolled_back"} 1"#,
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_whose_commit_is_abandoned_is_counted_as_rolled_back() {
+    let (pool, metrics) = exporting(Engine::default());
+
+    let tx = pool.begin(TransactionKind::Write).await.expect("begun");
+    drop(tx.commit());
+
+    assert_exported(&metrics, "probe_typeql_transactions_total 1");
+    assert_exported(&metrics, "probe_typeql_transactions_committed_total 0");
+    assert_exported(&metrics, "probe_typeql_transactions_rolled_back_total 1");
+}
+
+#[tokio::test]
 async fn a_refused_query_is_counted_under_the_code_of_its_error() {
     let (pool, metrics) = exporting(Engine::default());
 

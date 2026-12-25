@@ -1,7 +1,6 @@
 //! [`TypeqlTransaction`]: one open transaction.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use chrono::Utc;
 use fundamental_core::model::typeql::OwnedField;
@@ -16,6 +15,7 @@ use tracing::instrument;
 use crate::deleted::Deleted;
 use crate::sealer::Sealer;
 use crate::telemetry::Telemetry;
+use crate::transaction_end::TransactionEnd;
 use crate::{
     Answer, AsQuery, BackendTransaction, PendingQuery, Query, TransactionKind, TypeqlError,
     TypeqlRelationRepository, TypeqlRepository, TypeqlResult, entity_ops, relation_ops,
@@ -25,7 +25,8 @@ use crate::{
 ///
 /// Opened by [`TypeqlPool::begin`](crate::TypeqlPool::begin), or handed to the closure of
 /// [`TypeqlPool::transaction`](crate::TypeqlPool::transaction). Dropped without
-/// [`commit`](Self::commit), it is rolled back.
+/// [`commit`](Self::commit), it is rolled back: its backend closes it, what it wrote is
+/// discarded, and the pool's metrics count it as rolled back.
 ///
 /// Its methods take `&self`, so repositories and queries can share one transaction; they run
 /// one at a time. After a write is refused the server has closed the transaction: roll it
@@ -40,10 +41,10 @@ pub struct TypeqlTransaction {
     conflicted: AtomicBool,
     /// The spans and metrics of the pool that opened it.
     telemetry: Telemetry,
-    /// When it was opened, for the duration its end is recorded with.
-    began: Instant,
     /// What seals and opens the encrypted fields of the models stored through it.
     sealer: Sealer,
+    /// Records how it ended, once: as rolled back when it is dropped before either end.
+    end: TransactionEnd,
 }
 
 impl TypeqlTransaction {
@@ -59,13 +60,12 @@ impl TypeqlTransaction {
         kind: TransactionKind,
         telemetry: Telemetry,
     ) -> Self {
-        telemetry.began(kind);
         Self {
             inner: Mutex::new(inner),
             kind,
             conflicted: AtomicBool::new(false),
+            end: TransactionEnd::of(kind, telemetry.clone()),
             telemetry,
-            began: Instant::now(),
             sealer: Sealer::default(),
         }
     }
@@ -198,8 +198,7 @@ impl TypeqlTransaction {
     pub async fn commit(self) -> TypeqlResult<()> {
         let commit = self.inner.into_inner().commit();
         let outcome = self.telemetry.step("commit", commit).await;
-        self.telemetry
-            .ended(self.kind, outcome.is_ok(), self.began.elapsed());
+        self.end.ended(outcome.is_ok());
         outcome
     }
 
@@ -222,7 +221,7 @@ impl TypeqlTransaction {
             }
         };
         let outcome = self.telemetry.step("rollback", rollback).await;
-        self.telemetry.ended(self.kind, false, self.began.elapsed());
+        self.end.ended(false);
         outcome
     }
 }

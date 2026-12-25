@@ -44,6 +44,10 @@ collector to every pool of an app. Each metric is the namespace, `typeql_`, and:
 | `retry_attempts_total` | `code` | reruns, by the server's code (`STC2`, `TXN2`) |
 | `retry_budget_exhausted_total` | `code` | conflicts that reached a caller: alert on this |
 
+Every transaction counted in `transactions_total` ends in one of the other two: one that
+is dropped without `commit` or `rollback` (an early return, a cancelled request) is closed
+and counted as rolled back.
+
 `operation` is the kind of a query (`match`, `insert`, `define`, …) or `begin`, `commit`,
 `rollback`. No label holds a value of a query or the text of a refusal.
 

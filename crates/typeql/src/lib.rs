@@ -309,6 +309,7 @@ mod row;
 mod sealer;
 mod snapshot;
 mod telemetry;
+mod transaction_end;
 // `debug_assertions` too: a fixture's defaults never reach a release build.
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;
