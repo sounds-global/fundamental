@@ -6,7 +6,9 @@ use crate::{
     Backend, BackendTransaction, BeginOptions, TransactionKind, TypeqlError, TypeqlResult,
 };
 
-/// A database that was never connected to: every transaction and every question is refused.
+/// A database that was never connected to and never will be: every transaction and every
+/// question is refused with [`TypeqlError::Unconnected`], which says so, and is no
+/// [`Connection`](TypeqlError::Connection) error, since no server is down.
 ///
 /// What [`TypeqlConnections::unconnected`](crate::TypeqlConnections::unconnected) builds its
 /// pools over, so a configuration check hands out the pools a start would, and nothing a check
@@ -25,11 +27,8 @@ impl UnconnectedBackend {
     }
 
     fn refusal(&self) -> TypeqlError {
-        TypeqlError::Connection {
-            detail: format!(
-                "the pool of `{}` was made to check a configuration and connects to nothing",
-                self.database
-            ),
+        TypeqlError::Unconnected {
+            database: self.database.clone(),
         }
     }
 }
@@ -72,8 +71,16 @@ mod tests {
         let schema = backend.schema().await.expect_err("no schema");
 
         for refused in [begun, pinged, schema] {
-            assert_eq!(refused.error_code(), "TYPEQL_008", "{refused:?}");
-            assert!(format!("{refused:?}").contains("library"), "{refused:?}");
+            assert_eq!(refused.error_code(), "TYPEQL_034", "{refused:?}");
+            assert_eq!(refused.http_status_code(), 500);
+            assert!(!refused.is_retryable());
+            let developer = refused.developer_message().unwrap_or_default();
+            assert!(developer.contains("the pool of `library`"), "{developer}");
+            assert!(
+                developer.contains("built only to check configuration"),
+                "{developer}"
+            );
+            assert!(developer.contains("never connects"), "{developer}");
         }
     }
 }

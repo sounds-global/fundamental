@@ -92,7 +92,12 @@ From the `[database.typeql]` section, and each `[database.typeql.<domain>]`, the
 - **checks without connecting**: `check-config`, which a deploy runs before it restarts,
   refuses a section with no credentials, an address or a CA certificate that cannot be read,
   or a leased credential, naming the connection, and hands a state the pools it would have
-  ([`TypeqlConnections::unconnected`](crate::TypeqlConnections::unconnected)).
+  ([`TypeqlConnections::unconnected`](crate::TypeqlConnections::unconnected)). Those pools
+  never connect: a state that only keeps them is checked, and one that queries while it is
+  built is refused with `TYPEQL_034`, which says the pool only checks configuration. This is
+  where TypeDB differs from SQL, whose unconnected pools are lazy and connect on first use:
+  a state that must read the database to be built is an awaited one (`App::async_state`),
+  which a check does not build.
 
 The app attaches no key manager to its pools, as it attaches none to its SQL pools: a state
 whose models hold encrypted fields keeps

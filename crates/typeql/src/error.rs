@@ -435,6 +435,26 @@ pub enum TypeqlError {
         #[source]
         source: SecretError,
     },
+
+    /// The pool was built by
+    /// [`TypeqlConnections::unconnected`](crate::TypeqlConnections::unconnected) to check a
+    /// configuration, and was asked for a transaction, a health check or the schema. It never
+    /// connects, now or later: no server was asked, and none is down.
+    ///
+    /// A defect of the program that used it, not an outage: not retryable.
+    #[error(
+        code = "TYPEQL_034",
+        message = "This database pool only checks configuration and never connects.",
+        developer_message = "the pool of `{database}` was built only to check configuration \
+                             (`TypeqlConnections::unconnected`, as `check-config` does) and never \
+                             connects: nothing was sent, and no server is unreachable. Use a pool \
+                             a serve or `TypeqlConnections::from_settings` opened",
+        status = 500
+    )]
+    Unconnected {
+        /// The database the pool stands for.
+        database: String,
+    },
 }
 
 impl TypeqlError {

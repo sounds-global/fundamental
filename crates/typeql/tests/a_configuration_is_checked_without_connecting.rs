@@ -7,7 +7,7 @@ use fundamental_config::settings::{
 use fundamental_core::Environment;
 use fundamental_core::Error as _;
 use fundamental_core::secrets::InMemorySecretString;
-use fundamental_typeql::{TypeqlConnections, TypeqlError};
+use fundamental_typeql::{TransactionKind, TypeqlConnections, TypeqlError};
 
 /// An instance at an address nothing listens on, with its credentials in its settings.
 fn instance() -> TypeqlSettings {
@@ -57,7 +57,14 @@ async fn every_pool_is_handed_out_and_none_connects() {
     let pool = connections.pool_for_domain("default").expect("handed out");
     assert_eq!(pool.database_name(), "library");
     let unanswered = pool.health_check().await.expect_err("nothing is connected");
-    assert_eq!(unanswered.error_code(), "TYPEQL_008", "{unanswered:?}");
+    assert_eq!(unanswered.error_code(), "TYPEQL_034", "{unanswered:?}");
+    let begun = pool
+        .begin(TransactionKind::Read)
+        .await
+        .expect_err("no transaction is opened");
+    assert_eq!(begun.error_code(), "TYPEQL_034", "{begun:?}");
+    let developer = begun.developer_message().unwrap_or_default();
+    assert!(developer.contains("never connects"), "{developer}");
 }
 
 #[test]
