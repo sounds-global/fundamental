@@ -52,7 +52,9 @@ fn selecting(
         #[allow(non_camel_case_types, clippy::empty_enum)]
         enum __TypeqlSelected {}
         #(
-            impl #typeql::Selects<{ #typeql::variable_hash(#distinct) }> for __TypeqlSelected {}
+            impl<__Reads: ?::core::marker::Sized>
+                #typeql::Selects<{ #typeql::variable_hash(#distinct) }, __Reads>
+                for __TypeqlSelected {}
         )*
     };
     let query = quote! {

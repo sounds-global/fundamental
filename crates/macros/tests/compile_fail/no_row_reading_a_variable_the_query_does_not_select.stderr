@@ -1,25 +1,25 @@
-error[E0277]: this row reads a variable the query does not select
+error[E0277]: this row reads `$age`, a variable the query does not select
   --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:14:39
    |
 14 |     let _ = pool.query(&query).rows::<Named>();
-   |                                ----   ^^^^^ a field of the row is named after no selected variable
+   |                                ----   ^^^^^ the query selects no variable named `$age`
    |                                |
    |                                required by a bound introduced by this call
    |
-help: the trait `Selects<16651413216827089244>` is not implemented for `__TypeqlSelected`
+help: the trait `Selects<16651413216827089244, age>` is not implemented for `__TypeqlSelected`
   --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:13:17
    |
 13 |     let query = typeql! { match $p isa person, has name $n, has age $a; select $n, $a; };
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: each field of a `#[derive(TypeqlRow)]` struct is read from the variable of its own name, or the one `#[row(variable = "…")]` names; the query answers only the variables of its last `select` or `reduce`
-help: `__TypeqlSelected` implements trait `Selects<VARIABLE>`
+help: `__TypeqlSelected` implements trait `Selects<VARIABLE, Reads>`
   --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:13:17
    |
 13 |     let query = typeql! { match $p isa person, has name $n, has age $a; select $n, $a; };
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |                 |
-   |                 `Selects<12638187200555641996>`
-   |                 `Selects<12638194897137039473>`
+   |                 `Selects<12638187200555641996, __Reads>`
+   |                 `Selects<12638194897137039473, __Reads>`
 note: required for `Named` to implement `RowOf<__TypeqlSelected>`
   --> tests/compile_fail/no_row_reading_a_variable_the_query_does_not_select.rs:7:8
    |

@@ -323,6 +323,7 @@ stratified, and the schema that holds it is refused when its transaction commits
 - a query that is not TypeQL, with the parser's message;
 - a label no model declares, and a value TypeDB cannot hold;
 - a schema query written by hand;
-- a row struct that reads a variable the query does not select;
+- a row struct that reads a variable the query does not select, named in the error:
+  ``this row reads `$age`, a variable the query does not select``;
 - a function whose `return` is not its signature, or whose signature names a type TypeQL
   cannot.

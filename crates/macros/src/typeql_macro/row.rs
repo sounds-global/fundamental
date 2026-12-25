@@ -1,8 +1,8 @@
 //! `#[derive(TypeqlRow)]`: a struct read from one answer row.
 
 use proc_macro2::TokenStream;
-use quote::{quote, quote_spanned};
-use syn::{Data, DeriveInput, Error, Field, Fields, LitStr, Result};
+use quote::{format_ident, quote, quote_spanned};
+use syn::{Data, DeriveInput, Error, Field, Fields, Ident, LitStr, Result};
 
 use super::paths::typeql_path;
 use crate::derives::core_path;
@@ -46,11 +46,17 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
         let ident = &field.ident;
         quote!(#ident: reader.column(#variable)?)
     });
-    // Under the field's own span: an unselected variable is reported at the field.
+    // Under the field's own span: an unselected variable is reported at the field. The type
+    // named after the variable is what the compiler's refusal calls it by.
     let selects = columns.iter().map(|(field, variable)| {
+        let named = marker(variable);
         quote_spanned!(syn::spanned::Spanned::span(&field.ident)=>
-            #typeql::Selects<{ #typeql::variable_hash(#variable) }>)
+            #typeql::Selects<{ #typeql::variable_hash(#variable) }, __reads::#named>)
     });
+    let mut read: Vec<&str> = columns.iter().map(|(_, name)| name.as_str()).collect();
+    read.sort_unstable();
+    read.dedup();
+    let markers = read.into_iter().map(marker);
     let mut selecting = input.generics.clone();
     selecting.params.push(syn::parse_quote!(__Selected));
     let (selecting, _, _) = selecting.split_for_impl();
@@ -71,12 +77,35 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
         }
 
-        impl #selecting #typeql::RowOf<__Selected> for #name #types
-        where
-            __Selected: #(#selects)+*,
-            #predicates
-        {
-        }
+        const _: () = {
+            // In a module of their own, so a variable named as a type of the row shadows nothing.
+            mod __reads {
+                #(
+                    #[allow(non_camel_case_types, clippy::empty_enum, unreachable_pub)]
+                    pub enum #markers {}
+                )*
+            }
+
+            impl #selecting #typeql::RowOf<__Selected> for #name #types
+            where
+                __Selected: #(#selects)+*,
+                #predicates
+            {
+            }
+        };
+    })
+}
+
+/// The name of the type that stands for `variable` in a `Selects` bound: the variable's own
+/// name, which is what the compiler then prints, or `variable_…` for a name no type can have
+/// (a keyword, a leading digit, a `-`).
+fn marker(variable: &str) -> Ident {
+    syn::parse_str::<Ident>(variable).unwrap_or_else(|_| {
+        let spelled: String = variable
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .collect();
+        format_ident!("variable_{spelled}")
     })
 }
 
@@ -137,6 +166,32 @@ mod tests {
             "{code}"
         );
         assert!(code.contains("variable_hash (\"full-name\")"), "{code}");
+    }
+
+    #[test]
+    fn each_variable_read_is_named_by_a_type_the_compiler_can_print() {
+        let input: DeriveInput = parse_quote! {
+            struct Named {
+                p: Person,
+                again: Person,
+                #[row(variable = "p")]
+                same: Person,
+                #[row(variable = "$full-name")]
+                name: String,
+                r#type: String,
+            }
+        };
+        let code = expand(&input).expect("expanded").to_string();
+        assert_eq!(code.matches("pub enum p { }").count(), 1, "{code}");
+        assert!(
+            code.contains("variable_hash (\"p\") } , __reads :: p >"),
+            "{code}"
+        );
+        assert!(code.contains("pub enum variable_full_name { }"), "{code}");
+        assert!(code.contains("pub enum variable_type { }"), "{code}");
+        assert_eq!(marker("age").to_string(), "age");
+        assert_eq!(marker("1st").to_string(), "variable_1st");
+        assert_eq!(marker("Self").to_string(), "variable_Self");
     }
 
     #[test]

@@ -10,4 +10,4 @@ use super::Selects;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unchecked {}
 
-impl<const VARIABLE: u64> Selects<VARIABLE> for Unchecked {}
+impl<const VARIABLE: u64, Reads: ?Sized> Selects<VARIABLE, Reads> for Unchecked {}
