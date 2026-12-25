@@ -189,6 +189,34 @@ pub enum LocalError {
         seconds: u64,
     },
 
+    /// Every problem in `[local.services]`.
+    #[error(
+        code = "LOCAL_029",
+        message = "`[local.services]` is not valid: {problems}",
+        status = 400
+    )]
+    ServicesInvalid {
+        /// Every problem, one per line.
+        problems: String,
+    },
+
+    /// A local service did not run, or did not answer its `ready` check, in time.
+    #[error(
+        code = "LOCAL_030",
+        message = "the local service `{service}` was not ready within {seconds} seconds ({waiting}); `docker logs {container}` says why",
+        status = 503
+    )]
+    ServiceNotReady {
+        /// The service's name.
+        service: String,
+        /// How long `up` waited.
+        seconds: u64,
+        /// What had not happened yet.
+        waiting: String,
+        /// The service's container.
+        container: String,
+    },
+
     /// A tool `fun local` runs failed.
     #[error(
         code = "LOCAL_012",
@@ -403,6 +431,31 @@ mod tests {
             assert_eq!(error.error_code(), code);
             assert_eq!(error.is_retryable(), retryable, "{code}");
         }
+    }
+
+    #[test]
+    fn a_service_refusal_names_the_service_and_where_to_look() {
+        let invalid = LocalError::ServicesInvalid {
+            problems: "`mail`: `image` names no image to run".into(),
+        };
+        assert_eq!(invalid.error_code(), "LOCAL_029");
+        assert_eq!(invalid.http_status_code(), 400);
+        assert!(!invalid.is_retryable());
+        let late = LocalError::ServiceNotReady {
+            service: "mail".into(),
+            seconds: 60,
+            waiting: "its container is not running".into(),
+            container: "fundamental-local-service_acme_main_mail".into(),
+        };
+        assert_eq!(late.error_code(), "LOCAL_030");
+        assert_eq!(late.http_status_code(), 503);
+        let text = late.to_string();
+        assert!(
+            text.contains("`mail`")
+                && text.contains("its container is not running")
+                && text.contains("docker logs fundamental-local-service_acme_main_mail"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -7,8 +7,8 @@ use serde::Deserialize;
 use tracing::{info, instrument};
 
 use crate::{
-    ApexSet, ApexSource, DatabaseName, LocalError, LocalLogin, LocalOrigins, ProjectName,
-    TypedbStore,
+    ApexSet, ApexSource, DatabaseName, LocalError, LocalLogin, LocalOrigins, LocalServices,
+    ProjectName, TypedbStore,
 };
 
 /// What a project declares about its local origins: its name, its apexes and its origins.
@@ -18,6 +18,7 @@ pub struct LocalProject {
     name: ProjectName,
     apexes: ApexSource,
     origins: LocalOrigins,
+    services: LocalServices,
     databases: Vec<DatabaseName>,
     logins: Vec<LocalLogin>,
     typedb: Vec<TypedbStore>,
@@ -35,6 +36,8 @@ struct LocalTable {
     #[serde(default)]
     origins: toml::Table,
     #[serde(default)]
+    services: toml::Table,
+    #[serde(default)]
     databases: Vec<String>,
     #[serde(default)]
     logins: BTreeMap<String, Vec<String>>,
@@ -48,8 +51,8 @@ impl LocalProject {
     /// [`LocalError::Manifest`] when no manifest is found or it cannot be read;
     /// [`LocalError::NoApexes`] (`LOCAL_008`) for a project with neither `[local]` nor `brands/`,
     /// decided first; [`LocalError::ProjectUnnamed`] (`LOCAL_014`), [`LocalError::ApexesDeclaredTwice`]
-    /// (`LOCAL_007`), [`LocalError::ApexNotTest`] (`LOCAL_001`) and [`LocalError::OriginsInvalid`]
-    /// (`LOCAL_010`) for what is declared wrongly.
+    /// (`LOCAL_007`), [`LocalError::ApexNotTest`] (`LOCAL_001`), [`LocalError::OriginsInvalid`]
+    /// (`LOCAL_010`) and [`LocalError::ServicesInvalid`] (`LOCAL_029`) for what is declared wrongly.
     #[instrument(fields(start = %start.display()))]
     pub fn load(start: &Path) -> Result<Self, LocalError> {
         let manifest = Manifest::discover(start)?;
@@ -101,15 +104,17 @@ impl LocalProject {
             }
         };
         let origins = LocalOrigins::parse(&table.origins, manifest, &apexes)?;
+        let services = LocalServices::parse(&table.services, manifest, &apexes, &origins)?;
         let databases = databases_of(&table.databases)?;
         let logins = logins_of(&table.logins)?;
         let typedb = TypedbStore::of_manifest(manifest)?;
-        info!(project = %name, apexes = %apexes.apexes(), origins = origins.iter().count(), "local project read");
+        info!(project = %name, apexes = %apexes.apexes(), origins = origins.iter().count(), services = services.iter().count(), "local project read");
         Ok(Self {
             root,
             name,
             apexes,
             origins,
+            services,
             databases,
             logins,
             typedb,
@@ -163,6 +168,12 @@ impl LocalProject {
     #[must_use]
     pub const fn origins(&self) -> &LocalOrigins {
         &self.origins
+    }
+
+    /// The containers the project adds to its instance, `[local.services]`.
+    #[must_use]
+    pub const fn services(&self) -> &LocalServices {
+        &self.services
     }
 }
 

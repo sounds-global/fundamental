@@ -337,7 +337,8 @@ mod tests {
     use super::LocalEdge;
     use crate::{
         Caddyfile, InstanceFacts, InstanceKey, InstanceLabel, InstanceRole, LocalOrigins,
-        LocalState, LoopbackAddress, LoopbackPool, Platform, ProjectName, RootFingerprint,
+        LocalServices, LocalState, LoopbackAddress, LoopbackPool, Platform, ProjectName,
+        RootFingerprint,
     };
 
     fn key(project: &str, role: InstanceRole) -> InstanceKey {
@@ -451,7 +452,12 @@ mod tests {
             root: "/s/root.pem".into(),
             fingerprint: RootFingerprint::of_der(&[]),
         };
-        let caddyfile = Caddyfile::render(&facts, &LocalOrigins::default(), Platform::Linux);
+        let caddyfile = Caddyfile::render(
+            &facts,
+            &LocalOrigins::default(),
+            &LocalServices::default(),
+            Platform::Linux,
+        );
         let files = LocalEdge::write(&state, &facts, &caddyfile).expect("written");
         let edge = state.edge_dir(&key);
         let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;

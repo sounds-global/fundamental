@@ -80,6 +80,12 @@ impl LocalState {
         self.instance_dir(key).join("edge")
     }
 
+    /// Where the environment of each of an instance's services is kept, for Docker to read.
+    #[must_use]
+    pub fn services_dir(&self, key: &InstanceKey) -> PathBuf {
+        self.instance_dir(key).join("services")
+    }
+
     /// The directory the machine resolver reads its `Corefile` from.
     #[must_use]
     pub fn resolver_dir(&self) -> PathBuf {
