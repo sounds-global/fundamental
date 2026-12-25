@@ -125,8 +125,12 @@ The first public release.
   the labels.
 - `typeql!` and `#[typeql::function]` refuse a comparison of two literals (`match 1 == 0;`) in
   any pattern of the query: TypeDB 3.15.0's planner panics on one, which ends a server. Bind one
-  side to a variable with `let` (`let $x = 1; $x == 0;`), or drop the statement. A `Query` built
-  by hand with `Query::new` is not checked.
+  side to a variable with `let` (`let $x = 1; $x == 0;`), or drop the statement. Such a query
+  is never sent at run time either: a `Query` built by hand (`Query::new`,
+  `TypedQuery::from_parts`) and each statement of a migration file, the functions a `define`
+  declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
+  (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
+  queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
 - Hand-written TypeQL, checked. `typeql!` checks a query against TypeDB's grammar while the crate
   compiles, takes labels from the models (`{Person}`, `{Person::name}`, `{Employment::employee}`)
   and binds every value; `typeql!("…", name = value)` is the string form for text Rust cannot
