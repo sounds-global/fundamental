@@ -131,6 +131,25 @@ The first public release.
   declares included, are read once when run and refused with `TypeqlError::InvalidQuery`
   (`TYPEQL_021`), leaving the transaction open. Queries the framework lowers and `typeql!`
   queries are not parsed again. The check lives in the new crate `fundamental_typeql_check`.
+- TypeDB: the attribute type of an encrypted field carries a framework-owned marker, a
+  `@regex` only an envelope matches (`SealedField::MARKER`), so the schema, the snapshot and
+  the database tell an encrypted field from a plain `String`, and TypeDB refuses plain text
+  written under one by hand (`CNT6`, `TYPEQL_003`). A stored field that becomes encrypted, or
+  plain again, under the label it has is refused when its migration is generated or checked
+  (`TYPEQL_MIG_012`, `TypeqlMigrationError::Resealed`) instead of generating nothing: move the
+  values through a new field (guide: migrations, "Making a stored field encrypted").
+  `TypeqlSchema::drift_from` reports an encrypted attribute that lacks its marker.
+- TypeDB constraints are written and read as the server does. A `regex` reaches TypeDB with
+  each backslash once, so `#[entity(regex = r"^\d+$")]` constrains digits and not a literal
+  backslash; a schema written before holds the doubled pattern, which the next generated
+  migration corrects with a `redefine … @regex("…")` review step. The live schema is read as
+  the server prints it (`SchemaModel::parse_live`), so a `values` or `range` string with a
+  backslash or a line break, and a number or time spelled otherwise than the server spells
+  it, no longer drift forever; generated migrations and the snapshot write non-string
+  constraint values in the server's spelling. A `regex` that is empty, ends in a lone
+  backslash or holds a backslash before a double quote, and a constraint string with an odd run
+  of backslashes before a double quote or at its end, do not compile (`TYPEQL_MIG_001` when
+  registered by hand).
 - Reseal for encrypted fields on TypeDB, YSQL and YCQL. `repository.stale()` counts the
   instances or rows that hold a value not under its field's current key id and version, and
   `repository.reseal(&ResealOptions)` rewrites them in bounded batches, safely beside traffic

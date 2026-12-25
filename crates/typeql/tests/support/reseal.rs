@@ -548,8 +548,10 @@ pub async fn a_value_under_a_key_that_is_not_held_is_reported_and_left_as_it_is(
 
 pub async fn a_value_that_does_not_open_is_reported_and_left_as_it_is(pool: TypeqlPool) {
     let clinic = clinic_of(&pool, &["p1", "p2", "p3"]).await;
-    // `p1` holds no envelope, and `p2` holds the envelope sealed for `p3`.
-    plant(&clinic, "p1", "patient-diagnosis", "influenza").await;
+    // `p1` holds no envelope, and `p2` holds the envelope sealed for `p3`. The marker of an
+    // encrypted field lets no plain text through, so `p1` holds the nearest thing to it.
+    let truncated = r#"{"ciphertext":"aW5mbHVlbnph","key_id":"pii"}"#;
+    plant(&clinic, "p1", "patient-diagnosis", truncated).await;
     let another = stored(&clinic, "p3", "patient-diagnosis").await;
     plant(&clinic, "p2", "patient-diagnosis", &another).await;
     let patients = rotated(&pool).repository::<Patient>();
@@ -560,10 +562,7 @@ pub async fn a_value_that_does_not_open_is_reported_and_left_as_it_is(pool: Type
     assert_eq!(counted(&report), (4, 0, 2), "{report:?}");
     assert_eq!(report.refused(), 2);
     assert!(report.not_held().is_empty());
-    assert_eq!(
-        stored(&clinic, "p1", "patient-diagnosis").await,
-        "influenza"
-    );
+    assert_eq!(stored(&clinic, "p1", "patient-diagnosis").await, truncated);
     assert_eq!(stored(&clinic, "p2", "patient-diagnosis").await, another);
     assert_eq!(patients.stale().await.expect("counted"), 2);
 }
