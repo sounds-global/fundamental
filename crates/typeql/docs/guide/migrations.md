@@ -388,9 +388,11 @@ assert_eq!(
    `encrypted = "…"` beside it if it names a key. Generate, apply, deploy. The migration
    is for review and changes no value. From here the model reads a stored value that is
    plain text as it is, opens one that is an envelope, and seals whatever it writes.
-   Instances of the first deploy that are still running keep working: they read the values
-   they wrote and write plain text. They cannot read an instance the new code has written,
-   so let them drain before the next step.
+   Instances of the first deploy that are still running keep writing plain text, which the
+   new code reads. What the new code has written they read wrong: to a `String` field an
+   envelope is the value, and it is handed out as text. Roll the second deploy out fully
+   before anything depends on what it writes, and let the first drain before the next
+   step.
 
 2. **Seal what is stored**, once no code of the first deploy runs. A repository of a pool
    that has the key manager counts the instances that still hold plain text and seals
@@ -501,7 +503,9 @@ a marker is taken away, so the check is the migration's own.
    ([`SealedField::UNSEALING`](fundamental_core::model::typeql::SealedField::UNSEALING)).
    The model reads both forms and writes plain text. An envelope is opened under the held
    key it names, so the pool still needs the key manager until none is left; a value that
-   is plain already is read without one.
+   is plain already is read without one. Instances of the first deploy that are still
+   running refuse to read an instance the new code has written (`TYPEQL_032`: the stored
+   value is no envelope), and keep writing envelopes, which the new code opens.
 
    ```text
    redefine attribute patient-diagnosis value string @regex("^|fundamental-unsealing");
