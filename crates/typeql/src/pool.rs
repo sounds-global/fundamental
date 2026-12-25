@@ -1,21 +1,27 @@
 //! [`TypeqlPool`]: the handle everything is done through.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use fundamental_core::Error as _;
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::{TypeqlDb, TypeqlEntity, TypeqlRelation};
 use fundamental_db::{
-    ConnectionPool, DatabaseError, DatabaseResult, HealthCheck, PoolStatus, TransactionOptions,
-    Transactional,
+    ConnectionPool, DatabaseError, DatabaseMetrics, DatabaseResult, HealthCheck, PoolStatus,
+    TransactionOptions, Transactional,
 };
 use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
+use crate::telemetry::Telemetry;
 use crate::{
-    Backend, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig,
+    Backend, BeginOptions, ConflictRetry, DriverBackend, Snapshot, TransactionKind, TypeqlConfig,
     TypeqlDefinition, TypeqlError, TypeqlRelationRepository, TypeqlRepository, TypeqlResult,
     TypeqlTransaction,
 };
+
+/// The retry label of a rerun whose refusal named no server code: a conflict seen by a query.
+const CONFLICT_CODE: &str = "STC2";
 
 /// A handle on one TypeDB database: the place transactions and repositories come from.
 ///
@@ -27,6 +33,8 @@ use crate::{
 pub struct TypeqlPool {
     backend: Arc<dyn Backend>,
     retry: ConflictRetry,
+    /// The spans, the metrics and the slow-query record of everything done through the pool.
+    telemetry: Telemetry,
 }
 
 impl TypeqlPool {
@@ -36,11 +44,23 @@ impl TypeqlPool {
     /// # Errors
     /// [`TypeqlError::Config`] when the configuration cannot open a connection or the
     /// database does not exist, [`TypeqlError::Connection`] when the server does not answer.
-    #[instrument(level = "debug", skip_all, fields(op = "connect", address = %config.address, database = %config.database), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip_all, fields(op = "connect", address = %config.address, database = %config.database), err(level = "trace", Debug))]
     pub async fn connect(config: &TypeqlConfig) -> TypeqlResult<Self> {
         let backend = DriverBackend::connect(config).await?;
         backend.ping().await?;
-        Ok(Self::from_backend(backend).with_retry(config.retry.clone()))
+        Ok(Self::from_backend(backend).configured(config))
+    }
+
+    /// Takes from `config` what a pool is told above its backend: how a conflict is run
+    /// again, when a query is slow, and the database's name for spans and metrics.
+    ///
+    /// For a pool over a backend that was connected apart from it, as a registry does to
+    /// keep the backend's handle.
+    #[must_use]
+    pub fn configured(self, config: &TypeqlConfig) -> Self {
+        self.with_retry(config.retry.clone())
+            .with_slow_query_threshold(config.slow_query_threshold)
+            .with_database_name(&config.database)
     }
 
     /// A pool over `backend`, with the default [`ConflictRetry`].
@@ -49,6 +69,7 @@ impl TypeqlPool {
         Self {
             backend: Arc::new(backend),
             retry: ConflictRetry::default(),
+            telemetry: Telemetry::new(),
         }
     }
 
@@ -57,6 +78,54 @@ impl TypeqlPool {
     pub fn with_retry(mut self, retry: ConflictRetry) -> Self {
         self.retry = retry;
         self
+    }
+
+    /// Attaches the collector everything done through this pool is recorded to: each query by
+    /// its kind and its outcome, each write transaction's end, each rerun of a conflict.
+    ///
+    /// Recorded above the backend, so a pool over any engine reports the same way. A clone
+    /// made before this call records nothing: attach the collector, then hand the pool out.
+    #[must_use]
+    pub fn with_metrics(mut self, metrics: Arc<dyn DatabaseMetrics>) -> Self {
+        self.telemetry.set_metrics(metrics);
+        self
+    }
+
+    /// The attached metrics collector, if any.
+    #[must_use]
+    pub const fn metrics(&self) -> Option<&Arc<dyn DatabaseMetrics>> {
+        self.telemetry.metrics()
+    }
+
+    /// Sets the elapsed time above which a query is also recorded as slow: counted by the
+    /// collector, and logged with its TypeQL text, its duration and its outcome.
+    ///
+    /// The text is the query as it was sent. It names the variables values were bound to and
+    /// never holds the values; a literal written into a query by hand is part of its text.
+    #[must_use]
+    pub const fn with_slow_query_threshold(mut self, threshold: Duration) -> Self {
+        self.telemetry.set_slow_after(threshold);
+        self
+    }
+
+    /// The elapsed time above which a query is also recorded as slow.
+    #[must_use]
+    pub const fn slow_query_threshold(&self) -> Duration {
+        self.telemetry.slow_after()
+    }
+
+    /// Sets the database's name, as spans (`db.name`) and metrics (the `database` label) carry
+    /// it. [`connect`](Self::connect) sets it from the configuration.
+    #[must_use]
+    pub fn with_database_name(mut self, database: &str) -> Self {
+        self.telemetry.set_database(database);
+        self
+    }
+
+    /// The database's name, or empty for a pool that was given none.
+    #[must_use]
+    pub fn database_name(&self) -> &str {
+        self.telemetry.database()
     }
 
     /// Opens a transaction of `kind`. It is the caller's to commit or roll back.
@@ -68,11 +137,56 @@ impl TypeqlPool {
         level = "debug",
         skip(self),
         fields(op = "begin"),
-        err(level = "debug", Debug)
+        err(level = "trace", Debug)
     )]
     pub async fn begin(&self, kind: TransactionKind) -> TypeqlResult<TypeqlTransaction> {
-        let inner = self.backend.begin(kind).await?;
-        Ok(TypeqlTransaction::new(inner, kind))
+        self.open(kind, &BeginOptions::new()).await
+    }
+
+    /// Opens a transaction of `kind` under the limits of `options`, over the ones the pool
+    /// was configured with. It is the caller's to commit or roll back.
+    ///
+    /// ```no_run
+    /// # use std::time::Duration;
+    /// # use fundamental_typeql::{BeginOptions, TransactionKind, TypeqlError, TypeqlPool};
+    /// # async fn example(pool: &TypeqlPool) -> Result<(), TypeqlError> {
+    /// let quick = BeginOptions::new().timeout(Duration::from_secs(2));
+    /// let tx = pool.begin_with_options(TransactionKind::Write, &quick).await?;
+    /// tx.commit().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`TypeqlError::SchemaLocked`] when the schema lock `kind` needs is held, otherwise the
+    /// backend's error.
+    #[instrument(
+        level = "debug",
+        skip(self),
+        fields(op = "begin"),
+        err(level = "trace", Debug)
+    )]
+    pub async fn begin_with_options(
+        &self,
+        kind: TransactionKind,
+        options: &BeginOptions,
+    ) -> TypeqlResult<TypeqlTransaction> {
+        self.open(kind, options).await
+    }
+
+    /// Opens a transaction in its span, observed by the pool's telemetry.
+    async fn open(
+        &self,
+        kind: TransactionKind,
+        options: &BeginOptions,
+    ) -> TypeqlResult<TypeqlTransaction> {
+        let begin = self.backend.begin(kind, options);
+        let inner = self.telemetry.step("begin", begin).await?;
+        Ok(TypeqlTransaction::observed(
+            inner,
+            kind,
+            self.telemetry.clone(),
+        ))
     }
 
     /// Runs `work` in a write transaction: committed when it returns `Ok`, rolled back when
@@ -109,7 +223,7 @@ impl TypeqlPool {
     {
         let mut attempt = 1_u32;
         loop {
-            let (outcome, rerunnable) = self.run_once(work.clone()).await;
+            let (outcome, rerun) = self.run_once(work.clone()).await;
             let error = match outcome {
                 Ok(value) => {
                     if attempt > 1 {
@@ -119,10 +233,11 @@ impl TypeqlPool {
                 }
                 Err(error) => error,
             };
-            if !rerunnable {
+            let Some(code) = rerun else {
                 return Err(error);
-            }
+            };
             if attempt > self.retry.max_retries {
+                self.telemetry.retries_spent(&code);
                 warn!(
                     attempts = attempt,
                     max_retries = self.retry.max_retries,
@@ -130,9 +245,11 @@ impl TypeqlPool {
                 );
                 return Err(error);
             }
+            self.telemetry.retried(&code);
             let delay = self.retry.delay(attempt);
             warn!(
                 attempt,
+                code,
                 max_retries = self.retry.max_retries,
                 delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
                 "transaction conflict; running it again"
@@ -142,9 +259,10 @@ impl TypeqlPool {
         }
     }
 
-    /// One begin, run, and commit or rollback. The flag says whether nothing was written and
-    /// the work may run again.
-    async fn run_once<F, T, E>(&self, work: F) -> (Result<T, E>, bool)
+    /// One begin, run, and commit or rollback. With the outcome comes the server's code of a
+    /// refusal after which nothing was written, so the work may run again; `None` when it
+    /// may not.
+    async fn run_once<F, T, E>(&self, work: F) -> (Result<T, E>, Option<String>)
     where
         F: AsyncFnOnce(&TypeqlTransaction) -> Result<T, E>,
         E: From<TypeqlError>,
@@ -152,23 +270,23 @@ impl TypeqlPool {
         let tx = match self.begin(TransactionKind::Write).await {
             Ok(tx) => tx,
             Err(error) => {
-                let rerunnable = error.is_retryable();
-                return (Err(E::from(error)), rerunnable);
+                let rerun = error.is_retryable().then(|| rerun_code(&error));
+                return (Err(E::from(error)), rerun);
             }
         };
         match work(&tx).await {
             Ok(value) => match tx.commit().await {
-                Ok(()) => (Ok(value), false),
+                Ok(()) => (Ok(value), None),
                 Err(error) => {
-                    let rerunnable = error.is_conflict();
-                    (Err(E::from(error)), rerunnable)
+                    let rerun = error.is_conflict().then(|| rerun_code(&error));
+                    (Err(E::from(error)), rerun)
                 }
             },
             Err(error) => {
                 // Read before the rollback consumes the transaction: `E` may have flattened it.
-                let rerunnable = tx.conflicted();
+                let rerun = tx.conflicted().then(|| CONFLICT_CODE.to_owned());
                 discard(tx).await;
-                (Err(error), rerunnable)
+                (Err(error), rerun)
             }
         }
     }
@@ -194,7 +312,7 @@ impl TypeqlPool {
     /// # Errors
     /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a
     /// [`TypeqlError`] when the server refuses the definition.
-    #[instrument(level = "debug", skip(self), fields(op = "define", entity = E::TYPE.label), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip(self), fields(op = "define", entity = E::TYPE.label), err(level = "trace", Debug))]
     pub async fn define<E: TypeqlEntity>(&self) -> TypeqlResult<()> {
         let tx = self.begin(TransactionKind::Schema).await?;
         match tx.define::<E>().await {
@@ -227,7 +345,7 @@ impl TypeqlPool {
     /// # Errors
     /// [`TypeqlError::SchemaLocked`] while another schema transaction is open, or a
     /// [`TypeqlError`] when the server refuses the definition.
-    #[instrument(level = "debug", skip(self), fields(op = "define_relation", relation = R::TYPE.label), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip(self), fields(op = "define_relation", relation = R::TYPE.label), err(level = "trace", Debug))]
     pub async fn define_relation<R: TypeqlRelation>(&self) -> TypeqlResult<()> {
         let tx = self.begin(TransactionKind::Schema).await?;
         match tx.define_relation::<R>().await {
@@ -260,7 +378,7 @@ impl TypeqlPool {
         level = "debug",
         skip(self),
         fields(op = "ping"),
-        err(level = "debug", Debug)
+        err(level = "trace", Debug)
     )]
     pub async fn ping(&self) -> TypeqlResult<()> {
         self.backend.ping().await
@@ -313,6 +431,7 @@ impl std::fmt::Debug for TypeqlPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TypeqlPool")
             .field("retry", &self.retry)
+            .field("telemetry", &self.telemetry)
             .finish_non_exhaustive()
     }
 }
@@ -355,20 +474,18 @@ impl Transactional<TypeqlDb> for TypeqlPool {
         &self,
         options: TransactionOptions<Snapshot>,
     ) -> DatabaseResult<TypeqlTransaction> {
-        if options.timeout_ms.is_some() {
-            return Err(TypeqlError::Config {
-                reason: "a per-transaction timeout is not supported; set \
-                         `TypeqlConfig::transaction_timeout`"
-                    .to_owned(),
-            }
-            .into());
-        }
         let kind = if options.read_only {
             TransactionKind::Read
         } else {
             TransactionKind::Write
         };
-        Self::begin(self, kind).await.map_err(Into::into)
+        let limits = BeginOptions {
+            timeout: options.timeout_ms.map(Duration::from_millis),
+            ..BeginOptions::new()
+        };
+        self.begin_with_options(kind, &limits)
+            .await
+            .map_err(Into::into)
     }
 }
 
@@ -376,8 +493,19 @@ impl Transactional<TypeqlDb> for TypeqlPool {
 /// matters, so a failed rollback is only reported.
 async fn discard(tx: TypeqlTransaction) {
     if let Err(error) = tx.rollback().await {
-        warn!(?error, "rollback after a failed transaction failed");
+        // By its codes: the server's own account can quote a value.
+        warn!(
+            code = error.error_code(),
+            server_code = error.server_code(),
+            "rollback after a failed transaction failed"
+        );
     }
+}
+
+/// The label a rerun after `error` is counted under: the server's code, as the siblings
+/// label theirs by SQLSTATE.
+fn rerun_code(error: &TypeqlError) -> String {
+    error.server_code().unwrap_or("unknown").to_owned()
 }
 
 #[cfg(test)]
@@ -438,12 +566,23 @@ mod tests {
 
     #[async_trait]
     impl Backend for Scripted {
-        async fn begin(&self, kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+        async fn begin(
+            &self,
+            kind: TransactionKind,
+            options: &BeginOptions,
+        ) -> TypeqlResult<Box<dyn BackendTransaction>> {
             if take(&self.0.locked) {
                 self.0.record("locked");
                 return Err(TypeqlError::from_server_codes(["TXN2"], "schema lock"));
             }
-            self.0.record(&format!("begin {kind}"));
+            let limits = [
+                ("within", options.timeout),
+                ("lock", options.schema_lock_timeout),
+            ]
+            .into_iter()
+            .filter_map(|(name, limit)| Some(format!(" {name} {}ms", limit?.as_millis())))
+            .collect::<String>();
+            self.0.record(&format!("begin {kind}{limits}"));
             Ok(Box::new(ScriptedTransaction(Arc::clone(&self.0))))
         }
 
@@ -623,14 +762,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_per_transaction_timeout_is_refused_and_not_ignored() {
+    async fn a_per_transaction_timeout_reaches_the_backend() {
         let (pool, script) = pool(Script::default());
-        let refused = pool
+        let tx = pool
             .begin_with(TransactionOptions::new(Snapshot).timeout(500))
             .await
-            .expect_err("refused");
-        assert_eq!(refused.error_code(), "TYPEQL_015");
-        assert!(script.events().is_empty());
+            .expect("begun");
+        assert_eq!(tx.kind(), TransactionKind::Write);
+        assert_eq!(script.events(), ["begin write within 500ms"]);
+    }
+
+    #[tokio::test]
+    async fn the_limits_a_transaction_is_begun_with_reach_the_backend_and_no_other() {
+        let (pool, script) = pool(Script::default());
+        let limits = BeginOptions::new()
+            .timeout(Duration::from_secs(2))
+            .schema_lock_timeout(Duration::from_millis(250));
+        let schema = pool
+            .begin_with_options(TransactionKind::Schema, &limits)
+            .await
+            .expect("begun");
+        discard(schema).await;
+        let plain = pool.begin(TransactionKind::Read).await.expect("begun");
+        discard(plain).await;
+        assert_eq!(
+            script.events(),
+            [
+                "begin schema within 2000ms lock 250ms",
+                "rollback",
+                "begin read",
+                "rollback"
+            ]
+        );
     }
 
     #[tokio::test]

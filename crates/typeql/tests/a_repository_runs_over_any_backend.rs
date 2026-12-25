@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use fundamental_core::model::typeql::Value;
 use fundamental_macros::Entity;
 use fundamental_typeql::{
-    Answer, Backend, BackendTransaction, Concept, Query, Row, TransactionKind, TypeqlError,
-    TypeqlPool, TypeqlResult,
+    Answer, Backend, BackendTransaction, BeginOptions, Concept, Query, Row, TransactionKind,
+    TypeqlError, TypeqlPool, TypeqlResult,
 };
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -41,7 +41,11 @@ struct MemoryTransaction {
 
 #[async_trait]
 impl Backend for Memory {
-    async fn begin(&self, _kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+    async fn begin(
+        &self,
+        _kind: TransactionKind,
+        _options: &BeginOptions,
+    ) -> TypeqlResult<Box<dyn BackendTransaction>> {
         Ok(Box::new(MemoryTransaction {
             committed: Arc::clone(&self.committed),
             seen: Arc::clone(&self.seen),

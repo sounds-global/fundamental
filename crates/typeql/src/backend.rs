@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 
-use crate::{BackendTransaction, TransactionKind, TypeqlResult};
+use crate::{BackendTransaction, BeginOptions, TransactionKind, TypeqlResult};
 
 /// One TypeDB database, as everything above it sees it: a place to open transactions.
 ///
@@ -16,12 +16,19 @@ use crate::{BackendTransaction, TransactionKind, TypeqlResult};
 /// put it in every signature that takes a pool.
 #[async_trait]
 pub trait Backend: Send + Sync + 'static {
-    /// Opens a transaction of `kind`.
+    /// Opens a transaction of `kind`, under the limits of `options`.
+    ///
+    /// A limit `options` leaves `None` is the backend's own. A backend that cannot honour a
+    /// limit it is given refuses the transaction; it never ignores the limit.
     ///
     /// # Errors
     /// A [`TypeqlError`](crate::TypeqlError) when the database cannot be reached, or the
     /// schema lock a `kind` needs is held.
-    async fn begin(&self, kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>>;
+    async fn begin(
+        &self,
+        kind: TransactionKind,
+        options: &BeginOptions,
+    ) -> TypeqlResult<Box<dyn BackendTransaction>>;
 
     /// Proves the database answers, with the cheapest round trip the engine has.
     ///

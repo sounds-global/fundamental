@@ -10,6 +10,13 @@ use fundamental_macros::Error;
 /// A server error is classified by its stable code (`CNT9`, `STC2`, …), never by its message.
 /// The codes a variant stands for are listed on it; a code with no variant of its own is
 /// [`Server`](Self::Server), which still carries it.
+///
+/// The server's own account of a refusal is kept in the variant's `detail` field, for code to
+/// read ([`server_detail`](Self::server_detail)). It can quote the value it refused, such as
+/// the address a unique violation is about, so it is in neither message of the error: the
+/// message a user reads is fixed text, and the developer message names the server's code
+/// alone. `Debug` prints every field, `detail` among them: this crate logs an error's `Debug`
+/// at `trace` only, and a caller that logs one says by its code what happened.
 #[derive(Debug, Error)]
 #[error_into(DatabaseError)]
 #[non_exhaustive]
@@ -22,7 +29,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_001",
         message = "That value is already in use.",
-        developer_message = "unique or key violation [{code}]: {detail}",
+        developer_message = "unique or key violation [{code}]",
         status = 409
     )]
     UniqueViolation {
@@ -37,7 +44,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_002",
         message = "A required value is missing, or there are too many of one.",
-        developer_message = "cardinality violation [{code}]: {detail}",
+        developer_message = "cardinality violation [{code}]",
         status = 400
     )]
     Cardinality {
@@ -52,7 +59,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_003",
         message = "A value is not one its field accepts.",
-        developer_message = "value constraint violation [{code}]: {detail}",
+        developer_message = "value constraint violation [{code}]",
         status = 400
     )]
     ValueConstraint {
@@ -66,7 +73,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_004",
         message = "A value is of the wrong type.",
-        developer_message = "value type mismatch [{code}]: {detail}",
+        developer_message = "value type mismatch [{code}]",
         status = 400
     )]
     TypeMismatch {
@@ -82,7 +89,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_005",
         message = "The change conflicted with another one. Try again.",
-        developer_message = "isolation conflict [{code}]: {detail}",
+        developer_message = "isolation conflict [{code}]",
         status = 409,
         retryable
     )]
@@ -99,7 +106,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_006",
         message = "The database took too long to answer.",
-        developer_message = "timeout [{code}]: {detail}",
+        developer_message = "timeout [{code}]",
         status = 503
     )]
     Timeout {
@@ -114,7 +121,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_007",
         message = "The database is busy changing its schema. Try again shortly.",
-        developer_message = "schema lock not acquired [{code}]: {detail}",
+        developer_message = "schema lock not acquired [{code}]",
         status = 503,
         retryable
     )]
@@ -159,7 +166,7 @@ pub enum TypeqlError {
     #[error(
         code = "TYPEQL_010",
         message = "Something went wrong while executing the query.",
-        developer_message = "TypeDB error [{code}]: {detail}",
+        developer_message = "TypeDB error [{code}]",
         status = 500
     )]
     Server {
@@ -391,6 +398,25 @@ impl TypeqlError {
             _ => None,
         }
     }
+
+    /// The server's own account of the refusal, for the variants that carry one.
+    ///
+    /// It can quote the value that was refused: read it in code, and keep it out of logs and
+    /// out of anything a user is shown.
+    #[must_use]
+    pub fn server_detail(&self) -> Option<&str> {
+        match self {
+            Self::UniqueViolation { detail, .. }
+            | Self::Cardinality { detail, .. }
+            | Self::ValueConstraint { detail, .. }
+            | Self::TypeMismatch { detail, .. }
+            | Self::Conflict { detail, .. }
+            | Self::Timeout { detail, .. }
+            | Self::SchemaLocked { detail, .. }
+            | Self::Server { detail, .. } => Some(detail),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +424,29 @@ mod tests {
     use fundamental_core::Error as _;
 
     use super::*;
+
+    #[test]
+    fn the_servers_account_is_in_the_detail_and_in_neither_message() {
+        let account = "key `ada@example.org` of `person-email` is taken";
+        for code in [
+            "CNT9", "CNT5", "CNT6", "DVL15", "STC2", "TXN1", "TXN2", "XYZ1",
+        ] {
+            let refused = TypeqlError::from_server_codes([code], account);
+            assert_eq!(refused.server_detail(), Some(account), "{code}");
+            let developer = refused.developer_message().unwrap_or_default();
+            assert!(!refused.display_message().contains("ada"), "{code}");
+            assert!(!developer.contains("ada"), "{code}: {developer}");
+            assert!(developer.contains(code), "{code}: {developer}");
+            assert!(!refused.to_string().contains("ada"), "{code}");
+            let flattened = DatabaseError::from(refused);
+            let developer = flattened.developer_message().unwrap_or_default();
+            assert!(!flattened.display_message().contains("ada"), "{code}");
+            assert!(!developer.contains("ada"), "{code}: {developer}");
+            assert!(!flattened.to_string().contains("ada"), "{code}");
+        }
+        let local = TypeqlError::NotFound { entity: "person" };
+        assert_eq!(local.server_detail(), None);
+    }
 
     fn classified(code: &'static str) -> TypeqlError {
         TypeqlError::from_server_codes([code], "detail")

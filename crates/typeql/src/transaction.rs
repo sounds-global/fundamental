@@ -1,6 +1,7 @@
 //! [`TypeqlTransaction`]: one open transaction.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use fundamental_core::model::typeql::OwnedField;
 use fundamental_core::model::{TypeqlDb, TypeqlEntity, TypeqlRelation};
@@ -11,6 +12,7 @@ use fundamental_db::{
 use tokio::sync::Mutex;
 use tracing::instrument;
 
+use crate::telemetry::Telemetry;
 use crate::{
     Answer, BackendTransaction, Query, TransactionKind, TypeqlError, TypeqlRelationRepository,
     TypeqlRepository, TypeqlResult, entity_ops, relation_ops,
@@ -33,15 +35,32 @@ pub struct TypeqlTransaction {
     /// Set when a query was refused as a conflict, so the retry loop sees it even when the
     /// closure flattened the error.
     conflicted: AtomicBool,
+    /// The spans and metrics of the pool that opened it.
+    telemetry: Telemetry,
+    /// When it was opened, for the duration its end is recorded with.
+    began: Instant,
 }
 
 impl TypeqlTransaction {
-    /// Wraps a transaction a backend opened.
+    /// Wraps a transaction a backend opened, observed by nothing.
+    #[cfg(test)]
     pub(crate) fn new(inner: Box<dyn BackendTransaction>, kind: TransactionKind) -> Self {
+        Self::observed(inner, kind, Telemetry::new())
+    }
+
+    /// Wraps a transaction a backend opened, observed by its pool's `telemetry`.
+    pub(crate) fn observed(
+        inner: Box<dyn BackendTransaction>,
+        kind: TransactionKind,
+        telemetry: Telemetry,
+    ) -> Self {
+        telemetry.began(kind);
         Self {
             inner: Mutex::new(inner),
             kind,
             conflicted: AtomicBool::new(false),
+            telemetry,
+            began: Instant::now(),
         }
     }
 
@@ -65,7 +84,7 @@ impl TypeqlTransaction {
         level = "debug",
         skip_all,
         fields(op = "query", kind = %self.kind, query = query.body(), bound = query.bindings().len()),
-        err(level = "debug", Debug)
+        err(level = "trace", Debug)
     )]
     pub async fn query(&self, query: &Query) -> TypeqlResult<Answer> {
         if let Some(name) = query.invalid_binding() {
@@ -73,7 +92,8 @@ impl TypeqlTransaction {
                 name: name.to_owned(),
             });
         }
-        let outcome = self.inner.lock().await.query(query).await;
+        let run = async { self.inner.lock().await.query(query).await };
+        let outcome = self.telemetry.query(query, run).await;
         if outcome.as_ref().is_err_and(TypeqlError::is_conflict) {
             self.conflicted.store(true, Ordering::Release);
         }
@@ -124,18 +144,25 @@ impl TypeqlTransaction {
     /// [`TypeqlError::Cardinality`] for a missing key or required value,
     /// [`TypeqlError::Conflict`] when another transaction committed a conflicting change
     /// first, or the backend's error.
-    #[instrument(level = "debug", skip_all, fields(op = "commit", kind = %self.kind), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip_all, fields(op = "commit", kind = %self.kind), err(level = "trace", Debug))]
     pub async fn commit(self) -> TypeqlResult<()> {
-        self.inner.into_inner().commit().await
+        let commit = self.inner.into_inner().commit();
+        let outcome = self.telemetry.step("commit", commit).await;
+        self.telemetry
+            .ended(self.kind, outcome.is_ok(), self.began.elapsed());
+        outcome
     }
 
     /// Discards what the transaction wrote, and ends it.
     ///
     /// # Errors
     /// The backend's error when it could not be told.
-    #[instrument(level = "debug", skip_all, fields(op = "rollback", kind = %self.kind), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip_all, fields(op = "rollback", kind = %self.kind), err(level = "trace", Debug))]
     pub async fn rollback(self) -> TypeqlResult<()> {
-        self.inner.into_inner().rollback().await
+        let rollback = self.inner.into_inner().rollback();
+        let outcome = self.telemetry.step("rollback", rollback).await;
+        self.telemetry.ended(self.kind, false, self.began.elapsed());
+        outcome
     }
 }
 

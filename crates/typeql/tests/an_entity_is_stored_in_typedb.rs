@@ -3,6 +3,7 @@
 //! The cases are the ones every backend owes a repository; this binary runs them on a
 //! database of its own in the pinned container.
 
+mod operations;
 mod support;
 
 use fundamental_test_containers::typeql::{TypedbServer, TypeqlDatabase};

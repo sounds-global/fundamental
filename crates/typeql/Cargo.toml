@@ -19,13 +19,17 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 fundamental_db.workspace = true
 fundamental_core = { workspace = true, features = ["chrono"] }
+fundamental_config.workspace = true
 fundamental_macros.workspace = true
+fundamental_secrets.workspace = true
 typedb-driver.workspace = true
 typeql.workspace = true
 blake3.workspace = true
+arc-swap.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 futures.workspace = true
+prometheus.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
@@ -38,6 +42,8 @@ test-support = ["fundamental_db/ephemeral"]
 fundamental_typeql = { path = ".", features = ["test-support"] }
 fundamental_test_containers = { workspace = true, features = ["typeql"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+toml.workspace = true
+tracing-test = { workspace = true, features = ["no-env-filter"] }
 typeql.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 tempfile.workspace = true

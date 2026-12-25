@@ -306,7 +306,7 @@ mod tests {
     use fundamental_core::Error as _;
 
     use super::*;
-    use crate::{Answer, Backend, BackendTransaction, Concept, TypeqlResult};
+    use crate::{Answer, Backend, BackendTransaction, BeginOptions, Concept, TypeqlResult};
 
     /// A database whose ledger holds `applied`, and whose schema lock is `locked`.
     #[derive(Default)]
@@ -320,7 +320,11 @@ mod tests {
 
     #[async_trait]
     impl Backend for Ledgered {
-        async fn begin(&self, kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+        async fn begin(
+            &self,
+            kind: TransactionKind,
+            _options: &BeginOptions,
+        ) -> TypeqlResult<Box<dyn BackendTransaction>> {
             self.begun.lock().expect("begun").push(kind);
             if kind == TransactionKind::Schema && self.locked {
                 return Err(TypeqlError::from_server_codes(["TXN2"], "schema lock"));

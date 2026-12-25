@@ -3,11 +3,15 @@
 //! The only module of this crate that names `typedb_driver`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use fundamental_core::model::typeql::Value;
+use fundamental_core::secrets::SecretString;
 use futures::TryStreamExt as _;
-use tracing::{debug, instrument, warn};
+use tokio::time::{Instant, sleep};
+use tracing::{debug, info, instrument, warn};
 use typedb_driver::answer::{ConceptDocument, ConceptRow, QueryAnswer};
 use typedb_driver::concept::value::TimeZone;
 use typedb_driver::concept::{Concept as DriverConcept, Value as DriverValue};
@@ -18,18 +22,33 @@ use typedb_driver::{
 };
 
 use crate::{
-    Answer, Backend, BackendTransaction, Concept, Query, Row, TransactionKind, TypeqlConfig,
-    TypeqlError, TypeqlResult, TypeqlTls,
+    Answer, Backend, BackendTransaction, BeginOptions, Concept, Query, Row, TransactionKind,
+    TypeqlConfig, TypeqlError, TypeqlResult, TypeqlTls,
 };
+
+/// How long a rotation waits for the work still running on the replaced connection.
+const DRAIN_BUDGET: Duration = Duration::from_secs(30);
+
+/// How often the drain looks again.
+const DRAIN_POLL: Duration = Duration::from_millis(100);
 
 /// One TypeDB database, reached through the official driver over gRPC.
 ///
-/// Cheap to clone: every clone shares the one connection, which the driver multiplexes.
+/// Cheap to clone: every clone shares the one connection, which the driver multiplexes. The
+/// connection is replaceable under every clone: [`rotate_credentials`](Self::rotate_credentials)
+/// reconnects as another user, and the transactions open at that moment finish on the
+/// connection they began on.
 #[derive(Clone)]
 pub struct DriverBackend {
-    driver: Arc<TypeDBDriver>,
+    /// Swapped whole on a rotation: the driver signs in again with the credentials it was
+    /// built with, so a new credential needs a new driver.
+    driver: Arc<ArcSwap<TypeDBDriver>>,
     database: String,
     options: TransactionOptions,
+    /// Where a rotation reconnects to.
+    address: String,
+    tls: TypeqlTls,
+    request_timeout: Duration,
 }
 
 impl DriverBackend {
@@ -47,17 +66,8 @@ impl DriverBackend {
                 reason: "a username and a password are required".to_owned(),
             });
         };
-        let addresses = Addresses::try_from_address_str(&config.address).map_err(|error| {
-            TypeqlError::Config {
-                reason: format!("the address cannot be read: {error}"),
-            }
-        })?;
-        let options =
-            DriverOptions::new(tls_of(&config.tls)?).request_timeout(config.request_timeout);
-        let credentials = Credentials::new(username.expose(), password.expose());
-        let driver = TypeDBDriver::new(addresses, credentials, options)
-            .await
-            .map_err(classify)?;
+        let endpoint = (config.address.as_str(), &config.tls, config.request_timeout);
+        let driver = open(endpoint, username, password).await?;
         debug!("connected to TypeDB");
 
         let mut options = TransactionOptions::new();
@@ -68,10 +78,74 @@ impl DriverBackend {
             options = options.schema_lock_acquire_timeout(timeout);
         }
         Ok(Self {
-            driver: Arc::new(driver),
+            driver: Arc::new(ArcSwap::from_pointee(driver)),
             database: config.database.clone(),
             options,
+            address: config.address.clone(),
+            tls: config.tls.clone(),
+            request_timeout: config.request_timeout,
         })
+    }
+
+    /// Reconnects as `username`, and moves every clone of this backend onto the new
+    /// connection.
+    ///
+    /// The new connection is opened and asked for the database first; only one that answers
+    /// replaces the old. A transaction open on the old connection finishes there: the
+    /// rotation waits for those, up to thirty seconds, then closes the old connection, so the
+    /// credential it replaced can be revoked once this returns.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Connection`] when the server does not answer or refuses the new
+    /// credentials, [`TypeqlError::Config`] when they cannot see the database. Either way the
+    /// old connection stays in use.
+    #[instrument(level = "debug", skip_all, fields(op = "rotate", database = %self.database), err(level = "trace", Debug))]
+    pub async fn rotate_credentials(
+        &self,
+        username: &SecretString,
+        password: &SecretString,
+    ) -> TypeqlResult<()> {
+        let endpoint = (self.address.as_str(), &self.tls, self.request_timeout);
+        let fresh = open(endpoint, username, password).await?;
+        database_exists(&fresh, &self.database).await?;
+        let replaced = self.driver.swap(Arc::new(fresh));
+        info!(
+            database = %self.database,
+            "TypeDB connection reconnected and swapped after credential rotation"
+        );
+        drain(replaced, &self.database).await;
+        Ok(())
+    }
+
+    /// Creates the user `username` on the server. Only an administrator may.
+    ///
+    /// # Errors
+    /// A [`TypeqlError`] when the server refuses, as it does a name already taken.
+    #[instrument(level = "debug", skip_all, err(level = "trace", Debug))]
+    pub async fn create_user(&self, username: &str, password: &SecretString) -> TypeqlResult<()> {
+        let driver = self.driver.load_full();
+        driver
+            .users()
+            .create(username, password.expose().as_str())
+            .await
+            .map_err(classify)
+    }
+
+    /// Deletes the user `username`. Only an administrator may.
+    ///
+    /// # Errors
+    /// [`TypeqlError::Config`] when there is no such user, or a [`TypeqlError`] when the
+    /// server refuses.
+    #[instrument(level = "debug", skip_all, err(level = "trace", Debug))]
+    pub async fn delete_user(&self, username: &str) -> TypeqlResult<()> {
+        let driver = self.driver.load_full();
+        let user = driver.users().get(username).await.map_err(classify)?;
+        match user {
+            Some(user) => user.delete().await.map_err(classify),
+            None => Err(TypeqlError::Config {
+                reason: "no such user to delete".to_owned(),
+            }),
+        }
     }
 
     /// The database this backend opens transactions on.
@@ -84,18 +158,20 @@ impl DriverBackend {
     ///
     /// # Errors
     /// A [`TypeqlError`] when the server refuses, as it does a name already taken.
-    #[instrument(level = "debug", skip(self), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip(self), err(level = "trace", Debug))]
     pub async fn create_database(&self, name: &str) -> TypeqlResult<()> {
-        self.driver.databases().create(name).await.map_err(classify)
+        let driver = self.driver.load_full();
+        driver.databases().create(name).await.map_err(classify)
     }
 
     /// Deletes the database `name` and everything in it.
     ///
     /// # Errors
     /// A [`TypeqlError`] when there is no such database, or the server refuses.
-    #[instrument(level = "debug", skip(self), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip(self), err(level = "trace", Debug))]
     pub async fn drop_database(&self, name: &str) -> TypeqlResult<()> {
-        let database = self.driver.databases().get(name).await.map_err(classify)?;
+        let driver = self.driver.load_full();
+        let database = driver.databases().get(name).await.map_err(classify)?;
         database.delete().await.map_err(classify)
     }
 
@@ -103,9 +179,10 @@ impl DriverBackend {
     ///
     /// # Errors
     /// A [`TypeqlError`] when the server cannot be asked.
-    #[instrument(level = "debug", skip(self), err(level = "debug", Debug))]
+    #[instrument(level = "debug", skip(self), err(level = "trace", Debug))]
     pub async fn database_names(&self) -> TypeqlResult<Vec<String>> {
-        let databases = self.driver.databases().all().await.map_err(classify)?;
+        let driver = self.driver.load_full();
+        let databases = driver.databases().all().await.map_err(classify)?;
         Ok(databases
             .iter()
             .map(|database| database.name().to_owned())
@@ -117,46 +194,49 @@ impl std::fmt::Debug for DriverBackend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DriverBackend")
             .field("database", &self.database)
-            .field("open", &self.driver.is_open())
+            .field("open", &self.driver.load().is_open())
             .finish_non_exhaustive()
     }
 }
 
 #[async_trait]
 impl Backend for DriverBackend {
-    async fn begin(&self, kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+    async fn begin(
+        &self,
+        kind: TransactionKind,
+        options: &BeginOptions,
+    ) -> TypeqlResult<Box<dyn BackendTransaction>> {
         let kind = match kind {
             TransactionKind::Read => TransactionType::Read,
             TransactionKind::Write => TransactionType::Write,
             TransactionKind::Schema => TransactionType::Schema,
         };
-        let transaction = self
-            .driver
-            .transaction_with_options(&self.database, kind, self.options)
+        let mut limits = self.options;
+        if let Some(timeout) = options.timeout {
+            limits = limits.transaction_timeout(timeout);
+        }
+        if let Some(timeout) = options.schema_lock_timeout {
+            limits = limits.schema_lock_acquire_timeout(timeout);
+        }
+        let driver = self.driver.load_full();
+        let transaction = driver
+            .transaction_with_options(&self.database, kind, limits)
             .await
             .map_err(classify)?;
-        Ok(Box::new(DriverTransaction { transaction }))
+        Ok(Box::new(DriverTransaction {
+            transaction,
+            _driver: driver,
+        }))
     }
 
     async fn ping(&self) -> TypeqlResult<()> {
-        let exists = self
-            .driver
-            .databases()
-            .contains(self.database.as_str())
-            .await
-            .map_err(classify)?;
-        if exists {
-            Ok(())
-        } else {
-            Err(TypeqlError::Config {
-                reason: format!("the database `{}` does not exist", self.database),
-            })
-        }
+        database_exists(&self.driver.load_full(), &self.database).await
     }
 
     async fn schema(&self) -> TypeqlResult<String> {
         let database = self
             .driver
+            .load_full()
             .databases()
             .get(self.database.as_str())
             .await
@@ -165,7 +245,7 @@ impl Backend for DriverBackend {
     }
 
     async fn close(&self) {
-        if let Err(error) = self.driver.force_close() {
+        if let Err(error) = self.driver.load().force_close() {
             warn!(%error, database = %self.database, "closing the TypeDB connection failed");
         }
     }
@@ -174,6 +254,10 @@ impl Backend for DriverBackend {
 /// One transaction of the driver.
 struct DriverTransaction {
     transaction: Transaction,
+    /// The connection the transaction began on, kept open until it ends: a rotation swaps
+    /// the backend's connection, and dropping a driver closes what runs on it. Declared
+    /// after the transaction, so it is dropped after it.
+    _driver: Arc<TypeDBDriver>,
 }
 
 #[async_trait]
@@ -219,6 +303,80 @@ impl BackendTransaction for DriverTransaction {
         }
         self.transaction.rollback().await.map_err(classify)?;
         self.transaction.close().await.map_err(classify)
+    }
+}
+
+/// A connection to the server at `endpoint` (its address, its TLS posture and the time a
+/// request may take), signed in as `username`.
+async fn open(
+    endpoint: (&str, &TypeqlTls, Duration),
+    username: &SecretString,
+    password: &SecretString,
+) -> TypeqlResult<TypeDBDriver> {
+    let (address, tls, request_timeout) = endpoint;
+    let addresses =
+        Addresses::try_from_address_str(address).map_err(|error| TypeqlError::Config {
+            reason: format!("the address cannot be read: {error}"),
+        })?;
+    let options = DriverOptions::new(tls_of(tls)?).request_timeout(request_timeout);
+    let credentials = Credentials::new(username.expose(), password.expose());
+    TypeDBDriver::new(addresses, credentials, options)
+        .await
+        .map_err(classify)
+}
+
+/// Asks `driver` whether `database` exists: one authenticated round trip.
+async fn database_exists(driver: &TypeDBDriver, database: &str) -> TypeqlResult<()> {
+    let exists = driver
+        .databases()
+        .contains(database)
+        .await
+        .map_err(classify)?;
+    if exists {
+        Ok(())
+    } else {
+        Err(TypeqlError::Config {
+            reason: format!("the database `{database}` does not exist"),
+        })
+    }
+}
+
+/// Waits for the work still running on `replaced`, then closes it.
+///
+/// Each transaction, and each request in flight, holds the connection it began on, so the
+/// count of holders is the work left. Past [`DRAIN_BUDGET`] the connection is closed under
+/// whatever is left: its credential is about to be revoked anyway.
+async fn drain(replaced: Arc<TypeDBDriver>, database: &str) {
+    let in_use = holders_after_budget(&replaced).await;
+    if in_use > 0 {
+        warn!(
+            database = %database,
+            budget_secs = DRAIN_BUDGET.as_secs(),
+            in_use,
+            "work on the replaced credential was still running when the drain ended; its \
+             connection is closed under it"
+        );
+    }
+    close_replaced(&replaced, database);
+}
+
+/// Closes a connection a rotation replaced. A failure is logged: nothing runs on it any more.
+fn close_replaced(replaced: &TypeDBDriver, database: &str) {
+    if let Err(error) = replaced.force_close() {
+        warn!(%error, database = %database, "closing the replaced TypeDB connection failed");
+    }
+}
+
+/// How many transactions and requests still hold `replaced` once none does or
+/// [`DRAIN_BUDGET`] has passed, whichever comes first.
+async fn holders_after_budget(replaced: &Arc<TypeDBDriver>) -> usize {
+    let deadline = Instant::now() + DRAIN_BUDGET;
+    loop {
+        let holders = Arc::strong_count(replaced).saturating_sub(1);
+        if holders == 0 || Instant::now() >= deadline {
+            return holders;
+        }
+        sleep(DRAIN_POLL).await;
     }
 }
 

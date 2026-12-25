@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use fundamental_config::settings::{TlsPosture, TypeqlSettings};
+use fundamental_core::Environment;
 use fundamental_core::secrets::SecretString;
 
 use crate::{ConflictRetry, TypeqlTls};
@@ -52,6 +54,9 @@ pub struct TypeqlConfig {
 
     /// How a conflicting transaction is run again.
     pub retry: ConflictRetry,
+
+    /// The elapsed time above which a query is also recorded as slow. One second unless set.
+    pub slow_query_threshold: Duration,
 }
 
 impl TypeqlConfig {
@@ -69,7 +74,44 @@ impl TypeqlConfig {
             transaction_timeout: None,
             schema_lock_timeout: None,
             retry: ConflictRetry::default(),
+            slow_query_threshold: Duration::from_secs(1),
         }
+    }
+
+    /// Builds a configuration from `fundamental_config` settings.
+    ///
+    /// The database comes from the connection, not the model, so a model is portable across
+    /// databases. The credentials are the settings' own; a leased credential is set over them
+    /// by [`TypeqlConnections`](crate::TypeqlConnections).
+    ///
+    /// Encryption follows the declared posture. `enabled` verifies the server against the CA
+    /// certificate the settings name, or the system's trust roots. `terminated_upstream`
+    /// speaks plain text to the proxy that was declared to encrypt. `disabled` is honoured
+    /// only in a debug build, in an environment that allows it; anywhere else the connection
+    /// is encrypted all the same.
+    #[must_use]
+    pub fn from_settings(settings: &TypeqlSettings, environment: Environment) -> Self {
+        let mut config = Self::new(settings.address.clone(), settings.database.clone());
+        config.username = settings.username.clone().map(SecretString::new);
+        config.password = settings
+            .password
+            .expose()
+            .map(|password| SecretString::new(password.clone()));
+        config.tls = match settings.tls {
+            TlsPosture::TerminatedUpstream => TypeqlTls::Disabled,
+            TlsPosture::Disabled if plain_text_allowed(environment) => TypeqlTls::Disabled,
+            TlsPosture::Enabled | TlsPosture::Disabled => settings
+                .tls_ca_cert_path
+                .as_deref()
+                .map_or(TypeqlTls::SystemRoots, |path| {
+                    TypeqlTls::RootCa(path.into())
+                }),
+        };
+        config.request_timeout = Duration::from_secs(settings.request_timeout_secs);
+        config.transaction_timeout = settings.transaction_timeout_secs.map(Duration::from_secs);
+        config.schema_lock_timeout = settings.schema_lock_timeout_secs.map(Duration::from_secs);
+        config.slow_query_threshold = Duration::from_millis(settings.slow_query_threshold_ms);
+        config
     }
 
     /// The same as [`new`](Self::new), unencrypted: for a server on this machine only.
@@ -153,6 +195,19 @@ impl TypeqlConfig {
         self.retry = retry;
         self
     }
+
+    /// Sets the elapsed time above which a query is also recorded as slow.
+    #[must_use]
+    pub const fn slow_query_threshold(mut self, threshold: Duration) -> Self {
+        self.slow_query_threshold = threshold;
+        self
+    }
+}
+
+/// Whether a connection declared unencrypted may be: only in a debug build, in an environment
+/// that allows it. A release build never honours it.
+const fn plain_text_allowed(environment: Environment) -> bool {
+    cfg!(debug_assertions) && environment.allows_insecure_tls()
 }
 
 #[cfg(test)]
@@ -199,6 +254,58 @@ mod tests {
     }
 
     #[test]
+    fn settings_become_a_configuration_with_their_credentials_and_limits() {
+        let settings: TypeqlSettings = toml::from_str(
+            "address = \"typedb.internal:1729\"\ndatabase = \"library\"\ntls = \"enabled\"\n\
+             username = \"app\"\npassword = \"pw-123\"\nrequest_timeout_secs = 5\n\
+             transaction_timeout_secs = 60\nschema_lock_timeout_secs = 2\n\
+             slow_query_threshold_ms = 250\n",
+        )
+        .expect("settings");
+        let config = TypeqlConfig::from_settings(&settings, Environment::Production);
+        assert_eq!(config.address, "typedb.internal:1729");
+        assert_eq!(config.database, "library");
+        assert!(config.has_credentials());
+        assert_eq!(config.tls, TypeqlTls::SystemRoots);
+        assert_eq!(config.request_timeout, Duration::from_secs(5));
+        assert_eq!(config.transaction_timeout, Some(Duration::from_secs(60)));
+        assert_eq!(config.schema_lock_timeout, Some(Duration::from_secs(2)));
+        assert_eq!(config.slow_query_threshold, Duration::from_millis(250));
+        assert!(!format!("{config:?}").contains("pw-123"));
+    }
+
+    #[test]
+    fn a_named_ca_certificate_is_what_the_server_is_verified_against() {
+        let settings = TypeqlSettings {
+            tls: TlsPosture::Enabled,
+            tls_ca_cert_path: Some("/etc/ca.pem".to_owned()),
+            ..TypeqlSettings::default()
+        };
+        let config = TypeqlConfig::from_settings(&settings, Environment::Production);
+        assert_eq!(config.tls, TypeqlTls::RootCa(PathBuf::from("/etc/ca.pem")));
+    }
+
+    #[test]
+    fn a_connection_declared_unencrypted_is_encrypted_all_the_same_when_deployed() {
+        let settings = TypeqlSettings::default();
+        assert_eq!(settings.tls, TlsPosture::Disabled);
+        let deployed = TypeqlConfig::from_settings(&settings, Environment::Production);
+        assert!(deployed.is_tls_enabled());
+        let local = TypeqlConfig::from_settings(&settings, Environment::Development);
+        assert_eq!(local.is_tls_enabled(), !cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn a_proxy_declared_to_encrypt_is_spoken_to_in_plain_text() {
+        let settings = TypeqlSettings {
+            tls: TlsPosture::TerminatedUpstream,
+            ..TypeqlSettings::default()
+        };
+        let config = TypeqlConfig::from_settings(&settings, Environment::Production);
+        assert_eq!(config.tls, TypeqlTls::Disabled);
+    }
+
+    #[test]
     fn every_setter_reaches_its_field() {
         let config = TypeqlConfig::new("db:1729", "library")
             .database("archive")
@@ -206,7 +313,9 @@ mod tests {
             .request_timeout(Duration::from_secs(5))
             .transaction_timeout(Duration::from_secs(60))
             .schema_lock_timeout(Duration::from_secs(2))
+            .slow_query_threshold(Duration::from_millis(100))
             .with_retry(ConflictRetry::never());
+        assert_eq!(config.slow_query_threshold, Duration::from_millis(100));
         assert_eq!(config.database, "archive");
         assert_eq!(config.tls, TypeqlTls::Disabled);
         assert_eq!(config.request_timeout, Duration::from_secs(5));

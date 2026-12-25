@@ -1,5 +1,6 @@
 //! [`TypeqlDefinition`]: several models defined together, in an order TypeDB accepts.
 
+use fundamental_core::Error as _;
 use fundamental_core::model::typeql::{AttributeType, check_label};
 use fundamental_core::model::{TypeqlEntity, TypeqlRelation};
 use tracing::{debug, instrument, warn};
@@ -143,7 +144,7 @@ impl TypeqlDefinition {
         level = "debug",
         skip(self),
         fields(op = "define_schema", relations = self.relations.len(), entities = self.entities.len()),
-        err(level = "debug", Debug)
+        err(level = "trace", Debug)
     )]
     pub async fn define(self) -> TypeqlResult<()> {
         let Some(query) = self.query()? else {
@@ -155,7 +156,12 @@ impl TypeqlDefinition {
             Ok(_) => tx.commit().await,
             Err(error) => {
                 if let Err(rollback) = tx.rollback().await {
-                    warn!(error = ?rollback, "rollback after a refused definition failed");
+                    // By its codes: the server's own account can quote a value.
+                    warn!(
+                        code = rollback.error_code(),
+                        server_code = rollback.server_code(),
+                        "rollback after a refused definition failed"
+                    );
                 }
                 Err(error)
             }
@@ -170,7 +176,7 @@ mod tests {
     use fundamental_macros::{Entity, Relation};
 
     use super::*;
-    use crate::{Backend, BackendTransaction};
+    use crate::{Backend, BackendTransaction, BeginOptions};
 
     #[derive(Entity)]
     #[entity(plays(Employment::employee, Employment::witnesses))]
@@ -203,7 +209,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Backend for Unreached {
-        async fn begin(&self, _kind: TransactionKind) -> TypeqlResult<Box<dyn BackendTransaction>> {
+        async fn begin(
+            &self,
+            _kind: TransactionKind,
+            _options: &BeginOptions,
+        ) -> TypeqlResult<Box<dyn BackendTransaction>> {
             Err(TypeqlError::UnexpectedAnswer {
                 expected: "no transaction",
             })

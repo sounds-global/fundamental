@@ -67,6 +67,22 @@
 //! [`TypeqlError`] classifies a server refusal by its stable code: a taken key is
 //! [`UniqueViolation`](TypeqlError::UniqueViolation), a conflict with a concurrent commit is
 //! [`Conflict`](TypeqlError::Conflict), which [`TypeqlPool::transaction`] waits out.
+//!
+//! The server's own account of a refusal can quote the value it refused, so it is kept in the
+//! error's `detail` field and nowhere else: not in the message a user reads, not in the
+//! developer message, and in no log event above `trace`.
+//!
+//! # Operations
+//!
+//! [`TypeqlConnections`] holds one pool per named connection and routes a model to the pool
+//! of its `DOMAIN`; a pool on a leased credential is reconnected under every handle when the
+//! lease rotates. A pool records what is done through it to a
+//! [`DatabaseMetrics`](fundamental_db::DatabaseMetrics) collector ([`PrometheusMetrics`],
+//! [`TypeqlMetrics`]), logs a query slower than
+//! [`slow_query_threshold`](TypeqlConfig::slow_query_threshold) with its TypeQL text and never
+//! its bound values, and runs each query and each begin, commit and rollback in a span
+//! ([`create_query_span`], [`create_transaction_span`]). All of it sits above the backend
+//! seam, so every engine is observed the same way.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -76,16 +92,22 @@
 mod answer;
 mod backend;
 mod backend_transaction;
+mod begin_options;
 mod concept;
 mod config;
 mod conflict_retry;
+mod connections;
 mod definition;
 mod driver_backend;
 mod entity_ops;
 mod error;
+mod metrics;
 pub mod migration;
+mod otel;
 mod pool;
+mod prometheus_metrics;
 mod query;
+mod query_operation;
 mod relation_ops;
 mod relation_players;
 mod relation_repository;
@@ -93,6 +115,7 @@ mod repository;
 mod result;
 mod row;
 mod snapshot;
+mod telemetry;
 // `debug_assertions` too: a fixture's defaults never reach a release build.
 #[cfg(all(feature = "test-support", debug_assertions))]
 pub mod test_support;
@@ -103,13 +126,18 @@ mod typeql_tls;
 pub use answer::Answer;
 pub use backend::Backend;
 pub use backend_transaction::BackendTransaction;
+pub use begin_options::BeginOptions;
 pub use concept::Concept;
 pub use config::TypeqlConfig;
 pub use conflict_retry::ConflictRetry;
+pub use connections::TypeqlConnections;
 pub use definition::TypeqlDefinition;
 pub use driver_backend::DriverBackend;
 pub use error::TypeqlError;
+pub use metrics::TypeqlMetrics;
+pub use otel::{create_query_span, create_transaction_span, record_outcome};
 pub use pool::TypeqlPool;
+pub use prometheus_metrics::PrometheusMetrics;
 pub use query::Query;
 pub use relation_players::RelationPlayers;
 pub use relation_repository::TypeqlRelationRepository;
