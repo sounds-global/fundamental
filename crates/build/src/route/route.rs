@@ -8,6 +8,10 @@ use super::RouteKind;
 /// A single page route discovered from the filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is one independent fact read from the page file"
+)]
 pub struct Route {
     /// The URL pattern, e.g. `/`, `/about`, `/users/{id}`, `/blog/{*slug}`.
     pub url_path: String,
@@ -33,4 +37,10 @@ pub struct Route {
     pub policy_chain: Vec<PathBuf>,
     /// The `loader.rs` whose `load` serves this page (only an `index.rs` has one).
     pub loader: Option<PathBuf>,
+    /// Whether the page exports a public `static_params` function: the addresses a static
+    /// export writes it at.
+    pub lists_static_params: bool,
+    /// Whether the page exports a public `STATIC_EXPORT` constant: whether a static export
+    /// writes it.
+    pub declares_static_export: bool,
 }

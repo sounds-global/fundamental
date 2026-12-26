@@ -243,6 +243,15 @@ pub enum AppError {
         #[source]
         source: AnyError,
     },
+
+    /// The app was asked for a static export and runs no web surface as it is configured.
+    #[error(
+        code = "SERVE_018",
+        message = "the app runs no web surface, so it has no pages to export",
+        status = 500,
+        retryable = false
+    )]
+    NothingToExport,
 }
 
 #[cfg(test)]

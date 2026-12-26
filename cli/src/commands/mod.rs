@@ -5,6 +5,7 @@ pub(super) mod authz;
 pub(super) mod bench;
 pub(super) mod build;
 pub(super) mod dev;
+pub(super) mod export;
 pub(super) mod external;
 pub(super) mod generate;
 pub(super) mod keys;
@@ -29,6 +30,7 @@ use crate::commands::authz::AuthzArgs;
 use crate::commands::bench::BenchArgs;
 use crate::commands::build::BuildArgs;
 use crate::commands::dev::DevArgs;
+use crate::commands::export::ExportArgs;
 use crate::commands::generate::GenerateArgs;
 use crate::commands::keys::KeysArgs;
 use crate::commands::local::LocalArgs;
@@ -87,6 +89,9 @@ pub enum Command {
 
     /// Build an app and pack what it runs from into one verifiable package (a tar.zst)
     Package(PackageArgs),
+
+    /// Write a web app as a static site: every page as a file, with its bundle and assets
+    Export(ExportArgs),
 
     /// Run an app, rebuilding and live-reloading on every change
     #[command(visible_alias = "d")]

@@ -765,6 +765,14 @@ pub(crate) enum CliError {
     )]
     CommandFailed { code: i32 },
 
+    /// The app's binary refused a `fun export`: its own log names the page and why.
+    #[error(
+        code = "CLI_133",
+        message = "the app could not be exported (its binary exited with code {code})",
+        status = 500
+    )]
+    ExportFailed { code: i32 },
+
     /// `cargo metadata` started but could not say where the workspace builds: it exited
     /// non-zero (`reason` holds its standard error), answered something that is not JSON (the
     /// `serde_json` error is the cause), or named no `target_directory`.

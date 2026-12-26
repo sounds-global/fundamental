@@ -1,4 +1,6 @@
+use std::any::{Any, TypeId, type_name};
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use fundamental_core::AnyError;
@@ -22,8 +24,15 @@ use crate::segment_stage::SegmentStage;
 use crate::streamed_handler::StreamedHandler;
 use crate::streaming_response_handler::StreamingResponseHandler;
 use crate::{
-    BodyPolicy, Method, PathParams, RequestBodyStream, ServerError, StreamBounds, StreamedResponse,
+    BodyPolicy, Method, PathParams, RequestBodyStream, ServerError, StaticExportError,
+    StaticParams, StreamBounds, StreamedResponse,
 };
+
+/// The addresses of a page a static export writes, listed over the router's state.
+type StaticListing = Pin<Box<dyn Future<Output = Result<Vec<StaticParams>, AnyError>> + Send>>;
+
+/// How a route lists them, its own state type erased.
+type StaticLister<S> = Arc<dyn Fn(&S) -> StaticListing + Send + Sync>;
 
 /// A single route: a method, a path template, the handler that serves it, and its middleware chain.
 #[expect(clippy::struct_excessive_bools, reason = "readability baseline")]
@@ -48,6 +57,10 @@ pub struct Route<S> {
     skips_segments: bool,
     /// The origin set this route answers across origins, reading no credential.
     cross_origin: Option<&'static str>,
+    /// How a static export lists the addresses of this page, when it says.
+    static_lister: Option<StaticLister<S>>,
+    /// Whether a static export writes this page.
+    static_export: bool,
 }
 
 impl<S> Route<S>
@@ -80,6 +93,8 @@ where
             reads_body: false,
             skips_segments: false,
             cross_origin: None,
+            static_lister: None,
+            static_export: true,
         }
     }
 
@@ -448,6 +463,70 @@ where
         self
     }
 
+    /// Lists the addresses of this page a [`StaticExport`](crate::StaticExport) writes: one
+    /// [`StaticParams`] for each, the values its template captures in path order.
+    ///
+    /// A page whose template captures part of its address has no address of its own, so an
+    /// export of a router holding one that lists none is refused. `list` is handed the
+    /// router's state, or nothing when it takes `()`; a generated registration passes the
+    /// `static_params` function a page file exports.
+    ///
+    /// ```
+    /// # extern crate fundamental_server;
+    /// # extern crate fundamental_core;
+    /// use fundamental_core::AnyError;
+    /// use fundamental_server::{HttpContext, Route};
+    ///
+    /// #[derive(Clone)]
+    /// struct Docs {
+    ///     items: Vec<String>,
+    /// }
+    ///
+    /// let route = Route::html("/items/{name}", |ctx: HttpContext<Docs>| async move {
+    ///     Ok::<_, AnyError>(ctx.params().require("name")?.to_owned())
+    /// })
+    /// .static_params(|docs: Docs| async move { Ok::<_, AnyError>(docs.items) });
+    /// # let _ = route;
+    /// ```
+    #[must_use]
+    pub fn static_params<T, P, F, Fut>(mut self, list: F) -> Self
+    where
+        S: Clone,
+        T: Any + Send,
+        P: Into<StaticParams>,
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<P>, AnyError>> + Send + 'static,
+    {
+        self.static_lister = Some(Arc::new(move |state: &S| match handed::<S, T>(state) {
+            Some(state) => listing_of(list(state)),
+            None => Box::pin(async {
+                Err(AnyError::new(StaticExportError::StateMismatch {
+                    expected: type_name::<T>(),
+                    served: type_name::<S>(),
+                }))
+            }),
+        }));
+        self
+    }
+
+    /// The addresses this page lists for a static export over `state`, when it lists any.
+    pub(crate) fn list_static_params(&self, state: &S) -> Option<StaticListing> {
+        self.static_lister.as_ref().map(|list| list(state))
+    }
+
+    /// Says whether a [`StaticExport`](crate::StaticExport) writes this page; `false` leaves it
+    /// out, as a page shown only to a signed-in reader must be.
+    #[must_use]
+    pub fn static_export(mut self, exported: bool) -> Self {
+        self.static_export = exported;
+        self
+    }
+
+    /// Whether a static export writes this page.
+    pub(crate) fn is_exported(&self) -> bool {
+        self.static_export
+    }
+
     /// The origin set this route answers across origins, when it declared one.
     pub(crate) fn cross_origin_set(&self) -> Option<&'static str> {
         self.cross_origin
@@ -505,6 +584,12 @@ where
             reads_body: self.reads_body,
             skips_segments: self.skips_segments,
             cross_origin: self.cross_origin,
+            static_lister: self.static_lister.map(|list| {
+                let projected: StaticLister<Outer> =
+                    Arc::new(move |outer: &Outer| list(&S::from_ref(outer)));
+                projected
+            }),
+            static_export: self.static_export,
         }
     }
 
@@ -577,6 +662,30 @@ where
         )
         .await
     }
+}
+
+/// What a lister that takes a `T` is handed over `state`: nothing when it takes `()`, the state
+/// when it takes the state's type, and `None` for any other type.
+fn handed<S, T>(state: &S) -> Option<T>
+where
+    S: Clone + Send + 'static,
+    T: Any + Send,
+{
+    let handed: Box<dyn Any + Send> = if TypeId::of::<T>() == TypeId::of::<()>() {
+        Box::new(())
+    } else {
+        Box::new(state.clone())
+    };
+    handed.downcast::<T>().ok().map(|state| *state)
+}
+
+/// `listing`, each value it lists as the [`StaticParams`] of one address.
+fn listing_of<P, Fut>(listing: Fut) -> StaticListing
+where
+    P: Into<StaticParams>,
+    Fut: Future<Output = Result<Vec<P>, AnyError>> + Send + 'static,
+{
+    Box::pin(async move { Ok(listing.await?.into_iter().map(Into::into).collect()) })
 }
 
 /// The input source an `#[action]` route reads from: the query for `GET`/`DELETE`, else the body.

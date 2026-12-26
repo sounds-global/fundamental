@@ -26,6 +26,7 @@ mod route_tree;
 mod slot_wrap;
 mod slug_resolve;
 mod special_kind;
+mod static_export_resolve;
 
 pub(crate) use address_gen::render_address_registration;
 pub(crate) use hydrate_gen::render_hydrate_entry;

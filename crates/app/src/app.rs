@@ -18,7 +18,7 @@ use fundamental_observability::{ObservabilityBuilder, check_release};
 use fundamental_runtime::{AdminSurface, Runtime, RuntimeError};
 use fundamental_server::{
     ActionDescriptor, CspSource, Indexing, LocaleChoice, LocalePolicy, PreferencePolicy, Router,
-    SecurityHeaders, ServerConfig, StaticSource,
+    SecurityHeaders, ServerConfig, StaticExport, StaticExportReport, StaticSource,
 };
 use fundamental_web::{Document, SiteIcon, WebServer, hydration_script_csp_hash};
 use prometheus::Registry;
@@ -965,7 +965,7 @@ where
             Some(source) => source.checked(&registered.served)?,
             None => None,
         };
-        let routed = self.routed(settings, registered, None)?;
+        let routed = self.routed(settings, registered, None, true)?;
         drop(self.assemble(settings, routed, state)?);
         self.parts
             .iter()
@@ -1118,32 +1118,8 @@ where
         drain: Drain,
         shutdown: Option<Shutdown>,
     ) -> Result<(), AnyError> {
-        // Before anything speaks TLS: with TypeDB linked rustls has two providers compiled in,
-        // and picks neither for a library that names none.
-        #[cfg(feature = "typeql")]
-        fundamental_typeql::install_tls_provider();
-        declared(settings)?;
-        self.runs_every_named(settings)?;
-        if let Some(catalog) = self.build_catalog()? {
-            fundamental_i18n::install_catalog(catalog);
-        }
-        // The one vault session of this serve: logged in to by the first surface that needs it.
-        let vault = CredentialSource::new(&settings.config().secrets);
-        let pools = Pools::open(settings, &vault).await?;
-        // Held until the serve ends: a pool's lease is renewed and rotated only while a handle
-        // on its registry lives, and a state may keep no more than one pool out of it.
-        let _leases = pools.clone();
-        let registered = self.register(settings, pools, vault)?;
-        // Built before the web router is built from the registered pages and the runtime
-        // assembled, so no listener opens until the state exists.
-        let state = match self.state_source_for(settings)? {
-            Some(source) => Some(source.build(&registered.served).await?),
-            None => None,
-        };
-        let routed = self.routed(settings, registered, drain)?;
-        // Every part is prepared over the built router before the runtime is assembled, so no
-        // listener opens until each is.
-        self.prepare_parts(&routed).await?;
+        // The pools' leases are held until the serve ends.
+        let (routed, state, _leases) = self.start(settings, drain, true).await?;
         let mut runtime = self.assemble(settings, routed, state)?;
         if let Some(shutdown) = shutdown {
             runtime = runtime.with_shutdown_signal(shutdown);
@@ -1158,7 +1134,113 @@ where
         Ok(())
     }
 
-    /// Runs the binary: `check-config [manifest]` checks a release, anything else serves the app.
+    /// Starts the app as `settings` configure it, short of opening a listener: its catalog
+    /// installed, its pools open, its state built, the web listener's router built with every
+    /// part's install and every part prepared.
+    ///
+    /// The pools come back beside what the app is routed with and its state: a pool's lease is
+    /// renewed and rotated only while a handle on its registry lives, and a state may keep no
+    /// more than one pool out of it. `live` is whether the router is built to be served: one
+    /// built for a static export reads its bundle into memory and reloads nothing, whatever
+    /// the environment.
+    async fn start(
+        &self,
+        settings: &AppSettings,
+        drain: Drain,
+        live: bool,
+    ) -> Result<(Routed<S>, Option<S>, Pools), AnyError> {
+        // Before anything speaks TLS: with TypeDB linked rustls has two providers compiled in,
+        // and picks neither for a library that names none.
+        #[cfg(feature = "typeql")]
+        fundamental_typeql::install_tls_provider();
+        declared(settings)?;
+        self.runs_every_named(settings)?;
+        if let Some(catalog) = self.build_catalog()? {
+            fundamental_i18n::install_catalog(catalog);
+        }
+        // The one vault session of this serve: logged in to by the first surface that needs it.
+        let vault = CredentialSource::new(&settings.config().secrets);
+        let pools = Pools::open(settings, &vault).await?;
+        let leases = pools.clone();
+        let registered = self.register(settings, pools, vault)?;
+        // Built before the web router is built from the registered pages and the runtime
+        // assembled, so no listener opens until the state exists.
+        let state = match self.state_source_for(settings)? {
+            Some(source) => Some(source.build(&registered.served).await?),
+            None => None,
+        };
+        let routed = self.routed(settings, registered, drain, live)?;
+        // Every part is prepared over the built router before the runtime is assembled, so no
+        // listener opens until each is.
+        self.prepare_parts(&routed).await?;
+        Ok((routed, state, leases))
+    }
+
+    /// Writes the app as a static site: every page it serves as `<address>/index.html` in
+    /// `export`'s folder, at its address in every language the app's
+    /// [`addresses`](Self::addresses) serve, with its not-found page as `404.html` and its
+    /// bundle, stylesheets, assets and documents beside them, for any static host to serve.
+    ///
+    /// The app starts as it does to [`serve`](Self::serve), under the telemetry its settings
+    /// configure, short of opening a listener: its pools are opened, its state is built and
+    /// every part is prepared, and each page is then rendered through the router the web
+    /// listener would serve. `fun export` runs it through the app's binary
+    /// ([`run`](Self::run) with `export [folder]`).
+    ///
+    /// # Errors
+    /// As [`serve`](Self::serve) up to the listeners; [`AppError::NothingToExport`] when the
+    /// app runs no web surface; and whatever [`StaticExport::write`] refuses.
+    pub async fn export(self, export: &StaticExport) -> Result<StaticExportReport, AnyError> {
+        let (settings, booted) = ObservabilityBuilder::boot(self.name)?;
+        let (telemetry, _drain) = self.telemetry(booted);
+        let _telemetry = telemetry.init()?;
+        self.export_as(&settings, export).await
+    }
+
+    /// [`export`](Self::export) as `settings` configure the app, under the telemetry the
+    /// caller installed.
+    ///
+    /// # Errors
+    /// As [`export`](Self::export), short of booting the telemetry.
+    #[instrument(
+        name = "export",
+        skip_all,
+        fields(app = self.name, environment = %settings.environment(), out = %export.out_dir().display())
+    )]
+    pub async fn export_as(
+        &self,
+        settings: &AppSettings,
+        export: &StaticExport,
+    ) -> Result<StaticExportReport, AnyError> {
+        let outcome = self.export_with(settings, export).await;
+        if let Err(failure) = &outcome {
+            error!(
+                app = self.name,
+                error_code = failure.get().error_code(),
+                error = ?failure,
+                "the app was not exported"
+            );
+        }
+        outcome
+    }
+
+    async fn export_with(
+        &self,
+        settings: &AppSettings,
+        export: &StaticExport,
+    ) -> Result<StaticExportReport, AnyError> {
+        // The pools' leases are held until every page is rendered.
+        let (routed, state, _leases) = self.start(settings, None, false).await?;
+        let (Some(web), Some(state)) = (routed.web, state) else {
+            return Err(AppError::NothingToExport.into());
+        };
+        Ok(export.write(&web.router, &state).await?)
+    }
+
+    /// Runs the binary: `check-config [manifest]` checks a release,
+    /// `export [folder] [--base <path>]` writes the app as a static site
+    /// ([`export`](Self::export)) into `folder`, or `out`, to be served under `path`, and
+    /// anything else serves the app.
     ///
     /// It builds the async runtime the app runs on, its worker threads given the
     /// [`thread_stack_size`](Self::thread_stack_size) when one is set, and serves the app on it
@@ -1192,6 +1274,11 @@ where
     async fn launch(self, launch: Launch) -> Result<(), AnyError> {
         match launch {
             Launch::Serve => self.boot_and_serve(ServedOn::RunsOwnRuntime).await,
+            Launch::Export { out, base } => {
+                let export =
+                    StaticExport::to(out).base_path(base.as_deref().unwrap_or_default())?;
+                self.export(&export).await.map(drop)
+            }
             Launch::CheckConfig(manifest) => {
                 // The release check keeps its bootstrap subscriber for the whole process.
                 let outcome = check_release(self.name, manifest)
@@ -1384,6 +1471,7 @@ where
         settings: &AppSettings,
         registered: Registered<S>,
         drain: Drain,
+        live: bool,
     ) -> Result<Routed<S>, AnyError> {
         let Registered { pages, served } = registered;
         let Some(pages) = pages else {
@@ -1393,7 +1481,8 @@ where
                 drain,
             });
         };
-        let router = self.bundled(settings, pages)?;
+        let development = live && settings.environment().is_development();
+        let router = self.bundled(settings, pages, development)?;
         #[cfg(feature = "introspect")]
         let router = self.introspection(drain).mount(router)?;
         let (mut router, mut server) = (router, self.server_config(settings.web_listen()?)?);
@@ -1510,9 +1599,14 @@ where
         Ok(runtime)
     }
 
-    /// The router built over the app's registered `pages`, with the bundle beside it.
-    fn bundled(&self, settings: &AppSettings, pages: Router<S>) -> Result<Router<S>, AnyError> {
-        let development = settings.environment().is_development();
+    /// The router built over the app's registered `pages`, with the bundle beside it: read
+    /// from disk and reloaded live when `development`.
+    fn bundled(
+        &self,
+        settings: &AppSettings,
+        pages: Router<S>,
+        development: bool,
+    ) -> Result<Router<S>, AnyError> {
         Ok(self
             .router_over(pages, development)?
             .static_dir_from(
@@ -1793,7 +1887,8 @@ mod tests {
                 CredentialSource::new(&settings.config().secrets),
             )
             .expect("registered");
-        app.routed(settings, registered, drain()).expect("routed")
+        app.routed(settings, registered, drain(), true)
+            .expect("routed")
     }
 
     #[test]

@@ -9,6 +9,63 @@ The first public release.
 
 ### Added
 
+- `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
+  app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
+  it does to serve, short of opening a listener, and writes every page served at a fixed path
+  as `<address>/index.html` with the bundle, stylesheets, assets and documents beside it
+  (default `target/export/<app>`). `App::export` and `App::export_as` do the same from code,
+  and `fundamental_server::StaticExport::to(folder).write(&router, &state)` exports any router:
+  each page is rendered through the router in process as a navigation render. A page that
+  answers anything but `200` fails the export by its address (`EXPORT_001`); an app running no
+  web surface is `SERVE_018`; `fun export` fails with `CLI_133`. `fun build` is unchanged.
+- A page whose address is captured (`pages/users/[id].rs`, `pages/docs/[...rest].rs`) says
+  where a static export writes it: its page file exports
+  `pub fn static_params(state: AppState) -> Result<Vec<P>, AnyError>`, handed the app's
+  state (or `()` to take none), and each `P` (a string for one capture, an array or `Vec` of
+  them for several, as `fundamental::web::StaticParams`) fills the template's captures in path
+  order. `Route::static_params` is the same for a hand-built route, where the list may wait. An export of an app with a
+  capturing page that lists nothing is refused, naming the route (`EXPORT_004`), before any
+  file is written; a list that fails or does not fit the template is `EXPORT_005`,
+  `EXPORT_006` or `EXPORT_008`. A page that cannot render without a request, because it sits
+  behind a sign-in or answers `401` or `403`, fails the export by name (`EXPORT_007`) unless
+  its page file leaves it out with `pub const STATIC_EXPORT: bool = false;`
+  (`Route::static_export(false)`); `StaticExportReport::left_out` lists those. A retired
+  template, which only redirects, is not exported.
+- A static export writes a page at its address in every language the app's addresses serve,
+  the unprefixed address in the default language, and the app's not-found page as `404.html`
+  (`StaticExportReport::not_found`). `fun export --base /docs`
+  (`StaticExport::base_path`, `export <folder> --base <path>` on the app's binary) exports a
+  site served below the root of its host: every address a written page or stylesheet names
+  from the root gets the base path before it, and the files stay where they were. A base
+  path that is not one is `EXPORT_009`.
+- `fundamental::web::navigate_in_place()` turns on navigation in place: an app calls it once
+  in its bundle's hydration set-up (`hydrate_with(navigate_in_place)`), and from then on a
+  followed link of the page's own origin fetches the next page and swaps only the outermost
+  slot whose key differs, so each layout the two pages share stays as it is with its islands
+  and their state. The islands of what leaves are disposed and those of what arrives brought
+  to life; the title, the head's descriptive elements and `<html lang>` follow the page; the
+  address becomes a history entry, and going back or forward swaps the same way. It works
+  against a served app, which is asked for a navigation render, and against the files of
+  `fun export` on any static host, under a base path too; an address with no page shows the
+  not-found page in place. A link with a modifier key, a `target`, `download`,
+  `rel="external"`, another origin, or inside `data-navigation="reload"` is left to the
+  browser, and so is every navigation that cannot be made in place (a failed fetch, an answer
+  that is not an HTML page, another build of the app), with the reason logged (`NAV_001` to
+  `NAV_007`). `<html data-navigation>` reads `idle` or `busy`, and the document hears
+  `fundamental:navigation` at each change. An app that does not opt in is navigated by the
+  browser, as before.
+- A navigation in place puts the reader where a page load would: the window is scrolled to
+  the top of a new page or to the place its address names, going back or forward returns to
+  where the entry was left (a reload too: the navigator sets `history.scrollRestoration` to
+  `manual` and restores the position itself), focus moves to that place or to the new page's
+  first `<h1>` without scrolling, and the page's title is written into a polite live region
+  (`#fundamental-announcer`) for a screen reader to say.
+- A navigation in place fetches the page of a link ahead of its click, when the pointer rests
+  on the link, a finger touches it or the keyboard's focus reaches it (never for a reader
+  whose browser says to save data); shows a thin line along the top of the window
+  (`#fundamental-progress`, coloured by `--fundamental-progress`) only when a page takes
+  longer than a moment; and makes the swap in a view transition where the browser has them,
+  unless the reader asked for less motion.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

@@ -16,8 +16,12 @@
 //!   the test's browser starts, and needs the `wasm32-unknown-unknown` target and that
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
-//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and seven pages: `/` (`pages/index.rs`), with the
+//! The real bundle navigates in place: its hydration set-up calls `navigate_in_place`, as an
+//! app that opts in does. The stand-in has no navigator, so a page served with it is navigated
+//! by the browser.
+//!
+//! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with the app's
+//! links and the `ShellCounter` island, a not-found page (`pages/not_found.rs`), and ten pages: `/` (`pages/index.rs`), with the
 //! `PageCounter` island; `/second` (`pages/second.rs`), with none; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
@@ -26,7 +30,12 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! island and the probe `after` outside it; and two pages for a static export:
+//! `/people/{person}` (`pages/people/[person].rs`), which captures its address and lists the two
+//! it is written at, and `/members` (`pages/members.rs`), which leaves itself out; and `/long`
+//! (`pages/long.rs`), taller than a window, with a place named `end` far down it. Beside the
+//! pages the server answers `/other-build`, a document that names another build of the app.
+//! A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!

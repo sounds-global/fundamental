@@ -182,7 +182,8 @@ fn route_body(
             "let __rendered = ::fundamental::web::render_page_stream(&__ctx, {render_arg}, {document_call}).await?;"
         )
     };
-    // Bound as a page, so the router knows it answers HTML and serves the navigator it loads.
+    // Bound as a page, so the router knows it answers HTML: it varies the answer on the
+    // navigation request header and sends a navigation render when a navigator asks for one.
     format!(
         "__router.route(::fundamental::web::Route::streaming_page(\n        \
          ::fundamental::web::Method::Get,\n        \
@@ -190,9 +191,30 @@ fn route_body(
          |__ctx: ::fundamental::web::HttpContext<S>| async move {{\n            \
          {render}\n            \
          ::core::result::Result::Ok::<_, ::fundamental::AnyError>(__rendered)\n        \
-         }},\n    ))",
+         }},\n    ){export})",
         path = route.url_path,
+        export = static_export_calls(index, route),
     )
+}
+
+/// What the page file says about a static export, as calls on its route: the addresses its
+/// `static_params` lists, and whether its `STATIC_EXPORT` leaves it out. Empty for a page that
+/// says nothing.
+///
+/// A view does not wait, so the page's `static_params` is a plain function; the route is handed
+/// its answer as a listing that is already there.
+pub(super) fn static_export_calls(index: usize, route: &super::route::Route) -> String {
+    let mut calls = String::new();
+    if route.lists_static_params {
+        let _ = write!(
+            calls,
+            "\n    .static_params(|state| ::core::future::ready(__page_{index}::static_params(state)))"
+        );
+    }
+    if route.declares_static_export {
+        let _ = write!(calls, "\n    .static_export(__page_{index}::STATIC_EXPORT)");
+    }
+    calls
 }
 
 /// The route template the not-found page carries; it has no `/`, so no request path matches it.
@@ -301,7 +323,8 @@ mod tests {
         syn::parse_file(&src).expect("generated page registration must parse");
     }
 
-    /// A page route answers HTML, so the router serves it as a page: with the navigator.
+    /// A page route answers HTML, so the router serves it as a page, to a page load and to a
+    /// navigator alike.
     #[test]
     fn registers_each_page_as_one_page_route() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE), ("about.rs", PAGE)]);
@@ -628,6 +651,46 @@ mod tests {
         let body = &body[..body.find("\n}\n").unwrap_or_default()];
         assert!(body.lines().count() < 20, "{body}");
         assert_eq!(src.matches("\nfn __route_").count(), 100);
+    }
+
+    #[test]
+    fn a_page_that_lists_its_addresses_hands_the_list_to_its_route() {
+        let (tree, pages_dir) = tree_from(&[
+            ("index.rs", PAGE),
+            (
+                "items/[name].rs",
+                "pub fn static_params(_: ()) {}\npub fn page() {}",
+            ),
+        ]);
+        let src = render_page_registration(&tree, &pages_dir);
+        syn::parse_file(&src).expect("generated source parses");
+        assert_eq!(src.matches(".static_params(").count(), 1, "{src}");
+        let page = tree
+            .routes
+            .iter()
+            .position(|route| route.url_path == "/items/{name}")
+            .expect("the page");
+        assert!(
+            src.contains(&format!(
+                ".static_params(|state| ::core::future::ready(__page_{page}::static_params(state)))"
+            )),
+            "{src}"
+        );
+    }
+
+    #[test]
+    fn a_page_that_declares_its_export_hands_the_constant_to_its_route() {
+        let (tree, pages_dir) = tree_from(&[
+            ("index.rs", PAGE),
+            (
+                "account.rs",
+                "pub const STATIC_EXPORT: bool = false;\npub fn page() {}",
+            ),
+        ]);
+        let src = render_page_registration(&tree, &pages_dir);
+        syn::parse_file(&src).expect("generated source parses");
+        assert_eq!(src.matches(".static_export(").count(), 1, "{src}");
+        assert!(src.contains("::STATIC_EXPORT)"), "{src}");
     }
 
     #[test]

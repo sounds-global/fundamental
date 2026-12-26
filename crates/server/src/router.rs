@@ -990,6 +990,48 @@ where
         paths
     }
 
+    /// Every page route, in the order registered: what a static export walks.
+    pub(crate) fn page_routes(&self) -> impl Iterator<Item = &Route<S>> {
+        self.routes
+            .iter()
+            .map(Arc::as_ref)
+            .filter(|route| route.is_page())
+    }
+
+    /// Whether a [`not_found`](Self::not_found) page answers an address no route serves.
+    pub(crate) fn has_not_found_page(&self) -> bool {
+        self.not_found.is_some()
+    }
+
+    /// Whether a router-level middleware lets only a signed-in caller through.
+    pub(crate) fn gates_every_route(&self) -> bool {
+        self.needs_principal
+    }
+
+    /// Every file served from memory, by its path: each asset, and each document published for
+    /// every origin. What a static export writes beside the pages.
+    pub(crate) fn held_files(&self) -> Vec<(&str, &StaticAsset)> {
+        let documents = self.documents.iter().filter_map(|(path, scoped)| {
+            scoped
+                .iter()
+                .find(|(origin, _)| origin.is_none())
+                .map(|(_, asset)| (path.as_str(), asset))
+        });
+        let assets = self
+            .assets
+            .iter()
+            .filter(|(path, _)| !self.documents.contains_key(*path))
+            .map(|(path, asset)| (path.as_str(), asset));
+        let mut files: Vec<_> = documents.chain(assets).collect();
+        files.sort_unstable_by_key(|(path, _)| *path);
+        files
+    }
+
+    /// The disk-served mounts, as (url prefix, canonicalised root).
+    pub(crate) fn disk_mounts(&self) -> &[(String, PathBuf)] {
+        &self.disk_dirs
+    }
+
     /// The address space this router resolves requests against, if one is attached.
     #[must_use]
     pub fn addresses(&self) -> Option<&Arc<AddressSpace>> {
