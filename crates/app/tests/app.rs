@@ -14,6 +14,7 @@ use fundamental_nats::{Message, NatsResult, ReceivedMessage};
 use fundamental_server::{
     CspSource, HttpContext, Indexing, LocalePolicy, LocaleSource, Method, PreferencePolicy,
     RequestHeaders, Route, Router, ServerConfig, ServerError, ServerRequest, ServerResponse,
+    StaticExport,
 };
 use fundamental_web::{Document, ShareCard, SiteIcon, default_document, render_page};
 use fundamental_ws::{WsConfig, WsRouter};
@@ -707,6 +708,43 @@ async fn a_sync_server_told_a_store_the_manifest_does_not_declare_is_refused() {
         .check(&sync_settings(CQL))
         .expect_err("no SQL database to sync over");
     assert_eq!(over_sql.get().error_code(), "SERVE_005", "{over_sql:?}");
+}
+
+#[tokio::test]
+async fn an_export_writes_every_fixed_page_and_what_the_router_holds() {
+    let out = tempfile::tempdir().expect("a folder");
+    let report = app()
+        .export_as(
+            &settings(Environment::Development, ""),
+            &StaticExport::to(out.path()),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(report.pages, ["/", "/mission", "/review/article"]);
+    let mission = std::fs::read_to_string(out.path().join("mission/index.html"))
+        .expect("the page was written");
+    assert!(mission.starts_with("<!DOCTYPE html>"), "{mission}");
+    assert!(mission.contains("<main>page</main>"), "{mission}");
+    // Exported, never served: no development live reload rides the page.
+    assert!(!mission.contains("live.js"), "{mission}");
+    assert_eq!(
+        std::fs::read(out.path().join("icon.svg")).expect("the icon was written"),
+        b"<svg/>"
+    );
+}
+
+#[tokio::test]
+async fn an_app_running_no_web_surface_has_nothing_to_export() {
+    let out = tempfile::tempdir().expect("a folder");
+    let refused = App::<()>::new("www")
+        .state(|_| Ok(()))
+        .export_as(
+            &settings_from("[apps.www]\nadmin = { port = 18081 }\n"),
+            &StaticExport::to(out.path()),
+        )
+        .await
+        .expect_err("no pages");
+    assert_eq!(refused.get().error_code(), "SERVE_018", "{refused:?}");
 }
 
 #[test]

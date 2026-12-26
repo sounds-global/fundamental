@@ -313,7 +313,8 @@ pub use fundamental_server::{
     BuildName, ContentSecurityPolicy, CredentialSource, CspHash, CspSource, FrameAncestors,
     FrameSource, Hsts, HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource,
     Method, NAVIGATE_HEADER, OpenerPolicy, PathParams, PreferencePolicy, ReferrerPolicy, Route,
-    Router, SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticSource,
+    Router, SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticExport,
+    StaticExportError, StaticExportReport, StaticSource,
 };
 
 /// The address vocabulary a market-addressed surface is built from.

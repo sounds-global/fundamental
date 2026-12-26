@@ -9,6 +9,15 @@ The first public release.
 
 ### Added
 
+- `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
+  app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
+  it does to serve, short of opening a listener, and writes every page served at a fixed path
+  as `<address>/index.html` with the bundle, stylesheets, assets and documents beside it
+  (default `target/export/<app>`). `App::export` and `App::export_as` do the same from code,
+  and `fundamental_server::StaticExport::to(folder).write(&router, &state)` exports any router:
+  each page is rendered through the router in process as a navigation render. A page that
+  answers anything but `200` fails the export by its address (`EXPORT_001`); an app running no
+  web surface is `SERVE_018`; `fun export` fails with `CLI_133`. `fun build` is unchanged.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

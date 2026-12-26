@@ -45,4 +45,17 @@ impl BuildArgs {
             target: None,
         }
     }
+
+    /// `fun build <app> --surface web`, with `--release` when `release`: what a static export
+    /// is written from.
+    pub(crate) const fn web(app: String, release: bool) -> Self {
+        Self {
+            app: Some(app),
+            release,
+            platform: NativePlatform::Desktop,
+            bundle: false,
+            surface: Some(BuildSurface::Web),
+            target: None,
+        }
+    }
 }

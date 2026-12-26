@@ -95,6 +95,7 @@ impl Cli {
             Command::Local(args) => crate::commands::local::run(args, ctx),
             Command::Build(args) => crate::commands::build::run(args, &ctx),
             Command::Package(args) => crate::commands::package::run(args, &ctx),
+            Command::Export(args) => crate::commands::export::run(args, &ctx),
             Command::Dev(args) => crate::commands::dev::run(args, ctx),
             Command::Authz(args) => crate::commands::authz::run(args, ctx),
             Command::Keys(args) => crate::commands::keys::run(&args, &ctx),
