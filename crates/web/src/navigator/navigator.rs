@@ -9,13 +9,16 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     CustomEvent, CustomEventInit, Document, Element, Event, HtmlAnchorElement, MouseEvent, Node,
-    Url, Window,
+    ScrollRestoration, Url, Window,
 };
 
+use super::announcer::Announcer;
 use super::arrival::Arrival;
 use super::fetched_page::FetchedPage;
+use super::focus_page::focus_page;
 use super::link::Link;
 use super::navigation_error::{NavigationError, told};
+use super::scroll_memory::ScrollMemory;
 use super::swap_part::swap_part;
 use super::update_head::update_head;
 
@@ -39,7 +42,8 @@ const HYDRATE_WITHIN: &str = "__hydrateWithin";
 const ENTRY: &str = "fundamentalEntry";
 
 /// What follows links in place: it fetches the next page, swaps the part of the page on screen
-/// that differs, and keeps the browser's history in step.
+/// that differs, keeps the browser's history in step, and puts the reader where a page load
+/// would: scrolled to the page's top, its place or where they left it, with focus at its start.
 pub(crate) struct Navigator {
     window: Window,
     document: Document,
@@ -53,6 +57,10 @@ pub(crate) struct Navigator {
     entry: Cell<f64>,
     /// The number of the navigation started last; an earlier one still under way gives up.
     latest: Cell<u32>,
+    /// Where each history entry was scrolled to when it was left.
+    scrolls: ScrollMemory,
+    /// Says each page change to a screen reader.
+    announcer: Announcer,
 }
 
 impl Navigator {
@@ -73,6 +81,8 @@ impl Navigator {
             shown: RefCell::new(page_of(&location.href().unwrap_or_default())),
             entry: Cell::new(Date::now()),
             latest: Cell::new(0),
+            scrolls: ScrollMemory::new(window.clone()),
+            announcer: Announcer::new(document.clone()),
             window,
             document,
             origin,
@@ -81,6 +91,8 @@ impl Navigator {
         navigator.name_the_first_entry()?;
         navigator.listen("click", false, Self::on_click)?;
         navigator.listen("popstate", true, Self::on_traverse)?;
+        navigator.listen("hashchange", true, Self::on_place)?;
+        navigator.listen("pagehide", true, Self::on_leave)?;
         navigator.declare(IDLE);
         Ok(navigator)
     }
@@ -117,14 +129,27 @@ impl Navigator {
             .window
             .history()
             .map_err(|error| NavigationError::Dom(told(&error)))?;
+        // The navigator scrolls: the browser would scroll the page on screen as soon as the
+        // reader went back, before the entry's own page is fetched and put in.
+        history
+            .set_scroll_restoration(ScrollRestoration::Manual)
+            .map_err(|error| NavigationError::Dom(told(&error)))?;
         let state = history.state().unwrap_or(JsValue::NULL);
         if let Some(entry) = entry_of(&state) {
+            // A reload, or a return from another document: back where the reader was.
             self.entry.set(entry);
+            self.scrolls.restore_kept(entry);
             return Ok(());
         }
         history
             .replace_state(&self.state(self.entry.get(), &state), "")
             .map_err(|error| NavigationError::Dom(told(&error)))
+    }
+
+    /// A name for a new history entry: later than every name given before it, also across a
+    /// reload.
+    fn next_entry(&self) -> f64 {
+        Date::now().max(self.entry.get() + 1.0)
     }
 
     /// The state of the history entry named `entry`: what `over` already holds, when it is an
@@ -155,6 +180,8 @@ impl Navigator {
         };
         if !link.is_ours(&self.origin, &self.shown.borrow()) {
             debug!(href = %link.href, "a link is left to the browser");
+            // It may lead to a place in this page, which the browser makes a new entry for.
+            self.scrolls.remember(self.entry.get());
             return;
         }
         event.prevent_default();
@@ -177,14 +204,42 @@ impl Navigator {
             .unwrap_or(JsValue::NULL);
         let entry = entry_of(&state);
         if page_of(&url) == *self.shown.borrow() {
-            // Only the place in the page changed, which the browser moves to itself.
+            // Only the place in the page changed: nothing is fetched, the reader is moved.
             debug!(url, "a traversal within the page on screen");
-            if let Some(entry) = entry {
+            self.scrolls.remember(self.entry.get());
+            let known = entry.is_some_and(|entry| {
                 self.entry.set(entry);
+                self.scrolls.restore(entry)
+            });
+            if !known && ScrollMemory::to_place(&self.document, &hash_of(&url)).is_none() {
+                self.scrolls.to_top();
             }
             return;
         }
         spawn_local(Rc::clone(self).go(url, Arrival::Traverse { entry }));
+    }
+
+    /// Names the entry the browser made for a place in the page on screen, which a link to
+    /// one leads to, so its scroll is remembered like any other's.
+    fn on_place(self: &Rc<Self>, _event: &Event) {
+        let Ok(history) = self.window.history() else {
+            return;
+        };
+        let state = history.state().unwrap_or(JsValue::NULL);
+        if entry_of(&state).is_some() {
+            return;
+        }
+        let entry = self.next_entry();
+        self.entry.set(entry);
+        if let Err(error) = history.replace_state(&self.state(entry, &state), "") {
+            warn!(error = %told(&error), "the entry of a place in the page was not named");
+        }
+    }
+
+    /// Keeps the scroll of the entry on screen in its state when the document is left, so a
+    /// reload, or coming back from another document, puts the reader where they were.
+    fn on_leave(self: &Rc<Self>, _event: &Event) {
+        self.scrolls.keep(self.entry.get());
     }
 
     /// Makes the navigation to `url`, and goes on as a page load when it cannot be made in
@@ -233,6 +288,7 @@ impl Navigator {
             return Ok(());
         }
         let address = format!("{}{}", page.url, hash_of(url));
+        self.scrolls.remember(self.entry.get());
         self.record(&address, arrival)?;
         moved.set(true);
         let put_in = swap_part(&self.window, &self.document, &page.document)?;
@@ -244,7 +300,29 @@ impl Navigator {
             status = page.status,
             "a page was put on screen"
         );
+        self.settle(arrival, &address, &put_in);
         self.hydrate(&put_in).await
+    }
+
+    /// Puts the reader where a page load of `address` would: scrolled to where they left the
+    /// entry they came back to, else to the place the address names, else to the top; with
+    /// focus at the page's start; and with the page's title said to a screen reader.
+    fn settle(&self, arrival: Arrival, address: &str, put_in: &[Element]) {
+        let back_where_left = match arrival {
+            Arrival::Traverse { entry: Some(entry) } => self.scrolls.restore(entry),
+            _ => false,
+        };
+        let place = if back_where_left {
+            None
+        } else {
+            let place = ScrollMemory::to_place(&self.document, &hash_of(address));
+            if place.is_none() {
+                self.scrolls.to_top();
+            }
+            place
+        };
+        focus_page(&self.document, put_in, place);
+        self.announcer.announce(&self.document.title());
     }
 
     /// Writes the navigation into the browser's history: a new entry, the entry on screen
@@ -256,8 +334,7 @@ impl Navigator {
             .map_err(|error| NavigationError::Dom(told(&error)))?;
         let written = match arrival {
             Arrival::Push => {
-                // Later than every name given before it, also across a reload.
-                let entry = Date::now().max(self.entry.get() + 1.0);
+                let entry = self.next_entry();
                 self.entry.set(entry);
                 history.push_state_with_url(&self.state(entry, &JsValue::NULL), "", Some(address))
             }
@@ -267,7 +344,7 @@ impl Navigator {
                 Some(address),
             ),
             Arrival::Traverse { entry } => {
-                let entry = entry.unwrap_or_else(|| Date::now().max(self.entry.get() + 1.0));
+                let entry = entry.unwrap_or_else(|| self.next_entry());
                 self.entry.set(entry);
                 let state = history.state().unwrap_or(JsValue::NULL);
                 history.replace_state(&self.state(entry, &state), "")

@@ -69,9 +69,9 @@ test-group = 'browsers'
 
 # real-bundle: the first test of a run builds the fixture's islands to wasm, cold in a new target.
 [[profile.default.overrides]]
-filter = 'package(fundamental_navigator_fixture) and (binary(a_real_island_answers_a_click) or binary(an_island_is_disposed_with_its_part) or binary(a_late_island_loads_its_own_data) or binary(a_link_is_followed_in_place) or binary(an_exported_site_is_navigated_in_place))'
+filter = 'package(fundamental_navigator_fixture) and (binary(a_real_island_answers_a_click) or binary(an_island_is_disposed_with_its_part) or binary(a_late_island_loads_its_own_data) or binary(a_link_is_followed_in_place) or binary(an_exported_site_is_navigated_in_place) or binary(a_reader_is_put_where_a_page_load_would))'
 slow-timeout = { period = "120s", terminate-after = 10 }
 
 [[profile.ci.overrides]]
-filter = 'package(fundamental_navigator_fixture) and (binary(a_real_island_answers_a_click) or binary(an_island_is_disposed_with_its_part) or binary(a_late_island_loads_its_own_data) or binary(a_link_is_followed_in_place) or binary(an_exported_site_is_navigated_in_place))'
+filter = 'package(fundamental_navigator_fixture) and (binary(a_real_island_answers_a_click) or binary(an_island_is_disposed_with_its_part) or binary(a_late_island_loads_its_own_data) or binary(a_link_is_followed_in_place) or binary(an_exported_site_is_navigated_in_place) or binary(a_reader_is_put_where_a_page_load_would))'
 slow-timeout = { period = "120s", terminate-after = 10 }

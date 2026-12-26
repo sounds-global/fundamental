@@ -54,6 +54,12 @@ The first public release.
   `NAV_007`). `<html data-navigation>` reads `idle` or `busy`, and the document hears
   `fundamental:navigation` at each change. An app that does not opt in is navigated by the
   browser, as before.
+- A navigation in place puts the reader where a page load would: the window is scrolled to
+  the top of a new page or to the place its address names, going back or forward returns to
+  where the entry was left (a reload too: the navigator sets `history.scrollRestoration` to
+  `manual` and restores the position itself), focus moves to that place or to the new page's
+  first `<h1>` without scrolling, and the page's title is written into a polite live region
+  (`#fundamental-announcer`) for a screen reader to say.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

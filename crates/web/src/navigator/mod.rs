@@ -8,7 +8,11 @@ mod slot_span;
 mod swap_depth;
 
 #[cfg(feature = "hydrate")]
+mod announcer;
+#[cfg(feature = "hydrate")]
 mod fetched_page;
+#[cfg(feature = "hydrate")]
+mod focus_page;
 #[cfg(feature = "hydrate")]
 mod navigate_in_place;
 #[cfg(feature = "hydrate")]
@@ -19,6 +23,8 @@ mod navigate_in_place;
 mod navigator;
 #[cfg(feature = "hydrate")]
 mod page_slot;
+#[cfg(feature = "hydrate")]
+mod scroll_memory;
 #[cfg(feature = "hydrate")]
 mod swap_part;
 #[cfg(feature = "hydrate")]

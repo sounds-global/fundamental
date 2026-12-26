@@ -34,6 +34,15 @@ const NAVIGATION: &str = "data-navigation";
 /// root element's language follow the new page, and the address becomes a new history entry;
 /// going back or forward swaps the same way.
 ///
+/// The reader is then put where a page load would have put them. The window is scrolled to
+/// the top of a new page, or to the place its address names (`#install`); going back or
+/// forward scrolls to where the entry was left, and so does a reload, since the navigator
+/// takes scroll restoration over from the browser (`history.scrollRestoration` is `manual`).
+/// Focus moves to that place, else to the first `<h1>` of what was put in, else to the main
+/// region, without scrolling; an element that could not take focus is given `tabindex="-1"`.
+/// The page's title is written into a polite live region at the end of the body
+/// (`#fundamental-announcer`, kept off screen), so a screen reader says it.
+///
 /// The root element says `data-navigation="busy"` while a navigation is under way and
 /// `"idle"` otherwise, and the document hears `fundamental:navigation` at each change.
 ///
