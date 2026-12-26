@@ -17,7 +17,7 @@
 //!   `wasm-bindgen`; a missing one fails the test by name.
 //!
 //! The app today is a root layout (`pages/layout.rs`), whose shell is a sidebar with two links
-//! and the `ShellCounter` island, and seven pages: `/` (`pages/index.rs`), with the
+//! and the `ShellCounter` island, and nine pages: `/` (`pages/index.rs`), with the
 //! `PageCounter` island; `/second` (`pages/second.rs`), with none; two records,
 //! `/records/ada` and `/records/grace` (`pages/records/`), each with a `RecordName` island whose
 //! resource loads the record's name, which the server also answers at `/names/<record>`; and
@@ -26,7 +26,9 @@
 //! Ada's twice with `FailingIsland` between them, an island whose hydration throws, so the first
 //! walk stops before the second name and leaves its serialised value unread; and `/disposal`
 //! (`pages/disposal.rs`), with probe islands in a part a test disposes, and the `Controls`
-//! island and the probe `after` outside it. A probe says in the console what it runs and reads
+//! island and the probe `after` outside it; and two pages for a static export:
+//! `/people/{person}` (`pages/people/[person].rs`), which captures its address and lists the two
+//! it is written at, and `/members` (`pages/members.rs`), which leaves itself out. A probe says in the console what it runs and reads
 //! `/probe` with its query; the bundle's hydration set-up gives every island the async defaults
 //! and the page's `Ticks`.
 //!

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::page_gen::{
     emit_mod, emit_modules, emit_special_page, layout_idents, root_layout_wrapped,
+    static_export_calls,
 };
 use super::route::Route;
 use super::route_fold::RouteFold;
@@ -83,9 +84,10 @@ pub(crate) fn render_policy_registration(tree: &RouteTree, pages_dir: &Path) -> 
                  {path:?},\n            \
                  {chain},\n        \
                  )?\n        \
-                 {served},\n    \
+                 {served}{export},\n    \
                  )?)",
                 path = route.url_path,
+                export = static_export_calls(index, route),
             )
         })
         .collect();
@@ -404,6 +406,25 @@ mod tests {
             ),
             "the group's own page still gets its frame: {src}"
         );
+    }
+
+    #[test]
+    fn what_a_page_says_about_a_static_export_follows_the_route_it_is_served_as() {
+        let (tree, pages_dir) = tree_from(&[
+            ("policy.rs", "pub fn policy() {}"),
+            (
+                "items/[name].rs",
+                "pub fn static_params(_: ()) {}\npub fn page() {}",
+            ),
+            (
+                "account.rs",
+                "pub const STATIC_EXPORT: bool = false;\npub fn page() {}",
+            ),
+        ]);
+        let src = render_policy_registration(&tree, &pages_dir);
+        syn::parse_file(&src).expect("generated source parses");
+        assert_eq!(src.matches("::static_params(state)").count(), 1, "{src}");
+        assert_eq!(src.matches(".static_export(__page_").count(), 1, "{src}");
     }
 
     #[test]

@@ -13,7 +13,11 @@ use super::loader_resolve::exports_fn;
 use super::page_data_resolve::defines_page_data;
 use super::slug_resolve::{declares_slugs, slug_tokens};
 use super::special_kind::{SpecialKind, check_reserved};
+use super::static_export_resolve::declares_static_export;
 use super::{Layout, Route, RouteKind};
+
+/// The function a page file exports to list the addresses a static export writes it at.
+const STATIC_PARAMS: &str = "static_params";
 
 /// The full route IR for one `pages/` directory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -346,6 +350,8 @@ fn scan_directory(
             loads_data,
             policy_chain: policy_chain.clone(),
             loader,
+            lists_static_params: exports_fn(&parsed, STATIC_PARAMS),
+            declares_static_export: declares_static_export(&parsed),
         });
     }
 

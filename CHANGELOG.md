@@ -18,6 +18,19 @@ The first public release.
   each page is rendered through the router in process as a navigation render. A page that
   answers anything but `200` fails the export by its address (`EXPORT_001`); an app running no
   web surface is `SERVE_018`; `fun export` fails with `CLI_133`. `fun build` is unchanged.
+- A page whose address is captured (`pages/users/[id].rs`, `pages/docs/[...rest].rs`) says
+  where a static export writes it: its page file exports
+  `pub fn static_params(state: AppState) -> Result<Vec<P>, AnyError>`, handed the app's
+  state (or `()` to take none), and each `P` (a string for one capture, an array or `Vec` of
+  them for several, as `fundamental::web::StaticParams`) fills the template's captures in path
+  order. `Route::static_params` is the same for a hand-built route, where the list may wait. An export of an app with a
+  capturing page that lists nothing is refused, naming the route (`EXPORT_004`), before any
+  file is written; a list that fails or does not fit the template is `EXPORT_005`,
+  `EXPORT_006` or `EXPORT_008`. A page that cannot render without a request, because it sits
+  behind a sign-in or answers `401` or `403`, fails the export by name (`EXPORT_007`) unless
+  its page file leaves it out with `pub const STATIC_EXPORT: bool = false;`
+  (`Route::static_export(false)`); `StaticExportReport::left_out` lists those. A retired
+  template, which only redirects, is not exported.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

@@ -990,6 +990,19 @@ where
         paths
     }
 
+    /// Every page route, in the order registered: what a static export walks.
+    pub(crate) fn page_routes(&self) -> impl Iterator<Item = &Route<S>> {
+        self.routes
+            .iter()
+            .map(Arc::as_ref)
+            .filter(|route| route.is_page())
+    }
+
+    /// Whether a router-level middleware lets only a signed-in caller through.
+    pub(crate) fn gates_every_route(&self) -> bool {
+        self.needs_principal
+    }
+
     /// Every file served from memory, by its path: each asset, and each document published for
     /// every origin. What a static export writes beside the pages.
     pub(crate) fn held_files(&self) -> Vec<(&str, &StaticAsset)> {

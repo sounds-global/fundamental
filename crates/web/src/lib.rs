@@ -314,7 +314,7 @@ pub use fundamental_server::{
     FrameSource, Hsts, HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource,
     Method, NAVIGATE_HEADER, OpenerPolicy, PathParams, PreferencePolicy, ReferrerPolicy, Route,
     Router, SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticExport,
-    StaticExportError, StaticExportReport, StaticSource,
+    StaticExportError, StaticExportReport, StaticParams, StaticSource,
 };
 
 /// The address vocabulary a market-addressed surface is built from.

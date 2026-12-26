@@ -1,14 +1,16 @@
 //! [`StaticExport`], a router's pages and files written as a folder any static host serves.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
 
+use crate::route_pattern::RoutePattern;
 use crate::{
-    Method, NAVIGATE_HEADER, RequestHeaders, Router, ServerRequest, StaticExportError,
-    StaticExportReport,
+    Method, NAVIGATE_HEADER, RequestHeaders, Route, Router, ServerRequest, StaticExportError,
+    StaticExportReport, StaticParams,
 };
 
 /// Writes what a router serves into a folder: every page as `<address>/index.html`, and every
@@ -57,11 +59,27 @@ impl StaticExport {
         &self.out
     }
 
-    /// Renders every page `router` serves at a fixed path over `state` and writes it, then every
-    /// file the router holds or serves from disk.
+    /// Renders every page `router` serves over `state` and writes it, then every file the
+    /// router holds or serves from disk.
+    ///
+    /// A page at a fixed path is written at that path. A page whose template captures part of
+    /// its address is written at each address it lists through
+    /// [`Route::static_params`](crate::Route::static_params). A page left out with
+    /// [`Route::static_export`](crate::Route::static_export) is not rendered, and neither is a
+    /// template [`Router::retire`] keeps answering, which only redirects.
+    ///
+    /// A static export has no request: no reader, no session and no cookie. A page that
+    /// renders without one is written as an anonymous reader sees it; one that cannot fails the
+    /// export by name, unless it is left out.
     ///
     /// # Errors
-    /// [`StaticExportError::PageRefused`] for a page that answers anything but `200`,
+    /// Before anything is written: [`StaticExportError::DynamicRouteUnlisted`] for a capturing
+    /// page that lists no address, [`StaticExportError::ListingFailed`],
+    /// [`StaticExportError::ParamsMismatch`] and [`StaticExportError::StateMismatch`] for a
+    /// list that fails or does not fit its template, and [`StaticExportError::NeedsRequest`] for
+    /// a page behind a layer only a signed-in caller passes. While writing:
+    /// [`StaticExportError::NeedsRequest`] for a page that answers `401` or `403`,
+    /// [`StaticExportError::PageRefused`] for one that answers anything else but `200`,
     /// [`StaticExportError::AddressUnwritable`] for an address that names no file inside the
     /// folder, and [`StaticExportError::Io`] for a file that cannot be written. What was written
     /// before the failure stays in the folder.
@@ -75,16 +93,20 @@ impl StaticExport {
         S: Clone + Send + Sync + 'static,
     {
         let mut report = StaticExportReport::default();
-        for address in router.page_paths() {
-            let html = render(router, state, address).await?;
-            self.write_file(&page_file(address)?, &html)?;
+        // Every address is decided before a file is written, so a page that cannot be exported
+        // is named while the folder is still as it was.
+        let addresses = addresses(router, state, &mut report.left_out).await?;
+        for address in addresses {
+            let html = render(router, state, &address).await?;
+            self.write_file(&page_file(&address)?, &html)?;
             debug!(address, bytes = html.len(), "wrote a page");
-            report.pages.push(address.to_owned());
+            report.pages.push(address);
         }
         report.files = self.write_files(router)?;
         info!(
             pages = report.pages.len(),
             files = report.files,
+            left_out = report.left_out.len(),
             "the static export is written"
         );
         Ok(report)
@@ -135,11 +157,131 @@ where
     let response = router.dispatch(request).await.buffered().await;
     match response.status() {
         200 => Ok(response.into_body()),
+        status @ (401 | 403) => Err(StaticExportError::NeedsRequest {
+            address: address.to_owned(),
+            status,
+        }),
         status => Err(StaticExportError::PageRefused {
             address: address.to_owned(),
             status,
         }),
     }
+}
+
+/// Every address the export writes, sorted, and into `left_out` the template of every page left
+/// out of it.
+async fn addresses<S>(
+    router: &Router<S>,
+    state: &S,
+    left_out: &mut Vec<String>,
+) -> Result<Vec<String>, StaticExportError>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let mut addresses = BTreeSet::new();
+    for route in router.page_routes() {
+        if is_written(router, route, left_out)? {
+            addresses.extend(addresses_of(route, state).await?);
+        }
+    }
+    left_out.sort_unstable();
+    Ok(addresses.into_iter().collect())
+}
+
+/// Whether the export writes the page `route` serves; a page left out is named in `left_out`.
+fn is_written<S>(
+    router: &Router<S>,
+    route: &Route<S>,
+    left_out: &mut Vec<String>,
+) -> Result<bool, StaticExportError>
+where
+    S: Send + Sync + 'static,
+{
+    let template = route.pattern().raw();
+    if route.skips_segments() {
+        debug!(
+            route = template,
+            "a retired template only redirects; not exported"
+        );
+        return Ok(false);
+    }
+    if !route.is_exported() {
+        debug!(route = template, "a page is left out of the export");
+        left_out.push(template.to_owned());
+        return Ok(false);
+    }
+    if route.needs_principal() || router.gates_every_route() {
+        return Err(StaticExportError::NeedsRequest {
+            address: template.to_owned(),
+            status: 401,
+        });
+    }
+    Ok(true)
+}
+
+/// The addresses of the page `route` serves: its path when that is fixed, else each address it
+/// lists over `state`.
+async fn addresses_of<S>(route: &Route<S>, state: &S) -> Result<Vec<String>, StaticExportError>
+where
+    S: Send + Sync + 'static,
+{
+    let pattern = route.pattern();
+    let template = pattern.raw();
+    if !pattern.captures_anything() {
+        return Ok(vec![template.to_owned()]);
+    }
+    let Some(listing) = route.list_static_params(state) else {
+        return Err(StaticExportError::DynamicRouteUnlisted {
+            route: template.to_owned(),
+        });
+    };
+    let listed = listing
+        .await
+        .map_err(|source| StaticExportError::ListingFailed {
+            route: template.to_owned(),
+            source,
+        })?;
+    debug!(
+        route = template,
+        addresses = listed.len(),
+        "a page listed its addresses"
+    );
+    listed
+        .iter()
+        .map(|params| filled(pattern, params))
+        .collect()
+}
+
+/// The address `pattern` names with its captures spelled by `params`, in path order.
+fn filled(pattern: &RoutePattern, params: &StaticParams) -> Result<String, StaticExportError> {
+    let names: Vec<&str> = pattern.params().collect();
+    let values = params.values();
+    let mismatch = || StaticExportError::ParamsMismatch {
+        route: pattern.raw().to_owned(),
+        captures: names.len(),
+        given: format!("{values:?}"),
+    };
+    if names.len() != values.len() {
+        return Err(mismatch());
+    }
+    let value_of = |name: &str| {
+        names
+            .iter()
+            .position(|known| *known == name)
+            .and_then(|at| values.get(at))
+            .map(String::as_str)
+    };
+    let address = pattern.fill(value_of).ok_or_else(mismatch)?;
+    // Read back through the template: an empty value, or a `/` in one segment, names another page.
+    let captured = pattern.matches(&address).ok_or_else(mismatch)?;
+    let same = captured
+        .iter()
+        .map(|(_, value)| value)
+        .eq(values.iter().map(String::as_str));
+    if !same || values.iter().any(String::is_empty) {
+        return Err(mismatch());
+    }
+    Ok(address)
 }
 
 /// The file a page at `address` is written as: `index.html` in the folder its address names.
@@ -233,8 +375,6 @@ mod tests {
             .route(page("/", "home"))
             .expect("unique route")
             .route(page("/about/team", "team"))
-            .expect("unique route")
-            .route(page("/users/{id}", "user"))
             .expect("unique route");
         let out = TempDir::new().expect("a folder");
 
@@ -327,14 +467,230 @@ mod tests {
             .await
             .expect_err("the page refuses");
 
+        assert_eq!(refused.error_code(), "EXPORT_007");
+        assert!(
+            matches!(
+                &refused,
+                StaticExportError::NeedsRequest { address, status: 401 } if address == "/account"
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_fails_is_named_with_the_status_it_answered() {
+        let router = Router::<()>::new()
+            .route(Route::html("/broken", |_: HttpContext<()>| async {
+                Err::<String, _>(AnyError::new(ServerError::deserialize("no".to_owned())))
+            }))
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let refused = StaticExport::to(out.path())
+            .write(&router, &())
+            .await
+            .expect_err("the page fails");
+
         assert_eq!(refused.error_code(), "EXPORT_001");
         assert!(
             matches!(
                 &refused,
-                StaticExportError::PageRefused { address, status: 401 } if address == "/account"
+                StaticExportError::PageRefused { address, status: 400 } if address == "/broken"
             ),
             "{refused:?}"
         );
+    }
+
+    #[derive(Clone)]
+    struct Docs {
+        items: Vec<&'static str>,
+    }
+
+    fn item_page(path: &str) -> Route<Docs> {
+        Route::html(path, |ctx: HttpContext<Docs>| async move {
+            let params: Vec<String> = ctx
+                .params()
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            Ok::<_, AnyError>(params.join("&"))
+        })
+    }
+
+    async fn export(
+        router: &Router<Docs>,
+        out: &TempDir,
+    ) -> Result<StaticExportReport, StaticExportError> {
+        let docs = Docs {
+            items: vec!["money", "division"],
+        };
+        StaticExport::to(out.path()).write(router, &docs).await
+    }
+
+    #[tokio::test]
+    async fn a_capturing_page_is_written_at_each_address_it_lists_from_the_state() {
+        let router = Router::new()
+            .route(
+                item_page("/items/{name}")
+                    .static_params(|docs: Docs| async move { Ok::<_, AnyError>(docs.items) }),
+            )
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let report = export(&router, &out).await.expect("the export is written");
+
+        assert_eq!(report.pages, ["/items/division", "/items/money"]);
+        assert_eq!(read(&out, "items/money/index.html"), "name=money");
+        assert_eq!(read(&out, "items/division/index.html"), "name=division");
+    }
+
+    #[tokio::test]
+    async fn a_lister_that_takes_nothing_needs_no_state_and_fills_every_capture_in_order() {
+        let router = Router::new()
+            .route(
+                item_page("/{crate_name}/{*rest}").static_params(|(): ()| async {
+                    Ok::<_, AnyError>(vec![["core", "money/struct.Money"], ["web", "index"]])
+                }),
+            )
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let report = export(&router, &out).await.expect("the export is written");
+
+        assert_eq!(report.pages, ["/core/money/struct.Money", "/web/index"]);
+        assert_eq!(
+            read(&out, "core/money/struct.Money/index.html"),
+            "crate_name=core&rest=money/struct.Money"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_capturing_page_that_lists_nothing_fails_the_export_by_its_route() {
+        let router = Router::new()
+            .route(item_page("/"))
+            .expect("unique route")
+            .route(item_page("/items/{name}"))
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let refused = export(&router, &out).await.expect_err("no addresses");
+
+        assert_eq!(refused.error_code(), "EXPORT_004");
+        assert!(refused.to_string().contains("/items/{name}"), "{refused}");
+        // Refused before anything was written.
+        assert!(!out.path().join("index.html").exists());
+    }
+
+    #[tokio::test]
+    async fn a_page_left_out_is_neither_rendered_nor_asked_for_its_addresses() {
+        let router = Router::new()
+            .route(item_page("/"))
+            .expect("unique route")
+            .route(item_page("/items/{name}").static_export(false))
+            .expect("unique route")
+            .route(
+                Route::html("/account", |_: HttpContext<Docs>| async {
+                    Err::<String, _>(AnyError::new(ServerError::unauthenticated()))
+                })
+                .static_export(false),
+            )
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let report = export(&router, &out).await.expect("the export is written");
+
+        assert_eq!(report.pages, ["/"]);
+        assert_eq!(report.left_out, ["/account", "/items/{name}"]);
+        assert!(!out.path().join("account").exists());
+    }
+
+    /// The router of one capturing page that lists `listed` as the one address it has.
+    fn misfit_router(listed: Vec<&'static str>) -> Router<Docs> {
+        let list = move |(): ()| {
+            let listed = listed.clone();
+            async move { Ok::<_, AnyError>(vec![listed]) }
+        };
+        Router::new()
+            .route(item_page("/items/{name}").static_params(list))
+            .expect("unique route")
+    }
+
+    #[tokio::test]
+    async fn a_list_that_does_not_fill_the_template_is_refused() {
+        for listed in [vec!["a", "b"], vec![], vec![""], vec!["a/b"]] {
+            let out = TempDir::new().expect("a folder");
+
+            let refused = export(&misfit_router(listed), &out)
+                .await
+                .expect_err("a misfit");
+
+            assert_eq!(refused.error_code(), "EXPORT_006", "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_that_fails_names_its_route_and_keeps_the_cause() {
+        let router = Router::new()
+            .route(item_page("/items/{name}").static_params(|(): ()| async {
+                Err::<Vec<String>, _>(AnyError::new(ServerError::unauthenticated()))
+            }))
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let refused = export(&router, &out).await.expect_err("the list fails");
+
+        assert_eq!(refused.error_code(), "EXPORT_005");
+        assert!(std::error::Error::source(&refused).is_some(), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn a_lister_over_another_state_is_refused_by_its_route() {
+        let router = Router::new()
+            .route(
+                item_page("/items/{name}")
+                    .static_params(|_: u8| async { Ok::<_, AnyError>(vec!["a"]) }),
+            )
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let refused = export(&router, &out).await.expect_err("another state");
+
+        assert_eq!(refused.error_code(), "EXPORT_005");
+        let cause = std::error::Error::source(&refused).expect("a cause");
+        assert!(cause.to_string().contains("u8"), "{cause}");
+    }
+
+    #[tokio::test]
+    async fn a_page_behind_sign_in_fails_the_export_by_name_before_it_is_rendered() {
+        let router = Router::new()
+            .route(item_page("/account").middleware(crate::auth))
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let refused = export(&router, &out).await.expect_err("needs a reader");
+
+        assert_eq!(refused.error_code(), "EXPORT_007");
+        assert!(
+            matches!(
+                &refused,
+                StaticExportError::NeedsRequest { address, status: 401 } if address == "/account"
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retired_template_is_not_a_page_to_write() {
+        let router = Router::new()
+            .route(item_page("/about"))
+            .expect("unique route")
+            .retire("/company", "/about")
+            .expect("a free path");
+        let out = TempDir::new().expect("a folder");
+
+        let report = export(&router, &out).await.expect("the export is written");
+
+        assert_eq!(report.pages, ["/about"]);
     }
 
     #[test]
