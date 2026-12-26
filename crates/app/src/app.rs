@@ -1176,9 +1176,10 @@ where
         Ok((routed, state, leases))
     }
 
-    /// Writes the app as a static site: every page it serves at a fixed path as
-    /// `<address>/index.html` in `export`'s folder, with its bundle, stylesheets, assets and
-    /// documents beside them, for any static host to serve.
+    /// Writes the app as a static site: every page it serves as `<address>/index.html` in
+    /// `export`'s folder, at its address in every language the app's
+    /// [`addresses`](Self::addresses) serve, with its not-found page as `404.html` and its
+    /// bundle, stylesheets, assets and documents beside them, for any static host to serve.
     ///
     /// The app starts as it does to [`serve`](Self::serve), under the telemetry its settings
     /// configure, short of opening a listener: its pools are opened, its state is built and
@@ -1236,8 +1237,9 @@ where
         Ok(export.write(&web.router, &state).await?)
     }
 
-    /// Runs the binary: `check-config [manifest]` checks a release, `export [folder]` writes
-    /// the app as a static site ([`export`](Self::export)) into `folder`, or `out`, and
+    /// Runs the binary: `check-config [manifest]` checks a release,
+    /// `export [folder] [--base <path>]` writes the app as a static site
+    /// ([`export`](Self::export)) into `folder`, or `out`, to be served under `path`, and
     /// anything else serves the app.
     ///
     /// It builds the async runtime the app runs on, its worker threads given the
@@ -1272,7 +1274,11 @@ where
     async fn launch(self, launch: Launch) -> Result<(), AnyError> {
         match launch {
             Launch::Serve => self.boot_and_serve(ServedOn::RunsOwnRuntime).await,
-            Launch::Export(out) => self.export(&StaticExport::to(out)).await.map(drop),
+            Launch::Export { out, base } => {
+                let export =
+                    StaticExport::to(out).base_path(base.as_deref().unwrap_or_default())?;
+                self.export(&export).await.map(drop)
+            }
             Launch::CheckConfig(manifest) => {
                 // The release check keeps its bootstrap subscriber for the whole process.
                 let outcome = check_release(self.name, manifest)

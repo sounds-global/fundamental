@@ -101,6 +101,17 @@ pub enum StaticExportError {
         served: &'static str,
     },
 
+    /// A base path is not a path a site can be served under.
+    #[error(
+        code = "EXPORT_009",
+        message = "the base path {base} is not one a site can be served under: start it with `/` and spell each segment in letters, digits, `-`, `.`, `_` and `~`",
+        status = 500
+    )]
+    BasePathInvalid {
+        /// The base path as it was given.
+        base: String,
+    },
+
     /// A file or folder of the export could not be written or read.
     #[error(
         code = "EXPORT_003",

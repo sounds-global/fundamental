@@ -15,6 +15,10 @@ pub struct ExportArgs {
     #[arg(long, value_name = "DIR")]
     pub(super) out: Option<PathBuf>,
 
+    /// The path the site is served under, when not the root of its host (e.g. `/docs`)
+    #[arg(long, value_name = "PATH")]
+    pub(super) base: Option<String>,
+
     /// Build with the release profile (optimized, smaller wasm bundle)
     #[arg(long)]
     pub(super) release: bool,

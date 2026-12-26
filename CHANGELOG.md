@@ -31,6 +31,13 @@ The first public release.
   its page file leaves it out with `pub const STATIC_EXPORT: bool = false;`
   (`Route::static_export(false)`); `StaticExportReport::left_out` lists those. A retired
   template, which only redirects, is not exported.
+- A static export writes a page at its address in every language the app's addresses serve,
+  the unprefixed address in the default language, and the app's not-found page as `404.html`
+  (`StaticExportReport::not_found`). `fun export --base /docs`
+  (`StaticExport::base_path`, `export <folder> --base <path>` on the app's binary) exports a
+  site served below the root of its host: every address a written page or stylesheet names
+  from the root gets the base path before it, and the files stay where they were. A base
+  path that is not one is `EXPORT_009`.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

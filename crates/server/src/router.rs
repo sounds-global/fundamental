@@ -998,6 +998,11 @@ where
             .filter(|route| route.is_page())
     }
 
+    /// Whether a [`not_found`](Self::not_found) page answers an address no route serves.
+    pub(crate) fn has_not_found_page(&self) -> bool {
+        self.not_found.is_some()
+    }
+
     /// Whether a router-level middleware lets only a signed-in caller through.
     pub(crate) fn gates_every_route(&self) -> bool {
         self.needs_principal

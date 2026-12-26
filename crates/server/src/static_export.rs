@@ -1,5 +1,6 @@
 //! [`StaticExport`], a router's pages and files written as a folder any static host serves.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -7,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use tracing::{debug, info, instrument};
 
+use crate::rebase_css::rebase_css;
+use crate::rebase_html::rebase_html;
 use crate::route_pattern::RoutePattern;
 use crate::{
     Method, NAVIGATE_HEADER, RequestHeaders, Route, Router, ServerRequest, StaticExportError,
@@ -19,6 +22,13 @@ use crate::{
 /// Each page is rendered through the router itself, in process and with no socket, as a
 /// [navigation render](crate::NAVIGATE_HEADER): the whole document, in order, every resource
 /// resolved in place. Nothing is removed from the folder first, so export into an empty one.
+///
+/// Where the router resolves addresses against an
+/// [`AddressSpace`](fundamental_core::address::AddressSpace), a page is written at its address
+/// in every language the space serves, the unprefixed one in the space's default language. The
+/// router's [`not_found`](Router::not_found) page is written as `404.html`, the file a static
+/// host answers an unknown address with. A site served below the root of its host is exported
+/// with a [`base_path`](Self::base_path).
 ///
 /// ```
 /// # extern crate fundamental_server;
@@ -45,12 +55,65 @@ use crate::{
 #[must_use]
 pub struct StaticExport {
     out: PathBuf,
+    /// The path the site is served under, without a trailing slash; empty at the root.
+    base: String,
 }
 
 impl StaticExport {
     /// An export into the folder `out`, created when it does not exist.
     pub fn to(out: impl Into<PathBuf>) -> Self {
-        Self { out: out.into() }
+        Self {
+            out: out.into(),
+            base: String::new(),
+        }
+    }
+
+    /// Serves the site under `base`, as a project page is at `/docs`: every address a written
+    /// page or stylesheet names from the root of the site gets `base` before it. The files
+    /// stay where they were, so the folder is what the host mounts at `base`.
+    ///
+    /// A link, a file a page loads and where a form goes are rewritten (`href`, `src`,
+    /// `srcset`, `action`, `poster`, the hydration bundle and its wasm), and each `url(...)` of
+    /// a stylesheet. An address a script builds while it runs is not.
+    ///
+    /// ```
+    /// # extern crate fundamental_server;
+    /// use fundamental_server::StaticExport;
+    ///
+    /// let export = StaticExport::to("site").base_path("/docs/")?;
+    /// assert_eq!(export.base(), "/docs");
+    /// assert!(StaticExport::to("site").base_path("docs").is_err());
+    /// # Ok::<(), fundamental_server::StaticExportError>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`StaticExportError::BasePathInvalid`] when `base` does not start with `/`, or holds an
+    /// empty, `.` or `..` segment or a character outside letters, digits, `-`, `.`, `_` and `~`.
+    pub fn base_path(mut self, base: &str) -> Result<Self, StaticExportError> {
+        let trimmed = base.trim_end_matches('/');
+        let segment_is_plain = |segment: &str| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+        };
+        let valid = trimmed.is_empty()
+            || trimmed
+                .strip_prefix('/')
+                .is_some_and(|path| path.split('/').all(segment_is_plain));
+        if !valid {
+            return Err(StaticExportError::BasePathInvalid {
+                base: base.to_owned(),
+            });
+        }
+        trimmed.clone_into(&mut self.base);
+        Ok(self)
+    }
+
+    /// The path the site is served under, without a trailing slash; empty at the root.
+    #[must_use]
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
     /// The folder the export is written into.
@@ -96,11 +159,16 @@ impl StaticExport {
         // Every address is decided before a file is written, so a page that cannot be exported
         // is named while the folder is still as it was.
         let addresses = addresses(router, state, &mut report.left_out).await?;
-        for address in addresses {
+        for address in in_every_language(router, addresses) {
             let html = render(router, state, &address).await?;
-            self.write_file(&page_file(&address)?, &html)?;
+            self.write_file(&page_file(&address)?, &self.rebased(HTML, &html))?;
             debug!(address, bytes = html.len(), "wrote a page");
             report.pages.push(address);
+        }
+        if let Some(html) = not_found_page(router, state).await? {
+            self.write_file(Path::new(NOT_FOUND_FILE), &self.rebased(HTML, &html))?;
+            debug!(bytes = html.len(), "wrote the not-found page");
+            report.not_found = true;
         }
         report.files = self.write_files(router)?;
         info!(
@@ -119,13 +187,68 @@ impl StaticExport {
     {
         let mut written = 0;
         for (path, asset) in router.held_files() {
-            self.write_file(&relative(path)?, asset.bytes())?;
+            let bytes = self.rebased(asset.content_type(), asset.bytes());
+            self.write_file(&relative(path)?, &bytes)?;
             written += 1;
         }
         for (prefix, root) in router.disk_mounts() {
-            written += copy_dir(root, &self.out.join(relative(prefix)?))?;
+            written += self.copy_dir(root, &self.out.join(relative(prefix)?))?;
         }
         Ok(written)
+    }
+
+    /// Copies every file under `from` to the same place under `to`, and counts them.
+    fn copy_dir(&self, from: &Path, to: &Path) -> Result<usize, StaticExportError> {
+        fs::create_dir_all(to).map_err(|source| failed(to, source))?;
+        let mut copied = 0;
+        for entry in fs::read_dir(from).map_err(|source| failed(from, source))? {
+            let entry = entry.map_err(|source| failed(from, source))?;
+            let (source, target) = (entry.path(), to.join(entry.file_name()));
+            if source.is_dir() {
+                copied += self.copy_dir(&source, &target)?;
+            } else {
+                self.copy_file(&source, &target)?;
+                copied += 1;
+            }
+        }
+        Ok(copied)
+    }
+
+    /// Copies one file, a stylesheet or a page with its addresses under the base path.
+    fn copy_file(&self, source: &Path, target: &Path) -> Result<(), StaticExportError> {
+        let kind = match source.extension().and_then(|extension| extension.to_str()) {
+            Some("css") => Some(CSS),
+            Some("html" | "htm") => Some(HTML),
+            _ => None,
+        };
+        match kind {
+            Some(kind) if !self.base.is_empty() => {
+                let bytes = fs::read(source).map_err(|error| failed(source, error))?;
+                fs::write(target, self.rebased(kind, &bytes)).map_err(|error| failed(target, error))
+            }
+            _ => fs::copy(source, target)
+                .map(drop)
+                .map_err(|error| failed(source, error)),
+        }
+    }
+
+    /// `bytes` of `content_type` with every address they name from the root of the site under
+    /// the base path: a page's and a stylesheet's are rewritten, and every other file, or one
+    /// that is not UTF-8, is as it was.
+    fn rebased<'a>(&self, content_type: &str, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+        if self.base.is_empty() {
+            return Cow::Borrowed(bytes);
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Cow::Borrowed(bytes);
+        };
+        if content_type.starts_with(HTML) {
+            Cow::Owned(rebase_html(text, &self.base).into_bytes())
+        } else if content_type.starts_with(CSS) {
+            Cow::Owned(rebase_css(text, &self.base).into_bytes())
+        } else {
+            Cow::Borrowed(bytes)
+        }
     }
 
     /// Writes `bytes` at `file`, a path inside the folder, creating the folders above it.
@@ -138,6 +261,31 @@ impl StaticExport {
     }
 }
 
+/// The content type of a page.
+const HTML: &str = "text/html";
+
+/// The content type of a stylesheet.
+const CSS: &str = "text/css";
+
+/// The file a static host answers an address it has no file for with.
+const NOT_FOUND_FILE: &str = "404.html";
+
+/// The status and body `router` answers a navigation to `address` with.
+async fn navigate<S>(router: &Router<S>, state: &S, address: &str) -> (u16, Vec<u8>)
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let headers: RequestHeaders = [
+        (NAVIGATE_HEADER.to_owned(), "1".to_owned()),
+        ("accept".to_owned(), HTML.to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    let request = ServerRequest::new(Method::Get, address, state.clone()).with_headers(headers);
+    let response = router.dispatch(request).await.buffered().await;
+    (response.status(), response.into_body())
+}
+
 /// The HTML `router` answers a navigation to `address` with.
 async fn render<S>(
     router: &Router<S>,
@@ -147,25 +295,78 @@ async fn render<S>(
 where
     S: Clone + Send + Sync + 'static,
 {
-    let headers: RequestHeaders = [
-        (NAVIGATE_HEADER.to_owned(), "1".to_owned()),
-        ("accept".to_owned(), "text/html".to_owned()),
-    ]
-    .into_iter()
-    .collect();
-    let request = ServerRequest::new(Method::Get, address, state.clone()).with_headers(headers);
-    let response = router.dispatch(request).await.buffered().await;
-    match response.status() {
-        200 => Ok(response.into_body()),
-        status @ (401 | 403) => Err(StaticExportError::NeedsRequest {
+    match navigate(router, state, address).await {
+        (200, html) => Ok(html),
+        (status @ (401 | 403), _) => Err(StaticExportError::NeedsRequest {
             address: address.to_owned(),
             status,
         }),
-        status => Err(StaticExportError::PageRefused {
+        (status, _) => Err(StaticExportError::PageRefused {
             address: address.to_owned(),
             status,
         }),
     }
+}
+
+/// The router's not-found page, as it answers an address no route serves; `None` for a router
+/// that has none, or that serves a `404.html` of its own.
+async fn not_found_page<S>(
+    router: &Router<S>,
+    state: &S,
+) -> Result<Option<Vec<u8>>, StaticExportError>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    if !router.has_not_found_page() {
+        return Ok(None);
+    }
+    let address = format!("/{NOT_FOUND_FILE}");
+    match navigate(router, state, &address).await {
+        (404, html) => Ok(Some(html)),
+        (200, _) => Ok(None),
+        (status, _) => Err(StaticExportError::PageRefused { address, status }),
+    }
+}
+
+/// `addresses`, each at the address every language of the router's address space serves it
+/// at; as they are for a router that has no address space, or one whose languages each have
+/// an origin of their own.
+fn in_every_language<S>(router: &Router<S>, addresses: Vec<String>) -> Vec<String>
+where
+    S: Send + Sync + 'static,
+{
+    let Some(space) = router.addresses() else {
+        return addresses;
+    };
+    let mut served = BTreeSet::new();
+    for address in addresses {
+        let mut alternates: Vec<String> = space
+            .alternates(&address)
+            .into_iter()
+            .filter(|(language, href)| language != "x-default" && is_root_path(href))
+            .map(|(_, href)| href)
+            .collect();
+        if address == "/" {
+            // A language served at its root only has no other page to be an alternate of.
+            let root_only = space
+                .prefixes()
+                .iter()
+                .filter(|(_, _, scope)| !scope.serves_every_page())
+                .map(|(prefix, _, _)| space.address(prefix, "/"));
+            alternates.extend(root_only);
+        }
+        if alternates.is_empty() {
+            served.insert(address);
+        } else {
+            served.extend(alternates);
+        }
+    }
+    served.into_iter().collect()
+}
+
+/// Whether `href` is a path from the root of the site, not a URL on another origin.
+fn is_root_path(href: &str) -> bool {
+    href.starts_with('/') && !href.starts_with("//")
 }
 
 /// Every address the export writes, sorted, and into `left_out` the template of every page left
@@ -327,23 +528,6 @@ fn decoded(segment: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Copies every file under `from` to the same place under `to`, and counts them.
-fn copy_dir(from: &Path, to: &Path) -> Result<usize, StaticExportError> {
-    fs::create_dir_all(to).map_err(|source| failed(to, source))?;
-    let mut copied = 0;
-    for entry in fs::read_dir(from).map_err(|source| failed(from, source))? {
-        let entry = entry.map_err(|source| failed(from, source))?;
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
-        if source.is_dir() {
-            copied += copy_dir(&source, &target)?;
-        } else {
-            fs::copy(&source, &target).map_err(|error| failed(&source, error))?;
-            copied += 1;
-        }
-    }
-    Ok(copied)
-}
-
 fn failed(path: &Path, source: io::Error) -> StaticExportError {
     StaticExportError::Io {
         path: path.display().to_string(),
@@ -367,6 +551,161 @@ mod tests {
 
     fn read(out: &TempDir, file: &str) -> String {
         fs::read_to_string(out.path().join(file)).expect("the file was written")
+    }
+
+    /// A page that answers with the language it is rendered in.
+    fn spoken(path: &str) -> Route<()> {
+        Route::html(path, |ctx: HttpContext<()>| async move {
+            let language = ctx
+                .locale()
+                .map_or("none", fundamental_core::i18n::Locale::language);
+            Ok::<_, AnyError>(language.to_owned())
+        })
+    }
+
+    /// Two pages served in English at the plain address and in Dutch under `/nl`, where `/why`
+    /// is spelled `/nl/waarom`.
+    fn bilingual_router() -> Router<()> {
+        use std::sync::Arc;
+
+        use fundamental_core::address::{AddressSpace, LocalePrefixSet, PageSlug, SlugTable};
+
+        let prefixes = LocalePrefixSet::new()
+            .with("nl", "nl-NL".parse().expect("tag"))
+            .expect("nl");
+        let slugs = SlugTable::builder()
+            .page("/why", &[PageSlug::current("nl", "waarom")])
+            .build()
+            .expect("well formed");
+        let space = AddressSpace::new(prefixes, slugs)
+            .with_default_language("en".parse().expect("tag"))
+            .expect("en is not prefixed");
+        Router::<()>::new()
+            .route(spoken("/"))
+            .expect("unique route")
+            .route(spoken("/why"))
+            .expect("unique route")
+            .with_addresses(Arc::new(space))
+    }
+
+    #[tokio::test]
+    async fn a_page_is_written_at_its_address_in_every_language() {
+        let out = TempDir::new().expect("a folder");
+
+        let report = StaticExport::to(out.path())
+            .write(&bilingual_router(), &())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+
+        assert_eq!(report.pages.len(), 4, "{report:?}");
+        assert_eq!(read(&out, "index.html"), "en");
+        assert_eq!(read(&out, "why/index.html"), "en");
+        assert_eq!(read(&out, "nl/index.html"), "nl");
+        assert_eq!(read(&out, "nl/waarom/index.html"), "nl");
+    }
+
+    #[tokio::test]
+    async fn the_not_found_page_is_written_as_404_html() {
+        let router = Router::<()>::new()
+            .route(page("/", "home"))
+            .expect("unique route")
+            .not_found(page("__not_found", "<h1>nothing here</h1>"));
+        let out = TempDir::new().expect("a folder");
+
+        let report = StaticExport::to(out.path())
+            .write(&router, &())
+            .await
+            .expect("the export is written");
+
+        assert!(report.not_found);
+        assert_eq!(report.pages, ["/"]);
+        assert_eq!(read(&out, "404.html"), "<h1>nothing here</h1>");
+    }
+
+    #[tokio::test]
+    async fn a_router_with_no_not_found_page_writes_no_404_html() {
+        let router = Router::<()>::new()
+            .route(page("/", "home"))
+            .expect("unique route");
+        let out = TempDir::new().expect("a folder");
+
+        let report = StaticExport::to(out.path())
+            .write(&router, &())
+            .await
+            .expect("the export is written");
+
+        assert!(!report.not_found);
+        assert!(!out.path().join("404.html").exists());
+    }
+
+    #[tokio::test]
+    async fn a_base_path_is_put_before_every_address_a_page_or_stylesheet_names() {
+        let dist = TempDir::new().expect("a folder");
+        fs::write(dist.path().join("theme.css"), "a{background:url(/bg.png)}").expect("a file");
+        fs::write(dist.path().join("bg.png"), [0x89, b'P', b'N', b'G']).expect("a file");
+        let router = Router::<()>::new()
+            .route(page(
+                "/",
+                r#"<link rel="stylesheet" href="/app.css"><a href="/about">About</a><a href="https://example.com/">out</a>"#,
+            ))
+            .expect("unique route")
+            .route(page("/about", r#"<img src="/static/bg.png">"#))
+            .expect("unique route")
+            .not_found(page("__not_found", r#"<a href="/">home</a>"#))
+            .static_asset(
+                "/app.css",
+                StaticAsset::typed(b"@font-face{src:url('/font.woff2')}".to_vec(), "text/css"),
+            )
+            .static_dir("/static", dist.path())
+            .expect("the folder loads");
+        let out = TempDir::new().expect("a folder");
+
+        StaticExport::to(out.path())
+            .base_path("/docs")
+            .expect("a base path")
+            .write(&router, &())
+            .await
+            .expect("the export is written");
+
+        assert_eq!(
+            read(&out, "index.html"),
+            r#"<link rel="stylesheet" href="/docs/app.css"><a href="/docs/about">About</a><a href="https://example.com/">out</a>"#
+        );
+        assert_eq!(
+            read(&out, "about/index.html"),
+            r#"<img src="/docs/static/bg.png">"#
+        );
+        assert_eq!(read(&out, "404.html"), r#"<a href="/docs/">home</a>"#);
+        assert_eq!(
+            read(&out, "app.css"),
+            "@font-face{src:url('/docs/font.woff2')}"
+        );
+        assert_eq!(
+            read(&out, "static/theme.css"),
+            "a{background:url(/docs/bg.png)}"
+        );
+        assert_eq!(
+            fs::read(out.path().join("static/bg.png")).expect("the file was copied"),
+            [0x89, b'P', b'N', b'G']
+        );
+    }
+
+    #[test]
+    fn a_base_path_is_a_path_from_the_root_with_no_trailing_slash() {
+        let base = |given: &str| {
+            StaticExport::to("site")
+                .base_path(given)
+                .map(|export| export.base().to_owned())
+        };
+
+        assert_eq!(base("/docs").expect("a base path"), "/docs");
+        assert_eq!(base("/docs/v1.2/").expect("a base path"), "/docs/v1.2");
+        assert_eq!(base("/").expect("the root"), "");
+        assert_eq!(base("").expect("the root"), "");
+        for refused in ["docs", "//host", "/a//b", "/../x", "/a b", "/a\"b", "/a?b"] {
+            let error = base(refused).expect_err("no base path");
+            assert_eq!(error.error_code(), "EXPORT_009", "{refused}");
+        }
     }
 
     #[tokio::test]

@@ -66,6 +66,8 @@ mod projected_handler;
 mod public_route;
 mod raw_handler;
 mod raw_input_handler;
+mod rebase_css;
+mod rebase_html;
 mod redirect;
 mod request_body_slot;
 mod request_body_stream;
