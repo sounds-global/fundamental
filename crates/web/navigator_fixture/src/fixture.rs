@@ -9,6 +9,7 @@ use tracing::field::Empty;
 use tracing::{Span, info, instrument};
 
 use crate::bundle::{BUNDLE, Bundle};
+use crate::islands::Islands;
 use crate::routes::routes;
 use crate::stand_in::stand_in;
 
@@ -56,6 +57,24 @@ impl Fixture {
     #[instrument(skip(export), fields(out = %export.out_dir().display()), err)]
     pub async fn export(export: &StaticExport) -> Result<StaticExportReport, AnyError> {
         Ok(export.write(&router(stand_in())?, &()).await?)
+    }
+
+    /// Writes the fixture as a static site, as [`Fixture::export`] does, with `islands` as
+    /// the bundle beside its pages: the real one for a site a browser is to navigate.
+    ///
+    /// # Errors
+    /// When a route cannot be registered, or what [`StaticExport::write`] refuses.
+    ///
+    /// # Panics
+    /// When the real bundle cannot be built, as [`in_the_browser_with`](crate::in_the_browser_with)
+    /// does.
+    #[instrument(skip(export), fields(out = %export.out_dir().display()), err)]
+    pub async fn export_with(
+        islands: Islands,
+        export: &StaticExport,
+    ) -> Result<StaticExportReport, AnyError> {
+        let bundle = islands.ready().await;
+        Ok(export.write(&router(bundle)?, &()).await?)
     }
 
     /// The fixture's address for `path`, which starts with `/`.

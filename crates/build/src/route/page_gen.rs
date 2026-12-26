@@ -182,7 +182,8 @@ fn route_body(
             "let __rendered = ::fundamental::web::render_page_stream(&__ctx, {render_arg}, {document_call}).await?;"
         )
     };
-    // Bound as a page, so the router knows it answers HTML and serves the navigator it loads.
+    // Bound as a page, so the router knows it answers HTML: it varies the answer on the
+    // navigation request header and sends a navigation render when a navigator asks for one.
     format!(
         "__router.route(::fundamental::web::Route::streaming_page(\n        \
          ::fundamental::web::Method::Get,\n        \
@@ -322,7 +323,8 @@ mod tests {
         syn::parse_file(&src).expect("generated page registration must parse");
     }
 
-    /// A page route answers HTML, so the router serves it as a page: with the navigator.
+    /// A page route answers HTML, so the router serves it as a page, to a page load and to a
+    /// navigator alike.
     #[test]
     fn registers_each_page_as_one_page_route() {
         let (tree, dir) = tree_from(&[("index.rs", PAGE), ("about.rs", PAGE)]);

@@ -37,18 +37,20 @@ pub use ticks::Ticks;
 pub use unbundled_record_name::UnbundledRecordName;
 
 #[cfg(feature = "hydrate")]
-use fundamental::web::{AsyncDefaultsConfig, hydrate_with};
+use fundamental::web::{AsyncDefaultsConfig, hydrate_with, navigate_in_place};
 #[cfg(feature = "hydrate")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
 /// Sets up the hydration context, as an app's hydration set-up does, with what every island
 /// of the page shares: the async defaults, whose write count the page's queries read again
-/// after, and the page's [`Ticks`]. The island bootstrap calls it before it hydrates an island.
+/// after, and the page's [`Ticks`]. It also opts the fixture in to navigation in place, as an
+/// app does. The island bootstrap calls it before it hydrates an island.
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen]
 pub fn hydrate() {
     hydrate_with(|| {
         AsyncDefaultsConfig::default().provide();
         Ticks::provide();
+        navigate_in_place();
     });
 }

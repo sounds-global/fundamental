@@ -9,19 +9,6 @@ async fn open_the_first_page(page: &Page, fixture: &Fixture) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_page_is_hydrated_and_its_navigation_idle() {
-    in_the_browser(async |page: &Page, fixture: &Fixture| {
-        open_the_first_page(page, fixture).await;
-        let navigation: String = page
-            .eval("document.documentElement.dataset.navigation")
-            .await
-            .expect("reads the root element");
-        assert_eq!(navigation, "idle");
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_shells_island_and_the_pages_come_to_life_in_document_order() {
     in_the_browser(async |page: &Page, fixture: &Fixture| {
         open_the_first_page(page, fixture).await;

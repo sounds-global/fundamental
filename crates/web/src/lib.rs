@@ -159,6 +159,9 @@ mod hydrate_with;
 // Exported to the island bootstrap by `wasm-bindgen`, not to Rust.
 #[cfg(feature = "hydrate")]
 mod island_owner;
+// Its decisions are plain functions, compiled for the tests of either build.
+#[cfg(any(feature = "hydrate", test))]
+mod navigator;
 #[cfg(feature = "hydrate")]
 mod prefetch;
 #[cfg(feature = "hydrate")]
@@ -169,6 +172,8 @@ pub use document_locale::document_locale;
 pub use hydrate::hydrate;
 #[cfg(feature = "hydrate")]
 pub use hydrate_with::hydrate_with;
+#[cfg(feature = "hydrate")]
+pub use navigator::navigate_in_place;
 #[cfg(feature = "hydrate")]
 pub use prefetch::prefetch_links;
 #[cfg(feature = "hydrate")]

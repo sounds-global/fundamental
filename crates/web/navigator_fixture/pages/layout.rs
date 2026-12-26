@@ -11,6 +11,14 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
             <nav aria-label="Sections">
                 <a href="/">"Home"</a>
                 <a href="/second">"Second"</a>
+                <a href="/records/ada">"Ada"</a>
+                <a href="/disposal">"Disposal"</a>
+                <a href="/long">"Long"</a>
+                <a href="/long#end">"The end of long"</a>
+                <a href="/nowhere">"Nowhere"</a>
+                <a href="/other-build">"Another build"</a>
+                <a href="/probe">"Not a page"</a>
+                <a href="/second" data-navigation="reload">"Second, loaded"</a>
                 <ShellCounter />
             </nav>
             <main>{children}</main>

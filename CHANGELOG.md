@@ -38,6 +38,22 @@ The first public release.
   site served below the root of its host: every address a written page or stylesheet names
   from the root gets the base path before it, and the files stay where they were. A base
   path that is not one is `EXPORT_009`.
+- `fundamental::web::navigate_in_place()` turns on navigation in place: an app calls it once
+  in its bundle's hydration set-up (`hydrate_with(navigate_in_place)`), and from then on a
+  followed link of the page's own origin fetches the next page and swaps only the outermost
+  slot whose key differs, so each layout the two pages share stays as it is with its islands
+  and their state. The islands of what leaves are disposed and those of what arrives brought
+  to life; the title, the head's descriptive elements and `<html lang>` follow the page; the
+  address becomes a history entry, and going back or forward swaps the same way. It works
+  against a served app, which is asked for a navigation render, and against the files of
+  `fun export` on any static host, under a base path too; an address with no page shows the
+  not-found page in place. A link with a modifier key, a `target`, `download`,
+  `rel="external"`, another origin, or inside `data-navigation="reload"` is left to the
+  browser, and so is every navigation that cannot be made in place (a failed fetch, an answer
+  that is not an HTML page, another build of the app), with the reason logged (`NAV_001` to
+  `NAV_007`). `<html data-navigation>` reads `idle` or `busy`, and the document hears
+  `fundamental:navigation` at each change. An app that does not opt in is navigated by the
+  browser, as before.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance
