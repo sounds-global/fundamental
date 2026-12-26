@@ -60,6 +60,12 @@ The first public release.
   `manual` and restores the position itself), focus moves to that place or to the new page's
   first `<h1>` without scrolling, and the page's title is written into a polite live region
   (`#fundamental-announcer`) for a screen reader to say.
+- A navigation in place fetches the page of a link ahead of its click, when the pointer rests
+  on the link, a finger touches it or the keyboard's focus reaches it (never for a reader
+  whose browser says to save data); shows a thin line along the top of the window
+  (`#fundamental-progress`, coloured by `--fundamental-progress`) only when a page takes
+  longer than a moment; and makes the swap in a view transition where the browser has them,
+  unless the reader asked for less motion.
 - `[local.services.<name>]` in `fun.toml`: a project adds its own containers to its local
   instance — `image`, named `ports`, `env`, `volumes`, an optional `ready` check, `host` and
   `apex`. `fun local up` runs one container per service and instance

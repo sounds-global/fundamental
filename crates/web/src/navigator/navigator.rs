@@ -16,11 +16,14 @@ use super::announcer::Announcer;
 use super::arrival::Arrival;
 use super::fetched_page::FetchedPage;
 use super::focus_page::focus_page;
+use super::intent_prefetch::IntentPrefetch;
 use super::link::Link;
 use super::navigation_error::{NavigationError, told};
+use super::progress_cue::ProgressCue;
 use super::scroll_memory::ScrollMemory;
 use super::swap_part::swap_part;
 use super::update_head::update_head;
+use super::view_transition::ViewTransition;
 
 /// The attribute of the root element that says whether a navigation is under way.
 const NAVIGATION: &str = "data-navigation";
@@ -61,6 +64,10 @@ pub(crate) struct Navigator {
     scrolls: ScrollMemory,
     /// Says each page change to a screen reader.
     announcer: Announcer,
+    /// The page fetched ahead of its click.
+    prefetch: IntentPrefetch,
+    /// Says a page is on its way, when it takes longer than a moment.
+    progress: ProgressCue,
 }
 
 impl Navigator {
@@ -83,6 +90,8 @@ impl Navigator {
             latest: Cell::new(0),
             scrolls: ScrollMemory::new(window.clone()),
             announcer: Announcer::new(document.clone()),
+            prefetch: IntentPrefetch::new(window.clone()),
+            progress: ProgressCue::new(window.clone(), document.clone()),
             window,
             document,
             origin,
@@ -91,6 +100,10 @@ impl Navigator {
         navigator.name_the_first_entry()?;
         navigator.listen("click", false, Self::on_click)?;
         navigator.listen("popstate", true, Self::on_traverse)?;
+        navigator.listen("pointerover", false, Self::on_rest)?;
+        navigator.listen("pointerout", false, Self::on_move_off)?;
+        navigator.listen("touchstart", false, Self::on_reach)?;
+        navigator.listen("focusin", false, Self::on_reach)?;
         navigator.listen("hashchange", true, Self::on_place)?;
         navigator.listen("pagehide", true, Self::on_leave)?;
         navigator.declare(IDLE);
@@ -219,6 +232,34 @@ impl Navigator {
         spawn_local(Rc::clone(self).go(url, Arrival::Traverse { entry }));
     }
 
+    /// Fetches the page of a link the pointer came to rest on, ahead of its click.
+    fn on_rest(self: &Rc<Self>, event: &Event) {
+        if let Some(link) = self.link_ahead(event) {
+            self.prefetch.rest_on(&link.href, &link.page);
+        }
+    }
+
+    /// Forgets the pointer that was resting on a link: it moved off.
+    fn on_move_off(self: &Rc<Self>, _event: &Event) {
+        self.prefetch.moved_off();
+    }
+
+    /// Fetches the page of a link a finger touched or the keyboard's focus reached, ahead of
+    /// its click.
+    fn on_reach(self: &Rc<Self>, event: &Event) {
+        if let Some(link) = self.link_ahead(event) {
+            self.prefetch.warm(&link.href, &link.page);
+        }
+    }
+
+    /// The link `event` happened on, when following it would be the navigator's to do and
+    /// would lead to another page than the one on screen.
+    fn link_ahead(&self, event: &Event) -> Option<Link> {
+        let link = anchor_of(event).as_ref().and_then(Link::of)?;
+        let shown = self.shown.borrow();
+        (link.is_ours(&self.origin, &shown) && link.page != *shown).then_some(link)
+    }
+
     /// Names the entry the browser made for a place in the page on screen, which a link to
     /// one leads to, so its scroll is remembered like any other's.
     fn on_place(self: &Rc<Self>, _event: &Event) {
@@ -252,12 +293,14 @@ impl Navigator {
         let number = self.latest.get().wrapping_add(1);
         self.latest.set(number);
         self.declare(BUSY);
+        self.progress.start();
         let moved = Cell::new(arrival.is_there_already());
         let made = self.arrive(&url, arrival, number, &moved).await;
         if self.latest.get() != number {
             debug!(url, "a navigation gave way to a later one");
             return;
         }
+        self.progress.done();
         match made {
             Ok(()) => self.declare(IDLE),
             Err(error) => {
@@ -282,7 +325,10 @@ impl Navigator {
         number: u32,
         moved: &Cell<bool>,
     ) -> Result<(), NavigationError> {
-        let fetching = FetchedPage::start(&self.window, url);
+        let fetching = self
+            .prefetch
+            .take(&page_of(url))
+            .unwrap_or_else(|| FetchedPage::start(&self.window, url));
         let page = FetchedPage::read(fetching, &self.origin, &self.build).await?;
         if self.latest.get() != number {
             return Ok(());
@@ -291,8 +337,24 @@ impl Navigator {
         self.scrolls.remember(self.entry.get());
         self.record(&address, arrival)?;
         moved.set(true);
-        let put_in = swap_part(&self.window, &self.document, &page.document)?;
-        update_head(&self.document, &page.document)?;
+        let (window, document, incoming) = (
+            self.window.clone(),
+            self.document.clone(),
+            page.document.clone(),
+        );
+        let (swapped, transition) =
+            ViewTransition::around(&self.window, &self.document, move || {
+                let put_in = swap_part(&window, &document, &incoming)?;
+                update_head(&document, &incoming)?;
+                Ok::<_, NavigationError>(put_in)
+            })
+            .await;
+        if self.latest.get() == number {
+            // The page is on screen: what follows is not waited for behind a cue.
+            self.progress.done();
+        }
+        let put_in =
+            swapped.ok_or_else(|| NavigationError::Dom("the swap was never made".to_owned()))??;
         *self.shown.borrow_mut() = page_of(&address);
         debug!(
             url,
@@ -301,7 +363,10 @@ impl Navigator {
             "a page was put on screen"
         );
         self.settle(arrival, &address, &put_in);
-        self.hydrate(&put_in).await
+        self.hydrate(&put_in).await?;
+        // The page takes no click while the transition moves, so the navigation is not over.
+        transition.finished().await;
+        Ok(())
     }
 
     /// Puts the reader where a page load of `address` would: scrolled to where they left the

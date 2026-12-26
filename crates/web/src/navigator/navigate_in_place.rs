@@ -43,6 +43,25 @@ const NAVIGATION: &str = "data-navigation";
 /// The page's title is written into a polite live region at the end of the body
 /// (`#fundamental-announcer`, kept off screen), so a screen reader says it.
 ///
+/// # What makes it feel immediate
+///
+/// The page of a link is fetched ahead of its click, once the reader shows they are about to
+/// follow it: the pointer rests on it for a moment, a finger touches it, or the keyboard's
+/// focus reaches it. The click then puts that fetch on screen. One page is held at a time,
+/// for half a minute, and nothing is fetched ahead for a reader whose browser says to save
+/// data. A page must therefore be safe to `GET` without being asked for, as any page is.
+///
+/// A navigation that takes longer than a moment shows a thin line along the top of the
+/// window (`#fundamental-progress`) until its page is on screen; a faster one shows nothing.
+/// The line takes the text colour, or `--fundamental-progress` when the app's stylesheet sets
+/// it.
+///
+/// Where the browser has view transitions the swap is made inside one
+/// (`document.startViewTransition`), so the old page cross-fades into the new and the app's
+/// stylesheet can say otherwise with `::view-transition-*` and `view-transition-name`. A
+/// reader who asked for less motion (`prefers-reduced-motion: reduce`) gets the swap at once
+/// and a line that does not grow.
+///
 /// The root element says `data-navigation="busy"` while a navigation is under way and
 /// `"idle"` otherwise, and the document hears `fundamental:navigation` at each change.
 ///

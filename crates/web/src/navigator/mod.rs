@@ -3,6 +3,7 @@
 mod arrival;
 mod link;
 mod navigation_error;
+mod prefetched;
 mod slot_mark;
 mod slot_span;
 mod swap_depth;
@@ -14,6 +15,8 @@ mod fetched_page;
 #[cfg(feature = "hydrate")]
 mod focus_page;
 #[cfg(feature = "hydrate")]
+mod intent_prefetch;
+#[cfg(feature = "hydrate")]
 mod navigate_in_place;
 #[cfg(feature = "hydrate")]
 #[expect(
@@ -24,11 +27,15 @@ mod navigator;
 #[cfg(feature = "hydrate")]
 mod page_slot;
 #[cfg(feature = "hydrate")]
+mod progress_cue;
+#[cfg(feature = "hydrate")]
 mod scroll_memory;
 #[cfg(feature = "hydrate")]
 mod swap_part;
 #[cfg(feature = "hydrate")]
 mod update_head;
+#[cfg(feature = "hydrate")]
+mod view_transition;
 
 #[cfg(feature = "hydrate")]
 pub use navigate_in_place::navigate_in_place;

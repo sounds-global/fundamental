@@ -3,6 +3,10 @@ use wasm_bindgen::prelude::Closure;
 use web_sys::{Element, Event, HtmlAnchorElement, window};
 
 /// Prefetches same-origin page links on hover, so the following full-page navigation loads from cache.
+///
+/// This is for an app the browser navigates. An app that calls
+/// [`navigate_in_place`](crate::navigate_in_place) does not need it: the navigator fetches the
+/// page of a link the reader is about to follow itself, and puts that fetch on screen.
 pub fn prefetch_links() {
     let Some(document) = window().and_then(|w| w.document()) else {
         return;

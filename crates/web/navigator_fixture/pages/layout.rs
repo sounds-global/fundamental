@@ -20,6 +20,7 @@ pub fn layout(children: impl IntoView + 'static) -> impl IntoView {
                 <a href="/probe">"Not a page"</a>
                 <a href="/second" data-navigation="reload">"Second, loaded"</a>
                 <ShellCounter />
+                <a href="/slow">"Slow"</a>
             </nav>
             <main>{children}</main>
         </div>
