@@ -104,6 +104,15 @@ pub enum WsError {
     /// The connection has not been admitted, and may not do this until it is.
     #[error(code = "WS_014", message = "Connection not admitted", status = 403)]
     NotAdmitted,
+
+    /// The connection's outbound queue is full; a send that does not wait was refused.
+    #[error(
+        code = "WS_015",
+        message = "Outbound queue full",
+        status = 503,
+        retryable
+    )]
+    QueueFull,
 }
 
 impl WsError {
@@ -184,5 +193,12 @@ mod tests {
 
         assert_eq!(WsError::NotAdmitted.error_code(), "WS_014");
         assert_eq!(WsError::NotAdmitted.http_status_code(), 403);
+    }
+
+    #[test]
+    fn a_full_queue_is_ws_015_and_retryable() {
+        assert_eq!(WsError::QueueFull.error_code(), "WS_015");
+        assert_eq!(WsError::QueueFull.http_status_code(), 503);
+        assert!(WsError::QueueFull.is_retryable());
     }
 }

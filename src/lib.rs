@@ -275,7 +275,8 @@ pub use fundamental_runtime::Runtime;
 #[cfg_attr(docsrs, doc(cfg(all(feature = "runtime", feature = "ws"))))]
 pub use fundamental_runtime::LiveSyncSurface;
 
-/// Shared documents: live co-editing over Yjs updates. See [`fundamental_yrs`].
+/// Shared documents: live co-editing over Yjs updates. See [`fundamental_yrs`]. The feature
+/// `yrs-hub` adds the hub and its routes for a `WsRouter`.
 #[cfg(feature = "yrs")]
 #[cfg_attr(docsrs, doc(cfg(feature = "yrs")))]
 pub use fundamental_yrs as yrs;

@@ -147,6 +147,18 @@ impl SlotCell {
         true
     }
 
+    /// Tells the connection to end for `reason`; one already ending keeps its first reason.
+    /// Answers whether it was already ending or closed.
+    pub(crate) fn end_with(&self, reason: CloseReason) -> bool {
+        let mut slot = self.lock();
+        let already_ending = matches!(&*slot, Slot::Ending { .. } | Slot::Closed);
+        self.end(&mut slot, reason);
+        drop(slot);
+        self.changed.notify_one();
+        debug!(?reason, already_ending, "the connection is told to end");
+        already_ending
+    }
+
     /// Gives the permit and the holder's count back and counts the close.
     pub(crate) fn close(&self, reason: CloseReason) {
         let released = mem::replace(&mut *self.lock(), Slot::Closed);
@@ -238,6 +250,8 @@ mod tests {
     use crate::WsConfig;
     use crate::slots::{AnonymousLimits, SlotGuard};
     use fundamental_core::Error as _;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     fn control(max_connections: usize, max_anonymous: usize) -> Arc<AdmissionControl> {
         let config = WsConfig::new("127.0.0.1:0".parse().expect("addr"))
@@ -354,6 +368,32 @@ mod tests {
             1,
             "it keeps its permit until it closes"
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_told_to_end_wakes_its_session_with_the_reason() {
+        let control = control(4, 2);
+        let (cell, _cell_guard) = anonymous_cell(&control).await;
+        cell.bind("holder", 1u32).expect("bound");
+        assert!(!cell.end_with(CloseReason::SlowPeer), "it was not ending");
+        assert_eq!(cell.ending(), Some(CloseReason::SlowPeer));
+        timeout(Duration::from_secs(1), cell.changed())
+            .await
+            .expect("the session is woken");
+        assert_eq!(
+            control.stats().authenticated(),
+            1,
+            "it keeps its permit until it closes"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_already_ending_keeps_its_first_reason() {
+        let control = control(4, 2);
+        let (cell, _cell_guard) = anonymous_cell(&control).await;
+        assert!(cell.displace_if_anonymous());
+        assert!(cell.end_with(CloseReason::SlowPeer), "it was ending");
+        assert_eq!(cell.ending(), Some(CloseReason::Displaced));
     }
 
     #[tokio::test]

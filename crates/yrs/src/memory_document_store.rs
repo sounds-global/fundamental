@@ -1,7 +1,10 @@
 //! A document store held in memory, for tests and previews.
 
 use crate::{DocumentId, DocumentStore, StoreError, StoredDocument};
+use fundamental_core::AnyError;
+use fundamental_macros::Error;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tracing::{debug, instrument};
 
@@ -10,6 +13,7 @@ use tracing::{debug, instrument};
 #[derive(Clone, Default)]
 pub struct MemoryDocumentStore {
     documents: Arc<Mutex<HashMap<DocumentId, Held>>>,
+    unavailable: Arc<AtomicBool>,
 }
 
 impl MemoryDocumentStore {
@@ -19,17 +23,31 @@ impl MemoryDocumentStore {
         Self::default()
     }
 
-    fn documents(&self) -> MutexGuard<'_, HashMap<DocumentId, Held>> {
-        self.documents
+    /// Makes every call from now on fail with [`StoreError::Unavailable`] and keep nothing,
+    /// as a store that cannot be reached does, until it is set back to `false`. What the store
+    /// already holds stays.
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.unavailable.store(unavailable, Ordering::SeqCst);
+    }
+
+    fn documents(&self) -> Result<MutexGuard<'_, HashMap<DocumentId, Held>>, StoreError> {
+        if self.unavailable.load(Ordering::SeqCst) {
+            debug!("the store was set unavailable");
+            return Err(StoreError::Unavailable {
+                cause: AnyError::new(MemoryStoreError::SetUnavailable),
+            });
+        }
+        Ok(self
+            .documents
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner))
     }
 }
 
 impl DocumentStore for MemoryDocumentStore {
     #[instrument(level = "debug", skip_all, fields(document = %document, bytes = update.len()))]
     async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
-        let mut documents = self.documents();
+        let mut documents = self.documents()?;
         let updates = &mut documents.entry(document).or_default().updates;
         updates.push(update.to_vec());
         Ok(updates.len() as u64)
@@ -37,7 +55,7 @@ impl DocumentStore for MemoryDocumentStore {
 
     #[instrument(level = "debug", skip_all, fields(document = %document))]
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {
-        let documents = self.documents();
+        let documents = self.documents()?;
         let Some(held) = documents.get(&document) else {
             debug!("an unknown document loads empty");
             return Ok(StoredDocument::default());
@@ -55,7 +73,7 @@ impl DocumentStore for MemoryDocumentStore {
         up_to: u64,
         snapshot: &[u8],
     ) -> Result<(), StoreError> {
-        let mut documents = self.documents();
+        let mut documents = self.documents()?;
         let held = documents.entry(document).or_default();
         let last = held.updates.len() as u64;
         if up_to > last {
@@ -78,10 +96,23 @@ struct Held {
     snapshot: Option<(u64, Vec<u8>)>,
 }
 
+/// The cause a store that was set unavailable gives.
+#[derive(Debug, Error)]
+enum MemoryStoreError {
+    #[error(
+        code = "YRS_015",
+        message = "The document is briefly unavailable. Try again shortly",
+        developer_message = "the memory store was set unavailable",
+        status = 503,
+        retryable
+    )]
+    SetUnavailable,
+}
+
 #[cfg(test)]
 mod tests {
     use super::MemoryDocumentStore;
-    use crate::{DocumentId, DocumentStore, StoredDocument};
+    use crate::{DocumentId, DocumentStore, StoreError, StoredDocument};
     use fundamental_core::Identifier as _;
     use tokio::spawn;
     use uuid::Uuid;
@@ -109,6 +140,25 @@ mod tests {
         assert_eq!(stored, StoredDocument::default());
         let opened = stored.open(id()).expect("an empty document");
         assert_eq!(opened.state_vector(), [0]);
+    }
+
+    #[tokio::test]
+    async fn a_store_set_unavailable_fails_every_call_and_keeps_nothing() {
+        let store = MemoryDocumentStore::new();
+        store.append(id(), &[1]).await.expect("an append");
+        store.clone().set_unavailable(true);
+
+        let failed = [
+            store.append(id(), &[2]).await.map(drop),
+            store.load(id()).await.map(drop),
+            store.put_snapshot(id(), 1, &[3]).await,
+        ]
+        .map(|answer| matches!(answer, Err(StoreError::Unavailable { .. })));
+        store.set_unavailable(false);
+
+        assert_eq!(failed, [true; 3]);
+        let kept = store.load(id()).await.expect("a load");
+        assert_eq!(kept, StoredDocument::new(None, vec![vec![1]]));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

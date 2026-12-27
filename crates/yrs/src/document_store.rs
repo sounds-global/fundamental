@@ -7,7 +7,7 @@ use std::future::Future;
 ///
 /// A document is kept as a log of updates, numbered from 1 in the order they were appended, and
 /// at most one snapshot that stands for every update up to a sequence number. The contract,
-/// which [`Conformance`](crate::Conformance) checks: the sequence numbers of one document rise
+/// which `Conformance` (feature `conformance`) checks: the sequence numbers of one document rise
 /// by one with no gap, also when callers append at once; an append or a snapshot is kept whole
 /// or not at all; a document nobody wrote to loads empty.
 pub trait DocumentStore: Send + Sync + 'static {

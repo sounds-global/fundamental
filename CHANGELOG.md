@@ -28,8 +28,68 @@ The first public release.
   not reached (`YRS_005`); `load` answers a `StoredDocument`, the latest snapshot with the
   updates after it, and `StoredDocument::open` gives the `SharedDocument`. A document nobody
   wrote to loads empty. A store that fails answers `StoreError::Unavailable` (`YRS_004`).
-  `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and
+  `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and after
+  `set_unavailable(true)` fails every call as a store that cannot be reached does;
   `Conformance::check` (feature `conformance`) holds any store to the contract.
+- `fundamental_yrs::wire` (feature `wire`, builds for the browser): the messages a hub and a
+  client exchange about a shared document, in the JSON envelope of `fundamental_ws`. A
+  `ClientMessage` is `{action, data}` (`document.open`, `document.update`, `document.close`)
+  with the sender's number as `request_id` in its data. A `ServerMessage` is an answer with
+  that `request_id` and a `ReplyStatus` (`acknowledged`, `refused`, `closed`) at its top level
+  and never an `error` object, or a `ServerPush` of what others did as `{action, data}`.
+  Updates and state vectors travel as `EncodedBytes`, base64 that `decode(limit)` refuses by
+  its length before decoding anything (`YRS_006`), or as not base64 (`YRS_007`).
+- `fundamental_yrs::hub` (feature `hub`): what a hub is built from. `DocumentGate` is the
+  app's rule: `open` answers a `DocumentAccess` (read, write or no) and `update` answers yes
+  or no for one change, with the document before and after it. `DocumentConnection` is the
+  transport a hub answers on: `send` never waits and refuses when the queue is full
+  (`YRS_008`) or the connection has ended (`YRS_009`). `DocumentClock` is where a hub reads
+  the time. `MemoryConnection` and `HandSetClock` (feature `fake`) stand in for a socket and
+  the time in tests.
+- `fundamental_yrs::hub::DocumentHub` (feature `hub`), the server side of co-editing, built
+  with `DocumentHubBuilder::new(store, gate, clock).build()`. `handle(&connection, message)`
+  answers on the connection with the message's `request_id`: an open is answered with what
+  the client lacks and the hub's state vector, an update is acknowledged once the store has
+  it and the other connections with the document open were sent it, and a close ends the
+  subscription. An update is tried on a copy of the document (`SharedDocument::copy`), shown
+  to the gate with the document before it, and becomes the hub's document only when the copy
+  took it whole, so one that is rejected halfway changes nothing. A refusal is answered
+  `refused`; a connection that has not signed in, one the gate keeps out and an update for a
+  document the connection has not opened all get the one answer `closed`, which does not say
+  whether a document exists. Why a message was refused is logged once, never sent: at `debug`
+  when the client's message was at fault, and at `error` when the gate or the store failed or
+  the stored document no longer opens (`YRS_014`). An update or a
+  state vector longer than `max_message_bytes` (1 MiB unless set) is refused undecoded.
+  When the store does not keep an update the sender is answered `refused`, nobody is sent it
+  and the hub's document stays as it was. A document stays in memory only while a connection
+  has it open, and loads from the store again on the next open; `lost(&connection)` leaves
+  every document of a connection that has ended. A subscriber whose queue is full is
+  disconnected, the others are still sent the update, and it may connect and open again. One
+  connection may have `max_open_documents` documents open at once (64 unless set); an open
+  past that is answered `closed` (`YRS_016`).
+- `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
+  publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
+  published to the connections that have the document open, without appending it again. An
+  update never comes back to the hub that published it. One that comes while a hub is loading
+  the document waits for the load, so the first client to open a document on a hub misses
+  nothing another hub accepted meanwhile. `LocalDocumentBus` is the bus between
+  the hubs of one process (`new` for the first end, `join` for each other hub), set with
+  `DocumentHubBuilder::bus`; a hub built without one is alone on its own.
+- `DocumentHub::routes` (feature `hub`, the umbrella feature `yrs-hub`) mounts a hub on a
+  `WsRouter` of `fundamental_ws`: one route for each of `document.open`, `document.update`
+  and `document.close`. A socket is a `WsConnection` whose principal is the
+  `AuthenticatedPrincipal` the app's login route bound; a message goes out with
+  `WsContext::try_send` and a socket whose queue is full is closed as a slow peer. Once a
+  socket has ended, whoever ended it, the hub leaves every document it had open. A message is
+  handled on a task of its own, so a socket that ends halfway through an update does not keep
+  the others from being sent it. The routes also run `relay`.
+- `fundamental_ws::WsContext::send_buffer` answers how many messages the connection's
+  outbound queue holds at most.
+- `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
+  from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`
+  (`WS_015`) when the connection's outbound queue is full, `closed` completes once the
+  connection has ended, and `close` ends it as a slow peer (close code `1008`, counted under
+  `slow_peer`).
 - `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
   app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
   it does to serve, short of opening a listener, and writes every page served at a fixed path

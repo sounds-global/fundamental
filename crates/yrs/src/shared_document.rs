@@ -130,6 +130,16 @@ impl SharedDocument {
             .transact()
             .encode_state_as_update_v1(&StateVector::default())
     }
+
+    /// A copy that changes on its own: an update applied to it leaves this document as it
+    /// was, so an update can be tried on the copy first.
+    ///
+    /// # Errors
+    /// As [`from_snapshot`](Self::from_snapshot), should the document's own snapshot not open.
+    #[instrument(level = "debug", skip_all, fields(document = %self.id))]
+    pub fn copy(&self) -> Result<Self, DocumentError> {
+        Self::from_snapshot(self.id, &self.snapshot())
+    }
 }
 
 impl fmt::Debug for SharedDocument {
@@ -558,6 +568,22 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(refused.error_code(), "YRS_002");
+    }
+
+    #[test]
+    fn a_copy_holds_the_document_and_changes_on_its_own() {
+        let (original, _log) = written();
+        let before = original.state_vector();
+
+        let mut copy = original.copy().expect("a copy");
+        assert_eq!(copy.id(), original.id());
+        assert_eq!(copy.state_vector(), before);
+        assert_eq!(text_of(&copy.snapshot()), text_of(&original.snapshot()));
+        copy.apply_update(&typed(&Doc::with_client_id(3), 0, "only the copy "))
+            .expect("a writer's update");
+
+        assert_eq!(original.state_vector(), before);
+        assert_ne!(copy.state_vector(), before);
     }
 
     #[test]
