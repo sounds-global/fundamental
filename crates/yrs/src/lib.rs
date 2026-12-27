@@ -1,5 +1,9 @@
 //! Shared documents: a [`SharedDocument`] is a Yjs document with a [`DocumentId`], moved between
 //! people as encoded updates and kept behind a [`DocumentStore`] as a log of them.
+//!
+//! The feature `wire` adds the messages a hub and a client exchange (`wire`), which build for
+//! the browser; `hub` adds what a hub is built from (`hub`): the app's gate, the connection a
+//! hub answers on and its clock.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -10,12 +14,16 @@ mod conformance;
 mod document_error;
 mod document_id;
 mod document_store;
+#[cfg(feature = "hub")]
+pub mod hub;
 #[cfg(feature = "fake")]
 mod memory_document_store;
 mod shared_document;
 mod store_error;
 mod stored_document;
 mod update_shape;
+#[cfg(feature = "wire")]
+pub mod wire;
 
 #[cfg(feature = "conformance")]
 pub use conformance::Conformance;

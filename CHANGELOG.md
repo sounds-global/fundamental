@@ -30,6 +30,21 @@ The first public release.
   wrote to loads empty. A store that fails answers `StoreError::Unavailable` (`YRS_004`).
   `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and
   `Conformance::check` (feature `conformance`) holds any store to the contract.
+- `fundamental_yrs::wire` (feature `wire`, builds for the browser): the messages a hub and a
+  client exchange about a shared document, in the JSON envelope of `fundamental_ws`. A
+  `ClientMessage` is `{action, data}` (`document.open`, `document.update`, `document.close`)
+  with the sender's number as `request_id` in its data. A `ServerMessage` is an answer with
+  that `request_id` and a `ReplyStatus` (`acknowledged`, `refused`, `closed`) at its top level
+  and never an `error` object, or a `ServerPush` of what others did as `{action, data}`.
+  Updates and state vectors travel as `EncodedBytes`, base64 that `decode(limit)` refuses by
+  its length before decoding anything (`YRS_006`), or as not base64 (`YRS_007`).
+- `fundamental_yrs::hub` (feature `hub`): what a hub is built from. `DocumentGate` is the
+  app's rule: `open` answers a `DocumentAccess` (read, write or no) and `update` answers yes
+  or no for one change, with the document before and after it. `DocumentConnection` is the
+  transport a hub answers on: `send` never waits and refuses when the queue is full
+  (`YRS_008`) or the connection has ended (`YRS_009`). `DocumentClock` is where a hub reads
+  the time. `MemoryConnection` and `HandSetClock` (feature `fake`) stand in for a socket and
+  the time in tests.
 - `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
   app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
   it does to serve, short of opening a listener, and writes every page served at a fixed path

@@ -4604,11 +4604,15 @@ dependencies = [
 name = "fundamental_yrs"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "fundamental_core",
  "fundamental_macros",
+ "fundamental_ws_wire",
  "fundamental_yrs",
  "futures",
  "proptest",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",
