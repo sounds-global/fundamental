@@ -5,7 +5,8 @@
 
 use fundamental_core::{AnyError, Identifier as _};
 use fundamental_yrs::hub::{
-    DocumentAccess, DocumentGate, DocumentHub, DocumentHubBuilder, HandSetClock, MemoryConnection,
+    DocumentAccess, DocumentConnection as _, DocumentGate, DocumentHub, DocumentHubBuilder,
+    HandSetClock, MemoryConnection,
 };
 use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ServerMessage, ServerPush};
 use fundamental_yrs::{
@@ -13,7 +14,7 @@ use fundamental_yrs::{
 };
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -24,6 +25,7 @@ const LIMIT: usize = 1 << 20;
 
 pub type Connection = MemoryConnection<&'static str>;
 pub type Hub = DocumentHub<CountingStore, NamedGate, HandSetClock, Connection>;
+pub type HubBuilder = DocumentHubBuilder<CountingStore, NamedGate, HandSetClock>;
 
 pub fn document(number: u128) -> DocumentId {
     DocumentId::from_inner(Uuid::from_u128(number))
@@ -36,11 +38,14 @@ pub fn hub() -> (Hub, CountingStore) {
 
 /// A hub that takes updates and state vectors of at most `bytes`, and its store.
 pub fn hub_with_limit(bytes: usize) -> (Hub, CountingStore) {
+    hub_built(|builder| builder.max_message_bytes(bytes))
+}
+
+/// A hub whose builder `bounds` had a say in, and its store.
+pub fn hub_built(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore) {
     let store = CountingStore::default();
-    let hub = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new())
-        .max_message_bytes(bytes)
-        .build();
-    (hub, store)
+    let builder = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new());
+    (bounds(builder).build(), store)
 }
 
 /// What a store or a gate that is told to fail says.
@@ -53,19 +58,12 @@ fn out_of_reach() -> AnyError {
 pub struct CountingStore {
     inner: MemoryDocumentStore,
     loads: Arc<AtomicUsize>,
-    loads_fail: Arc<AtomicBool>,
-    appends_fail: Arc<AtomicBool>,
 }
 
 impl CountingStore {
-    /// From now on every load fails.
-    pub fn fail_loads(&self) {
-        self.loads_fail.store(true, Ordering::SeqCst);
-    }
-
-    /// From now on every append fails.
-    pub fn fail_appends(&self) {
-        self.appends_fail.store(true, Ordering::SeqCst);
+    /// Whether every call fails from now on; `kept` reads a store that is available.
+    pub fn set_unavailable(&self, unavailable: bool) {
+        self.inner.set_unavailable(unavailable);
     }
 
     pub fn loads(&self) -> usize {
@@ -80,21 +78,11 @@ impl CountingStore {
 
 impl DocumentStore for CountingStore {
     async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
-        if self.appends_fail.load(Ordering::SeqCst) {
-            return Err(StoreError::Unavailable {
-                cause: out_of_reach(),
-            });
-        }
         self.inner.append(document, update).await
     }
 
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        if self.loads_fail.load(Ordering::SeqCst) {
-            return Err(StoreError::Unavailable {
-                cause: out_of_reach(),
-            });
-        }
         self.inner.load(document).await
     }
 
@@ -154,11 +142,30 @@ impl Client {
     /// A client of `principal` (`None` for one that has not signed in) whose editor writes as
     /// `writer`.
     pub fn new(principal: Option<&'static str>, writer: u64) -> Self {
+        Self::with_queue(principal, writer, 64)
+    }
+
+    /// A client whose connection holds at most `capacity` unread messages.
+    pub fn with_queue(principal: Option<&'static str>, writer: u64, capacity: usize) -> Self {
         Self {
             editor: Doc::with_client_id(writer),
-            connection: Arc::new(MemoryConnection::new(principal, 64)),
+            connection: Arc::new(MemoryConnection::new(principal, capacity)),
             requests: 0,
         }
+    }
+
+    /// Whether the hub has not ended the client's connection.
+    pub fn is_connected(&self) -> bool {
+        self.connection.is_connected()
+    }
+
+    /// Tells `hub` the connection is lost, as a transport does once it has ended, and
+    /// connects again: the editor keeps what it holds. Answers the connection that was lost.
+    pub async fn reconnect(&mut self, hub: &Hub) -> Arc<Connection> {
+        on_a_task(hub.lost(&self.connection)).await;
+        let principal = self.connection.principal().copied();
+        let again = Arc::new(MemoryConnection::new(principal, 64));
+        std::mem::replace(&mut self.connection, again)
     }
 
     /// Opens `document` with what the editor holds and applies what the hub answers.
@@ -277,7 +284,7 @@ impl Client {
 
     /// Sends the message `request` makes of the next request number, applies the updates of
     /// others that arrive before the answer, and returns the answer.
-    async fn ask(
+    pub async fn ask(
         &mut self,
         hub: &Hub,
         request: impl FnOnce(u64) -> ClientMessage,

@@ -73,6 +73,18 @@ pub(crate) enum HubError {
     /// The store did not load the document or keep the update.
     #[error(transparent)]
     Store(#[from] StoreError),
+
+    /// The connection has as many documents open as one connection may.
+    #[error(
+        code = "YRS_016",
+        message = "Too many documents are open. Close one and try again",
+        developer_message = "the connection already has {limit} documents open",
+        status = 429
+    )]
+    TooManyOpen {
+        /// The most documents one connection may have open.
+        limit: usize,
+    },
 }
 
 impl HubError {
@@ -119,6 +131,7 @@ mod tests {
                 "YRS_014",
                 500,
             ),
+            (HubError::TooManyOpen { limit: 2 }, "YRS_016", 429),
         ];
         for (error, code, status) in cases {
             assert_eq!(error.error_code(), code);

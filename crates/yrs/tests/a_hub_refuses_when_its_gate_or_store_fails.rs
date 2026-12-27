@@ -23,7 +23,7 @@ async fn failed_write(writer: &'static str, appends_fail: bool) -> FailedWrite {
     ada.open(&hub, document(7)).await;
     writer.open(&hub, document(7)).await;
     if appends_fail {
-        store.fail_appends();
+        store.set_unavailable(true);
     }
     let answer = writer.write(&hub, document(7), "lost words").await;
     FailedWrite {
@@ -84,7 +84,7 @@ async fn an_update_the_gate_fails_on_leaves_the_hubs_document_as_it_was() {
 #[tokio::test]
 async fn an_open_the_store_fails_to_load_is_answered_closed() {
     let (hub, store) = hub();
-    store.fail_loads();
+    store.set_unavailable(true);
     let mut ada = Client::new(Some("ada"), 1);
 
     let opened = ada.open(&hub, document(7)).await;

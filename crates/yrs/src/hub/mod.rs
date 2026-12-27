@@ -12,6 +12,7 @@ mod document_hub_builder;
 #[cfg(feature = "fake")]
 mod hand_set_clock;
 mod hub_error;
+mod hub_limits;
 #[cfg(feature = "fake")]
 mod memory_connection;
 mod open_document;

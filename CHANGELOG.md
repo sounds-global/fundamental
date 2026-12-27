@@ -28,7 +28,8 @@ The first public release.
   not reached (`YRS_005`); `load` answers a `StoredDocument`, the latest snapshot with the
   updates after it, and `StoredDocument::open` gives the `SharedDocument`. A document nobody
   wrote to loads empty. A store that fails answers `StoreError::Unavailable` (`YRS_004`).
-  `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and
+  `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and after
+  `set_unavailable(true)` fails every call as a store that cannot be reached does;
   `Conformance::check` (feature `conformance`) holds any store to the contract.
 - `fundamental_yrs::wire` (feature `wire`, builds for the browser): the messages a hub and a
   client exchange about a shared document, in the JSON envelope of `fundamental_ws`. A
@@ -59,6 +60,13 @@ The first public release.
   when the client's message was at fault, and at `error` when the gate or the store failed or
   the stored document no longer opens (`YRS_014`). An update or a
   state vector longer than `max_message_bytes` (1 MiB unless set) is refused undecoded.
+  When the store does not keep an update the sender is answered `refused`, nobody is sent it
+  and the hub's document stays as it was. A document stays in memory only while a connection
+  has it open, and loads from the store again on the next open; `lost(&connection)` leaves
+  every document of a connection that has ended. A subscriber whose queue is full is
+  disconnected, the others are still sent the update, and it may connect and open again. One
+  connection may have `max_open_documents` documents open at once (64 unless set); an open
+  past that is answered `closed` (`YRS_016`).
 - `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
   from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`
   (`WS_015`) when the connection's outbound queue is full, `closed` completes once the

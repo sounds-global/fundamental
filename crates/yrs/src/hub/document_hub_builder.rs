@@ -1,10 +1,8 @@
 //! [`DocumentHubBuilder`]: what a hub is made of, and its bounds.
 
 use crate::DocumentStore;
+use crate::hub::hub_limits::HubLimits;
 use crate::hub::{DocumentClock, DocumentConnection, DocumentGate, DocumentHub};
-
-/// The most bytes an update or a state vector may hold unless the builder is told otherwise.
-const MAX_MESSAGE_BYTES: usize = 1 << 20;
 
 /// Builds a [`DocumentHub`] from its store, its gate and its clock.
 #[must_use]
@@ -12,7 +10,7 @@ pub struct DocumentHubBuilder<S, G, K> {
     store: S,
     gate: G,
     clock: K,
-    max_message_bytes: usize,
+    limits: HubLimits,
 }
 
 impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, G, K> {
@@ -23,14 +21,22 @@ impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, 
             store,
             gate,
             clock,
-            max_message_bytes: MAX_MESSAGE_BYTES,
+            limits: HubLimits::default(),
         }
     }
 
     /// The most bytes an update or a state vector of a client may hold, 1 MiB unless set;
     /// a longer one is refused before it is decoded.
     pub fn max_message_bytes(mut self, bytes: usize) -> Self {
-        self.max_message_bytes = bytes;
+        self.limits.max_message_bytes = bytes;
+        self
+    }
+
+    /// The most documents one connection may have open at once, 64 unless set; an open past
+    /// it is answered `closed`, and opening a document the connection already has open counts
+    /// once.
+    pub fn max_open_documents(mut self, documents: usize) -> Self {
+        self.limits.max_open_documents = documents;
         self
     }
 
@@ -40,6 +46,6 @@ impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, 
     where
         C: DocumentConnection<Principal = G::Principal>,
     {
-        DocumentHub::new(self.store, self.gate, self.clock, self.max_message_bytes)
+        DocumentHub::new(self.store, self.gate, self.clock, self.limits)
     }
 }

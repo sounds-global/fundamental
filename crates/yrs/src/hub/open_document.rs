@@ -56,6 +56,11 @@ impl<C: DocumentConnection> OpenDocument<C> {
         self.subscribers.len() < before
     }
 
+    /// Whether no connection has the document open, so nothing keeps it in memory.
+    pub(crate) fn is_unused(&self) -> bool {
+        self.subscribers.is_empty()
+    }
+
     /// Sends `message` to every subscriber but `sender`; one that does not take it is ended
     /// and loses its subscription, so it holds up nobody.
     pub(crate) fn push_to_others(&mut self, sender: &Arc<C>, message: &ServerMessage) {
@@ -160,6 +165,21 @@ mod tests {
 
         assert!(open.unsubscribe(&ada));
         assert!(!open.unsubscribe(&ada));
+    }
+
+    #[test]
+    fn a_document_is_unused_once_its_last_subscriber_left() {
+        let (mut open, ada) = (open(), connection(4));
+        let at_first = open.is_unused();
+        open.subscribe(&ada, true);
+        let while_open = open.is_unused();
+
+        open.unsubscribe(&ada);
+
+        assert_eq!(
+            (at_first, while_open, open.is_unused()),
+            (true, false, true)
+        );
     }
 
     #[test]

@@ -1,12 +1,14 @@
 //! [`DocumentHub`]: the server side of co-editing.
 
 use crate::hub::hub_error::HubError;
+use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
 use crate::hub::{DocumentClock, DocumentConnection, DocumentGate};
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore};
-use futures::lock::Mutex as DocumentLock;
-use std::collections::HashMap;
+use futures::lock::{Mutex as DocumentLock, OwnedMutexGuard};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tracing::{debug, error, instrument};
@@ -16,7 +18,11 @@ use tracing::{debug, error, instrument};
 ///
 /// A [`DocumentHubBuilder`](crate::hub::DocumentHubBuilder) makes one. Every answer goes out
 /// on the connection the message came from. A hub knows a connection by
-/// the `Arc` it is handed in: hand in the same one for every message of a connection.
+/// the `Arc` it is handed in: hand in the same one for every message of a connection, and to
+/// [`lost`](Self::lost) once the connection has ended.
+///
+/// A document stays in memory while a connection has it open, and loads from the store again
+/// on the next open.
 ///
 /// # Example
 /// ```rust
@@ -69,8 +75,9 @@ pub struct DocumentHub<S, G, K, C> {
     store: S,
     gate: G,
     clock: K,
-    max_message_bytes: usize,
+    limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
+    connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
 impl<S, G, K, C> DocumentHub<S, G, K, C>
@@ -80,13 +87,14 @@ where
     K: DocumentClock,
     C: DocumentConnection<Principal = G::Principal>,
 {
-    pub(crate) fn new(store: S, gate: G, clock: K, max_message_bytes: usize) -> Self {
+    pub(crate) fn new(store: S, gate: G, clock: K, limits: HubLimits) -> Self {
         Self {
             store,
             gate,
             clock,
-            max_message_bytes,
+            limits,
             documents: Mutex::default(),
+            connections: Mutex::default(),
         }
     }
 
@@ -101,7 +109,12 @@ where
     /// Why something was refused is logged, never sent.
     ///
     /// An update is tried on a copy of the document, so one that is rejected halfway leaves
-    /// the hub's document as it was. A connection that does not take a message is ended.
+    /// the hub's document as it was. A connection that does not take a message is ended, and
+    /// holds up nobody: the others are sent theirs.
+    ///
+    /// One connection may have only so many documents open at once
+    /// ([`max_open_documents`](crate::hub::DocumentHubBuilder::max_open_documents)); an open
+    /// past that is answered `closed`.
     #[instrument(
         level = "debug",
         skip_all,
@@ -178,17 +191,33 @@ where
         if !access.reads() {
             return Err(HubError::Denied);
         }
-        let state_vector = theirs.bytes.decode(self.max_message_bytes)?;
-        let held = self.held_or_loaded(document).await?;
-        let mut open = held.lock().await;
-        let missing = open.document().update_since(&state_vector)?;
+        let state_vector = theirs.bytes.decode(self.limits.max_message_bytes)?;
+        let mut open = self.loaded(document).await?;
+        let answered = self
+            .opening(connection, &open, theirs.request_id, &state_vector)
+            .map(|answer| {
+                if deliver(&**connection, answer) {
+                    open.subscribe(connection, access.writes());
+                    debug!(writes = access.writes(), "the document is open");
+                }
+            });
+        self.settle(connection, document, &open);
+        answered
+    }
+
+    /// The answer to an open of `open` with `state_vector`, once the connection is counted as
+    /// having the document open.
+    fn opening(
+        &self,
+        connection: &Arc<C>,
+        open: &OpenDocument<C>,
+        request_id: u64,
+        state_vector: &[u8],
+    ) -> Result<ServerMessage, HubError> {
+        let missing = open.document().update_since(state_vector)?;
         let ours = open.document().state_vector();
-        let answer = ServerMessage::opened(theirs.request_id, &missing, &ours);
-        if deliver(&**connection, answer) {
-            open.subscribe(connection, access.writes());
-            debug!(writes = access.writes(), "the document is open");
-        }
-        Ok(())
+        self.admit(connection, open.document().id())?;
+        Ok(ServerMessage::opened(request_id, &missing, &ours))
     }
 
     /// Tries the update on a copy, asks the gate, appends it, and only then makes the copy the
@@ -202,13 +231,12 @@ where
         theirs: Theirs,
     ) -> Result<(), HubError> {
         let document = theirs.document;
-        let held = self.held(document).ok_or(HubError::NotOpen)?;
-        let mut open = held.lock().await;
+        let mut open = self.locked(document).await.ok_or(HubError::NotOpen)?;
         let writes = open.writes(connection).ok_or(HubError::NotOpen)?;
         if !writes {
             return Err(HubError::Denied);
         }
-        let update = theirs.bytes.decode(self.max_message_bytes)?;
+        let update = theirs.bytes.decode(self.limits.max_message_bytes)?;
         let started = self.clock.now();
         let mut after = open
             .document()
@@ -245,13 +273,103 @@ where
     /// Ends the connection's subscription; leaving a document that is not open is no error.
     #[instrument(level = "debug", skip_all)]
     async fn close(&self, connection: &Arc<C>, request_id: u64, document: DocumentId) {
-        let was_open = match self.held(document) {
-            Some(held) => held.lock().await.unsubscribe(connection),
-            None => false,
-        };
+        let was_open = self.leave(connection, document).await;
         debug!(was_open, "the connection left the document");
         let acknowledged = ServerMessage::answer(request_id, ReplyStatus::Acknowledged);
         deliver(&**connection, acknowledged);
+    }
+
+    /// Leaves every document `connection` has open. Call it once the connection has ended,
+    /// however it ended: until then the hub keeps the connection and its documents.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn lost(&self, connection: &Arc<C>) {
+        let opened = self.connections().remove(&address(connection));
+        let documents = opened.map(|opened| opened.documents).unwrap_or_default();
+        for document in &documents {
+            self.leave(connection, *document).await;
+        }
+        debug!(
+            documents = documents.len(),
+            "the lost connection left its documents"
+        );
+    }
+
+    /// Ends the subscription of `connection` to `document`, and says whether it had one.
+    async fn leave(&self, connection: &Arc<C>, document: DocumentId) -> bool {
+        let Some(mut open) = self.locked(document).await else {
+            return false;
+        };
+        let was_open = open.unsubscribe(connection);
+        self.settle(connection, document, &open);
+        was_open
+    }
+
+    /// Counts `document` as open on `connection`, unless that is one more than a connection
+    /// may have open.
+    fn admit(&self, connection: &Arc<C>, document: DocumentId) -> Result<(), HubError> {
+        let limit = self.limits.max_open_documents;
+        let mut connections = self.connections();
+        let opened = connections
+            .entry(address(connection))
+            .or_insert_with(|| Opened {
+                _connection: Arc::clone(connection),
+                documents: HashSet::new(),
+            });
+        if opened.documents.len() >= limit && !opened.documents.contains(&document) {
+            return Err(HubError::TooManyOpen { limit });
+        }
+        opened.documents.insert(document);
+        Ok(())
+    }
+
+    /// Brings the hub's books in line with `open`, which the caller holds locked: a connection
+    /// that is not subscribed does not count as having the document open, and a document
+    /// nobody has open leaves memory.
+    fn settle(&self, connection: &Arc<C>, document: DocumentId, open: &OpenDocument<C>) {
+        if open.writes(connection).is_none() {
+            self.forget(connection, document);
+        }
+        if open.is_unused() {
+            self.documents().remove(&document);
+            debug!("the document nobody has open left memory");
+        }
+    }
+
+    /// No longer counts `document` as open on `connection`, nor a connection with nothing open.
+    fn forget(&self, connection: &Arc<C>, document: DocumentId) {
+        let mut connections = self.connections();
+        let Entry::Occupied(mut opened) = connections.entry(address(connection)) else {
+            return;
+        };
+        opened.get_mut().documents.remove(&document);
+        if opened.get().documents.is_empty() {
+            opened.remove();
+        }
+    }
+
+    /// The document locked, loaded from the store when it is not in memory.
+    async fn loaded(&self, document: DocumentId) -> Result<Locked<C>, HubError> {
+        loop {
+            let held = self.held_or_loaded(document).await?;
+            if let Some(open) = self.current(document, held).await {
+                return Ok(open);
+            }
+        }
+    }
+
+    /// The document locked, when it is in memory.
+    async fn locked(&self, document: DocumentId) -> Option<Locked<C>> {
+        self.current(document, self.held(document)?).await
+    }
+
+    /// Locks `held`, and answers it when it is still the hub's document: one that left memory
+    /// while the lock was waited for is nobody's, and a document leaves memory only under
+    /// its lock.
+    async fn current(&self, document: DocumentId, held: Held<C>) -> Option<Locked<C>> {
+        let open = Arc::clone(&held).lock_owned().await;
+        self.held(document)
+            .is_some_and(|now| Arc::ptr_eq(&now, &held))
+            .then_some(open)
     }
 
     /// The document as the hub holds it, loaded from the store when nobody had it open.
@@ -285,10 +403,31 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn connections(&self) -> MutexGuard<'_, HashMap<usize, Opened<C>>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// One document in memory, held by one message at a time.
 type Held<C> = Arc<DocumentLock<OpenDocument<C>>>;
+
+/// A document in memory, locked for one message.
+type Locked<C> = OwnedMutexGuard<OpenDocument<C>>;
+
+/// The documents one connection has open, as the hub counts them.
+struct Opened<C> {
+    /// Kept so that no other connection gets this one's address while it is counted.
+    _connection: Arc<C>,
+    documents: HashSet<DocumentId>,
+}
+
+/// What a hub knows a connection by: where its `Arc` points.
+fn address<C>(connection: &Arc<C>) -> usize {
+    Arc::as_ptr(connection).addr()
+}
 
 /// What a client sent about a document: its number and its update or state vector.
 struct Theirs {

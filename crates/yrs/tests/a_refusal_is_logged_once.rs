@@ -70,7 +70,7 @@ async fn an_update_the_store_fails_to_append_is_logged_once_at_error() {
     let (hub, store) = hub();
     let mut ada = Client::new(Some("ada"), 1);
     ada.open(&hub, document(7)).await;
-    store.fail_appends();
+    store.set_unavailable(true);
 
     ada.write(&hub, document(7), "secret words").await;
 
