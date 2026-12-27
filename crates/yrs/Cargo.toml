@@ -1,3 +1,9 @@
+
+
+
+
+
+fundamental_yrs = { path = ".", features = ["conformance"] }
 [package]
 name = "fundamental_yrs"
 version.workspace = true
