@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fundamental_ws::{Route, WsConfig, WsContext, WsResult, WsRouter, WsServer};
+use fundamental_ws::{Route, WsConfig, WsContext, WsListener, WsResult, WsRouter, WsServer};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::spawn;
@@ -46,14 +46,14 @@ async fn watch(context: WsContext, ended: Arc<Notify>) -> WsResult<()> {
     Ok(())
 }
 
-async fn start() -> (String, fundamental_ws::WsListener) {
+async fn start() -> (String, WsListener) {
     let router = WsRouter::new()
         .route(Route::new("chat", chat))
         .route(Route::new("hang_up", hang_up));
     serve(router).await
 }
 
-async fn serve(router: WsRouter) -> (String, fundamental_ws::WsListener) {
+async fn serve(router: WsRouter) -> (String, WsListener) {
     let config = WsConfig::new("127.0.0.1:0".parse().expect("addr"));
     let listener = WsServer::new(config, router).serve().await.expect("serve");
     let url = format!("ws://{}", listener.local_addr());

@@ -4,6 +4,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::{Error as JsonError, to_string};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_tungstenite::tungstenite::Message;
@@ -98,7 +99,7 @@ impl WsContext {
     /// Returns [`WsError::Serialization`] if `message` cannot be serialized, or
     /// [`WsError::Closed`] if the connection has gone away.
     pub async fn send(&self, message: impl Serialize) -> WsResult<()> {
-        let text = serde_json::to_string(&message)?;
+        let text = to_string(&message)?;
         self.outbound
             .send(Message::text(text))
             .await
@@ -112,7 +113,7 @@ impl WsContext {
     /// [`WsError::Closed`] if the connection has gone away.
     #[instrument(level = "debug", skip_all, fields(connection_id = %self.connection_id))]
     pub fn try_send(&self, message: impl Serialize) -> WsResult<()> {
-        let text = serde_json::to_string(&message).map_err(unserializable)?;
+        let text = to_string(&message).map_err(unserializable)?;
         self.outbound
             .try_send(Message::text(text))
             .map_err(|refused| not_queued(&refused))
@@ -144,7 +145,7 @@ fn ended_by_handler(already_ending: bool) {
 }
 
 /// Says in the span of a send that its message could not be serialized.
-fn unserializable(cause: serde_json::Error) -> WsError {
+fn unserializable(cause: JsonError) -> WsError {
     debug!(error = %cause, "the message could not be serialized and is not sent");
     WsError::from(cause)
 }
