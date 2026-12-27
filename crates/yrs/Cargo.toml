@@ -1,0 +1,33 @@
+[package]
+name = "fundamental_yrs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared documents: a Yjs document with an id that applies encoded updates, answers a state vector with what it lacks, and gives a snapshot that opens on its own."
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[features]
+fake = []
+conformance = ["fake", "dep:futures"]
+
+[dependencies]
+fundamental_core.workspace = true
+fundamental_macros.workspace = true
+futures = { workspace = true, optional = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+yrs = { workspace = true }
+
+[dev-dependencies]
+fundamental_yrs = { path = ".", features = ["conformance"] }
+proptest = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

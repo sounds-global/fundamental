@@ -31,6 +31,9 @@ below may point at a file that does not exist yet. Decisions that span contexts 
 - [Sync](./docs/glossary/sync.md): the offline mirror and sync overlay of a syncable model, and
   the endpoint devices sync against.
   Crates: `sync`, `sync_server`.
+- [Shared documents](./docs/glossary/shared-documents.md): a text several people edit at once:
+  the document, its updates and state vector, and the snapshot that opens without the log.
+  Crates: `yrs`.
 - [Language](./docs/glossary/language.md): localization: MessageFormat 2 catalogs, locale
   negotiation, message keys and a crate's typed messages.
   Crates: `i18n`, `i18n_keys`, `messages`, `messages_build`.

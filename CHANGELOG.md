@@ -9,6 +9,27 @@ The first public release.
 
 ### Added
 
+- `fundamental_yrs` (the umbrella feature `yrs`, `fundamental::yrs`): shared documents on
+  [`yrs`](https://docs.rs/yrs), the Rust port of Yjs. A `SharedDocument` is a Yjs document with
+  a `DocumentId`: `apply_update` takes an encoded update, and one applied twice or two applied
+  in either order give the same document; `state_vector` and `update_since` give a copy what it
+  lacks; `snapshot` is the whole state as one update that `SharedDocument::from_snapshot` opens
+  on its own. Bytes that are not an update are refused as `DocumentError::NotAnUpdate`
+  (`YRS_001`) and leave the document unchanged, an update that decodes and cannot join the
+  document is `YRS_002`, and bytes that are not a state vector are `YRS_003`. `Debug` shows a
+  document's id and nothing written in it. The crate builds for `wasm32`. Reading hostile bytes
+  costs time and memory in proportion to their length: a count the bytes cannot hold, a client
+  id over 53 bits and a clock past 32 bits are refused before `yrs` decodes anything, in the
+  browser too, where a panic cannot be caught.
+- `fundamental_yrs::DocumentStore`, the port an app's own tables implement to keep shared
+  documents: `append` adds an update to a document's log and answers its sequence number,
+  which rises from 1 with no gap also when callers append at once; `put_snapshot` keeps a
+  snapshot that stands for every update up to a sequence number and refuses one the log has
+  not reached (`YRS_005`); `load` answers a `StoredDocument`, the latest snapshot with the
+  updates after it, and `StoredDocument::open` gives the `SharedDocument`. A document nobody
+  wrote to loads empty. A store that fails answers `StoreError::Unavailable` (`YRS_004`).
+  `MemoryDocumentStore` (feature `fake`) keeps documents in memory for tests, and
+  `Conformance::check` (feature `conformance`) holds any store to the contract.
 - `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
   app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
   it does to serve, short of opening a listener, and writes every page served at a fixed path
