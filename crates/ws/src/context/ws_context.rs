@@ -119,6 +119,13 @@ impl WsContext {
             .map_err(|refused| not_queued(&refused))
     }
 
+    /// How many messages this connection's outbound queue holds at most: the server's
+    /// `send_buffer`.
+    #[must_use]
+    pub fn send_buffer(&self) -> usize {
+        self.outbound.max_capacity()
+    }
+
     /// Completes once this connection has ended, however it ended; nothing sent after that
     /// is delivered.
     #[instrument(level = "debug", skip_all, fields(connection_id = %self.connection_id))]
@@ -230,6 +237,13 @@ mod tests {
         drop(rx);
         let error = context.send("late").await.expect_err("gone");
         assert!(matches!(error, WsError::Closed));
+    }
+
+    #[tokio::test]
+    async fn a_context_knows_how_many_messages_its_queue_holds() {
+        let (context, _rx, _guard) = anonymous_context().await;
+        context.try_send("queued").expect("room in the queue");
+        assert_eq!(context.send_buffer(), 8);
     }
 
     #[tokio::test]

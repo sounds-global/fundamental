@@ -3,9 +3,10 @@
 use crate::hub::hub_error::HubError;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
-use crate::hub::{DocumentClock, DocumentConnection, DocumentGate};
+use crate::hub::{DocumentBus, DocumentClock, DocumentConnection, DocumentGate, LocalDocumentBus};
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore};
+use fundamental_core::AnyError;
 use futures::lock::{Mutex as DocumentLock, OwnedMutexGuard};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,10 @@ use tracing::{debug, error, instrument};
 ///
 /// A document stays in memory while a connection has it open, and loads from the store again
 /// on the next open.
+///
+/// Hubs on one store stay in step over a [`DocumentBus`]: each publishes what it accepted and
+/// passes on what [`relay`](Self::relay) is brought from the others. A hub built without a
+/// bus is alone on its own.
 ///
 /// # Example
 /// ```rust
@@ -71,27 +76,30 @@ use tracing::{debug, error, instrument};
 /// assert_eq!(status, ReplyStatus::Acknowledged);
 /// # });
 /// ```
-pub struct DocumentHub<S, G, K, C> {
+pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus> {
     store: S,
     gate: G,
     clock: K,
+    bus: B,
     limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
     connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
-impl<S, G, K, C> DocumentHub<S, G, K, C>
+impl<S, G, K, C, B> DocumentHub<S, G, K, C, B>
 where
     S: DocumentStore,
     G: DocumentGate,
     K: DocumentClock,
     C: DocumentConnection<Principal = G::Principal>,
+    B: DocumentBus,
 {
-    pub(crate) fn new(store: S, gate: G, clock: K, limits: HubLimits) -> Self {
+    pub(crate) fn new(store: S, gate: G, clock: K, bus: B, limits: HubLimits) -> Self {
         Self {
             store,
             gate,
             clock,
+            bus,
             limits,
             documents: Mutex::default(),
             connections: Mutex::default(),
@@ -260,6 +268,9 @@ where
         open.push_to_others(connection, &ServerMessage::Push(push));
         let acknowledged = ServerMessage::answer(theirs.request_id, ReplyStatus::Acknowledged);
         deliver(&**connection, acknowledged);
+        if let Err(cause) = self.bus.publish(document, &update).await {
+            unpublished(&cause);
+        }
         let took_ms = self.clock.now().duration_since(started).as_millis();
         debug!(
             sequence,
@@ -292,6 +303,43 @@ where
             documents = documents.len(),
             "the lost connection left its documents"
         );
+    }
+
+    /// Waits for the next update another hub on the bus accepted and sends it to the
+    /// connections that have its document open on this hub; an update of a document nobody
+    /// has open here is passed over, since the store has it. Answers `false` once the bus has
+    /// closed. Run it in a loop on a task of its own, as
+    /// [`routes`](Self::routes) does: `while hub.relay().await {}`.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn relay(&self) -> bool {
+        let Some((document, update)) = self.bus.next().await else {
+            debug!("the bus has closed");
+            return false;
+        };
+        if let Err(refusal) = self.relayed(document, &update).await {
+            failed(&refusal, ReplyStatus::Refused);
+        }
+        true
+    }
+
+    /// Makes `update`, which another hub accepted, part of the hub's `document` and sends it
+    /// to everyone who has it open here.
+    #[instrument(level = "debug", skip_all, fields(document = %document, bytes = update.len()))]
+    async fn relayed(&self, document: DocumentId, update: &[u8]) -> Result<(), HubError> {
+        let Some(mut open) = self.locked(document).await else {
+            debug!("nobody has the document open here");
+            return Ok(());
+        };
+        let unreadable = |cause| HubError::Unreadable { cause };
+        let mut after = open.document().copy().map_err(unreadable)?;
+        after.apply_update(update).map_err(unreadable)?;
+        open.replace(after);
+        let push = ServerPush::Update {
+            document,
+            update: EncodedBytes::encode(update),
+        };
+        open.push_to_all(&ServerMessage::Push(push));
+        Ok(())
     }
 
     /// Ends the subscription of `connection` to `document`, and says whether it had one.
@@ -449,4 +497,10 @@ fn refused(refusal: &HubError, status: ReplyStatus) {
 
 fn failed(error: &(dyn Error + 'static), status: ReplyStatus) {
     error!(error, ?status, "the hub could not do what was asked");
+}
+
+/// Logs that an update the store has did not reach the other hubs.
+fn unpublished(cause: &AnyError) {
+    let error: &(dyn Error + 'static) = cause;
+    error!(error, "the update did not reach the bus");
 }

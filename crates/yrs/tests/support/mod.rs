@@ -6,7 +6,7 @@
 use fundamental_core::{AnyError, Identifier as _};
 use fundamental_yrs::hub::{
     DocumentAccess, DocumentConnection as _, DocumentGate, DocumentHub, DocumentHubBuilder,
-    HandSetClock, MemoryConnection,
+    HandSetClock, LocalDocumentBus, MemoryConnection,
 };
 use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ServerMessage, ServerPush};
 use fundamental_yrs::{
@@ -15,6 +15,7 @@ use fundamental_yrs::{
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -48,6 +49,19 @@ pub fn hub_built(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, Countin
     (bounds(builder).build(), store)
 }
 
+/// Two hubs on one store and one bus, and that store.
+pub fn two_hubs() -> (Hub, Hub, CountingStore) {
+    let store = CountingStore::default();
+    let bus = LocalDocumentBus::new();
+    let hub = |bus| {
+        DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new())
+            .bus(bus)
+            .build()
+    };
+    let (first, second) = (hub(bus.join()), hub(bus));
+    (first, second, store)
+}
+
 /// What a store or a gate that is told to fail says.
 fn out_of_reach() -> AnyError {
     AnyError::new(StoreError::SnapshotAhead { up_to: 1, last: 0 })
@@ -58,12 +72,18 @@ fn out_of_reach() -> AnyError {
 pub struct CountingStore {
     inner: MemoryDocumentStore,
     loads: Arc<AtomicUsize>,
+    held: Arc<Mutex<()>>,
 }
 
 impl CountingStore {
     /// Whether every call fails from now on; `kept` reads a store that is available.
     pub fn set_unavailable(&self, unavailable: bool) {
         self.inner.set_unavailable(unavailable);
+    }
+
+    /// Until what it answers is dropped, an append keeps the update and then does not return.
+    pub async fn hold(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.held).lock_owned().await
     }
 
     pub fn loads(&self) -> usize {
@@ -78,7 +98,9 @@ impl CountingStore {
 
 impl DocumentStore for CountingStore {
     async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
-        self.inner.append(document, update).await
+        let sequence = self.inner.append(document, update).await?;
+        drop(self.held.lock().await);
+        Ok(sequence)
     }
 
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {

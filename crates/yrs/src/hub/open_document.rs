@@ -69,6 +69,13 @@ impl<C: DocumentConnection> OpenDocument<C> {
                 || deliver(&*subscriber.connection, message.clone())
         });
     }
+
+    /// Sends `message` to every subscriber, as [`push_to_others`](Self::push_to_others) does
+    /// for what no connection of this hub sent.
+    pub(crate) fn push_to_all(&mut self, message: &ServerMessage) {
+        self.subscribers
+            .retain(|subscriber| deliver(&*subscriber.connection, message.clone()));
+    }
 }
 
 /// A connection that has the document open.
@@ -145,6 +152,18 @@ mod tests {
 
         assert_eq!(ada.received(), None);
         assert_eq!(grace.received(), Some(message()));
+    }
+
+    #[test]
+    fn a_push_to_all_goes_to_every_subscriber_and_drops_one_that_takes_nothing() {
+        let (mut open, ada, slow) = (open(), connection(4), connection(0));
+        open.subscribe(&ada, true);
+        open.subscribe(&slow, true);
+
+        open.push_to_all(&message());
+
+        assert_eq!(ada.received(), Some(message()));
+        assert_eq!(open.writes(&slow), None);
     }
 
     #[test]

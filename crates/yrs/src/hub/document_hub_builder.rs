@@ -2,14 +2,17 @@
 
 use crate::DocumentStore;
 use crate::hub::hub_limits::HubLimits;
-use crate::hub::{DocumentClock, DocumentConnection, DocumentGate, DocumentHub};
+use crate::hub::{
+    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, LocalDocumentBus,
+};
 
 /// Builds a [`DocumentHub`] from its store, its gate and its clock.
 #[must_use]
-pub struct DocumentHubBuilder<S, G, K> {
+pub struct DocumentHubBuilder<S, G, K, B = LocalDocumentBus> {
     store: S,
     gate: G,
     clock: K,
+    bus: B,
     limits: HubLimits,
 }
 
@@ -21,7 +24,28 @@ impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, 
             store,
             gate,
             clock,
+            bus: LocalDocumentBus::new(),
             limits: HubLimits::default(),
+        }
+    }
+}
+
+impl<S, G, K, B> DocumentHubBuilder<S, G, K, B>
+where
+    S: DocumentStore,
+    G: DocumentGate,
+    K: DocumentClock,
+    B: DocumentBus,
+{
+    /// The hub's end of the bus that carries accepted updates between the hubs on one store;
+    /// unless set, the hub is alone on a bus of its own.
+    pub fn bus<Other: DocumentBus>(self, bus: Other) -> DocumentHubBuilder<S, G, K, Other> {
+        DocumentHubBuilder {
+            store: self.store,
+            gate: self.gate,
+            clock: self.clock,
+            bus,
+            limits: self.limits,
         }
     }
 
@@ -42,10 +66,10 @@ impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, 
 
     /// The hub, for connections of type `C`.
     #[must_use]
-    pub fn build<C>(self) -> DocumentHub<S, G, K, C>
+    pub fn build<C>(self) -> DocumentHub<S, G, K, C, B>
     where
         C: DocumentConnection<Principal = G::Principal>,
     {
-        DocumentHub::new(self.store, self.gate, self.clock, self.limits)
+        DocumentHub::new(self.store, self.gate, self.clock, self.bus, self.limits)
     }
 }

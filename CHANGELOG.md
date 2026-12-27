@@ -67,6 +67,22 @@ The first public release.
   disconnected, the others are still sent the update, and it may connect and open again. One
   connection may have `max_open_documents` documents open at once (64 unless set); an open
   past that is answered `closed` (`YRS_016`).
+- `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
+  publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
+  published to the connections that have the document open, without appending it again. An
+  update never comes back to the hub that published it. `LocalDocumentBus` is the bus between
+  the hubs of one process (`new` for the first end, `join` for each other hub), set with
+  `DocumentHubBuilder::bus`; a hub built without one is alone on its own.
+- `DocumentHub::routes` (feature `hub`, the umbrella feature `yrs-hub`) mounts a hub on a
+  `WsRouter` of `fundamental_ws`: one route for each of `document.open`, `document.update`
+  and `document.close`. A socket is a `WsConnection` whose principal is the
+  `AuthenticatedPrincipal` the app's login route bound; a message goes out with
+  `WsContext::try_send` and a socket whose queue is full is closed as a slow peer. Once a
+  socket has ended, whoever ended it, the hub leaves every document it had open. A message is
+  handled on a task of its own, so a socket that ends halfway through an update does not keep
+  the others from being sent it. The routes also run `relay`.
+- `fundamental_ws::WsContext::send_buffer` answers how many messages the connection's
+  outbound queue holds at most.
 - `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
   from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`
   (`WS_015`) when the connection's outbound queue is full, `closed` completes once the

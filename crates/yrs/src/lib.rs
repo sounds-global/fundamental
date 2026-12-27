@@ -4,7 +4,8 @@
 //! The feature `wire` adds the messages a hub and a client exchange (`wire`), which build for
 //! the browser; `hub` adds the hub (`hub::DocumentHub`, made by `hub::DocumentHubBuilder`), the
 //! server side of co-editing that keeps the people on one document in step, and what it is
-//! built from: the app's gate, the connection a hub answers on and its clock.
+//! built from: the app's gate, the connection a hub answers on, its clock and the bus between
+//! hubs. `hub` is a server feature: it mounts on a `WsRouter` of `fundamental_ws`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
