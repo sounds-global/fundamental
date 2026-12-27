@@ -24,7 +24,9 @@ pub trait DocumentGate: Send + Sync + 'static {
     ) -> impl Future<Output = Result<DocumentAccess, AnyError>> + Send;
 
     /// Whether `principal` may make this one change: `before` is the document as it is and
-    /// `after` a copy with the update applied. Neither can be changed through the reference.
+    /// `after` a copy with the update applied. Neither can be changed through the reference,
+    /// and an update over a [`DocumentLimits`](crate::hub::DocumentLimits) bound never gets
+    /// here.
     ///
     /// # Errors
     /// Whatever kept the rule from answering; the hub treats it as a refusal.

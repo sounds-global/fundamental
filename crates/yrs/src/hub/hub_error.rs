@@ -85,6 +85,20 @@ pub(crate) enum HubError {
         /// The most documents one connection may have open.
         limit: usize,
     },
+
+    /// The update would make the document larger than a document may be.
+    #[error(
+        code = "YRS_017",
+        message = "This change makes the document too large",
+        developer_message = "the document would hold {bytes} bytes, more than the {limit} allowed",
+        status = 413
+    )]
+    DocumentTooLarge {
+        /// How long the document's snapshot would be with the update applied.
+        bytes: usize,
+        /// The most bytes a document may hold.
+        limit: usize,
+    },
 }
 
 impl HubError {
@@ -132,6 +146,11 @@ mod tests {
                 500,
             ),
             (HubError::TooManyOpen { limit: 2 }, "YRS_016", 429),
+            (
+                HubError::DocumentTooLarge { bytes: 3, limit: 2 },
+                "YRS_017",
+                413,
+            ),
         ];
         for (error, code, status) in cases {
             assert_eq!(error.error_code(), code);

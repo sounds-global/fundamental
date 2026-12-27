@@ -1,5 +1,6 @@
 //! What the hub tests share: a hub on a store that counts its loads and fails when told to, a
-//! gate that knows a few names, and a client with an editor of its own.
+//! gate that knows a few names and remembers what it was asked, and a client with an editor of
+//! its own.
 
 #![allow(dead_code, reason = "shared by test binaries that each use a part")]
 
@@ -12,9 +13,10 @@ use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ServerMessage, ServerPu
 use fundamental_yrs::{
     DocumentId, DocumentStore, MemoryDocumentStore, SharedDocument, StoreError, StoredDocument,
 };
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as Guarded, PoisonError};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 use yrs::updates::decoder::Decode;
@@ -44,9 +46,15 @@ pub fn hub_with_limit(bytes: usize) -> (Hub, CountingStore) {
 
 /// A hub whose builder `bounds` had a say in, and its store.
 pub fn hub_built(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore) {
-    let store = CountingStore::default();
-    let builder = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new());
-    (bounds(builder).build(), store)
+    let (hub, store, _gate) = gated_hub(bounds);
+    (hub, store)
+}
+
+/// A hub whose builder `bounds` had a say in, its store and its gate.
+pub fn gated_hub(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore, NamedGate) {
+    let (store, gate) = (CountingStore::default(), NamedGate::default());
+    let builder = DocumentHubBuilder::new(store.clone(), gate.clone(), HandSetClock::new());
+    (bounds(builder).build(), store, gate)
 }
 
 /// Two hubs on one store and one bus, and that store.
@@ -54,7 +62,7 @@ pub fn two_hubs() -> (Hub, Hub, CountingStore) {
     let store = CountingStore::default();
     let bus = LocalDocumentBus::new();
     let hub = |bus| {
-        DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new())
+        DocumentHubBuilder::new(store.clone(), NamedGate::default(), HandSetClock::new())
             .bus(bus)
             .build()
     };
@@ -127,8 +135,39 @@ impl DocumentStore for CountingStore {
 }
 
 /// Keeps `stranger` out, lets `reader` read, and lets everyone else write; nothing `muted`
-/// writes gets through. It fails when `unknown` opens and when `unchecked` writes.
-pub struct NamedGate;
+/// writes gets through. It fails when `unknown` opens and when `unchecked` writes. `set`
+/// changes its answer for one name, and `asked` is what it saw of every update.
+#[derive(Clone, Default)]
+pub struct NamedGate {
+    told: Arc<Guarded<HashMap<&'static str, DocumentAccess>>>,
+    asked: Arc<Guarded<Vec<(String, String)>>>,
+}
+
+impl NamedGate {
+    /// From now on `principal` opens with `access`, and its updates pass only when that writes.
+    pub fn set(&self, principal: &'static str, access: DocumentAccess) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(principal, access);
+    }
+
+    /// The text before and after each update the update rule was asked about, oldest first.
+    pub fn asked(&self) -> Vec<(String, String)> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn told(&self, principal: &str) -> Option<DocumentAccess> {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(principal)
+            .copied()
+    }
+}
 
 impl DocumentGate for NamedGate {
     type Principal = &'static str;
@@ -138,6 +177,9 @@ impl DocumentGate for NamedGate {
         principal: &&'static str,
         _document: DocumentId,
     ) -> Result<DocumentAccess, AnyError> {
+        if let Some(access) = self.told(principal) {
+            return Ok(access);
+        }
         Ok(match *principal {
             "unknown" => return Err(out_of_reach()),
             "stranger" => DocumentAccess::No,
@@ -150,13 +192,20 @@ impl DocumentGate for NamedGate {
         &self,
         principal: &&'static str,
         _document: DocumentId,
-        _before: &SharedDocument,
-        _after: &SharedDocument,
+        before: &SharedDocument,
+        after: &SharedDocument,
     ) -> Result<bool, AnyError> {
+        let seen = (text_of(&before.snapshot()), text_of(&after.snapshot()));
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(seen);
         if *principal == "unchecked" {
             return Err(out_of_reach());
         }
-        Ok(*principal != "muted")
+        Ok(self
+            .told(principal)
+            .map_or(*principal != "muted", DocumentAccess::writes))
     }
 }
 
@@ -239,6 +288,24 @@ impl Client {
             body.insert(&mut txn, end, words);
         }
         self.editor.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// Deletes all of the editor's text and returns the update it makes.
+    pub fn erased(&self) -> Vec<u8> {
+        let before = self.editor.transact().state_vector();
+        let body = self.editor.get_or_insert_text("body");
+        {
+            let mut txn = self.editor.transact_mut();
+            let end = body.len(&txn);
+            body.remove_range(&mut txn, 0, end);
+        }
+        self.editor.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// What the editor holds that a document at `state_vector` lacks, as one update.
+    pub fn since(&self, state_vector: &[u8]) -> Vec<u8> {
+        let theirs = StateVector::decode_v1(state_vector).expect("a state vector");
+        self.editor.transact().encode_state_as_update_v1(&theirs)
     }
 
     /// Sends `update` for `document` and returns the hub's answer.

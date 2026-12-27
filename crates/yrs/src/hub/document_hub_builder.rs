@@ -3,7 +3,8 @@
 use crate::DocumentStore;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::{
-    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, LocalDocumentBus,
+    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, DocumentLimits,
+    LocalDocumentBus,
 };
 
 /// Builds a [`DocumentHub`] from its store, its gate and its clock.
@@ -61,6 +62,14 @@ where
     /// once.
     pub fn max_open_documents(mut self, documents: usize) -> Self {
         self.limits.max_open_documents = documents;
+        self
+    }
+
+    /// How large an update and the document after it may be, the defaults of
+    /// [`DocumentLimits`] unless set; an update over either is answered `refused` before the
+    /// gate is asked. An update is held to `max_message_bytes` as well.
+    pub fn limits(mut self, limits: DocumentLimits) -> Self {
+        self.limits.document = limits;
         self
     }
 

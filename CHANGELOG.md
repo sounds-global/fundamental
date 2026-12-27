@@ -67,6 +67,16 @@ The first public release.
   disconnected, the others are still sent the update, and it may connect and open again. One
   connection may have `max_open_documents` documents open at once (64 unless set); an open
   past that is answered `closed` (`YRS_016`).
+- `fundamental_yrs::hub::DocumentLimits`, set with `DocumentHubBuilder::limits`: the most
+  bytes one update may hold (`max_update_bytes`, 1 MiB unless set) and the most the document's
+  snapshot may hold once the update is applied (`max_document_bytes`, 16 MiB unless set,
+  `YRS_017`). A hub checks an update in this order: its size, decoding, applying it to a copy,
+  the size of the copy, the gate, the store; so an update over a limit, or one whose few bytes
+  declare more than they hold, is refused before the gate is asked. The gate's `update` is
+  asked for every update of a writer, never once for a connection, and a client whose update
+  was refused opens the document again to get the hub's state and go on. An open that is
+  answered `closed` ends the subscription an earlier open of that document began on the
+  connection, which before went on receiving updates.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

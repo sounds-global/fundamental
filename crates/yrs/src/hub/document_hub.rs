@@ -120,9 +120,16 @@ where
     /// the hub's document as it was. A connection that does not take a message is ended, and
     /// holds up nobody: the others are sent theirs.
     ///
+    /// The gate's update rule is asked for every update of a connection that opened with
+    /// write access, after the update and the document it makes passed the
+    /// [`limits`](crate::hub::DocumentHubBuilder::limits); a connection that opened with read
+    /// access is refused without asking it. A client whose update was refused opens the
+    /// document again to get the hub's state.
+    ///
     /// One connection may have only so many documents open at once
     /// ([`max_open_documents`](crate::hub::DocumentHubBuilder::max_open_documents)); an open
-    /// past that is answered `closed`.
+    /// past that is answered `closed`. An open that is answered `closed` also ends what an
+    /// earlier open of that document on the connection began.
     #[instrument(
         level = "debug",
         skip_all,
@@ -181,10 +188,26 @@ where
         }
     }
 
-    /// Asks the gate, loads the document if nobody has it open, and subscribes the connection
-    /// with the answer it is sent, so it misses no update after it.
+    /// Opens the document for the connection. An open that fails leaves the connection without
+    /// the document, as its answer `closed` says: a subscription of an earlier open ends too.
     #[instrument(level = "debug", skip_all)]
     async fn open(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let document = theirs.document;
+        let opened = self.let_in(connection, principal, theirs).await;
+        if opened.is_err() && self.leave(connection, document).await {
+            debug!("the open failed and ended the connection's earlier subscription");
+        }
+        opened
+    }
+
+    /// Asks the gate, loads the document if nobody has it open, and subscribes the connection
+    /// with the answer it is sent, so it misses no update after it.
+    async fn let_in(
         &self,
         connection: &Arc<C>,
         principal: &G::Principal,
@@ -228,9 +251,10 @@ where
         Ok(ServerMessage::opened(request_id, &missing, &ours))
     }
 
-    /// Tries the update on a copy, asks the gate, appends it, and only then makes the copy the
-    /// hub's document and tells the others. The document is held from the first step to the
-    /// last, so updates of one document are checked and kept one after the other.
+    /// Holds the update to the limits, tries it on a copy, holds the copy to its limit, asks
+    /// the gate, appends the update, and only then makes the copy the hub's document and tells
+    /// the others. The document is held from the first step to the last, so updates of one
+    /// document are checked and kept one after the other.
     #[instrument(level = "debug", skip_all)]
     async fn update(
         &self,
@@ -244,13 +268,20 @@ where
         if !writes {
             return Err(HubError::Denied);
         }
-        let update = theirs.bytes.decode(self.limits.max_message_bytes)?;
+        let limits = self.limits.document;
+        let most = limits.max_update_bytes.min(self.limits.max_message_bytes);
+        let update = theirs.bytes.decode(most)?;
         let started = self.clock.now();
         let mut after = open
             .document()
             .copy()
             .map_err(|cause| HubError::Unreadable { cause })?;
         after.apply_update(&update)?;
+        let bytes = after.snapshot().len();
+        if bytes > limits.max_document_bytes {
+            let limit = limits.max_document_bytes;
+            return Err(HubError::DocumentTooLarge { bytes, limit });
+        }
         let allowed = self
             .gate
             .update(principal, document, open.document(), &after)

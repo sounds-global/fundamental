@@ -13,6 +13,7 @@ mod document_connection;
 mod document_gate;
 mod document_hub;
 mod document_hub_builder;
+mod document_limits;
 #[cfg(feature = "fake")]
 mod hand_set_clock;
 mod hub_error;
@@ -31,6 +32,7 @@ pub use document_connection::{ConnectionError, DocumentConnection};
 pub use document_gate::DocumentGate;
 pub use document_hub::DocumentHub;
 pub use document_hub_builder::DocumentHubBuilder;
+pub use document_limits::DocumentLimits;
 #[cfg(feature = "fake")]
 pub use hand_set_clock::HandSetClock;
 pub use local_document_bus::LocalDocumentBus;
