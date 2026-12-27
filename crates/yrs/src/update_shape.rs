@@ -5,6 +5,7 @@
 //! order, allocates nothing, and refuses those bytes first.
 
 use crate::bounded_reader::{BoundedReader, COUNT_TOO_LARGE, MALFORMED_INTEGER};
+use tracing::instrument;
 
 const UNKNOWN_VALUE: &str = "a value is not one the encoding has";
 const CLIENT_TOO_LARGE: &str = "a client id is over 53 bits";
@@ -17,6 +18,7 @@ const DEPTH: u8 = 128;
 type Checked<T = ()> = Result<T, &'static str>;
 
 /// Refuses bytes yrs could not decode as an update in time and memory proportional to them.
+#[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
 pub(crate) fn update(bytes: &[u8]) -> Checked {
     let mut reader = BoundedReader::new(bytes);
     // A writer's blocks: their count, the writer and the first clock.
@@ -45,6 +47,7 @@ pub(crate) fn update(bytes: &[u8]) -> Checked {
 
 /// Refuses bytes yrs could not decode as a state vector in time and memory proportional to
 /// them.
+#[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
 pub(crate) fn state_vector(bytes: &[u8]) -> Checked {
     let mut reader = BoundedReader::new(bytes);
     for _ in 0..reader.count(2)? {

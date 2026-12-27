@@ -373,53 +373,22 @@ mod tests {
     }
 
     #[test]
-    fn an_input_yrs_would_panic_on_is_refused_without_reaching_it() {
-        // 2^53, one past the largest client id.
-        let client = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
-        let last_clock = [0xff, 0xff, 0xff, 0xff, 0x0f];
-        // One writer, one block of embedded values in the text `t`, up to the first value.
-        let embedded = [1, 1, 5, 0, 0x08, 1, 1, b't', 1];
-        let updates = [
-            (
-                [&[1, 0][..], &client, &[0, 0]].concat(),
-                "a client id is over 53 bits",
-            ),
-            (
-                [&[1, 1, 5, 0, 0x84][..], &client, &[0, 1, b'a', 0]].concat(),
-                "a client id is over 53 bits",
-            ),
-            (
-                [&[0, 1][..], &client, &[0]].concat(),
-                "a client id is over 53 bits",
-            ),
-            (
-                [&[0, 1, 5, 1][..], &last_clock, &[1]].concat(),
-                "a clock runs past 32 bits",
-            ),
-            (
-                [&[1, 1, 5][..], &last_clock, &[0, 1, 0]].concat(),
-                "a clock runs past 32 bits",
-            ),
-            (
-                [&embedded[..], &[125], &[0xff; 10], &[0, 0]].concat(),
-                "a variable-length integer is malformed",
-            ),
-            (
-                [&embedded[..], &[117, 1].repeat(200_000), &[127, 0]].concat(),
-                "embedded values nest too deep",
-            ),
-        ];
+    fn an_update_with_a_client_id_over_53_bits_is_refused_without_reaching_yrs() {
+        let among_the_writers = [&[1, 0][..], &OVER_53_BITS, &[0, 0]].concat();
+        let in_an_origin = [&[1, 1, 5, 0, 0x84][..], &OVER_53_BITS, &[0, 1, b'a', 0]].concat();
+        let in_the_delete_set = [&[0, 1][..], &OVER_53_BITS, &[0]].concat();
 
-        for (update, why) in &updates {
-            let refused = document().apply_update(update).expect_err(why);
-            assert!(
-                matches!(refused, DocumentError::NotAnUpdate { detail, .. } if detail == *why),
-                "{why}: {refused:?}"
-            );
+        for update in [among_the_writers, in_an_origin, in_the_delete_set] {
+            assert_eq!(why_not_an_update(&update), "a client id is over 53 bits");
         }
+    }
+
+    #[test]
+    fn a_state_vector_with_a_client_id_over_53_bits_is_refused_without_reaching_yrs() {
         let refused = document()
-            .update_since(&[&[1][..], &client, &[0]].concat())
+            .update_since(&[&[1][..], &OVER_53_BITS, &[0]].concat())
             .expect_err("a client id");
+
         assert!(
             matches!(
                 refused,
@@ -430,6 +399,48 @@ mod tests {
             ),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn an_update_whose_clock_runs_past_32_bits_is_refused_without_reaching_yrs() {
+        let in_the_delete_set = [&[0, 1, 5, 1][..], &LAST_CLOCK, &[1]].concat();
+        let in_a_writers_blocks = [&[1, 1, 5][..], &LAST_CLOCK, &[0, 1, 0]].concat();
+
+        for update in [in_the_delete_set, in_a_writers_blocks] {
+            assert_eq!(why_not_an_update(&update), "a clock runs past 32 bits");
+        }
+    }
+
+    #[test]
+    fn an_embedded_integer_that_runs_on_is_refused_without_reaching_yrs() {
+        let update = [&EMBEDDED[..], &[125], &[0xff; 10], &[0, 0]].concat();
+
+        assert_eq!(
+            why_not_an_update(&update),
+            "a variable-length integer is malformed"
+        );
+    }
+
+    #[test]
+    fn embedded_values_nested_too_deep_are_refused_without_reaching_yrs() {
+        let update = [&EMBEDDED[..], &[117, 1].repeat(200_000), &[127, 0]].concat();
+
+        assert_eq!(why_not_an_update(&update), "embedded values nest too deep");
+    }
+
+    /// 2^53, one past the largest client id.
+    const OVER_53_BITS: [u8; 8] = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
+    /// The largest clock.
+    const LAST_CLOCK: [u8; 5] = [0xff, 0xff, 0xff, 0xff, 0x0f];
+    /// One writer, one block of embedded values in the text `t`, up to the first value.
+    const EMBEDDED: [u8; 9] = [1, 1, 5, 0, 0x08, 1, 1, b't', 1];
+
+    /// Why an empty document refuses `update` as not an update.
+    fn why_not_an_update(update: &[u8]) -> &'static str {
+        match document().apply_update(update) {
+            Err(DocumentError::NotAnUpdate { detail, .. }) => detail,
+            other => panic!("not refused as not an update: {other:?}"),
+        }
     }
 
     /// One edit in a writer's editor: `kind` picks among every content an update carries.

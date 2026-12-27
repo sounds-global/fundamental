@@ -1,5 +1,8 @@
 //! [`BoundedReader`]: reads outside bytes without trusting a length they declare.
 
+use std::ops::BitOr;
+use std::str::from_utf8;
+
 /// The bytes stop before what they announce.
 pub(crate) const ENDS_EARLY: &str = "the bytes end early";
 /// A variable-length integer runs on past any width.
@@ -63,7 +66,7 @@ impl<'a> BoundedReader<'a> {
 
     /// A UTF-8 string with its length in bytes in front.
     pub(crate) fn string(&mut self) -> Result<&'a str, &'static str> {
-        std::str::from_utf8(self.buf()?).map_err(|_| NOT_UTF8)
+        from_utf8(self.buf()?).map_err(|_| NOT_UTF8)
     }
 
     fn held(&self, count: u64, entry: usize) -> Result<usize, &'static str> {
@@ -81,7 +84,7 @@ impl<'a> BoundedReader<'a> {
     // the width wrapping around, and at most eleven bytes.
     fn var<T>(&mut self, shifted: impl Fn(u8, u32) -> T) -> Result<T, &'static str>
     where
-        T: Default + std::ops::BitOr<Output = T>,
+        T: Default + BitOr<Output = T>,
     {
         let mut number = T::default();
         for shift in (0..=70).step_by(7) {
@@ -108,7 +111,6 @@ mod tests {
         assert_eq!(reader.string(), Ok("hi"));
         assert_eq!(reader.buf(), Ok(&[9][..]));
         assert_eq!(reader.byte(), Ok(7));
-        assert_eq!(reader.byte(), Err(ENDS_EARLY));
     }
 
     #[test]
@@ -128,13 +130,22 @@ mod tests {
     }
 
     #[test]
-    fn bytes_that_stop_or_run_on_are_refused() {
+    fn a_read_past_the_end_is_refused() {
+        assert_eq!(BoundedReader::new(&[]).byte(), Err(ENDS_EARLY));
         assert_eq!(BoundedReader::new(&[0x80]).var_u32(), Err(ENDS_EARLY));
+        assert_eq!(BoundedReader::new(&[1, 2]).take(3), Err(ENDS_EARLY));
+    }
+
+    #[test]
+    fn an_integer_that_runs_on_is_refused() {
         assert_eq!(
             BoundedReader::new(&[0xff; 12]).var_u64(),
             Err(MALFORMED_INTEGER)
         );
+    }
+
+    #[test]
+    fn a_string_that_is_not_utf8_is_refused() {
         assert_eq!(BoundedReader::new(&[1, 0xff]).string(), Err(NOT_UTF8));
-        assert_eq!(BoundedReader::new(&[1, 2]).take(3), Err(ENDS_EARLY));
     }
 }
