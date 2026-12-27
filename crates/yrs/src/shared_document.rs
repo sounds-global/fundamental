@@ -5,6 +5,7 @@ use std::fmt;
 use std::panic::catch_unwind;
 use tracing::{instrument, warn};
 use yrs::encoding::read::Error as ReadError;
+use yrs::error::UpdateError;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
@@ -61,6 +62,7 @@ impl SharedDocument {
     ///
     /// # Errors
     /// As [`apply_update`](Self::apply_update), for bytes that are not a snapshot.
+    #[instrument(level = "debug", skip_all, fields(document = %id, bytes = snapshot.len()))]
     pub fn from_snapshot(id: DocumentId, snapshot: &[u8]) -> Result<Self, DocumentError> {
         let mut document = Self::new(id);
         document.apply_update(snapshot)?;
@@ -85,13 +87,14 @@ impl SharedDocument {
         let bytes = update.len();
         let update: Update =
             decoded(update).map_err(|detail| DocumentError::NotAnUpdate { bytes, detail })?;
-        self.doc
-            .transact_mut()
-            .apply_update(update)
-            .map_err(|_| DocumentError::UpdateRejected {
+        self.doc.transact_mut().apply_update(update).map_err(
+            |UpdateError::InvalidParent(parent, kind)| DocumentError::UpdateRejected {
                 bytes,
-                detail: "a block's parent is not a shared type",
-            })
+                writer: parent.client.get(),
+                clock: parent.clock,
+                kind,
+            },
+        )
     }
 
     /// What the document holds of each writer, encoded: hand it to
@@ -137,13 +140,11 @@ impl fmt::Debug for SharedDocument {
 
 /// Decodes `bytes`, or says what was wrong with them: a fixed text, since the decoder's own
 /// message can quote what it read.
+#[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
 fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
     // yrs asserts on some malformed input where it could refuse it; decoding touches no document.
     let Ok(read) = catch_unwind(|| T::decode_v1(bytes)) else {
-        warn!(
-            bytes = bytes.len(),
-            "the decoder panicked; the bytes are refused"
-        );
+        warn!("the decoder panicked; the bytes are refused");
         return Err("the decoder gave up on the bytes");
     };
     read.map_err(|cause| match cause {
@@ -347,7 +348,15 @@ mod tests {
             .expect_err("a parent that is not a shared type");
 
         assert!(
-            matches!(refused, DocumentError::UpdateRejected { bytes: 17, .. }),
+            matches!(
+                refused,
+                DocumentError::UpdateRejected {
+                    bytes: 17,
+                    writer: 5,
+                    clock: 0,
+                    kind: 4
+                }
+            ),
             "{refused:?}"
         );
         assert_eq!(refused.error_code(), "YRS_002");
