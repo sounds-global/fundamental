@@ -1,5 +1,7 @@
-//! What the hub tests share: a hub on a store that counts its loads, a gate that knows a few
-//! names, and a client with an editor of its own.
+//! What the hub tests share: a hub on a store that counts its loads and fails when told to, a
+//! gate that knows a few names, and a client with an editor of its own.
+
+#![allow(dead_code, reason = "shared by test binaries that each use a part")]
 
 use fundamental_core::{AnyError, Identifier as _};
 use fundamental_yrs::hub::{
@@ -11,7 +13,7 @@ use fundamental_yrs::{
 };
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use uuid::Uuid;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -29,9 +31,21 @@ pub fn document(number: u128) -> DocumentId {
 
 /// A hub, and the store it keeps documents in.
 pub fn hub() -> (Hub, CountingStore) {
+    hub_with_limit(LIMIT)
+}
+
+/// A hub that takes updates and state vectors of at most `bytes`, and its store.
+pub fn hub_with_limit(bytes: usize) -> (Hub, CountingStore) {
     let store = CountingStore::default();
-    let hub = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new()).build();
+    let hub = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new())
+        .max_message_bytes(bytes)
+        .build();
     (hub, store)
+}
+
+/// What a store or a gate that is told to fail says.
+fn out_of_reach() -> AnyError {
+    AnyError::new(StoreError::SnapshotAhead { up_to: 1, last: 0 })
 }
 
 /// A memory store that counts how often a document was loaded from it.
@@ -39,9 +53,21 @@ pub fn hub() -> (Hub, CountingStore) {
 pub struct CountingStore {
     inner: MemoryDocumentStore,
     loads: Arc<AtomicUsize>,
+    loads_fail: Arc<AtomicBool>,
+    appends_fail: Arc<AtomicBool>,
 }
 
 impl CountingStore {
+    /// From now on every load fails.
+    pub fn fail_loads(&self) {
+        self.loads_fail.store(true, Ordering::SeqCst);
+    }
+
+    /// From now on every append fails.
+    pub fn fail_appends(&self) {
+        self.appends_fail.store(true, Ordering::SeqCst);
+    }
+
     pub fn loads(&self) -> usize {
         self.loads.load(Ordering::SeqCst)
     }
@@ -54,11 +80,21 @@ impl CountingStore {
 
 impl DocumentStore for CountingStore {
     async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
+        if self.appends_fail.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable {
+                cause: out_of_reach(),
+            });
+        }
         self.inner.append(document, update).await
     }
 
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {
         self.loads.fetch_add(1, Ordering::SeqCst);
+        if self.loads_fail.load(Ordering::SeqCst) {
+            return Err(StoreError::Unavailable {
+                cause: out_of_reach(),
+            });
+        }
         self.inner.load(document).await
     }
 
@@ -73,7 +109,7 @@ impl DocumentStore for CountingStore {
 }
 
 /// Keeps `stranger` out, lets `reader` read, and lets everyone else write; nothing `muted`
-/// writes gets through.
+/// writes gets through. It fails when `unknown` opens and when `unchecked` writes.
 pub struct NamedGate;
 
 impl DocumentGate for NamedGate {
@@ -85,6 +121,7 @@ impl DocumentGate for NamedGate {
         _document: DocumentId,
     ) -> Result<DocumentAccess, AnyError> {
         Ok(match *principal {
+            "unknown" => return Err(out_of_reach()),
             "stranger" => DocumentAccess::No,
             "reader" => DocumentAccess::Read,
             _ => DocumentAccess::Write,
@@ -98,6 +135,9 @@ impl DocumentGate for NamedGate {
         _before: &SharedDocument,
         _after: &SharedDocument,
     ) -> Result<bool, AnyError> {
+        if *principal == "unchecked" {
+            return Err(out_of_reach());
+        }
         Ok(*principal != "muted")
     }
 }

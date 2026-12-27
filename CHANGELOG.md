@@ -55,7 +55,9 @@ The first public release.
   took it whole, so one that is rejected halfway changes nothing. A refusal is answered
   `refused`; a connection that has not signed in, one the gate keeps out and an update for a
   document the connection has not opened all get the one answer `closed`, which does not say
-  whether a document exists. Why a message was refused is logged, never sent. An update or a
+  whether a document exists. Why a message was refused is logged once, never sent: at `debug`
+  when the client's message was at fault, and at `error` when the gate or the store failed or
+  the stored document no longer opens (`YRS_014`). An update or a
   state vector longer than `max_message_bytes` (1 MiB unless set) is refused undecoded.
 - `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
   from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`

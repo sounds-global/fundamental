@@ -4615,6 +4615,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-test",
  "uuid",
  "yrs",
 ]

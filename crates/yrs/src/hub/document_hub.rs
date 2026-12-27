@@ -9,7 +9,7 @@ use futures::lock::Mutex as DocumentLock;
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tracing::{debug, instrument, warn};
+use tracing::{debug, error, instrument};
 
 /// Keeps the people who have a document open in step: it answers an open with what the client
 /// lacks, applies each update, appends it to the store and sends it to the others.
@@ -210,7 +210,10 @@ where
         }
         let update = theirs.bytes.decode(self.max_message_bytes)?;
         let started = self.clock.now();
-        let mut after = open.document().copy()?;
+        let mut after = open
+            .document()
+            .copy()
+            .map_err(|cause| HubError::Unreadable { cause })?;
         after.apply_update(&update)?;
         let allowed = self
             .gate
@@ -257,7 +260,12 @@ where
         if let Some(held) = self.held(document) {
             return Ok(held);
         }
-        let loaded = self.store.load(document).await?.open(document)?;
+        let loaded = self
+            .store
+            .load(document)
+            .await?
+            .open(document)
+            .map_err(|cause| HubError::Unreadable { cause })?;
         debug!("the document is loaded from the store");
         // Someone else may have loaded it meanwhile: theirs is the one everybody shares.
         let held = Arc::clone(
@@ -289,8 +297,8 @@ struct Theirs {
     bytes: EncodedBytes,
 }
 
-/// Logs why a message was refused, once: as a warning when the gate or the store failed, since
-/// that is not the client's doing.
+/// Logs why a message was refused, once: as an error when the gate, the store or the hub's own
+/// document failed, since that is not the client's doing and nothing recovered.
 fn refused(refusal: &HubError, status: ReplyStatus) {
     let error: &(dyn Error + 'static) = refusal;
     if refusal.is_fault() {
@@ -301,5 +309,5 @@ fn refused(refusal: &HubError, status: ReplyStatus) {
 }
 
 fn failed(error: &(dyn Error + 'static), status: ReplyStatus) {
-    warn!(error, ?status, "the hub could not do what was asked");
+    error!(error, ?status, "the hub could not do what was asked");
 }

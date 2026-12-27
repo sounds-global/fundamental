@@ -53,9 +53,22 @@ pub(crate) enum HubError {
     #[error(transparent)]
     Bytes(#[from] EncodedBytesError),
 
-    /// The document refused the update or the state vector.
+    /// The document refused the client's update or state vector.
     #[error(transparent)]
     Document(#[from] DocumentError),
+
+    /// The hub's own document does not open from what the store holds, or does not copy.
+    #[error(
+        code = "YRS_014",
+        message = "The document could not be opened",
+        developer_message = "the hub's own document does not open",
+        status = 500
+    )]
+    Unreadable {
+        /// What the document said of its own bytes.
+        #[source]
+        cause: DocumentError,
+    },
 
     /// The store did not load the document or keep the update.
     #[error(transparent)]
@@ -70,7 +83,10 @@ impl HubError {
 
     /// Whether the hub's own side failed, not what the client sent.
     pub(crate) fn is_fault(&self) -> bool {
-        matches!(self, Self::Gate { .. } | Self::Store(_))
+        matches!(
+            self,
+            Self::Gate { .. } | Self::Store(_) | Self::Unreadable { .. }
+        )
     }
 }
 
@@ -92,6 +108,16 @@ mod tests {
                 },
                 "YRS_013",
                 403,
+            ),
+            (
+                HubError::Unreadable {
+                    cause: DocumentError::NotAnUpdate {
+                        bytes: 1,
+                        detail: "x",
+                    },
+                },
+                "YRS_014",
+                500,
             ),
         ];
         for (error, code, status) in cases {
@@ -123,6 +149,23 @@ mod tests {
         .map(|error| error.closes());
 
         assert_eq!(closes, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_document_of_the_hub_that_does_not_open_is_the_hubs_fault_and_a_clients_bytes_are_not() {
+        let not_an_update = || DocumentError::NotAnUpdate {
+            bytes: 1,
+            detail: "x",
+        };
+        let faults = [
+            HubError::Unreadable {
+                cause: not_an_update(),
+            },
+            HubError::from(not_an_update()),
+        ]
+        .map(|error| error.is_fault());
+
+        assert_eq!(faults, [true, false]);
     }
 
     #[test]
