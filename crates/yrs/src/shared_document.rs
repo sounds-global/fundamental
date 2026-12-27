@@ -1,0 +1,396 @@
+//! [`SharedDocument`]: one text several people edit at once.
+
+use crate::{DocumentError, DocumentId};
+use std::fmt;
+use std::panic::catch_unwind;
+use tracing::{instrument, warn};
+use yrs::encoding::read::Error as ReadError;
+use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::Encode;
+use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+
+/// A Yjs document with an id. It changes only by applying encoded updates, and its `Debug`
+/// shows the id alone, never what is written in it.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::Identifier;
+/// use fundamental_yrs::{DocumentId, SharedDocument};
+/// use uuid::Uuid;
+/// use yrs::{Doc, ReadTxn, StateVector, Text, Transact};
+///
+/// // A writer's editor is a Yjs document, and what it sends is an encoded update.
+/// let editor = Doc::new();
+/// editor
+///     .get_or_insert_text("body")
+///     .insert(&mut editor.transact_mut(), 0, "hello");
+/// let update = editor
+///     .transact()
+///     .encode_state_as_update_v1(&StateVector::default());
+///
+/// let id = DocumentId::from_inner(Uuid::nil());
+/// let mut kept = SharedDocument::new(id);
+/// kept.apply_update(&update)?;
+///
+/// // A copy that is behind says what it holds and gets what it lacks.
+/// let mut behind = SharedDocument::new(id);
+/// behind.apply_update(&kept.update_since(&behind.state_vector())?)?;
+/// assert_eq!(behind.state_vector(), kept.state_vector());
+///
+/// // A snapshot opens on its own.
+/// let opened = SharedDocument::from_snapshot(id, &kept.snapshot())?;
+/// assert_eq!(opened.state_vector(), kept.state_vector());
+/// # Ok::<(), fundamental_yrs::DocumentError>(())
+/// ```
+pub struct SharedDocument {
+    id: DocumentId,
+    doc: Doc,
+}
+
+impl SharedDocument {
+    /// An empty document.
+    #[must_use]
+    pub fn new(id: DocumentId) -> Self {
+        Self {
+            id,
+            doc: Doc::new(),
+        }
+    }
+
+    /// Opens a document from a [`snapshot`](Self::snapshot); nothing else is needed.
+    ///
+    /// # Errors
+    /// As [`apply_update`](Self::apply_update), for bytes that are not a snapshot.
+    pub fn from_snapshot(id: DocumentId, snapshot: &[u8]) -> Result<Self, DocumentError> {
+        let mut document = Self::new(id);
+        document.apply_update(snapshot)?;
+        Ok(document)
+    }
+
+    /// Which document this is.
+    #[must_use]
+    pub fn id(&self) -> DocumentId {
+        self.id
+    }
+
+    /// Applies an encoded update. One applied before changes nothing, and updates give the
+    /// same document in any order.
+    ///
+    /// # Errors
+    /// [`DocumentError::NotAnUpdate`] if `update` does not decode: the document is unchanged.
+    /// [`DocumentError::UpdateRejected`] if it decodes and cannot join the document, which may
+    /// then hold a part of it.
+    #[instrument(level = "debug", skip_all, fields(document = %self.id, bytes = update.len()))]
+    pub fn apply_update(&mut self, update: &[u8]) -> Result<(), DocumentError> {
+        let bytes = update.len();
+        let update: Update =
+            decoded(update).map_err(|detail| DocumentError::NotAnUpdate { bytes, detail })?;
+        self.doc
+            .transact_mut()
+            .apply_update(update)
+            .map_err(|_| DocumentError::UpdateRejected {
+                bytes,
+                detail: "a block's parent is not a shared type",
+            })
+    }
+
+    /// What the document holds of each writer, encoded: hand it to
+    /// [`update_since`](Self::update_since) of another copy to get what this one lacks.
+    #[must_use]
+    #[instrument(level = "debug", skip_all, fields(document = %self.id))]
+    pub fn state_vector(&self) -> Vec<u8> {
+        self.doc.transact().state_vector().encode_v1()
+    }
+
+    /// The update that brings a copy at `state_vector` up to this document.
+    ///
+    /// # Errors
+    /// [`DocumentError::NotAStateVector`] if `state_vector` does not decode.
+    #[instrument(level = "debug", skip_all, fields(document = %self.id, bytes = state_vector.len()))]
+    pub fn update_since(&self, state_vector: &[u8]) -> Result<Vec<u8>, DocumentError> {
+        let theirs: StateVector =
+            decoded(state_vector).map_err(|detail| DocumentError::NotAStateVector {
+                bytes: state_vector.len(),
+                detail,
+            })?;
+        Ok(self.doc.transact().encode_state_as_update_v1(&theirs))
+    }
+
+    /// The whole state of the document as one update that
+    /// [`from_snapshot`](Self::from_snapshot) opens on its own.
+    #[must_use]
+    #[instrument(level = "debug", skip_all, fields(document = %self.id))]
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.doc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    }
+}
+
+impl fmt::Debug for SharedDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedDocument")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Decodes `bytes`, or says what was wrong with them: a fixed text, since the decoder's own
+/// message can quote what it read.
+fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
+    // yrs asserts on some malformed input where it could refuse it; decoding touches no document.
+    let Ok(read) = catch_unwind(|| T::decode_v1(bytes)) else {
+        warn!(
+            bytes = bytes.len(),
+            "the decoder panicked; the bytes are refused"
+        );
+        return Err("the decoder gave up on the bytes");
+    };
+    read.map_err(|cause| match cause {
+        ReadError::InvalidVarInt => "a variable-length integer is malformed",
+        ReadError::EndOfBuffer(_) => "the bytes end early",
+        ReadError::UnexpectedValue => "a value is not one the encoding has",
+        ReadError::NotEnoughMemory(_) => "a length is larger than memory",
+        ReadError::InvalidJSON(_) => "embedded JSON is malformed",
+        ReadError::TypeMismatch(_) => "a value has the wrong type",
+        ReadError::Malformed(_) => "a block is malformed",
+        ReadError::Custom(_) => "the bytes are malformed",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SharedDocument;
+    use crate::{DocumentError, DocumentId};
+    use fundamental_core::{Error as _, Identifier as _};
+    use uuid::Uuid;
+    use yrs::updates::decoder::Decode;
+    use yrs::{Doc, GetString, ReadTxn, Text, Transact, Update};
+
+    fn id() -> DocumentId {
+        DocumentId::from_inner(Uuid::from_u128(7))
+    }
+
+    fn document() -> SharedDocument {
+        SharedDocument::new(id())
+    }
+
+    /// What a writer's editor sends after typing `words` at `at`: the editor is a plain Yjs
+    /// document, as a browser holds one.
+    fn typed(writer: &Doc, at: u32, words: &str) -> Vec<u8> {
+        let before = writer.transact().state_vector();
+        writer
+            .get_or_insert_text("body")
+            .insert(&mut writer.transact_mut(), at, words);
+        writer.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// The text a reader sees after opening `snapshot` in a Yjs document of their own.
+    fn text_of(snapshot: &[u8]) -> String {
+        let reader = Doc::new();
+        let update = Update::decode_v1(snapshot).expect("a snapshot is an update");
+        reader
+            .transact_mut()
+            .apply_update(update)
+            .expect("a snapshot applies");
+        reader
+            .get_or_insert_text("body")
+            .get_string(&reader.transact())
+    }
+
+    /// A document two writers typed in, and the updates that made it.
+    fn written() -> (SharedDocument, Vec<Vec<u8>>) {
+        let (ada, grace) = (Doc::with_client_id(1), Doc::with_client_id(2));
+        let log = vec![
+            typed(&ada, 0, "ada "),
+            typed(&grace, 0, "grace "),
+            typed(&ada, 4, "lovelace "),
+        ];
+        let mut document = document();
+        for update in &log {
+            document.apply_update(update).expect("a writer's update");
+        }
+        (document, log)
+    }
+
+    /// Bytes from a fixed seed, so a failure repeats.
+    fn noise(seed: u64, len: usize) -> Vec<u8> {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    /// `update` with each byte in turn changed, three ways.
+    fn corrupted(update: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+        (0..update.len()).flat_map(move |at| {
+            [0x01, 0x7f, 0xff].map(|flip| {
+                let mut corrupt = update.to_vec();
+                corrupt[at] ^= flip;
+                corrupt
+            })
+        })
+    }
+
+    #[test]
+    fn an_update_applied_twice_or_in_either_order_gives_the_same_document() {
+        let (ada, grace) = (Doc::with_client_id(1), Doc::with_client_id(2));
+        let from_ada = typed(&ada, 0, "ada ");
+        let from_grace = typed(&grace, 0, "grace ");
+
+        let mut once = document();
+        once.apply_update(&from_ada).expect("ada's update");
+        once.apply_update(&from_grace).expect("grace's update");
+
+        let mut twice = document();
+        for update in [&from_ada, &from_ada, &from_grace, &from_grace] {
+            twice.apply_update(update).expect("a repeated update");
+        }
+
+        let mut reversed = document();
+        reversed.apply_update(&from_grace).expect("grace's update");
+        reversed.apply_update(&from_ada).expect("ada's update");
+
+        let text = text_of(&once.snapshot());
+        assert!(text == "ada grace " || text == "grace ada ", "{text}");
+        assert_eq!(text_of(&twice.snapshot()), text);
+        assert_eq!(text_of(&reversed.snapshot()), text);
+        assert_eq!(twice.state_vector(), once.state_vector());
+        assert_eq!(reversed.state_vector(), once.state_vector());
+    }
+
+    #[test]
+    fn a_snapshot_opens_as_a_document_without_the_log() {
+        let (original, _log) = written();
+
+        let opened = SharedDocument::from_snapshot(id(), &original.snapshot()).expect("a snapshot");
+
+        assert_eq!(text_of(&opened.snapshot()), text_of(&original.snapshot()));
+        assert!(text_of(&opened.snapshot()).contains("ada lovelace "));
+        assert_eq!(opened.state_vector(), original.state_vector());
+        assert_eq!(opened.id(), id());
+    }
+
+    #[test]
+    fn a_new_document_is_empty() {
+        assert_eq!(text_of(&document().snapshot()), "");
+    }
+
+    #[test]
+    fn bytes_that_are_not_an_update_are_refused_and_change_nothing() {
+        let (mut document, log) = written();
+        let before = document.snapshot();
+        let cut_short = &log[0][..log[0].len() - 1];
+
+        for bytes in [&b""[..], b"not an update", cut_short] {
+            let refused = document.apply_update(bytes).expect_err("not an update");
+
+            assert!(
+                matches!(refused, DocumentError::NotAnUpdate { bytes: len, .. } if len == bytes.len()),
+                "{refused:?}"
+            );
+            assert_eq!(refused.error_code(), "YRS_001");
+            assert_eq!(refused.http_status_code(), 400);
+            assert_eq!(document.snapshot(), before);
+        }
+    }
+
+    #[test]
+    fn truncated_random_and_very_long_input_never_panics() {
+        let (written, log) = written();
+        let whole = written.snapshot();
+        let mut inputs: Vec<Vec<u8>> = Vec::new();
+        for update in [&whole, &log[2]] {
+            inputs.extend((0..update.len()).map(|len| update[..len].to_vec()));
+            inputs.extend(corrupted(update));
+        }
+        // yrs reserves room for a count the bytes declare before it reads that many entries, so
+        // a first byte that goes on to a count of billions costs seconds and gigabytes: the
+        // random input keeps its leading count to one byte.
+        inputs.extend((0..2_000).map(|seed| {
+            let mut bytes = noise(seed, usize::try_from(seed % 96).unwrap_or(0));
+            if let Some(first) = bytes.first_mut() {
+                *first &= 0x7f;
+            }
+            bytes
+        }));
+        inputs.push(vec![0xff; 1 << 20]);
+        inputs.push(vec![0x00; 1 << 20]);
+        inputs.push(noise(1, 1 << 20));
+        inputs.push([whole.clone(), noise(2, 1 << 20)].concat());
+
+        for input in &inputs {
+            let mut document = SharedDocument::from_snapshot(id(), &whole).expect("a snapshot");
+            let before = document.snapshot();
+            if let Err(DocumentError::NotAnUpdate { .. }) = document.apply_update(input) {
+                assert_eq!(document.snapshot(), before, "{} bytes", input.len());
+            }
+            let _ = document.update_since(input);
+            let _ = SharedDocument::from_snapshot(id(), input);
+        }
+    }
+
+    #[test]
+    fn an_update_that_cannot_join_the_document_is_refused() {
+        // Writer 5 types "a" in `t`, then a second block whose parent is that text block.
+        let update = [
+            1, 2, 5, 0, 0x04, 1, 1, b't', 1, b'a', 0x04, 0, 5, 0, 1, b'b', 0,
+        ];
+
+        let refused = document()
+            .apply_update(&update)
+            .expect_err("a parent that is not a shared type");
+
+        assert!(
+            matches!(refused, DocumentError::UpdateRejected { bytes: 17, .. }),
+            "{refused:?}"
+        );
+        assert_eq!(refused.error_code(), "YRS_002");
+    }
+
+    #[test]
+    fn the_update_since_a_state_vector_brings_that_copy_up_to_date() {
+        let (ahead, log) = written();
+        let mut behind = document();
+        behind.apply_update(&log[0]).expect("the first update");
+
+        let missing = ahead
+            .update_since(&behind.state_vector())
+            .expect("a state vector");
+        behind.apply_update(&missing).expect("what it lacked");
+
+        assert_eq!(text_of(&behind.snapshot()), text_of(&ahead.snapshot()));
+        assert_eq!(behind.state_vector(), ahead.state_vector());
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_state_vector_are_refused() {
+        let refused = document()
+            .update_since(&[0xff])
+            .expect_err("not a state vector");
+
+        assert!(
+            matches!(refused, DocumentError::NotAStateVector { bytes: 1, .. }),
+            "{refused:?}"
+        );
+        assert_eq!(refused.error_code(), "YRS_003");
+        assert_eq!(refused.http_status_code(), 400);
+    }
+
+    #[test]
+    fn debug_shows_the_id_and_no_content() {
+        let (document, _log) = written();
+
+        let shown = format!("{document:?}");
+
+        assert!(shown.contains(&id().to_string()), "{shown}");
+        for word in ["ada", "lovelace", "grace"] {
+            assert!(!shown.contains(word), "{shown}");
+        }
+    }
+}

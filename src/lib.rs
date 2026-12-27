@@ -275,6 +275,11 @@ pub use fundamental_runtime::Runtime;
 #[cfg_attr(docsrs, doc(cfg(all(feature = "runtime", feature = "ws"))))]
 pub use fundamental_runtime::LiveSyncSurface;
 
+/// Shared documents: live co-editing over Yjs updates. See [`fundamental_yrs`].
+#[cfg(feature = "yrs")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yrs")))]
+pub use fundamental_yrs as yrs;
+
 /// A crate's MessageFormat 2 messages, said in the reader's language.
 #[cfg(feature = "messages")]
 #[cfg_attr(docsrs, doc(cfg(feature = "messages")))]

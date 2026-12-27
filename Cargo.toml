@@ -53,6 +53,7 @@ fundamental_server = { workspace = true, optional = true }
 fundamental_api = { workspace = true, optional = true }
 fundamental_web = { workspace = true, optional = true }
 fundamental_app = { workspace = true, optional = true }
+fundamental_yrs = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 fundamental_native = { workspace = true, optional = true }
@@ -141,8 +142,9 @@ native-client-identity = [
 native-client-tpm = ["native-client-identity", "fundamental_keys?/client-tpm"]
 web-hydrate-tauri = ["web-hydrate", "fundamental_web/tauri"]
 build = ["dep:fundamental_build"]
+yrs = ["dep:fundamental_yrs"]
 
-full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "typeql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host"]
+full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "typeql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host", "yrs"]
 
 [lints]
 workspace = true
@@ -248,6 +250,7 @@ fundamental_api = { path = "crates/api" }
 fundamental_web = { path = "crates/web", default-features = false }
 fundamental_app = { path = "crates/app" }
 fundamental_native = { path = "crates/native" }
+fundamental_yrs = { path = "crates/yrs" }
 fundamental_test_containers = { path = "crates/test_containers" }
 fundamental_test_browser = { path = "crates/test_browser" }
 fundamental_test_render = { path = "crates/test_render" }
@@ -373,6 +376,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "server-graceful", "tokio", "service", "http1", "http2"] }
 tower = "0.5"
+yrs = "0.28"
 tower-http = { version = "0.7", features = [
     "cors",
     "limit",

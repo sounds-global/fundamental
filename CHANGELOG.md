@@ -9,6 +9,15 @@ The first public release.
 
 ### Added
 
+- `fundamental_yrs` (the umbrella feature `yrs`, `fundamental::yrs`): shared documents on
+  [`yrs`](https://docs.rs/yrs), the Rust port of Yjs. A `SharedDocument` is a Yjs document with
+  a `DocumentId`: `apply_update` takes an encoded update, and one applied twice or two applied
+  in either order give the same document; `state_vector` and `update_since` give a copy what it
+  lacks; `snapshot` is the whole state as one update that `SharedDocument::from_snapshot` opens
+  on its own. Bytes that are not an update are refused as `DocumentError::NotAnUpdate`
+  (`YRS_001`) and leave the document unchanged, an update that decodes and cannot join the
+  document is `YRS_002`, and bytes that are not a state vector are `YRS_003`. `Debug` shows a
+  document's id and nothing written in it. The crate builds for `wasm32`.
 - `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
   app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
   it does to serve, short of opening a listener, and writes every page served at a fixed path
