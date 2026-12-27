@@ -12,12 +12,6 @@ pub struct MemoryDocumentStore {
     documents: Arc<Mutex<HashMap<DocumentId, Held>>>,
 }
 
-#[derive(Default)]
-struct Held {
-    updates: Vec<Vec<u8>>,
-    snapshot: Option<(u64, Vec<u8>)>,
-}
-
 impl MemoryDocumentStore {
     /// An empty store.
     #[must_use]
@@ -45,6 +39,7 @@ impl DocumentStore for MemoryDocumentStore {
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {
         let documents = self.documents();
         let Some(held) = documents.get(&document) else {
+            debug!("an unknown document loads empty");
             return Ok(StoredDocument::default());
         };
         let covered = held.snapshot.as_ref().map_or(0, |(up_to, _)| *up_to);
@@ -74,6 +69,13 @@ impl DocumentStore for MemoryDocumentStore {
         held.snapshot = Some((up_to, snapshot.to_vec()));
         Ok(())
     }
+}
+
+/// What the store holds of one document: its whole log and the latest snapshot.
+#[derive(Default)]
+struct Held {
+    updates: Vec<Vec<u8>>,
+    snapshot: Option<(u64, Vec<u8>)>,
 }
 
 #[cfg(test)]
