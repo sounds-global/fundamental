@@ -1831,13 +1831,15 @@ The first public release.
   called through `TransactionScope`. `TransactionScope` keeps no method, so an engine without
   savepoints implements it and leaves `Savepoints` out. `MemoryTransaction` does that: a savepoint
   on it no longer compiles, where it was refused at run time with `DB_002`.
-- **Breaking**: an engine names its own isolation levels. `Transactional` has a new associated
-  type `Isolation`, which `begin` takes, and `TransactionOptions` is generic over it
-  (`TransactionOptions<I = IsolationLevel>`). `SqlPool` and `MemoryDatabase` name `IsolationLevel`,
-  so calls on them are unchanged; code generic over `Transactional<D>` that begins at an
-  `IsolationLevel` adds the bound `Transactional<D, Isolation = IsolationLevel>`, and an
-  implementation adds `type Isolation`. `TransactionOptions::deferrable` is offered at
-  `IsolationLevel` alone.
+- A database names its own isolation levels: the new `fundamental_db::Isolated` gives each
+  database marker its `Isolation` (`SqlDb` and `TestDb`: `IsolationLevel`; `TypeqlDb`:
+  `Snapshot`, now in `fundamental_db` and re-exported by `fundamental_typeql`).
+  `Transactional<D>` requires `D: Isolated` and `begin` takes `D::Isolation`, so code generic
+  over `Transactional<SqlDb>` begins at an `IsolationLevel` as before, and an implementation
+  names no level. `TransactionOptions` is generic over the level
+  (`TransactionOptions<I = IsolationLevel>`), and `TransactionOptions::deferrable` is offered
+  at `IsolationLevel` alone. **Breaking** only for code generic over `Transactional<D>` for
+  any `D: Database`: it bounds `D: Isolated`.
 - **Breaking**: `ConnectionPool` no longer requires `Transactional`, so a pool of an engine
   without transactions implements it: `CqlPool` now does. Code generic over `ConnectionPool<D>`
   that begins a transaction adds the bound `Transactional<D>`.

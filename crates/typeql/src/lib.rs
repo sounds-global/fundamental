@@ -348,7 +348,6 @@ mod rewrite_ops;
 mod role_stubs;
 mod row;
 mod sealer;
-mod snapshot;
 mod telemetry;
 mod transaction_end;
 // `debug_assertions` too: a fixture's defaults never reach a release build.
@@ -373,6 +372,7 @@ pub use error::TypeqlError;
 pub use function::{
     FunctionArg, FunctionCall, FunctionType, Stream, TypeqlFunction, function_definition,
 };
+pub use fundamental_db::Snapshot;
 pub use fundamental_macros::{TypeqlRow, typeql, typeql_function as function};
 pub use install_tls_provider::install_tls_provider;
 pub use metrics::TypeqlMetrics;
@@ -390,7 +390,6 @@ pub use relation_repository::TypeqlRelationRepository;
 pub use repository::TypeqlRepository;
 pub use result::TypeqlResult;
 pub use row::Row;
-pub use snapshot::Snapshot;
 pub use transaction::TypeqlTransaction;
 pub use transaction_kind::TransactionKind;
 pub use typeql_tls::TypeqlTls;

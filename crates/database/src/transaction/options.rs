@@ -4,7 +4,7 @@ use super::IsolationLevel;
 
 /// Options for transaction behavior, at one of an engine's own isolation levels `I`.
 ///
-/// `I` is the engine's [`Transactional::Isolation`](super::Transactional::Isolation), and
+/// `I` is the database's [`Isolated::Isolation`](super::Isolated::Isolation), and
 /// [`IsolationLevel`], the SQL wire's, when it is left out. Not [`Default`], so the isolation
 /// level is always stated.
 #[derive(Debug, Clone)]
