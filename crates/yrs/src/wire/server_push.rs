@@ -18,6 +18,15 @@ pub enum ServerPush {
         /// The update.
         update: EncodedBytes,
     },
+    /// Who is on a document and where: the states of other connections, each under the
+    /// identity the hub gave it.
+    #[serde(rename = "document.presence")]
+    Presence {
+        /// The document they are on.
+        document: DocumentId,
+        /// Their states in Yjs's awareness encoding.
+        presence: EncodedBytes,
+    },
 }
 
 impl ServerPush {
@@ -26,6 +35,7 @@ impl ServerPush {
     pub fn action(&self) -> &'static str {
         match self {
             Self::Update { .. } => "document.update",
+            Self::Presence { .. } => "document.presence",
         }
     }
 }
@@ -72,6 +82,35 @@ mod tests {
 
         assert_eq!(push().action(), "document.update");
         assert_eq!(serialised["action"], push().action());
+    }
+
+    #[test]
+    fn presence_of_others_names_its_document_and_its_action() {
+        let presence = ServerPush::Presence {
+            document: DocumentId::from_inner(Uuid::from_u128(7)),
+            presence: EncodedBytes::encode(&[0, 0]),
+        };
+        let wire = json!({
+            "action": "document.presence",
+            "data": {
+                "document": "00000000-0000-0000-0000-000000000007",
+                "presence": "AAA=",
+            },
+        });
+
+        assert_eq!(presence.action(), "document.presence");
+        assert_eq!(to_value(&presence).expect("json"), wire);
+        assert_eq!(from_value::<ServerPush>(wire).expect("a push"), presence);
+    }
+
+    #[test]
+    fn presence_without_its_bytes_is_not_read() {
+        let read = from_value::<ServerPush>(json!({
+            "action": "document.presence",
+            "data": { "document": "00000000-0000-0000-0000-000000000007" },
+        }));
+
+        assert!(read.is_err());
     }
 
     #[test]

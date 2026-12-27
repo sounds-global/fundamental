@@ -3,7 +3,11 @@
 use crate::hub::hub_error::HubError;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
-use crate::hub::{DocumentBus, DocumentClock, DocumentConnection, DocumentGate, LocalDocumentBus};
+use crate::hub::presence::{NOT_THE_SENDERS, Presence};
+use crate::hub::{
+    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHubBuilder,
+    DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
+};
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore, SharedDocument};
 use fundamental_core::AnyError;
@@ -17,7 +21,7 @@ use tracing::{debug, error, instrument};
 /// Keeps the people who have a document open in step: it answers an open with what the client
 /// lacks, applies each update, appends it to the store and sends it to the others.
 ///
-/// A [`DocumentHubBuilder`](crate::hub::DocumentHubBuilder) makes one. Every answer goes out
+/// A [`DocumentHubBuilder`] makes one. Every answer goes out
 /// on the connection the message came from. A hub knows a connection by
 /// the `Arc` it is handed in: hand in the same one for every message of a connection, and to
 /// [`lost`](Self::lost) once the connection has ended.
@@ -28,6 +32,10 @@ use tracing::{debug, error, instrument};
 /// Hubs on one store stay in step over a [`DocumentBus`]: each publishes what it accepted and
 /// passes on what [`relay`](Self::relay) is brought from the others. A hub built without a
 /// bus is alone on its own.
+///
+/// Presence, who is on a document and where their cursor is, goes to the document's
+/// subscribers under the identity the hub's [`DocumentIdentities`] give, and is never stored.
+/// [`tick`](Self::tick) sends what the hub held back.
 ///
 /// # Example
 /// ```rust
@@ -76,31 +84,34 @@ use tracing::{debug, error, instrument};
 /// assert_eq!(status, ReplyStatus::Acknowledged);
 /// # });
 /// ```
-pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus> {
+pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities> {
     store: S,
     gate: G,
     clock: K,
     bus: B,
+    identities: I,
     limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
     connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
-impl<S, G, K, C, B> DocumentHub<S, G, K, C, B>
+impl<S, G, K, C, B, I> DocumentHub<S, G, K, C, B, I>
 where
     S: DocumentStore,
     G: DocumentGate,
     K: DocumentClock,
     C: DocumentConnection<Principal = G::Principal>,
     B: DocumentBus,
+    I: DocumentIdentities<G::Principal>,
 {
-    pub(crate) fn new(store: S, gate: G, clock: K, bus: B, limits: HubLimits) -> Self {
+    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I>) -> Self {
         Self {
-            store,
-            gate,
-            clock,
-            bus,
-            limits,
+            store: parts.store,
+            gate: parts.gate,
+            clock: parts.clock,
+            bus: parts.bus,
+            identities: parts.identities,
+            limits: parts.limits,
             documents: Mutex::default(),
             connections: Mutex::default(),
         }
@@ -125,6 +136,14 @@ where
     /// [`limits`](crate::hub::DocumentHubBuilder::limits); a connection that opened with read
     /// access is refused without asking it. A client whose update was refused opens the
     /// document again to get the hub's state.
+    ///
+    /// A presence is the sender's own state in Yjs's awareness encoding, at most
+    /// [`max_presence_bytes`](crate::hub::DocumentHubBuilder::max_presence_bytes) long. The
+    /// hub puts the identity of the connection's principal in the place of the state's `user`
+    /// and sends it to the others who have the document open, at most one in 50 milliseconds
+    /// for one connection: what comes sooner waits for [`tick`](Self::tick), and only the last
+    /// is sent. A connection that opens a document is sent everyone who is there, after its
+    /// answer. A presence of a Yjs client another connection is shown as is refused.
     ///
     /// One connection may have only so many documents open at once
     /// ([`max_open_documents`](crate::hub::DocumentHubBuilder::max_open_documents)); an open
@@ -185,6 +204,18 @@ where
                 self.close(connection, request_id, document).await;
                 Ok(())
             }
+            ClientMessage::Presence {
+                request_id,
+                document,
+                presence,
+            } => {
+                let theirs = Theirs {
+                    request_id,
+                    document,
+                    bytes: presence,
+                };
+                self.presence(connection, principal, theirs).await
+            }
         }
     }
 
@@ -232,6 +263,12 @@ where
                     debug!(writes = access.writes(), "the document is open");
                 }
             });
+        if answered.is_ok()
+            && open.writes(connection).is_some()
+            && let Some(there) = open.present(connection)
+        {
+            deliver(&**connection, there);
+        }
         self.settle(connection, document, &open);
         answered
     }
@@ -310,6 +347,59 @@ where
             "the update is kept"
         );
         Ok(())
+    }
+
+    /// Reads the connection's presence, stamps it with the identity of its principal and
+    /// shows it to the others on the document. Nothing goes to the store.
+    #[instrument(level = "debug", skip_all)]
+    async fn presence(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let mut open = self
+            .locked(theirs.document)
+            .await
+            .ok_or(HubError::NotOpen)?;
+        open.writes(connection).ok_or(HubError::NotOpen)?;
+        let sent = theirs.bytes.decode(self.limits.max_presence_bytes)?;
+        let known = open.identity(connection).cloned();
+        let identity = match known {
+            Some(known) => known,
+            None => self
+                .identities
+                .identity(principal)
+                .await
+                .map_err(|cause| HubError::Identity { cause })?,
+        };
+        let bytes = sent.len();
+        let not_presence = |detail| HubError::NotPresence { bytes, detail };
+        let presence = Presence::read(&sent, &identity).map_err(not_presence)?;
+        if !open.show(connection, identity, presence, self.clock.now()) {
+            return Err(not_presence(NOT_THE_SENDERS));
+        }
+        let acknowledged = ServerMessage::answer(theirs.request_id, ReplyStatus::Acknowledged);
+        deliver(&**connection, acknowledged);
+        Ok(())
+    }
+
+    /// Sends what the hub held back and is due by its clock: the last presence of each
+    /// connection that showed several within 50 milliseconds. Call it every 50 milliseconds
+    /// or so, as [`routes`](Self::routes) does.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn tick(&self) {
+        let now = self.clock.now();
+        let held: Vec<_> = self
+            .documents()
+            .iter()
+            .map(|(document, held)| (*document, Arc::clone(held)))
+            .collect();
+        for (document, held) in held {
+            if let Some(mut open) = self.current(document, held).await {
+                open.show_held(now);
+            }
+        }
     }
 
     /// Ends the connection's subscription; leaving a document that is not open is no error.

@@ -77,6 +77,23 @@ The first public release.
   was refused opens the document again to get the hub's state and go on. An open that is
   answered `closed` ends the subscription an earlier open of that document began on the
   connection, which before went on receiving updates.
+- Presence on a shared document (feature `hub`): who is there and where their cursor is, in
+  Yjs's awareness encoding. A client sends its own state as `document.presence`
+  (`ClientMessage::Presence`), and the others who have the document open receive it as the
+  push `document.presence` (`ServerPush::Presence`); `DocumentHub::routes` has the route. The
+  hub puts a `PresenceIdentity` (id, name, colour) in the place of the state's `user`: the one
+  the app's `DocumentIdentities`, set with `DocumentHubBuilder::identities`, give for the
+  connection's principal, so a client that sends another person's name is shown under its
+  own. A connection that opens a document is sent everyone who is there. Presence is never
+  stored. The presences of one connection are joined: the others are sent at most one in 50
+  milliseconds of the hub's clock, and `DocumentHub::tick`, which the routes call, sends the
+  last one that waited. A presence longer than `max_presence_bytes` (4096 unless set), one
+  that is not a single state (`YRS_018`), and one of a Yjs client another connection is shown
+  as are refused; its bytes are read without reserving for a count they declare. When the
+  identities fail the presence is refused and logged as an error (`YRS_019`). A hub without
+  identities shows everyone unnamed (`UnnamedIdentities`). `DocumentHub` and
+  `DocumentHubBuilder` have a sixth and a fifth type parameter for the identities, with a
+  default.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

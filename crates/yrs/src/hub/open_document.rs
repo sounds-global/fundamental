@@ -1,10 +1,15 @@
 //! A document a hub holds in memory, and the connections that have it open.
 
-use crate::SharedDocument;
-use crate::hub::DocumentConnection;
-use crate::wire::ServerMessage;
+use crate::hub::presence::Presence;
+use crate::hub::{DocumentConnection, PresenceIdentity};
+use crate::wire::{EncodedBytes, ServerMessage, ServerPush};
+use crate::{DocumentId, SharedDocument};
 use std::sync::Arc;
-use tracing::info;
+use std::time::{Duration, Instant};
+use tracing::{debug, info};
+
+/// The least time between two presences of one connection that its subscribers are sent.
+pub(crate) const PRESENCE_PAUSE: Duration = Duration::from_millis(50);
 
 /// One document as a hub holds it while somebody has it open. A connection is told apart from
 /// another by the `Arc` it is held in, not by what it holds.
@@ -37,6 +42,7 @@ impl<C: DocumentConnection> OpenDocument<C> {
         self.subscribers.push(Subscriber {
             connection: Arc::clone(connection),
             writes,
+            showing: None,
         });
     }
 
@@ -76,12 +82,118 @@ impl<C: DocumentConnection> OpenDocument<C> {
         self.subscribers
             .retain(|subscriber| deliver(&*subscriber.connection, message.clone()));
     }
+
+    /// The identity `connection` is shown under, once it has shown where it is.
+    pub(crate) fn identity(&self, connection: &Arc<C>) -> Option<&PresenceIdentity> {
+        self.subscribers
+            .iter()
+            .find(|subscriber| Arc::ptr_eq(&subscriber.connection, connection))
+            .and_then(|subscriber| subscriber.showing.as_ref())
+            .map(|showing| &showing.identity)
+    }
+
+    /// Keeps `presence` as where `connection` is, under `identity`, and sends it to the
+    /// others, unless they were sent the connection's presence less than
+    /// [`PRESENCE_PAUSE`] before `now`: then it waits for [`show_held`](Self::show_held), and
+    /// takes the place of one that waited. Answers `false`, and keeps nothing, for a presence
+    /// of a Yjs client another subscriber is shown as or of another than the connection
+    /// showed before, and for a connection that is not subscribed.
+    pub(crate) fn show(
+        &mut self,
+        connection: &Arc<C>,
+        identity: PresenceIdentity,
+        presence: Presence,
+        now: Instant,
+    ) -> bool {
+        let own = |subscriber: &Subscriber<C>| Arc::ptr_eq(&subscriber.connection, connection);
+        let client = presence.client();
+        let of_another = self.subscribers.iter().any(|subscriber| {
+            let showing = subscriber.showing.as_ref();
+            showing.is_some_and(|showing| (showing.presence.client() == client) != own(subscriber))
+        });
+        let push = presence_of(self.document.id(), &[&presence]);
+        let Some(subscriber) = self.subscribers.iter_mut().find(|known| own(known)) else {
+            return false;
+        };
+        if of_another {
+            return false;
+        }
+        let sent = subscriber.showing.as_ref().map(|showing| showing.sent);
+        let held = sent.is_some_and(|sent| now.duration_since(sent) < PRESENCE_PAUSE);
+        subscriber.showing = Some(Showing {
+            identity,
+            presence,
+            sent: sent.filter(|_| held).unwrap_or(now),
+            held,
+        });
+        debug!(held, "the connection's presence is kept");
+        if !held {
+            self.push_to_others(connection, &push);
+        }
+        true
+    }
+
+    /// Sends every presence that waited and whose connection's last one was sent at least
+    /// [`PRESENCE_PAUSE`] before `now`: the last the connection showed.
+    pub(crate) fn show_held(&mut self, now: Instant) {
+        let document = self.document.id();
+        let due: Vec<_> = self
+            .subscribers
+            .iter_mut()
+            .filter_map(|subscriber| {
+                let showing = subscriber.showing.as_mut()?;
+                if !showing.held || now.duration_since(showing.sent) < PRESENCE_PAUSE {
+                    return None;
+                }
+                (showing.held, showing.sent) = (false, now);
+                let push = presence_of(document, &[&showing.presence]);
+                Some((Arc::clone(&subscriber.connection), push))
+            })
+            .collect();
+        for (sender, push) in due {
+            debug!("a presence that waited is sent");
+            self.push_to_others(&sender, &push);
+        }
+    }
+
+    /// Everyone who is on the document but `newcomer`, as one push, when anyone is.
+    pub(crate) fn present(&self, newcomer: &Arc<C>) -> Option<ServerMessage> {
+        let there: Vec<_> = self
+            .subscribers
+            .iter()
+            .filter(|subscriber| !Arc::ptr_eq(&subscriber.connection, newcomer))
+            .filter_map(|subscriber| subscriber.showing.as_ref())
+            .map(|showing| &showing.presence)
+            .filter(|presence| !presence.is_gone())
+            .collect();
+        (!there.is_empty()).then(|| presence_of(self.document.id(), &there))
+    }
 }
 
 /// A connection that has the document open.
 struct Subscriber<C> {
     connection: Arc<C>,
     writes: bool,
+    /// Where the connection is, once it has said so.
+    showing: Option<Showing>,
+}
+
+/// Where a subscriber is, and what the others were sent of it.
+struct Showing {
+    identity: PresenceIdentity,
+    presence: Presence,
+    /// When the others were last sent the subscriber's presence.
+    sent: Instant,
+    /// Whether `presence` still waits to be sent.
+    held: bool,
+}
+
+/// The push that shows `shown` to a subscriber of `document`.
+fn presence_of(document: DocumentId, shown: &[&Presence]) -> ServerMessage {
+    ServerMessage::Push(ServerPush::Presence {
+        document,
+        presence: EncodedBytes::encode(&Presence::encoded(shown)),
+    })
 }
 
 /// Sends `message` and says whether the connection took it; one that did not is ended, and

@@ -1,7 +1,10 @@
 //! [`DocumentHub::routes`]: a hub mounted on a `WsRouter` of `fundamental_ws`.
 
 use crate::DocumentStore;
-use crate::hub::{DocumentBus, DocumentClock, DocumentGate, DocumentHub, WsConnection};
+use crate::hub::open_document::PRESENCE_PAUSE;
+use crate::hub::{
+    DocumentBus, DocumentClock, DocumentGate, DocumentHub, DocumentIdentities, WsConnection,
+};
 use crate::wire::ClientMessage;
 use fundamental_core::AuthenticatedPrincipal;
 use fundamental_ws::{ConnectionId, Route, WsContext, WsError, WsResult};
@@ -9,27 +12,35 @@ use serde_json::{Error as JsonError, Value, from_value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::spawn;
+use tokio::time::interval;
 use tracing::{Instrument as _, debug};
 
 /// The actions of a [`ClientMessage`], each a route of its own.
-const ACTIONS: [&str; 3] = ["document.open", "document.update", "document.close"];
+const ACTIONS: [&str; 4] = [
+    "document.open",
+    "document.update",
+    "document.close",
+    "document.presence",
+];
 
-impl<S, G, K, B> DocumentHub<S, G, K, WsConnection, B>
+impl<S, G, K, B, I> DocumentHub<S, G, K, WsConnection, B, I>
 where
     S: DocumentStore,
     G: DocumentGate<Principal = AuthenticatedPrincipal>,
     K: DocumentClock,
     B: DocumentBus,
+    I: DocumentIdentities<AuthenticatedPrincipal>,
 {
-    /// The hub's actions (`document.open`, `document.update`, `document.close`) as routes for
-    /// a `WsRouter`. Who a socket is comes from the [`AuthenticatedPrincipal`] the app's own
+    /// The hub's actions (`document.open`, `document.update`, `document.close`,
+    /// `document.presence`) as routes for a `WsRouter`. Who a socket is comes from the [`AuthenticatedPrincipal`] the app's own
     /// login route bound to it; a socket without one is answered `closed`.
     ///
     /// Each socket is one [`WsConnection`] to the hub, and once the socket has ended, whoever
     /// ended it, the hub is told it is [`lost`](Self::lost) and drops what it had open. Every
     /// message is handled on a task of its own, so a socket that ends halfway through one
     /// does not stop the hub between keeping an update and sending it to the others. The
-    /// routes also run [`relay`](Self::relay) for as long as the bus is open.
+    /// routes also run [`relay`](Self::relay) for as long as the bus is open, and
+    /// [`tick`](Self::tick) every 50 milliseconds.
     ///
     /// Call it once for a hub, inside the Tokio runtime that serves the router.
     ///
@@ -39,6 +50,14 @@ where
     pub fn routes(self: &Arc<Self>) -> Vec<Route> {
         let hub = Arc::clone(self);
         spawn(async move { while hub.relay().await {} });
+        let hub = Arc::clone(self);
+        spawn(async move {
+            let mut due = interval(PRESENCE_PAUSE);
+            loop {
+                due.tick().await;
+                hub.tick().await;
+            }
+        });
         let mounted = Arc::new(Mounted {
             hub: Arc::clone(self),
             sockets: Mutex::default(),
@@ -54,17 +73,18 @@ where
 }
 
 /// A hub and the sockets it has heard from, each with the one connection the hub knows it by.
-struct Mounted<S, G, K, B> {
-    hub: Arc<DocumentHub<S, G, K, WsConnection, B>>,
+struct Mounted<S, G, K, B, I> {
+    hub: Arc<DocumentHub<S, G, K, WsConnection, B, I>>,
     sockets: Mutex<HashMap<ConnectionId, Arc<WsConnection>>>,
 }
 
-impl<S, G, K, B> Mounted<S, G, K, B>
+impl<S, G, K, B, I> Mounted<S, G, K, B, I>
 where
     S: DocumentStore,
     G: DocumentGate<Principal = AuthenticatedPrincipal>,
     K: DocumentClock,
     B: DocumentBus,
+    I: DocumentIdentities<AuthenticatedPrincipal>,
 {
     /// Gives the hub the message that `action` and its `data` make, from the socket of
     /// `context`, and waits until the hub has answered.
@@ -156,7 +176,7 @@ mod tests {
         }
     }
 
-    fn each_kind() -> [ClientMessage; 3] {
+    fn each_kind() -> [ClientMessage; 4] {
         let (request_id, document) = (41, DocumentId::from_inner(Uuid::from_u128(7)));
         [
             ClientMessage::Open {
@@ -172,6 +192,11 @@ mod tests {
             ClientMessage::Close {
                 request_id,
                 document,
+            },
+            ClientMessage::Presence {
+                request_id,
+                document,
+                presence: EncodedBytes::encode(&[1, 3, 0, 2, b'{', b'}']),
             },
         ]
     }
@@ -199,7 +224,7 @@ mod tests {
             assert!(routed.contains(action.as_str()), "{action}");
             assert_eq!(client_message(&action, data).expect("a message"), message);
         }
-        assert_eq!(routed.len(), 3);
+        assert_eq!(routed.len(), 4);
     }
 
     #[test]
