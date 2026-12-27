@@ -7,6 +7,7 @@ use serde::Serialize;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info, instrument};
 
 use crate::context::connection_state::ConnectionState;
 use crate::error::{WsError, WsResult};
@@ -109,31 +110,53 @@ impl WsContext {
     /// Returns [`WsError::Serialization`] if `message` cannot be serialized,
     /// [`WsError::QueueFull`] if the connection's outbound queue is full, or
     /// [`WsError::Closed`] if the connection has gone away.
+    #[instrument(level = "debug", skip_all, fields(connection_id = %self.connection_id))]
     pub fn try_send(&self, message: impl Serialize) -> WsResult<()> {
-        let text = serde_json::to_string(&message)?;
+        let text = serde_json::to_string(&message).map_err(unserializable)?;
         self.outbound
             .try_send(Message::text(text))
-            .map_err(|refused| match refused {
-                TrySendError::Full(_) => WsError::QueueFull,
-                TrySendError::Closed(_) => WsError::Closed,
-            })
+            .map_err(|refused| not_queued(&refused))
     }
 
     /// Completes once this connection has ended, however it ended; nothing sent after that
     /// is delivered.
+    #[instrument(level = "debug", skip_all, fields(connection_id = %self.connection_id))]
     pub async fn closed(&self) {
         self.outbound.closed().await;
+        debug!("the connection ended");
     }
 
     /// Ends this connection as a slow peer: it closes with `1008` and what is still queued
     /// is not delivered. A connection already ending keeps its own reason.
+    #[instrument(level = "debug", skip_all, fields(connection_id = %self.connection_id))]
     pub fn close(&self) {
-        self.cell.end_with(CloseReason::SlowPeer);
+        ended_by_handler(self.cell.end_with(CloseReason::SlowPeer));
     }
 
     pub(crate) fn cell(&self) -> &SlotCell {
         &self.cell
     }
+}
+
+/// Says in the span of a close that a handler asked for it, and whether it changed anything.
+fn ended_by_handler(already_ending: bool) {
+    info!(already_ending, "a handler ended its connection");
+}
+
+/// Says in the span of a send that its message could not be serialized.
+fn unserializable(cause: serde_json::Error) -> WsError {
+    debug!(error = %cause, "the message could not be serialized and is not sent");
+    WsError::from(cause)
+}
+
+/// Says in the span of a send why the queue did not take its message.
+fn not_queued(refused: &TrySendError<Message>) -> WsError {
+    let (queue_full, error) = match refused {
+        TrySendError::Full(_) => (true, WsError::QueueFull),
+        TrySendError::Closed(_) => (false, WsError::Closed),
+    };
+    debug!(queue_full, "the message is not queued");
+    error
 }
 
 #[cfg(test)]
@@ -167,6 +190,9 @@ mod tests {
     use super::test_support::anonymous_context;
     use super::*;
     use fundamental_core::Error as _;
+    use futures::poll;
+    use std::collections::BTreeMap;
+    use tokio::pin;
 
     #[tokio::test]
     async fn binding_a_principal_authenticates_the_connection() {
@@ -213,6 +239,7 @@ mod tests {
         }
         let full = context.try_send("one more").expect_err("a full queue");
         assert!(matches!(full, WsError::QueueFull));
+        assert_eq!(full.error_code(), "WS_015");
         assert_eq!(rx.try_recv().expect("the first frame"), Message::text("0"));
         context.try_send("fits again").expect("room again");
     }
@@ -223,14 +250,28 @@ mod tests {
         drop(rx);
         let error = context.try_send("late").expect_err("gone");
         assert!(matches!(error, WsError::Closed));
+        assert_eq!(error.error_code(), "WS_005");
+    }
+
+    #[tokio::test]
+    async fn a_send_that_does_not_wait_refuses_a_message_that_cannot_be_serialized() {
+        let (context, mut rx, _guard) = anonymous_context().await;
+        // JSON has no object key for a pair.
+        let unserializable = BTreeMap::from([((1, 2), 3)]);
+        let error = context
+            .try_send(unserializable)
+            .expect_err("no JSON for it");
+        assert!(matches!(error, WsError::Serialization(_)));
+        assert_eq!(error.error_code(), "WS_004");
+        assert!(rx.try_recv().is_err(), "nothing was queued");
     }
 
     #[tokio::test]
     async fn a_handler_learns_that_its_connection_ended() {
         let (context, mut rx, _guard) = anonymous_context().await;
         let ended = context.closed();
-        tokio::pin!(ended);
-        assert!(futures::poll!(&mut ended).is_pending(), "still open");
+        pin!(ended);
+        assert!(poll!(&mut ended).is_pending(), "still open");
         rx.close();
         ended.await;
     }

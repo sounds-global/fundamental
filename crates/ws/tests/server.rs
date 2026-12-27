@@ -1,10 +1,12 @@
 //! End-to-end tests: a real `WsServer` on an ephemeral port, driven by a tokio-tungstenite client.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use fundamental_ws::{Route, WsConfig, WsContext, WsResult, WsRouter, WsServer};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::spawn;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
@@ -32,16 +34,14 @@ async fn hang_up(context: WsContext, _: Nothing) -> WsResult<()> {
     Ok(())
 }
 
-/// Told when the connection that sent `watch` has ended.
-static WATCHED_ENDED: Notify = Notify::const_new();
-
-async fn watch(context: WsContext, _: Nothing) -> WsResult<()> {
+/// Answers `watching`, then tells `ended` once the connection that sent `watch` has ended.
+async fn watch(context: WsContext, ended: Arc<Notify>) -> WsResult<()> {
     context.try_send(Echo {
         echo: "watching".to_string(),
     })?;
-    tokio::spawn(async move {
+    spawn(async move {
         context.closed().await;
-        WATCHED_ENDED.notify_one();
+        ended.notify_one();
     });
     Ok(())
 }
@@ -49,8 +49,11 @@ async fn watch(context: WsContext, _: Nothing) -> WsResult<()> {
 async fn start() -> (String, fundamental_ws::WsListener) {
     let router = WsRouter::new()
         .route(Route::new("chat", chat))
-        .route(Route::new("hang_up", hang_up))
-        .route(Route::new("watch", watch));
+        .route(Route::new("hang_up", hang_up));
+    serve(router).await
+}
+
+async fn serve(router: WsRouter) -> (String, fundamental_ws::WsListener) {
     let config = WsConfig::new("127.0.0.1:0".parse().expect("addr"));
     let listener = WsServer::new(config, router).serve().await.expect("serve");
     let url = format!("ws://{}", listener.local_addr());
@@ -146,7 +149,12 @@ async fn a_handler_ends_its_connection_as_a_slow_peer() {
 
 #[tokio::test]
 async fn a_handler_learns_that_its_connection_ended() {
-    let (url, listener) = start().await;
+    let ended = Arc::new(Notify::new());
+    let told = Arc::clone(&ended);
+    let router = WsRouter::new().route(Route::new("watch", move |context, _: Nothing| {
+        watch(context, Arc::clone(&told))
+    }));
+    let (url, listener) = serve(router).await;
     let (mut socket, _) = connect_async(url).await.expect("connect");
 
     socket
@@ -156,11 +164,11 @@ async fn a_handler_learns_that_its_connection_ended() {
     let reply: serde_json::Value =
         serde_json::from_str(&next_text(&mut socket).await).expect("json reply");
     assert_eq!(reply["echo"], "watching");
-    let still_open = timeout(Duration::from_millis(100), WATCHED_ENDED.notified()).await;
+    let still_open = timeout(Duration::from_millis(100), ended.notified()).await;
     assert!(still_open.is_err(), "told while the connection was open");
 
     socket.close(None).await.expect("close");
-    timeout(Duration::from_secs(5), WATCHED_ENDED.notified())
+    timeout(Duration::from_secs(5), ended.notified())
         .await
         .expect("told that the connection ended");
     listener.stop().await.expect("the server drains");

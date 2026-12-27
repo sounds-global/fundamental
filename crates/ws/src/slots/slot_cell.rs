@@ -148,9 +148,15 @@ impl SlotCell {
     }
 
     /// Tells the connection to end for `reason`; one already ending keeps its first reason.
-    pub(crate) fn end_with(&self, reason: CloseReason) {
-        self.end(&mut self.lock(), reason);
+    /// Answers whether it was already ending or closed.
+    pub(crate) fn end_with(&self, reason: CloseReason) -> bool {
+        let mut slot = self.lock();
+        let already_ending = matches!(&*slot, Slot::Ending { .. } | Slot::Closed);
+        self.end(&mut slot, reason);
+        drop(slot);
         self.changed.notify_one();
+        debug!(?reason, already_ending, "the connection is told to end");
+        already_ending
     }
 
     /// Gives the permit and the holder's count back and counts the close.
@@ -244,6 +250,8 @@ mod tests {
     use crate::WsConfig;
     use crate::slots::{AnonymousLimits, SlotGuard};
     use fundamental_core::Error as _;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     fn control(max_connections: usize, max_anonymous: usize) -> Arc<AdmissionControl> {
         let config = WsConfig::new("127.0.0.1:0".parse().expect("addr"))
@@ -367,9 +375,9 @@ mod tests {
         let control = control(4, 2);
         let (cell, _cell_guard) = anonymous_cell(&control).await;
         cell.bind("holder", 1u32).expect("bound");
-        cell.end_with(CloseReason::SlowPeer);
+        assert!(!cell.end_with(CloseReason::SlowPeer), "it was not ending");
         assert_eq!(cell.ending(), Some(CloseReason::SlowPeer));
-        tokio::time::timeout(std::time::Duration::from_secs(1), cell.changed())
+        timeout(Duration::from_secs(1), cell.changed())
             .await
             .expect("the session is woken");
         assert_eq!(
@@ -384,7 +392,7 @@ mod tests {
         let control = control(4, 2);
         let (cell, _cell_guard) = anonymous_cell(&control).await;
         assert!(cell.displace_if_anonymous());
-        cell.end_with(CloseReason::SlowPeer);
+        assert!(cell.end_with(CloseReason::SlowPeer), "it was ending");
         assert_eq!(cell.ending(), Some(CloseReason::Displaced));
     }
 
