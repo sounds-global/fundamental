@@ -114,6 +114,26 @@ The first public release.
   (`ServerPush::Closed`), gets no further update or presence and leaves the others' presence;
   its later messages for the document are answered `closed`. One that may only read stays and
   its updates are refused. A gate that fails counts as no access and is logged as an error.
+- A unit of work on `fundamental_yrs::DocumentStore`, for what has to be kept together:
+  `begin` starts one (the store's associated type `UnitOfWork`, for a database its
+  transaction), `append_in` appends in it and answers the sequence number the update has once
+  it is committed, and `commit` keeps all of it or nothing; one that is dropped keeps nothing.
+  `append` is now a provided method, a unit of work of one append. An adapter written against
+  the earlier port adds `UnitOfWork`, `begin`, `append_in` and `commit`, and may drop its own
+  `append`. `MemoryDocumentStore` has `MemoryUnitOfWork`, and `Conformance::check` holds a
+  store to it.
+- `fundamental_yrs::hub::DocumentProjection` (feature `hub`), the app's function from a
+  document to its read tables, set with `DocumentHubBuilder::projection`. A hub calls
+  `project` for each update it accepted, after the gate said yes, with the store's unit of
+  work that appends the update, the document as it is with the update, who made the change
+  (`DocumentActor::Principal`, the principal of the connection, never anything in the
+  message) and the time (`DocumentClock::time`, the system's unless a clock says otherwise;
+  `HandSetClock` starts at the Unix epoch). The append and what the projection wrote through
+  the unit of work are committed together. When the projection fails the update is not kept,
+  nobody is sent it, the sender is answered `refused` and the failure is logged as an error
+  (`YRS_021`). A refused update never reaches the projection. A hub built without one
+  projects nothing (`NoProjection`). `DocumentHub` and `DocumentHubBuilder` have a seventh
+  and a sixth type parameter for the projection, with a default.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

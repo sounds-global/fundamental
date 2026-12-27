@@ -1,8 +1,9 @@
 //! A document store held in memory, for tests and previews.
 
-use crate::{DocumentId, DocumentStore, StoreError, StoredDocument};
+use crate::{DocumentId, DocumentStore, MemoryUnitOfWork, StoreError, StoredDocument};
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
+use futures::lock::Mutex as WriterLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,8 @@ use tracing::{debug, instrument};
 pub struct MemoryDocumentStore {
     documents: Arc<Mutex<HashMap<DocumentId, Held>>>,
     unavailable: Arc<AtomicBool>,
+    /// Held by the one unit of work that is open.
+    writer: Arc<WriterLock<()>>,
 }
 
 impl MemoryDocumentStore {
@@ -45,12 +48,40 @@ impl MemoryDocumentStore {
 }
 
 impl DocumentStore for MemoryDocumentStore {
+    type UnitOfWork = MemoryUnitOfWork;
+
+    #[instrument(level = "debug", skip_all)]
+    async fn begin(&self) -> Result<MemoryUnitOfWork, StoreError> {
+        drop(self.documents()?);
+        Ok(MemoryUnitOfWork {
+            appended: Vec::new(),
+            _writer: Arc::clone(&self.writer).lock_owned().await,
+        })
+    }
+
     #[instrument(level = "debug", skip_all, fields(document = %document, bytes = update.len()))]
-    async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
+    async fn append_in(
+        &self,
+        work: &mut MemoryUnitOfWork,
+        document: DocumentId,
+        update: &[u8],
+    ) -> Result<u64, StoreError> {
+        let kept = self
+            .documents()?
+            .get(&document)
+            .map_or(0, |held| held.updates.len());
+        work.appended.push((document, update.to_vec()));
+        let own = work.appended.iter().filter(|(of, _)| *of == document);
+        Ok((kept + own.count()) as u64)
+    }
+
+    #[instrument(level = "debug", skip_all, fields(appended = work.appended.len()))]
+    async fn commit(&self, work: MemoryUnitOfWork) -> Result<(), StoreError> {
         let mut documents = self.documents()?;
-        let updates = &mut documents.entry(document).or_default().updates;
-        updates.push(update.to_vec());
-        Ok(updates.len() as u64)
+        for (document, update) in work.appended {
+            documents.entry(document).or_default().updates.push(update);
+        }
+        Ok(())
     }
 
     #[instrument(level = "debug", skip_all, fields(document = %document))]
@@ -159,6 +190,24 @@ mod tests {
         assert_eq!(failed, [true; 3]);
         let kept = store.load(id()).await.expect("a load");
         assert_eq!(kept, StoredDocument::new(None, vec![vec![1]]));
+    }
+
+    #[tokio::test]
+    async fn a_store_set_unavailable_during_a_unit_of_work_keeps_nothing_of_it() {
+        let store = MemoryDocumentStore::new();
+        let mut work = store.begin().await.expect("a unit of work");
+        store
+            .append_in(&mut work, id(), &[1])
+            .await
+            .expect("an append");
+        store.set_unavailable(true);
+
+        let committed = store.commit(work).await;
+        store.set_unavailable(false);
+
+        assert!(matches!(committed, Err(StoreError::Unavailable { .. })));
+        let kept = store.load(id()).await.expect("a load");
+        assert_eq!(kept, StoredDocument::default());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

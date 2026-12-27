@@ -5,8 +5,9 @@ use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
 use crate::hub::presence::{NOT_THE_SENDERS, Presence};
 use crate::hub::{
-    DocumentAccess, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
-    DocumentHubBuilder, DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
+    DocumentAccess, DocumentActor, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
+    DocumentHubBuilder, DocumentIdentities, DocumentProjection, LocalDocumentBus, NoProjection,
+    UnnamedIdentities,
 };
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore, SharedDocument};
@@ -40,6 +41,11 @@ use tracing::{debug, error, instrument};
 ///
 /// After an app changed who may read or write a document it calls
 /// [`recheck`](Self::recheck), which asks the gate again for everyone who has it open.
+///
+/// The app's [`DocumentProjection`] is shown the document after each update the hub accepts,
+/// in the store's unit of work that appends the update: when it fails the update is not kept,
+/// nobody is sent it and its sender is answered `refused`. A hub built without one projects
+/// nothing.
 ///
 /// # Example
 /// ```rust
@@ -88,18 +94,19 @@ use tracing::{debug, error, instrument};
 /// assert_eq!(status, ReplyStatus::Acknowledged);
 /// # });
 /// ```
-pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities> {
+pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities, X = NoProjection> {
     store: S,
     gate: G,
     clock: K,
     bus: B,
     identities: I,
+    projection: X,
     limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
     connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
-impl<S, G, K, C, B, I> DocumentHub<S, G, K, C, B, I>
+impl<S, G, K, C, B, I, X> DocumentHub<S, G, K, C, B, I, X>
 where
     S: DocumentStore,
     G: DocumentGate,
@@ -107,14 +114,16 @@ where
     C: DocumentConnection<Principal = G::Principal>,
     B: DocumentBus,
     I: DocumentIdentities<G::Principal>,
+    X: DocumentProjection<S::UnitOfWork, G::Principal>,
 {
-    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I>) -> Self {
+    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I, X>) -> Self {
         Self {
             store: parts.store,
             gate: parts.gate,
             clock: parts.clock,
             bus: parts.bus,
             identities: parts.identities,
+            projection: parts.projection,
             limits: parts.limits,
             documents: Mutex::default(),
             connections: Mutex::default(),
@@ -140,6 +149,12 @@ where
     /// [`limits`](crate::hub::DocumentHubBuilder::limits); a connection that opened with read
     /// access is refused without asking it. A client whose update was refused opens the
     /// document again to get the hub's state.
+    ///
+    /// An update the gate let through is appended and the hub's
+    /// [`projection`](crate::hub::DocumentHubBuilder::projection) is shown the document it
+    /// makes, who sent it (the connection's principal) and the time of the hub's clock, in one
+    /// unit of work of the store. When the projection fails nothing is kept and the update is
+    /// answered `refused`.
     ///
     /// A presence is the sender's own state in Yjs's awareness encoding, at most
     /// [`max_presence_bytes`](crate::hub::DocumentHubBuilder::max_presence_bytes) long. The
@@ -296,8 +311,8 @@ where
     }
 
     /// Holds the update to the limits, tries it on a copy, holds the copy to its limit, asks
-    /// the gate, appends the update, and only then makes the copy the hub's document and tells
-    /// the others. The document is held from the first step to the last, so updates of one
+    /// the gate, appends the update and projects the copy in one unit of work, and only then
+    /// makes the copy the hub's document and tells the others. The document is held from the first step to the last, so updates of one
     /// document are checked and kept one after the other.
     #[instrument(level = "debug", skip_all)]
     async fn update(
@@ -335,7 +350,7 @@ where
         if !allowed {
             return Err(HubError::Denied);
         }
-        let sequence = self.store.append(document, &update).await?;
+        let sequence = self.kept(principal, &after, &update).await?;
         open.replace(after);
         let push = ServerPush::Update {
             document,
@@ -355,6 +370,27 @@ where
             "the update is kept"
         );
         Ok(())
+    }
+
+    /// Appends `update` and shows the projection `after`, the document it makes, in one unit
+    /// of work; answers the update's sequence number. A step that fails drops the unit of
+    /// work, so nothing of it is kept.
+    #[instrument(level = "debug", skip_all, fields(bytes = update.len()))]
+    async fn kept(
+        &self,
+        principal: &G::Principal,
+        after: &SharedDocument,
+        update: &[u8],
+    ) -> Result<u64, HubError> {
+        let mut work = self.store.begin().await?;
+        let sequence = self.store.append_in(&mut work, after.id(), update).await?;
+        let actor = DocumentActor::Principal(principal);
+        self.projection
+            .project(&mut work, after, actor, self.clock.time())
+            .await
+            .map_err(|cause| HubError::Projection { cause })?;
+        self.store.commit(work).await?;
+        Ok(sequence)
     }
 
     /// Reads the connection's presence, stamps it with the identity of its principal and

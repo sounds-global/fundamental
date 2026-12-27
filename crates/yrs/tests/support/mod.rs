@@ -1,23 +1,26 @@
 //! What the hub tests share: a hub on a store that counts its loads and fails when told to, a
-//! gate that knows a few names and remembers what it was asked, identities by name, and a
-//! client with an editor of its own.
+//! gate that knows a few names and remembers what it was asked, identities by name, a
+//! projection that remembers what it was shown, and a client with an editor of its own.
 
 #![allow(dead_code, reason = "shared by test binaries that each use a part")]
 
 use fundamental_core::{AnyError, Identifier as _};
 use fundamental_yrs::hub::{
-    DocumentAccess, DocumentConnection as _, DocumentGate, DocumentHub, DocumentHubBuilder,
-    DocumentIdentities, HandSetClock, LocalDocumentBus, MemoryConnection, PresenceIdentity,
+    DocumentAccess, DocumentActor, DocumentConnection as _, DocumentGate, DocumentHub,
+    DocumentHubBuilder, DocumentIdentities, DocumentProjection, HandSetClock, LocalDocumentBus,
+    MemoryConnection, PresenceIdentity,
 };
 use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ServerMessage, ServerPush};
 use fundamental_yrs::{
-    DocumentId, DocumentStore, MemoryDocumentStore, SharedDocument, StoreError, StoredDocument,
+    DocumentId, DocumentStore, MemoryDocumentStore, MemoryUnitOfWork, SharedDocument, StoreError,
+    StoredDocument,
 };
 use serde_json::{Value, from_str};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as Guarded, PoisonError};
+use std::time::SystemTime;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 use yrs::block::ClientID;
@@ -37,9 +40,16 @@ pub type Hub = DocumentHub<
     Connection,
     LocalDocumentBus,
     NamedIdentities,
+    SeenProjection,
 >;
-pub type HubBuilder =
-    DocumentHubBuilder<CountingStore, NamedGate, HandSetClock, LocalDocumentBus, NamedIdentities>;
+pub type HubBuilder = DocumentHubBuilder<
+    CountingStore,
+    NamedGate,
+    HandSetClock,
+    LocalDocumentBus,
+    NamedIdentities,
+    SeenProjection,
+>;
 
 /// The states of one presence push: each Yjs client with what it shows, lowest client first.
 pub type Shown = Vec<(u64, Value)>;
@@ -68,8 +78,16 @@ pub fn hub_built(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, Countin
 pub fn gated_hub(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore, NamedGate) {
     let (store, gate) = (CountingStore::default(), NamedGate::default());
     let builder = DocumentHubBuilder::new(store.clone(), gate.clone(), HandSetClock::new())
-        .identities(NamedIdentities);
+        .identities(NamedIdentities)
+        .projection(SeenProjection::default());
     (bounds(builder).build(), store, gate)
+}
+
+/// A hub with the projection it shows every accepted update to.
+pub fn projected_hub() -> (Hub, CountingStore, SeenProjection) {
+    let projection = SeenProjection::default();
+    let (hub, store) = hub_built(|builder| builder.projection(projection.clone()));
+    (hub, store, projection)
 }
 
 /// A hub, its store and the clock it reads.
@@ -77,6 +95,7 @@ pub fn timed_hub() -> (Hub, CountingStore, HandSetClock) {
     let (store, clock) = (CountingStore::default(), HandSetClock::new());
     let hub = DocumentHubBuilder::new(store.clone(), NamedGate::default(), clock.clone())
         .identities(NamedIdentities)
+        .projection(SeenProjection::default())
         .build();
     (hub, store, clock)
 }
@@ -89,6 +108,7 @@ pub fn two_hubs() -> (Hub, Hub, CountingStore) {
         DocumentHubBuilder::new(store.clone(), NamedGate::default(), HandSetClock::new())
             .bus(bus)
             .identities(NamedIdentities)
+            .projection(SeenProjection::default())
             .build()
     };
     let (first, second) = (hub(bus.join()), hub(bus));
@@ -98,6 +118,60 @@ pub fn two_hubs() -> (Hub, Hub, CountingStore) {
 /// What a store or a gate that is told to fail says.
 fn out_of_reach() -> AnyError {
     AnyError::new(StoreError::SnapshotAhead { up_to: 1, last: 0 })
+}
+
+/// What a [`SeenProjection`] was shown of one update: the document's text, who the hub said
+/// made the change, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub text: String,
+    pub actor: &'static str,
+    pub at: SystemTime,
+}
+
+/// A projection that remembers what it was shown, and fails without remembering it after
+/// `fail(true)`.
+#[derive(Clone, Default)]
+pub struct SeenProjection {
+    seen: Arc<Guarded<Vec<Seen>>>,
+    failing: Arc<AtomicBool>,
+}
+
+impl SeenProjection {
+    pub fn fail(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// What it was shown, oldest first.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl DocumentProjection<MemoryUnitOfWork, &'static str> for SeenProjection {
+    async fn project(
+        &self,
+        _work: &mut MemoryUnitOfWork,
+        document: &SharedDocument,
+        actor: DocumentActor<'_, &'static str>,
+        at: SystemTime,
+    ) -> Result<(), AnyError> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(out_of_reach());
+        }
+        let DocumentActor::Principal(actor) = actor else {
+            panic!("a client's update is made by its connection's principal");
+        };
+        let text = text_of(&document.snapshot());
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Seen { text, actor, at });
+        Ok(())
+    }
 }
 
 /// A memory store that counts how often a document was loaded from it.
@@ -115,7 +189,7 @@ impl CountingStore {
         self.inner.set_unavailable(unavailable);
     }
 
-    /// Until what it answers is dropped, an append keeps the update and then does not return.
+    /// Until what it answers is dropped, a commit keeps the update and then does not return.
     pub async fn hold(&self) -> OwnedMutexGuard<()> {
         Arc::clone(&self.held).lock_owned().await
     }
@@ -136,10 +210,25 @@ impl CountingStore {
 }
 
 impl DocumentStore for CountingStore {
-    async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
-        let sequence = self.inner.append(document, update).await?;
+    type UnitOfWork = MemoryUnitOfWork;
+
+    async fn begin(&self) -> Result<MemoryUnitOfWork, StoreError> {
+        self.inner.begin().await
+    }
+
+    async fn append_in(
+        &self,
+        work: &mut MemoryUnitOfWork,
+        document: DocumentId,
+        update: &[u8],
+    ) -> Result<u64, StoreError> {
+        self.inner.append_in(work, document, update).await
+    }
+
+    async fn commit(&self, work: MemoryUnitOfWork) -> Result<(), StoreError> {
+        self.inner.commit(work).await?;
         drop(self.held.lock().await);
-        Ok(sequence)
+        Ok(())
     }
 
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {

@@ -16,13 +16,13 @@ bench = false
 workspace = true
 
 [features]
-fake = []
+fake = ["dep:futures"]
 # The messages a hub and a client exchange; builds for the browser.
 wire = ["dep:base64", "dep:serde"]
 # The hub, what it is built from (the gate, the connection, the clock, the bus) and its
 # routes for a `WsRouter` of `fundamental_ws`; a server feature, not for the browser.
 hub = ["wire", "dep:futures", "dep:fundamental_ws", "dep:serde_json", "dep:tokio"]
-conformance = ["fake", "dep:futures"]
+conformance = ["fake"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }

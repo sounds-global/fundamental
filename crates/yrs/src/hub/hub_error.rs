@@ -126,6 +126,19 @@ pub(crate) enum HubError {
         #[source]
         cause: AnyError,
     },
+
+    /// The app's projection did not take the document, so the update is not kept.
+    #[error(
+        code = "YRS_021",
+        message = "This change could not be saved",
+        developer_message = "the projection failed",
+        status = 500
+    )]
+    Projection {
+        /// What the app's projection said.
+        #[source]
+        cause: AnyError,
+    },
 }
 
 impl HubError {
@@ -138,7 +151,11 @@ impl HubError {
     pub(crate) fn is_fault(&self) -> bool {
         matches!(
             self,
-            Self::Gate { .. } | Self::Store(_) | Self::Unreadable { .. } | Self::Identity { .. }
+            Self::Gate { .. }
+                | Self::Store(_)
+                | Self::Unreadable { .. }
+                | Self::Identity { .. }
+                | Self::Projection { .. }
         )
     }
 }
@@ -191,6 +208,13 @@ mod tests {
                     cause: AnyError::new(HubError::Denied),
                 },
                 "YRS_019",
+                500,
+            ),
+            (
+                HubError::Projection {
+                    cause: AnyError::new(HubError::Denied),
+                },
+                "YRS_021",
                 500,
             ),
         ];
@@ -254,9 +278,12 @@ mod tests {
             HubError::Identity {
                 cause: AnyError::new(HubError::Denied),
             },
+            HubError::Projection {
+                cause: AnyError::new(HubError::Denied),
+            },
         ]
         .map(|error| error.is_fault());
 
-        assert_eq!(faults, [true, true, false, false, true]);
+        assert_eq!(faults, [true, true, false, false, true, true]);
     }
 }

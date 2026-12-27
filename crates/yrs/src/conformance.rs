@@ -20,6 +20,9 @@ impl Conformance {
         let document = fresh();
         a_snapshot_stands_for_the_updates_up_to_it(store, document).await;
         the_latest_snapshot_is_the_one_kept(store, document).await;
+        let (document, other) = (fresh(), fresh());
+        a_dropped_unit_of_work_keeps_nothing(store, document, other).await;
+        a_committed_unit_of_work_is_kept_whole(store, document, other).await;
     }
 }
 
@@ -126,6 +129,60 @@ async fn a_snapshot_stands_for_the_updates_up_to_it<S: DocumentStore>(
         "a load answers only the updates after the snapshot"
     );
     assert_eq!(stored.sequence(), 3);
+}
+
+async fn a_dropped_unit_of_work_keeps_nothing<S: DocumentStore>(
+    store: &S,
+    document: DocumentId,
+    other: DocumentId,
+) {
+    let mut dropped = store.begin().await.expect("a unit of work");
+    for (of, expected) in [(document, 1), (document, 2), (other, 1)] {
+        let given = store.append_in(&mut dropped, of, b"dropped").await;
+        assert_eq!(
+            given.expect("an append in a unit of work"),
+            expected,
+            "an append in a unit of work answers the number it will have"
+        );
+    }
+    let stored = store.load(document).await.expect("a load");
+    assert_eq!(stored.sequence(), 0, "nothing is kept before the commit");
+    drop(dropped);
+    for of in [document, other] {
+        let stored = store.load(of).await.expect("a load");
+        assert_eq!(stored.sequence(), 0, "a dropped unit of work keeps nothing");
+    }
+}
+
+/// Goes on from [`a_dropped_unit_of_work_keeps_nothing`], on the same documents.
+async fn a_committed_unit_of_work_is_kept_whole<S: DocumentStore>(
+    store: &S,
+    document: DocumentId,
+    other: DocumentId,
+) {
+    let mut work = store.begin().await.expect("a unit of work");
+    for (of, update) in [
+        (document, &b"one"[..]),
+        (other, b"theirs"),
+        (document, b"two"),
+    ] {
+        store
+            .append_in(&mut work, of, update)
+            .await
+            .expect("an append in a unit of work");
+    }
+    store.commit(work).await.expect("a commit");
+    let stored = store.load(document).await.expect("a load");
+    assert_eq!(
+        stored.updates(),
+        [b"one", b"two"],
+        "a commit keeps every append of the unit of work, numbered from where the log was"
+    );
+    let stored = store.load(other).await.expect("a load");
+    assert_eq!(stored.updates(), [b"theirs"]);
+
+    let given = store.append(document, b"three").await.expect("an append");
+    assert_eq!(given, 3, "numbers go on after a unit of work");
 }
 
 /// Goes on from [`a_snapshot_stands_for_the_updates_up_to_it`], on the same document.
