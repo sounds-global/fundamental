@@ -4606,6 +4606,10 @@ version = "0.1.0"
 dependencies = [
  "fundamental_core",
  "fundamental_macros",
+ "fundamental_yrs",
+ "futures",
+ "proptest",
+ "tokio",
  "tracing",
  "uuid",
  "yrs",
