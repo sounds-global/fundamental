@@ -45,6 +45,11 @@ The first public release.
   (`YRS_008`) or the connection has ended (`YRS_009`). `DocumentClock` is where a hub reads
   the time. `MemoryConnection` and `HandSetClock` (feature `fake`) stand in for a socket and
   the time in tests.
+- `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
+  from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`
+  (`WS_015`) when the connection's outbound queue is full, `closed` completes once the
+  connection has ended, and `close` ends it as a slow peer (close code `1008`, counted under
+  `slow_peer`).
 - `fun export [APP] [--out DIR] [--release]` writes a web app as a static site: it builds the
   app's web bundle, then runs the app's binary with `export <folder>`, which starts the app as
   it does to serve, short of opening a listener, and writes every page served at a fixed path

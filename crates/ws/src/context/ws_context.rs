@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::context::connection_state::ConnectionState;
 use crate::error::{WsError, WsResult};
-use crate::session::ConnectionId;
+use crate::session::{CloseReason, ConnectionId};
 use crate::slots::SlotCell;
 
 /// The per-message context handed to a handler: its connection, a reply channel, per-connection
@@ -103,6 +104,33 @@ impl WsContext {
             .map_err(|_| WsError::Closed)
     }
 
+    /// Sends `message` as [`send`](Self::send) does, without waiting for room in the queue.
+    /// # Errors
+    /// Returns [`WsError::Serialization`] if `message` cannot be serialized,
+    /// [`WsError::QueueFull`] if the connection's outbound queue is full, or
+    /// [`WsError::Closed`] if the connection has gone away.
+    pub fn try_send(&self, message: impl Serialize) -> WsResult<()> {
+        let text = serde_json::to_string(&message)?;
+        self.outbound
+            .try_send(Message::text(text))
+            .map_err(|refused| match refused {
+                TrySendError::Full(_) => WsError::QueueFull,
+                TrySendError::Closed(_) => WsError::Closed,
+            })
+    }
+
+    /// Completes once this connection has ended, however it ended; nothing sent after that
+    /// is delivered.
+    pub async fn closed(&self) {
+        self.outbound.closed().await;
+    }
+
+    /// Ends this connection as a slow peer: it closes with `1008` and what is still queued
+    /// is not delivered. A connection already ending keeps its own reason.
+    pub fn close(&self) {
+        self.cell.end_with(CloseReason::SlowPeer);
+    }
+
     pub(crate) fn cell(&self) -> &SlotCell {
         &self.cell
     }
@@ -175,5 +203,35 @@ mod tests {
         drop(rx);
         let error = context.send("late").await.expect_err("gone");
         assert!(matches!(error, WsError::Closed));
+    }
+
+    #[tokio::test]
+    async fn a_send_that_does_not_wait_is_refused_while_the_queue_is_full() {
+        let (context, mut rx, _guard) = anonymous_context().await;
+        for frame in 0..8 {
+            context.try_send(frame).expect("room in the queue");
+        }
+        let full = context.try_send("one more").expect_err("a full queue");
+        assert!(matches!(full, WsError::QueueFull));
+        assert_eq!(rx.try_recv().expect("the first frame"), Message::text("0"));
+        context.try_send("fits again").expect("room again");
+    }
+
+    #[tokio::test]
+    async fn a_send_that_does_not_wait_fails_once_the_connection_is_gone() {
+        let (context, rx, _guard) = anonymous_context().await;
+        drop(rx);
+        let error = context.try_send("late").expect_err("gone");
+        assert!(matches!(error, WsError::Closed));
+    }
+
+    #[tokio::test]
+    async fn a_handler_learns_that_its_connection_ended() {
+        let (context, mut rx, _guard) = anonymous_context().await;
+        let ended = context.closed();
+        tokio::pin!(ended);
+        assert!(futures::poll!(&mut ended).is_pending(), "still open");
+        rx.close();
+        ended.await;
     }
 }

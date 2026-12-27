@@ -147,6 +147,12 @@ impl SlotCell {
         true
     }
 
+    /// Tells the connection to end for `reason`; one already ending keeps its first reason.
+    pub(crate) fn end_with(&self, reason: CloseReason) {
+        self.end(&mut self.lock(), reason);
+        self.changed.notify_one();
+    }
+
     /// Gives the permit and the holder's count back and counts the close.
     pub(crate) fn close(&self, reason: CloseReason) {
         let released = mem::replace(&mut *self.lock(), Slot::Closed);
@@ -354,6 +360,32 @@ mod tests {
             1,
             "it keeps its permit until it closes"
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_told_to_end_wakes_its_session_with_the_reason() {
+        let control = control(4, 2);
+        let (cell, _cell_guard) = anonymous_cell(&control).await;
+        cell.bind("holder", 1u32).expect("bound");
+        cell.end_with(CloseReason::SlowPeer);
+        assert_eq!(cell.ending(), Some(CloseReason::SlowPeer));
+        tokio::time::timeout(std::time::Duration::from_secs(1), cell.changed())
+            .await
+            .expect("the session is woken");
+        assert_eq!(
+            control.stats().authenticated(),
+            1,
+            "it keeps its permit until it closes"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_already_ending_keeps_its_first_reason() {
+        let control = control(4, 2);
+        let (cell, _cell_guard) = anonymous_cell(&control).await;
+        assert!(cell.displace_if_anonymous());
+        cell.end_with(CloseReason::SlowPeer);
+        assert_eq!(cell.ending(), Some(CloseReason::Displaced));
     }
 
     #[tokio::test]
