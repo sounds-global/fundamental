@@ -36,26 +36,42 @@ mod tests {
     use crate::DocumentId;
     use crate::wire::EncodedBytes;
     use fundamental_core::Identifier as _;
-    use serde_json::{from_value, json, to_value};
+    use serde_json::{Value, from_value, json, to_value};
     use uuid::Uuid;
 
-    #[test]
-    fn an_update_of_another_writer_names_its_document() {
-        let push = ServerPush::Update {
+    fn push() -> ServerPush {
+        ServerPush::Update {
             document: DocumentId::from_inner(Uuid::from_u128(7)),
             update: EncodedBytes::encode(&[0, 0]),
-        };
-        let wire = json!({
+        }
+    }
+
+    fn wire() -> Value {
+        json!({
             "action": "document.update",
             "data": {
                 "document": "00000000-0000-0000-0000-000000000007",
                 "update": "AAA=",
             },
-        });
+        })
+    }
 
-        assert_eq!(to_value(&push).expect("json"), wire);
-        assert_eq!(wire["action"], push.action());
-        assert_eq!(from_value::<ServerPush>(wire).expect("a push"), push);
+    #[test]
+    fn an_update_of_another_writer_names_its_document() {
+        assert_eq!(to_value(push()).expect("json"), wire());
+    }
+
+    #[test]
+    fn a_client_reads_the_update_a_hub_pushed() {
+        assert_eq!(from_value::<ServerPush>(wire()).expect("a push"), push());
+    }
+
+    #[test]
+    fn action_is_the_word_the_push_is_serialised_with() {
+        let serialised = to_value(push()).expect("json");
+
+        assert_eq!(push().action(), "document.update");
+        assert_eq!(serialised["action"], push().action());
     }
 
     #[test]
