@@ -36,7 +36,8 @@ where
     /// login route bound to it; a socket without one is answered `closed`.
     ///
     /// Each socket is one [`WsConnection`] to the hub, and once the socket has ended, whoever
-    /// ended it, the hub is told it is [`lost`](Self::lost) and drops what it had open. Every
+    /// ended it, the hub is told it is [`lost`](Self::lost) and drops what it had open: the
+    /// others on its documents are sent that its presence is gone. Every
     /// message is handled on a task of its own, so a socket that ends halfway through one
     /// does not stop the hub between keeping an update and sending it to the others. The
     /// routes also run [`relay`](Self::relay) for as long as the bus is open, and

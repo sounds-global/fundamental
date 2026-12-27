@@ -5,8 +5,8 @@ use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
 use crate::hub::presence::{NOT_THE_SENDERS, Presence};
 use crate::hub::{
-    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHubBuilder,
-    DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
+    DocumentAccess, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
+    DocumentHubBuilder, DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
 };
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore, SharedDocument};
@@ -35,7 +35,11 @@ use tracing::{debug, error, instrument};
 ///
 /// Presence, who is on a document and where their cursor is, goes to the document's
 /// subscribers under the identity the hub's [`DocumentIdentities`] give, and is never stored.
-/// [`tick`](Self::tick) sends what the hub held back.
+/// [`tick`](Self::tick) sends what the hub held back and takes away the presence of a
+/// connection that went silent; one that left is gone for the others at once.
+///
+/// After an app changed who may read or write a document it calls
+/// [`recheck`](Self::recheck), which asks the gate again for everyone who has it open.
 ///
 /// # Example
 /// ```rust
@@ -143,7 +147,10 @@ where
     /// and sends it to the others who have the document open, at most one in 50 milliseconds
     /// for one connection: what comes sooner waits for [`tick`](Self::tick), and only the last
     /// is sent. A connection that opens a document is sent everyone who is there, after its
-    /// answer. A presence of a Yjs client another connection is shown as is refused.
+    /// answer. A presence of a Yjs client another connection is shown as is refused, also
+    /// when it would take that presence away. When a connection leaves a document, by a
+    /// close, by [`lost`](Self::lost) or because it took no message, the others are sent its
+    /// state as `null` at once, and what the hub still held of it is never sent.
     ///
     /// One connection may have only so many documents open at once
     /// ([`max_open_documents`](crate::hub::DocumentHubBuilder::max_open_documents)); an open
@@ -302,13 +309,14 @@ where
         let document = theirs.document;
         let mut open = self.locked(document).await.ok_or(HubError::NotOpen)?;
         let writes = open.writes(connection).ok_or(HubError::NotOpen)?;
+        let started = self.clock.now();
+        open.heard(connection, started);
         if !writes {
             return Err(HubError::Denied);
         }
         let limits = self.limits.document;
         let most = limits.max_update_bytes.min(self.limits.max_message_bytes);
         let update = theirs.bytes.decode(most)?;
-        let started = self.clock.now();
         let mut after = open
             .document()
             .copy()
@@ -384,9 +392,12 @@ where
         Ok(())
     }
 
-    /// Sends what the hub held back and is due by its clock: the last presence of each
-    /// connection that showed several within 50 milliseconds. Call it every 50 milliseconds
-    /// or so, as [`routes`](Self::routes) does.
+    /// Does what is due by the hub's clock. It sends what the hub held back: the last
+    /// presence of each connection that showed several within 50 milliseconds. And it takes
+    /// away the presence of a connection that sent neither a presence nor an update for the
+    /// document in 30 seconds: the others are sent its state as `null`, and it is shown again
+    /// with its next presence. Call it every 50 milliseconds or so, as
+    /// [`routes`](Self::routes) does.
     #[instrument(level = "debug", skip_all)]
     pub async fn tick(&self) {
         let now = self.clock.now();
@@ -397,9 +408,53 @@ where
             .collect();
         for (document, held) in held {
             if let Some(mut open) = self.current(document, held).await {
+                open.end_silent(now);
                 open.show_held(now);
             }
         }
+    }
+
+    /// Asks the gate's `open` again for every connection that has `document` open. Call it
+    /// after access to the document changed.
+    ///
+    /// A connection that may no longer read is closed out of the document: it is sent the
+    /// push `document.closed` and nothing more about the document, and its presence is gone
+    /// for the others. One that may only read stays, and its updates are refused from then
+    /// on. A connection without a principal and one the gate fails for count as without
+    /// access; the failure is logged as an error. Nothing happens when nobody has the
+    /// document open here.
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    pub async fn recheck(&self, document: DocumentId) {
+        let Some(mut open) = self.locked(document).await else {
+            debug!("nobody has the document open here");
+            return;
+        };
+        for connection in open.connections() {
+            let access = self.access(&connection, document).await;
+            if !access.writes() {
+                open.read_only(&connection);
+            }
+            if access.reads() || !open.unsubscribe(&connection) {
+                continue;
+            }
+            debug!("a connection that may no longer read is closed out of the document");
+            let closed = ServerPush::Closed { document };
+            deliver(&*connection, ServerMessage::Push(closed));
+            self.settle(&connection, document, &open);
+        }
+    }
+
+    /// What the gate now lets `connection` do with `document`: nothing when the connection
+    /// has no principal or the gate fails.
+    async fn access(&self, connection: &Arc<C>, document: DocumentId) -> DocumentAccess {
+        let Some(principal) = connection.principal() else {
+            return DocumentAccess::No;
+        };
+        let asked = self.gate.open(principal, document).await;
+        asked.unwrap_or_else(|cause| {
+            refused(&HubError::Gate { cause }, ReplyStatus::Closed);
+            DocumentAccess::No
+        })
     }
 
     /// Ends the connection's subscription; leaving a document that is not open is no error.
@@ -411,8 +466,9 @@ where
         deliver(&**connection, acknowledged);
     }
 
-    /// Leaves every document `connection` has open. Call it once the connection has ended,
-    /// however it ended: until then the hub keeps the connection and its documents.
+    /// Leaves every document `connection` has open, where its presence is gone for the others
+    /// at once. Call it once the connection has ended, however it ended: until then the hub
+    /// keeps the connection and its documents.
     #[instrument(level = "debug", skip_all)]
     pub async fn lost(&self, connection: &Arc<C>) {
         let opened = self.connections().remove(&address(connection));

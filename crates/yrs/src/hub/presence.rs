@@ -55,6 +55,16 @@ impl Presence {
         self.state == "null"
     }
 
+    /// The state that takes this one away, as Yjs's awareness marks a client that left: `null`
+    /// at the same clock, which a later state of the client follows.
+    pub(crate) fn gone(&self) -> Self {
+        Self {
+            client: self.client,
+            clock: self.clock,
+            state: Value::Null.to_string(),
+        }
+    }
+
     /// `shown` as one awareness update, as Yjs encodes it.
     pub(crate) fn encoded(shown: &[&Self]) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -134,6 +144,16 @@ mod tests {
         let presence = Presence::read(&sent("null"), &ada()).expect("a presence");
 
         assert!(presence.is_gone());
+    }
+
+    #[test]
+    fn what_takes_a_state_away_is_null_for_its_client_at_its_clock() {
+        let presence = Presence::read(&sent(r#"{"cursor":5}"#), &ada()).expect("a presence");
+
+        let encoded = Presence::encoded(&[&presence.gone()]);
+
+        assert!(presence.gone().is_gone());
+        assert_eq!(encoded, sent("null"));
     }
 
     #[test]

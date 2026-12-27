@@ -177,6 +177,14 @@ impl NamedGate {
             .insert(principal, access);
     }
 
+    /// From now on `principal` is answered as before anything was `set` for it.
+    pub fn unset(&self, principal: &'static str) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(principal);
+    }
+
     /// The text before and after each update the update rule was asked about, oldest first.
     pub fn asked(&self) -> Vec<(String, String)> {
         self.asked
@@ -257,6 +265,7 @@ pub struct Client {
     requests: u64,
     presence_clock: u32,
     shown: Vec<Shown>,
+    closed_out: Vec<DocumentId>,
 }
 
 impl Client {
@@ -275,6 +284,7 @@ impl Client {
             requests: 0,
             presence_clock: 0,
             shown: Vec::new(),
+            closed_out: Vec::new(),
         }
     }
 
@@ -422,8 +432,16 @@ impl Client {
         std::mem::take(&mut self.shown)
     }
 
+    /// The documents the hub closed for the client since it was last asked, oldest first; the
+    /// updates that wait on the connection are applied.
+    pub fn closed_out(&mut self) -> Vec<DocumentId> {
+        self.catch_up();
+        std::mem::take(&mut self.closed_out)
+    }
+
     /// Applies every update of others that waits on the connection, and says which documents
-    /// they were for; the presence of others is kept for `presences`.
+    /// they were for; the presence of others is kept for `presences`, and what the hub closed
+    /// for `closed_out`.
     pub fn catch_up(&mut self) -> Vec<DocumentId> {
         let mut documents = Vec::new();
         while let Some(message) = self.connection.received() {
@@ -433,6 +451,9 @@ impl Client {
                     documents.push(document);
                 }
                 ServerMessage::Push(ServerPush::Presence { presence, .. }) => self.note(&presence),
+                ServerMessage::Push(ServerPush::Closed { document }) => {
+                    self.closed_out.push(document);
+                }
                 other => panic!("an answer nobody asked for: {other:?}"),
             }
         }
@@ -491,6 +512,9 @@ impl Client {
                     self.apply(&update.decode(LIMIT).expect("base64"));
                 }
                 ServerMessage::Push(ServerPush::Presence { presence, .. }) => self.note(&presence),
+                ServerMessage::Push(ServerPush::Closed { document }) => {
+                    self.closed_out.push(document);
+                }
                 answer => return answer,
             }
         }

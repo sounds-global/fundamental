@@ -4,12 +4,16 @@ use crate::hub::presence::Presence;
 use crate::hub::{DocumentConnection, PresenceIdentity};
 use crate::wire::{EncodedBytes, ServerMessage, ServerPush};
 use crate::{DocumentId, SharedDocument};
+use std::mem::take;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
 /// The least time between two presences of one connection that its subscribers are sent.
 pub(crate) const PRESENCE_PAUSE: Duration = Duration::from_millis(50);
+
+/// How long after a connection's last sign of life the others still see its presence.
+pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One document as a hub holds it while somebody has it open. A connection is told apart from
 /// another by the `Arc` it is held in, not by what it holds.
@@ -35,10 +39,13 @@ impl<C: DocumentConnection> OpenDocument<C> {
         self.document = document;
     }
 
-    /// Subscribes `connection`; one that opens again keeps one subscription, with the new
-    /// answer of the gate.
+    /// Subscribes `connection`; one that opens again keeps one subscription and its presence,
+    /// with the new answer of the gate.
     pub(crate) fn subscribe(&mut self, connection: &Arc<C>, writes: bool) {
-        self.unsubscribe(connection);
+        if let Some(known) = self.known(connection) {
+            known.writes = writes;
+            return;
+        }
         self.subscribers.push(Subscriber {
             connection: Arc::clone(connection),
             writes,
@@ -56,10 +63,26 @@ impl<C: DocumentConnection> OpenDocument<C> {
 
     /// Ends the subscription of `connection`, and says whether it had one.
     pub(crate) fn unsubscribe(&mut self, connection: &Arc<C>) -> bool {
-        let before = self.subscribers.len();
-        self.subscribers
-            .retain(|subscriber| !Arc::ptr_eq(&subscriber.connection, connection));
-        self.subscribers.len() < before
+        let own = |subscriber: &Subscriber<C>| Arc::ptr_eq(&subscriber.connection, connection);
+        let Some(at) = self.subscribers.iter().position(own) else {
+            return false;
+        };
+        let left = self.subscribers.remove(at);
+        self.farewell(left);
+        true
+    }
+
+    /// Takes writing away from `connection`, which stays subscribed.
+    pub(crate) fn read_only(&mut self, connection: &Arc<C>) {
+        if let Some(known) = self.known(connection) {
+            known.writes = false;
+        }
+    }
+
+    /// Every connection that has the document open.
+    pub(crate) fn connections(&self) -> Vec<Arc<C>> {
+        let connection = |subscriber: &Subscriber<C>| Arc::clone(&subscriber.connection);
+        self.subscribers.iter().map(connection).collect()
     }
 
     /// Whether no connection has the document open, so nothing keeps it in memory.
@@ -70,17 +93,46 @@ impl<C: DocumentConnection> OpenDocument<C> {
     /// Sends `message` to every subscriber but `sender`; one that does not take it is ended
     /// and loses its subscription, so it holds up nobody.
     pub(crate) fn push_to_others(&mut self, sender: &Arc<C>, message: &ServerMessage) {
-        self.subscribers.retain(|subscriber| {
+        self.push_unless(message, |subscriber| {
             Arc::ptr_eq(&subscriber.connection, sender)
-                || deliver(&*subscriber.connection, message.clone())
         });
     }
 
     /// Sends `message` to every subscriber, as [`push_to_others`](Self::push_to_others) does
     /// for what no connection of this hub sent.
     pub(crate) fn push_to_all(&mut self, message: &ServerMessage) {
+        self.push_unless(message, |_| false);
+    }
+
+    /// Sends `message` to every subscriber but those `spared`. One that does not take it is
+    /// no longer a subscriber, and the others are told it left.
+    fn push_unless(&mut self, message: &ServerMessage, spared: impl Fn(&Subscriber<C>) -> bool) {
+        let (kept, dropped): (Vec<_>, Vec<_>) = take(&mut self.subscribers)
+            .into_iter()
+            .partition(|known| spared(known) || deliver(&*known.connection, message.clone()));
+        self.subscribers = kept;
+        for left in dropped {
+            self.farewell(left);
+        }
+    }
+
+    /// Takes the presence of `left`, who is no longer a subscriber, away for those who are.
+    /// What it showed and the hub still held is dropped with it.
+    fn farewell(&mut self, left: Subscriber<C>) {
+        let Some(showing) = left.showing.filter(Showing::is_seen) else {
+            return;
+        };
+        debug!("the presence of a connection that left is taken away");
+        self.push_to_all(&presence_of(
+            self.document.id(),
+            &[&showing.presence.gone()],
+        ));
+    }
+
+    fn known(&mut self, connection: &Arc<C>) -> Option<&mut Subscriber<C>> {
         self.subscribers
-            .retain(|subscriber| deliver(&*subscriber.connection, message.clone()));
+            .iter_mut()
+            .find(|subscriber| Arc::ptr_eq(&subscriber.connection, connection))
     }
 
     /// The identity `connection` is shown under, once it has shown where it is.
@@ -125,12 +177,46 @@ impl<C: DocumentConnection> OpenDocument<C> {
             presence,
             sent: sent.filter(|_| held).unwrap_or(now),
             held,
+            heard: now,
         });
         debug!(held, "the connection's presence is kept");
         if !held {
             self.push_to_others(connection, &push);
         }
         true
+    }
+
+    /// Notes a sign of life of `connection` at `now`: the others see its presence for another
+    /// [`PRESENCE_TIMEOUT`].
+    pub(crate) fn heard(&mut self, connection: &Arc<C>, now: Instant) {
+        let known = self.known(connection);
+        if let Some(showing) = known.and_then(|known| known.showing.as_mut()) {
+            showing.heard = now;
+        }
+    }
+
+    /// Takes away the presence of every connection that gave no sign of life for
+    /// [`PRESENCE_TIMEOUT`] before `now`, with what it still held. The connection stays
+    /// subscribed and keeps its Yjs client.
+    pub(crate) fn end_silent(&mut self, now: Instant) {
+        let document = self.document.id();
+        let silent: Vec<_> = self
+            .subscribers
+            .iter_mut()
+            .filter_map(|subscriber| {
+                let showing = subscriber.showing.as_mut()?;
+                if !showing.is_seen() || now.duration_since(showing.heard) < PRESENCE_TIMEOUT {
+                    return None;
+                }
+                (showing.presence, showing.held) = (showing.presence.gone(), false);
+                let push = presence_of(document, &[&showing.presence]);
+                Some((Arc::clone(&subscriber.connection), push))
+            })
+            .collect();
+        for (connection, push) in silent {
+            debug!("the presence of a silent connection is taken away");
+            self.push_to_others(&connection, &push);
+        }
     }
 
     /// Sends every presence that waited and whose connection's last one was sent at least
@@ -186,6 +272,15 @@ struct Showing {
     sent: Instant,
     /// Whether `presence` still waits to be sent.
     held: bool,
+    /// The subscriber's last sign of life.
+    heard: Instant,
+}
+
+impl Showing {
+    /// Whether the others see something of the subscriber, or would once what waits is sent.
+    fn is_seen(&self) -> bool {
+        self.held || !self.presence.is_gone()
+    }
 }
 
 /// The push that shows `shown` to a subscriber of `document`.

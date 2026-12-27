@@ -100,6 +100,20 @@ The first public release.
   identities shows everyone unnamed (`UnnamedIdentities`). `DocumentHub` and
   `DocumentHubBuilder` have a sixth and a fifth type parameter for the identities, with a
   default.
+- People leave a shared document (feature `hub`). When a connection closes a document, is
+  `lost` or is ended by the hub, the others who have the document open are sent its presence
+  with the state `null`, as Yjs's awareness marks a client that left, at once; a presence the
+  hub still held of it is never sent. A connection that sent neither a presence nor an update
+  for a document in 30 seconds of the hub's clock is taken away the same way by
+  `DocumentHub::tick`, and is shown again with its next presence. A connection cannot change or
+  remove the presence of another, also not of one that went silent. A connection that opens a
+  document again keeps its presence.
+- `DocumentHub::recheck(document)` (feature `hub`), for an app to call after access to a
+  document changed: the hub asks the gate's `open` again for everyone who has the document
+  open. A connection that may no longer read is sent the new push `document.closed`
+  (`ServerPush::Closed`), gets no further update or presence and leaves the others' presence;
+  its later messages for the document are answered `closed`. One that may only read stays and
+  its updates are refused. A gate that fails counts as no access and is logged as an error.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An
