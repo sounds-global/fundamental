@@ -1,22 +1,27 @@
 //! What the hub tests share: a hub on a store that counts its loads and fails when told to, a
-//! gate that knows a few names, and a client with an editor of its own.
+//! gate that knows a few names and remembers what it was asked, identities by name, and a
+//! client with an editor of its own.
 
 #![allow(dead_code, reason = "shared by test binaries that each use a part")]
 
 use fundamental_core::{AnyError, Identifier as _};
 use fundamental_yrs::hub::{
     DocumentAccess, DocumentConnection as _, DocumentGate, DocumentHub, DocumentHubBuilder,
-    HandSetClock, LocalDocumentBus, MemoryConnection,
+    DocumentIdentities, HandSetClock, LocalDocumentBus, MemoryConnection, PresenceIdentity,
 };
 use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ServerMessage, ServerPush};
 use fundamental_yrs::{
     DocumentId, DocumentStore, MemoryDocumentStore, SharedDocument, StoreError, StoredDocument,
 };
+use serde_json::{Value, from_str};
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as Guarded, PoisonError};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
+use yrs::block::ClientID;
+use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
@@ -25,8 +30,19 @@ use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
 const LIMIT: usize = 1 << 20;
 
 pub type Connection = MemoryConnection<&'static str>;
-pub type Hub = DocumentHub<CountingStore, NamedGate, HandSetClock, Connection>;
-pub type HubBuilder = DocumentHubBuilder<CountingStore, NamedGate, HandSetClock>;
+pub type Hub = DocumentHub<
+    CountingStore,
+    NamedGate,
+    HandSetClock,
+    Connection,
+    LocalDocumentBus,
+    NamedIdentities,
+>;
+pub type HubBuilder =
+    DocumentHubBuilder<CountingStore, NamedGate, HandSetClock, LocalDocumentBus, NamedIdentities>;
+
+/// The states of one presence push: each Yjs client with what it shows, lowest client first.
+pub type Shown = Vec<(u64, Value)>;
 
 pub fn document(number: u128) -> DocumentId {
     DocumentId::from_inner(Uuid::from_u128(number))
@@ -44,9 +60,25 @@ pub fn hub_with_limit(bytes: usize) -> (Hub, CountingStore) {
 
 /// A hub whose builder `bounds` had a say in, and its store.
 pub fn hub_built(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore) {
-    let store = CountingStore::default();
-    let builder = DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new());
-    (bounds(builder).build(), store)
+    let (hub, store, _gate) = gated_hub(bounds);
+    (hub, store)
+}
+
+/// A hub whose builder `bounds` had a say in, its store and its gate.
+pub fn gated_hub(bounds: impl FnOnce(HubBuilder) -> HubBuilder) -> (Hub, CountingStore, NamedGate) {
+    let (store, gate) = (CountingStore::default(), NamedGate::default());
+    let builder = DocumentHubBuilder::new(store.clone(), gate.clone(), HandSetClock::new())
+        .identities(NamedIdentities);
+    (bounds(builder).build(), store, gate)
+}
+
+/// A hub, its store and the clock it reads.
+pub fn timed_hub() -> (Hub, CountingStore, HandSetClock) {
+    let (store, clock) = (CountingStore::default(), HandSetClock::new());
+    let hub = DocumentHubBuilder::new(store.clone(), NamedGate::default(), clock.clone())
+        .identities(NamedIdentities)
+        .build();
+    (hub, store, clock)
 }
 
 /// Two hubs on one store and one bus, and that store.
@@ -54,8 +86,9 @@ pub fn two_hubs() -> (Hub, Hub, CountingStore) {
     let store = CountingStore::default();
     let bus = LocalDocumentBus::new();
     let hub = |bus| {
-        DocumentHubBuilder::new(store.clone(), NamedGate, HandSetClock::new())
+        DocumentHubBuilder::new(store.clone(), NamedGate::default(), HandSetClock::new())
             .bus(bus)
+            .identities(NamedIdentities)
             .build()
     };
     let (first, second) = (hub(bus.join()), hub(bus));
@@ -127,8 +160,47 @@ impl DocumentStore for CountingStore {
 }
 
 /// Keeps `stranger` out, lets `reader` read, and lets everyone else write; nothing `muted`
-/// writes gets through. It fails when `unknown` opens and when `unchecked` writes.
-pub struct NamedGate;
+/// writes gets through. It fails when `unknown` opens and when `unchecked` writes. `set`
+/// changes its answer for one name, and `asked` is what it saw of every update.
+#[derive(Clone, Default)]
+pub struct NamedGate {
+    told: Arc<Guarded<HashMap<&'static str, DocumentAccess>>>,
+    asked: Arc<Guarded<Vec<(String, String)>>>,
+}
+
+impl NamedGate {
+    /// From now on `principal` opens with `access`, and its updates pass only when that writes.
+    pub fn set(&self, principal: &'static str, access: DocumentAccess) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(principal, access);
+    }
+
+    /// From now on `principal` is answered as before anything was `set` for it.
+    pub fn unset(&self, principal: &'static str) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(principal);
+    }
+
+    /// The text before and after each update the update rule was asked about, oldest first.
+    pub fn asked(&self) -> Vec<(String, String)> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn told(&self, principal: &str) -> Option<DocumentAccess> {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(principal)
+            .copied()
+    }
+}
 
 impl DocumentGate for NamedGate {
     type Principal = &'static str;
@@ -138,6 +210,9 @@ impl DocumentGate for NamedGate {
         principal: &&'static str,
         _document: DocumentId,
     ) -> Result<DocumentAccess, AnyError> {
+        if let Some(access) = self.told(principal) {
+            return Ok(access);
+        }
         Ok(match *principal {
             "unknown" => return Err(out_of_reach()),
             "stranger" => DocumentAccess::No,
@@ -150,13 +225,34 @@ impl DocumentGate for NamedGate {
         &self,
         principal: &&'static str,
         _document: DocumentId,
-        _before: &SharedDocument,
-        _after: &SharedDocument,
+        before: &SharedDocument,
+        after: &SharedDocument,
     ) -> Result<bool, AnyError> {
+        let seen = (text_of(&before.snapshot()), text_of(&after.snapshot()));
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(seen);
         if *principal == "unchecked" {
             return Err(out_of_reach());
         }
-        Ok(*principal != "muted")
+        Ok(self
+            .told(principal)
+            .map_or(*principal != "muted", DocumentAccess::writes))
+    }
+}
+
+/// Shows a principal under its name: `ada` has the id `id-of-ada` and the colour
+/// `colour-of-ada`.
+pub struct NamedIdentities;
+
+impl DocumentIdentities<&'static str> for NamedIdentities {
+    async fn identity(&self, principal: &&'static str) -> Result<PresenceIdentity, AnyError> {
+        Ok(PresenceIdentity::new(
+            format!("id-of-{principal}"),
+            *principal,
+            format!("colour-of-{principal}"),
+        ))
     }
 }
 
@@ -164,8 +260,12 @@ impl DocumentGate for NamedGate {
 /// connection to a hub.
 pub struct Client {
     editor: Doc,
+    writer: u64,
     connection: Arc<Connection>,
     requests: u64,
+    presence_clock: u32,
+    shown: Vec<Shown>,
+    closed_out: Vec<DocumentId>,
 }
 
 impl Client {
@@ -179,8 +279,12 @@ impl Client {
     pub fn with_queue(principal: Option<&'static str>, writer: u64, capacity: usize) -> Self {
         Self {
             editor: Doc::with_client_id(writer),
+            writer,
             connection: Arc::new(MemoryConnection::new(principal, capacity)),
             requests: 0,
+            presence_clock: 0,
+            shown: Vec::new(),
+            closed_out: Vec::new(),
         }
     }
 
@@ -241,6 +345,24 @@ impl Client {
         self.editor.transact().encode_state_as_update_v1(&before)
     }
 
+    /// Deletes all of the editor's text and returns the update it makes.
+    pub fn erased(&self) -> Vec<u8> {
+        let before = self.editor.transact().state_vector();
+        let body = self.editor.get_or_insert_text("body");
+        {
+            let mut txn = self.editor.transact_mut();
+            let end = body.len(&txn);
+            body.remove_range(&mut txn, 0, end);
+        }
+        self.editor.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// What the editor holds that a document at `state_vector` lacks, as one update.
+    pub fn since(&self, state_vector: &[u8]) -> Vec<u8> {
+        let theirs = StateVector::decode_v1(state_vector).expect("a state vector");
+        self.editor.transact().encode_state_as_update_v1(&theirs)
+    }
+
     /// Sends `update` for `document` and returns the hub's answer.
     pub async fn update(
         &mut self,
@@ -272,8 +394,54 @@ impl Client {
         .await
     }
 
+    /// Shows `state` on `document` as the editor's own Yjs client, as an editor's awareness
+    /// does, and returns the hub's answer.
+    pub async fn show(&mut self, hub: &Hub, document: DocumentId, state: &Value) -> ServerMessage {
+        self.show_as(hub, document, self.writer, state).await
+    }
+
+    /// Shows `state` on `document` as the Yjs client `client`.
+    pub async fn show_as(
+        &mut self,
+        hub: &Hub,
+        document: DocumentId,
+        client: u64,
+        state: &Value,
+    ) -> ServerMessage {
+        self.presence_clock += 1;
+        let entry = AwarenessUpdateEntry {
+            clock: self.presence_clock,
+            json: state.to_string().into(),
+        };
+        let update = AwarenessUpdate {
+            clients: HashMap::from([(ClientID::new(client), entry)]),
+        };
+        let presence = EncodedBytes::encode(&update.encode_v1());
+        self.ask(hub, |request_id| ClientMessage::Presence {
+            request_id,
+            document,
+            presence,
+        })
+        .await
+    }
+
+    /// Every presence push the client was sent since it was last asked, oldest first; the
+    /// updates that wait on the connection are applied.
+    pub fn presences(&mut self) -> Vec<Shown> {
+        self.catch_up();
+        std::mem::take(&mut self.shown)
+    }
+
+    /// The documents the hub closed for the client since it was last asked, oldest first; the
+    /// updates that wait on the connection are applied.
+    pub fn closed_out(&mut self) -> Vec<DocumentId> {
+        self.catch_up();
+        std::mem::take(&mut self.closed_out)
+    }
+
     /// Applies every update of others that waits on the connection, and says which documents
-    /// they were for.
+    /// they were for; the presence of others is kept for `presences`, and what the hub closed
+    /// for `closed_out`.
     pub fn catch_up(&mut self) -> Vec<DocumentId> {
         let mut documents = Vec::new();
         while let Some(message) = self.connection.received() {
@@ -282,10 +450,27 @@ impl Client {
                     self.apply(&update.decode(LIMIT).expect("base64"));
                     documents.push(document);
                 }
+                ServerMessage::Push(ServerPush::Presence { presence, .. }) => self.note(&presence),
+                ServerMessage::Push(ServerPush::Closed { document }) => {
+                    self.closed_out.push(document);
+                }
                 other => panic!("an answer nobody asked for: {other:?}"),
             }
         }
         documents
+    }
+
+    /// Keeps a presence push as an editor's awareness reads it.
+    fn note(&mut self, presence: &EncodedBytes) {
+        let bytes = presence.decode(LIMIT).expect("base64");
+        let update = AwarenessUpdate::decode_v1(&bytes).expect("an awareness update");
+        let mut shown: Shown = update
+            .clients
+            .iter()
+            .map(|(client, entry)| (client.get(), from_str(&entry.json).expect("json")))
+            .collect();
+        shown.sort_by_key(|(client, _)| *client);
+        self.shown.push(shown);
     }
 
     /// Applies an update to the editor, as if it had been received.
@@ -325,6 +510,10 @@ impl Client {
             match self.connection.received().expect("an answer") {
                 ServerMessage::Push(ServerPush::Update { update, .. }) => {
                     self.apply(&update.decode(LIMIT).expect("base64"));
+                }
+                ServerMessage::Push(ServerPush::Presence { presence, .. }) => self.note(&presence),
+                ServerMessage::Push(ServerPush::Closed { document }) => {
+                    self.closed_out.push(document);
                 }
                 answer => return answer,
             }

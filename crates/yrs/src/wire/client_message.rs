@@ -38,6 +38,16 @@ pub enum ClientMessage {
         /// The document to leave.
         document: DocumentId,
     },
+    /// Show the others on a document where the client is: its cursor or selection.
+    #[serde(rename = "document.presence")]
+    Presence {
+        /// The sender's own number for this request.
+        request_id: u64,
+        /// The document the client is on.
+        document: DocumentId,
+        /// The client's own state in Yjs's awareness encoding.
+        presence: EncodedBytes,
+    },
 }
 
 impl ClientMessage {
@@ -47,7 +57,8 @@ impl ClientMessage {
         match self {
             Self::Open { request_id, .. }
             | Self::Update { request_id, .. }
-            | Self::Close { request_id, .. } => *request_id,
+            | Self::Close { request_id, .. }
+            | Self::Presence { request_id, .. } => *request_id,
         }
     }
 
@@ -57,7 +68,8 @@ impl ClientMessage {
         match self {
             Self::Open { document, .. }
             | Self::Update { document, .. }
-            | Self::Close { document, .. } => *document,
+            | Self::Close { document, .. }
+            | Self::Presence { document, .. } => *document,
         }
     }
 }
@@ -76,7 +88,7 @@ mod tests {
         DocumentId::from_inner(Uuid::from_u128(7))
     }
 
-    fn each_kind() -> [(ClientMessage, &'static str); 3] {
+    fn each_kind() -> [(ClientMessage, &'static str); 4] {
         let (request_id, document) = (41, document());
         [
             (
@@ -101,6 +113,14 @@ mod tests {
                     document,
                 },
                 "document.close",
+            ),
+            (
+                ClientMessage::Presence {
+                    request_id,
+                    document,
+                    presence: EncodedBytes::encode(&[0]),
+                },
+                "document.presence",
             ),
         ]
     }
@@ -152,6 +172,16 @@ mod tests {
         let read = from_value::<ClientMessage>(json!({
             "action": "document.close",
             "data": { "document": "00000000-0000-0000-0000-000000000007" },
+        }));
+
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn presence_without_its_bytes_is_not_read() {
+        let read = from_value::<ClientMessage>(json!({
+            "action": "document.presence",
+            "data": { "request_id": 1, "document": "00000000-0000-0000-0000-000000000007" },
         }));
 
         assert!(read.is_err());

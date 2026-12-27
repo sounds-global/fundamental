@@ -3,7 +3,11 @@
 use crate::hub::hub_error::HubError;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
-use crate::hub::{DocumentBus, DocumentClock, DocumentConnection, DocumentGate, LocalDocumentBus};
+use crate::hub::presence::{NOT_THE_SENDERS, Presence};
+use crate::hub::{
+    DocumentAccess, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
+    DocumentHubBuilder, DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
+};
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore, SharedDocument};
 use fundamental_core::AnyError;
@@ -17,7 +21,7 @@ use tracing::{debug, error, instrument};
 /// Keeps the people who have a document open in step: it answers an open with what the client
 /// lacks, applies each update, appends it to the store and sends it to the others.
 ///
-/// A [`DocumentHubBuilder`](crate::hub::DocumentHubBuilder) makes one. Every answer goes out
+/// A [`DocumentHubBuilder`] makes one. Every answer goes out
 /// on the connection the message came from. A hub knows a connection by
 /// the `Arc` it is handed in: hand in the same one for every message of a connection, and to
 /// [`lost`](Self::lost) once the connection has ended.
@@ -28,6 +32,14 @@ use tracing::{debug, error, instrument};
 /// Hubs on one store stay in step over a [`DocumentBus`]: each publishes what it accepted and
 /// passes on what [`relay`](Self::relay) is brought from the others. A hub built without a
 /// bus is alone on its own.
+///
+/// Presence, who is on a document and where their cursor is, goes to the document's
+/// subscribers under the identity the hub's [`DocumentIdentities`] give, and is never stored.
+/// [`tick`](Self::tick) sends what the hub held back and takes away the presence of a
+/// connection that went silent; one that left is gone for the others at once.
+///
+/// After an app changed who may read or write a document it calls
+/// [`recheck`](Self::recheck), which asks the gate again for everyone who has it open.
 ///
 /// # Example
 /// ```rust
@@ -76,31 +88,34 @@ use tracing::{debug, error, instrument};
 /// assert_eq!(status, ReplyStatus::Acknowledged);
 /// # });
 /// ```
-pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus> {
+pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities> {
     store: S,
     gate: G,
     clock: K,
     bus: B,
+    identities: I,
     limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
     connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
-impl<S, G, K, C, B> DocumentHub<S, G, K, C, B>
+impl<S, G, K, C, B, I> DocumentHub<S, G, K, C, B, I>
 where
     S: DocumentStore,
     G: DocumentGate,
     K: DocumentClock,
     C: DocumentConnection<Principal = G::Principal>,
     B: DocumentBus,
+    I: DocumentIdentities<G::Principal>,
 {
-    pub(crate) fn new(store: S, gate: G, clock: K, bus: B, limits: HubLimits) -> Self {
+    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I>) -> Self {
         Self {
-            store,
-            gate,
-            clock,
-            bus,
-            limits,
+            store: parts.store,
+            gate: parts.gate,
+            clock: parts.clock,
+            bus: parts.bus,
+            identities: parts.identities,
+            limits: parts.limits,
             documents: Mutex::default(),
             connections: Mutex::default(),
         }
@@ -120,9 +135,27 @@ where
     /// the hub's document as it was. A connection that does not take a message is ended, and
     /// holds up nobody: the others are sent theirs.
     ///
+    /// The gate's update rule is asked for every update of a connection that opened with
+    /// write access, after the update and the document it makes passed the
+    /// [`limits`](crate::hub::DocumentHubBuilder::limits); a connection that opened with read
+    /// access is refused without asking it. A client whose update was refused opens the
+    /// document again to get the hub's state.
+    ///
+    /// A presence is the sender's own state in Yjs's awareness encoding, at most
+    /// [`max_presence_bytes`](crate::hub::DocumentHubBuilder::max_presence_bytes) long. The
+    /// hub puts the identity of the connection's principal in the place of the state's `user`
+    /// and sends it to the others who have the document open, at most one in 50 milliseconds
+    /// for one connection: what comes sooner waits for [`tick`](Self::tick), and only the last
+    /// is sent. A connection that opens a document is sent everyone who is there, after its
+    /// answer. A presence of a Yjs client another connection is shown as is refused, also
+    /// when it would take that presence away. When a connection leaves a document, by a
+    /// close, by [`lost`](Self::lost) or because it took no message, the others are sent its
+    /// state as `null` at once, and what the hub still held of it is never sent.
+    ///
     /// One connection may have only so many documents open at once
     /// ([`max_open_documents`](crate::hub::DocumentHubBuilder::max_open_documents)); an open
-    /// past that is answered `closed`.
+    /// past that is answered `closed`. An open that is answered `closed` also ends what an
+    /// earlier open of that document on the connection began.
     #[instrument(
         level = "debug",
         skip_all,
@@ -178,13 +211,41 @@ where
                 self.close(connection, request_id, document).await;
                 Ok(())
             }
+            ClientMessage::Presence {
+                request_id,
+                document,
+                presence,
+            } => {
+                let theirs = Theirs {
+                    request_id,
+                    document,
+                    bytes: presence,
+                };
+                self.presence(connection, principal, theirs).await
+            }
         }
+    }
+
+    /// Opens the document for the connection. An open that fails leaves the connection without
+    /// the document, as its answer `closed` says: a subscription of an earlier open ends too.
+    #[instrument(level = "debug", skip_all)]
+    async fn open(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let document = theirs.document;
+        let opened = self.let_in(connection, principal, theirs).await;
+        if opened.is_err() && self.leave(connection, document).await {
+            debug!("the open failed and ended the connection's earlier subscription");
+        }
+        opened
     }
 
     /// Asks the gate, loads the document if nobody has it open, and subscribes the connection
     /// with the answer it is sent, so it misses no update after it.
-    #[instrument(level = "debug", skip_all)]
-    async fn open(
+    async fn let_in(
         &self,
         connection: &Arc<C>,
         principal: &G::Principal,
@@ -209,6 +270,12 @@ where
                     debug!(writes = access.writes(), "the document is open");
                 }
             });
+        if answered.is_ok()
+            && open.writes(connection).is_some()
+            && let Some(there) = open.present(connection)
+        {
+            deliver(&**connection, there);
+        }
         self.settle(connection, document, &open);
         answered
     }
@@ -228,9 +295,10 @@ where
         Ok(ServerMessage::opened(request_id, &missing, &ours))
     }
 
-    /// Tries the update on a copy, asks the gate, appends it, and only then makes the copy the
-    /// hub's document and tells the others. The document is held from the first step to the
-    /// last, so updates of one document are checked and kept one after the other.
+    /// Holds the update to the limits, tries it on a copy, holds the copy to its limit, asks
+    /// the gate, appends the update, and only then makes the copy the hub's document and tells
+    /// the others. The document is held from the first step to the last, so updates of one
+    /// document are checked and kept one after the other.
     #[instrument(level = "debug", skip_all)]
     async fn update(
         &self,
@@ -241,16 +309,24 @@ where
         let document = theirs.document;
         let mut open = self.locked(document).await.ok_or(HubError::NotOpen)?;
         let writes = open.writes(connection).ok_or(HubError::NotOpen)?;
+        let started = self.clock.now();
+        open.heard(connection, started);
         if !writes {
             return Err(HubError::Denied);
         }
-        let update = theirs.bytes.decode(self.limits.max_message_bytes)?;
-        let started = self.clock.now();
+        let limits = self.limits.document;
+        let most = limits.max_update_bytes.min(self.limits.max_message_bytes);
+        let update = theirs.bytes.decode(most)?;
         let mut after = open
             .document()
             .copy()
             .map_err(|cause| HubError::Unreadable { cause })?;
         after.apply_update(&update)?;
+        let bytes = after.snapshot().len();
+        if bytes > limits.max_document_bytes {
+            let limit = limits.max_document_bytes;
+            return Err(HubError::DocumentTooLarge { bytes, limit });
+        }
         let allowed = self
             .gate
             .update(principal, document, open.document(), &after)
@@ -281,6 +357,106 @@ where
         Ok(())
     }
 
+    /// Reads the connection's presence, stamps it with the identity of its principal and
+    /// shows it to the others on the document. Nothing goes to the store.
+    #[instrument(level = "debug", skip_all)]
+    async fn presence(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let mut open = self
+            .locked(theirs.document)
+            .await
+            .ok_or(HubError::NotOpen)?;
+        open.writes(connection).ok_or(HubError::NotOpen)?;
+        let sent = theirs.bytes.decode(self.limits.max_presence_bytes)?;
+        let known = open.identity(connection).cloned();
+        let identity = match known {
+            Some(known) => known,
+            None => self
+                .identities
+                .identity(principal)
+                .await
+                .map_err(|cause| HubError::Identity { cause })?,
+        };
+        let bytes = sent.len();
+        let not_presence = |detail| HubError::NotPresence { bytes, detail };
+        let presence = Presence::read(&sent, &identity).map_err(not_presence)?;
+        if !open.show(connection, identity, presence, self.clock.now()) {
+            return Err(not_presence(NOT_THE_SENDERS));
+        }
+        let acknowledged = ServerMessage::answer(theirs.request_id, ReplyStatus::Acknowledged);
+        deliver(&**connection, acknowledged);
+        Ok(())
+    }
+
+    /// Does what is due by the hub's clock. It sends what the hub held back: the last
+    /// presence of each connection that showed several within 50 milliseconds. And it takes
+    /// away the presence of a connection that sent neither a presence nor an update for the
+    /// document in 30 seconds: the others are sent its state as `null`, and it is shown again
+    /// with its next presence. Call it every 50 milliseconds or so, as
+    /// [`routes`](Self::routes) does.
+    #[instrument(level = "debug", skip_all)]
+    pub async fn tick(&self) {
+        let now = self.clock.now();
+        let held: Vec<_> = self
+            .documents()
+            .iter()
+            .map(|(document, held)| (*document, Arc::clone(held)))
+            .collect();
+        for (document, held) in held {
+            if let Some(mut open) = self.current(document, held).await {
+                open.end_silent(now);
+                open.show_held(now);
+            }
+        }
+    }
+
+    /// Asks the gate's `open` again for every connection that has `document` open. Call it
+    /// after access to the document changed.
+    ///
+    /// A connection that may no longer read is closed out of the document: it is sent the
+    /// push `document.closed` and nothing more about the document, and its presence is gone
+    /// for the others. One that may only read stays, and its updates are refused from then
+    /// on. A connection without a principal and one the gate fails for count as without
+    /// access; the failure is logged as an error. Nothing happens when nobody has the
+    /// document open here.
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    pub async fn recheck(&self, document: DocumentId) {
+        let Some(mut open) = self.locked(document).await else {
+            debug!("nobody has the document open here");
+            return;
+        };
+        for connection in open.connections() {
+            let access = self.access(&connection, document).await;
+            if !access.writes() {
+                open.read_only(&connection);
+            }
+            if access.reads() || !open.unsubscribe(&connection) {
+                continue;
+            }
+            debug!("a connection that may no longer read is closed out of the document");
+            let closed = ServerPush::Closed { document };
+            deliver(&*connection, ServerMessage::Push(closed));
+            self.settle(&connection, document, &open);
+        }
+    }
+
+    /// What the gate now lets `connection` do with `document`: nothing when the connection
+    /// has no principal or the gate fails.
+    async fn access(&self, connection: &Arc<C>, document: DocumentId) -> DocumentAccess {
+        let Some(principal) = connection.principal() else {
+            return DocumentAccess::No;
+        };
+        let asked = self.gate.open(principal, document).await;
+        asked.unwrap_or_else(|cause| {
+            refused(&HubError::Gate { cause }, ReplyStatus::Closed);
+            DocumentAccess::No
+        })
+    }
+
     /// Ends the connection's subscription; leaving a document that is not open is no error.
     #[instrument(level = "debug", skip_all)]
     async fn close(&self, connection: &Arc<C>, request_id: u64, document: DocumentId) {
@@ -290,8 +466,9 @@ where
         deliver(&**connection, acknowledged);
     }
 
-    /// Leaves every document `connection` has open. Call it once the connection has ended,
-    /// however it ended: until then the hub keeps the connection and its documents.
+    /// Leaves every document `connection` has open, where its presence is gone for the others
+    /// at once. Call it once the connection has ended, however it ended: until then the hub
+    /// keeps the connection and its documents.
     #[instrument(level = "debug", skip_all)]
     pub async fn lost(&self, connection: &Arc<C>) {
         let opened = self.connections().remove(&address(connection));

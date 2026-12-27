@@ -1,6 +1,6 @@
 //! [`SharedDocument`]: one text several people edit at once.
 
-use crate::{DocumentError, DocumentId, update_shape};
+use crate::{DocumentCursor, DocumentError, DocumentId, update_shape};
 use std::fmt;
 use std::panic::catch_unwind;
 use tracing::{instrument, warn};
@@ -8,7 +8,7 @@ use yrs::encoding::read::Error as ReadError;
 use yrs::error::UpdateError;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
-use yrs::{Doc, ReadTxn, StateVector, Transact, Update};
+use yrs::{Assoc, Doc, IndexedSequence, ReadTxn, StateVector, Transact, Update};
 
 /// A Yjs document with an id. It changes only by applying encoded updates, and its `Debug`
 /// shows the id alone, never what is written in it.
@@ -131,6 +131,30 @@ impl SharedDocument {
             .encode_state_as_update_v1(&StateVector::default())
     }
 
+    /// A cursor before the character at `index` of the text named `text`, or at its end when
+    /// `index` is the text's length. The index counts the bytes of the text as UTF-8.
+    /// `None` when the document has no such text or the text is shorter.
+    #[must_use]
+    #[instrument(level = "debug", skip_all, fields(document = %self.id, index))]
+    pub fn cursor(&self, text: &str, index: u32) -> Option<DocumentCursor> {
+        let txn = self.doc.transact();
+        let place = txn
+            .get_text(text)?
+            .sticky_index(&txn, index, Assoc::After)?;
+        Some(DocumentCursor { place })
+    }
+
+    /// Where `cursor` is now: the index of its character in its text, counted as
+    /// [`cursor`](Self::cursor) counts. It follows the character through what others typed
+    /// and deleted before it, and stands where the character was once that is deleted.
+    /// `None` when the document does not hold what the cursor was made from.
+    #[must_use]
+    #[instrument(level = "debug", skip_all, fields(document = %self.id))]
+    pub fn index_of(&self, cursor: &DocumentCursor) -> Option<u32> {
+        let offset = cursor.place.get_offset(&self.doc.transact())?;
+        Some(offset.index)
+    }
+
     /// A copy that changes on its own: an update applied to it leaves this document as it
     /// was, so an update can be tried on the copy first.
     ///
@@ -155,7 +179,7 @@ impl fmt::Debug for SharedDocument {
 /// yrs is known to panic on; catching a panic here covers what is not known, where panics
 /// unwind.
 #[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
-fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
+pub(crate) fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
     let Ok(read) = catch_unwind(|| T::decode_v1(bytes)) else {
         warn!("the decoder panicked; the bytes are refused");
         return Err("the decoder gave up on the bytes");
@@ -175,7 +199,7 @@ fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::SharedDocument;
-    use crate::{DocumentError, DocumentId};
+    use crate::{DocumentCursor, DocumentError, DocumentId};
     use fundamental_core::{Error as _, Identifier as _};
     use proptest::prelude::*;
     use std::collections::HashMap;
@@ -343,6 +367,9 @@ mod tests {
                 assert_eq!(document.snapshot(), before, "{} bytes", input.len());
             }
             let _ = document.update_since(input);
+            if let Ok(cursor) = DocumentCursor::from_bytes(input) {
+                let _ = document.index_of(&cursor);
+            }
             let _ = SharedDocument::from_snapshot(id(), input);
         }
     }

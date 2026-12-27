@@ -4,7 +4,9 @@
 //! feature `fake` stand in for a socket and the time in tests.
 //!
 //! [`DocumentHub::routes`] mounts a hub on a `WsRouter` of `fundamental_ws`, where a socket is
-//! a [`WsConnection`], and a [`DocumentBus`] keeps the hubs on one store in step.
+//! a [`WsConnection`], and a [`DocumentBus`] keeps the hubs on one store in step. Presence, who
+//! is on a document and where, goes to its subscribers under the [`PresenceIdentity`] the
+//! app's [`DocumentIdentities`] give.
 
 mod document_access;
 mod document_bus;
@@ -13,6 +15,8 @@ mod document_connection;
 mod document_gate;
 mod document_hub;
 mod document_hub_builder;
+mod document_identities;
+mod document_limits;
 #[cfg(feature = "fake")]
 mod hand_set_clock;
 mod hub_error;
@@ -21,6 +25,9 @@ mod local_document_bus;
 #[cfg(feature = "fake")]
 mod memory_connection;
 mod open_document;
+mod presence;
+mod presence_identity;
+mod unnamed_identities;
 mod ws_connection;
 mod ws_routes;
 
@@ -31,9 +38,13 @@ pub use document_connection::{ConnectionError, DocumentConnection};
 pub use document_gate::DocumentGate;
 pub use document_hub::DocumentHub;
 pub use document_hub_builder::DocumentHubBuilder;
+pub use document_identities::DocumentIdentities;
+pub use document_limits::DocumentLimits;
 #[cfg(feature = "fake")]
 pub use hand_set_clock::HandSetClock;
 pub use local_document_bus::LocalDocumentBus;
 #[cfg(feature = "fake")]
 pub use memory_connection::MemoryConnection;
+pub use presence_identity::PresenceIdentity;
+pub use unnamed_identities::UnnamedIdentities;
 pub use ws_connection::WsConnection;

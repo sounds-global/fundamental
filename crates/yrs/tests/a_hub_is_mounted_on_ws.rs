@@ -1,5 +1,6 @@
 //! A hub mounted on a real `WsServer`: each socket is one connection to the hub, a socket that
-//! ends is lost to it, and a handler dropped with its socket does not stop the hub halfway.
+//! ends is lost to it and gone for the others, and a handler dropped with its socket does not
+//! stop the hub halfway.
 
 mod support;
 
@@ -158,6 +159,15 @@ fn update(request_id: u64, update: &[u8]) -> ClientMessage {
     }
 }
 
+/// The state `{}` of the Yjs client 1 at clock 1, as an editor's awareness sends it.
+fn presence(request_id: u64) -> ClientMessage {
+    ClientMessage::Presence {
+        request_id,
+        document: document(7),
+        presence: EncodedBytes::encode(&[1, 1, 1, 2, b'{', b'}']),
+    }
+}
+
 fn close_of(number: u128, request_id: u64) -> ClientMessage {
     ClientMessage::Close {
         request_id,
@@ -273,6 +283,30 @@ async fn a_socket_that_ends_is_lost_to_the_hub_and_its_documents_leave_memory() 
     ada.close(None).await.expect("closed");
 
     served.document_left_memory(&mut grace, 7).await;
+}
+
+#[tokio::test]
+async fn a_socket_that_ends_leaves_the_others_presence() {
+    let served = served(config()).await;
+    let (mut ada, mut grace) = (served.socket("ada").await, served.socket("grace").await);
+    ask(&mut ada, &open(1)).await;
+    ask(&mut grace, &open(1)).await;
+    ask(&mut ada, &presence(2)).await;
+    let ServerMessage::Push(ServerPush::Presence { .. }) = received(&mut grace).await else {
+        panic!("grace is shown ada");
+    };
+
+    ada.close(None).await.expect("closed");
+
+    let ServerMessage::Push(ServerPush::Presence { presence, .. }) = received(&mut grace).await
+    else {
+        panic!("grace is told ada left");
+    };
+    // The Yjs client 1 at clock 1 with the state `null`.
+    assert_eq!(
+        presence.decode(64).expect("base64"),
+        [1, 1, 1, 4, b'n', b'u', b'l', b'l']
+    );
 }
 
 #[tokio::test]

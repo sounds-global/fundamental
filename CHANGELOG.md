@@ -21,6 +21,12 @@ The first public release.
   costs time and memory in proportion to their length: a count the bytes cannot hold, a client
   id over 53 bits and a clock past 32 bits are refused before `yrs` decodes anything, in the
   browser too, where a panic cannot be caught.
+- `fundamental_yrs::DocumentCursor`: a cursor, or one end of a selection, that moves with the
+  text. `SharedDocument::cursor(text, index)` makes one before the character at an index of a
+  named text, `to_bytes` and `DocumentCursor::from_bytes` carry it between people in Yjs's
+  encoding of a relative position, and `SharedDocument::index_of` says where it is now: at
+  the same character after others typed or deleted before it. Bytes that are not a cursor
+  are refused as `DocumentError::NotACursor` (`YRS_020`), checked before `yrs` decodes them.
 - `fundamental_yrs::DocumentStore`, the port an app's own tables implement to keep shared
   documents: `append` adds an update to a document's log and answers its sequence number,
   which rises from 1 with no gap also when callers append at once; `put_snapshot` keeps a
@@ -67,6 +73,47 @@ The first public release.
   disconnected, the others are still sent the update, and it may connect and open again. One
   connection may have `max_open_documents` documents open at once (64 unless set); an open
   past that is answered `closed` (`YRS_016`).
+- `fundamental_yrs::hub::DocumentLimits`, set with `DocumentHubBuilder::limits`: the most
+  bytes one update may hold (`max_update_bytes`, 1 MiB unless set) and the most the document's
+  snapshot may hold once the update is applied (`max_document_bytes`, 16 MiB unless set,
+  `YRS_017`). A hub checks an update in this order: its size, decoding, applying it to a copy,
+  the size of the copy, the gate, the store; so an update over a limit, or one whose few bytes
+  declare more than they hold, is refused before the gate is asked. The gate's `update` is
+  asked for every update of a writer, never once for a connection, and a client whose update
+  was refused opens the document again to get the hub's state and go on. An open that is
+  answered `closed` ends the subscription an earlier open of that document began on the
+  connection, which before went on receiving updates.
+- Presence on a shared document (feature `hub`): who is there and where their cursor is, in
+  Yjs's awareness encoding. A client sends its own state as `document.presence`
+  (`ClientMessage::Presence`), and the others who have the document open receive it as the
+  push `document.presence` (`ServerPush::Presence`); `DocumentHub::routes` has the route. The
+  hub puts a `PresenceIdentity` (id, name, colour) in the place of the state's `user`: the one
+  the app's `DocumentIdentities`, set with `DocumentHubBuilder::identities`, give for the
+  connection's principal, so a client that sends another person's name is shown under its
+  own. A connection that opens a document is sent everyone who is there. Presence is never
+  stored. The presences of one connection are joined: the others are sent at most one in 50
+  milliseconds of the hub's clock, and `DocumentHub::tick`, which the routes call, sends the
+  last one that waited. A presence longer than `max_presence_bytes` (4096 unless set), one
+  that is not a single state (`YRS_018`), and one of a Yjs client another connection is shown
+  as are refused; its bytes are read without reserving for a count they declare. When the
+  identities fail the presence is refused and logged as an error (`YRS_019`). A hub without
+  identities shows everyone unnamed (`UnnamedIdentities`). `DocumentHub` and
+  `DocumentHubBuilder` have a sixth and a fifth type parameter for the identities, with a
+  default.
+- People leave a shared document (feature `hub`). When a connection closes a document, is
+  `lost` or is ended by the hub, the others who have the document open are sent its presence
+  with the state `null`, as Yjs's awareness marks a client that left, at once; a presence the
+  hub still held of it is never sent. A connection that sent neither a presence nor an update
+  for a document in 30 seconds of the hub's clock is taken away the same way by
+  `DocumentHub::tick`, and is shown again with its next presence. A connection cannot change or
+  remove the presence of another, also not of one that went silent. A connection that opens a
+  document again keeps its presence.
+- `DocumentHub::recheck(document)` (feature `hub`), for an app to call after access to a
+  document changed: the hub asks the gate's `open` again for everyone who has the document
+  open. A connection that may no longer read is sent the new push `document.closed`
+  (`ServerPush::Closed`), gets no further update or presence and leaves the others' presence;
+  its later messages for the document are answered `closed`. One that may only read stays and
+  its updates are refused. A gate that fails counts as no access and is logged as an error.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

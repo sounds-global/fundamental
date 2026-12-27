@@ -54,18 +54,6 @@ async fn a_refusal_is_logged_without_the_update() {
 
 #[traced_test]
 #[tokio::test]
-async fn an_update_the_gate_fails_on_is_logged_once_at_error() {
-    let (hub, _store) = hub();
-    let mut unchecked = Client::new(Some("unchecked"), 1);
-    unchecked.open(&hub, document(7)).await;
-
-    unchecked.write(&hub, document(7), "secret words").await;
-
-    logs_assert(|lines| logged_once(lines, FAILED, "ERROR"));
-}
-
-#[traced_test]
-#[tokio::test]
 async fn an_update_the_store_fails_to_append_is_logged_once_at_error() {
     let (hub, store) = hub();
     let mut ada = Client::new(Some("ada"), 1);

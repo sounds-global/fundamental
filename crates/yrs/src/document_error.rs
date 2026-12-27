@@ -53,6 +53,20 @@ pub enum DocumentError {
         /// What was wrong with them, never the bytes.
         detail: &'static str,
     },
+
+    /// The bytes do not decode as a cursor.
+    #[error(
+        code = "YRS_020",
+        message = "This cursor could not be read",
+        developer_message = "{bytes} bytes are not a cursor: {detail}",
+        status = 400
+    )]
+    NotACursor {
+        /// How many bytes were handed in.
+        bytes: usize,
+        /// What was wrong with them, never the bytes.
+        detail: &'static str,
+    },
 }
 
 #[cfg(test)]
@@ -75,6 +89,7 @@ mod tests {
                 "YRS_002",
             ),
             (DocumentError::NotAStateVector { bytes, detail }, "YRS_003"),
+            (DocumentError::NotACursor { bytes, detail }, "YRS_020"),
         ];
         for (error, code) in cases {
             assert_eq!(error.error_code(), code);

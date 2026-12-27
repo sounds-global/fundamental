@@ -85,6 +85,47 @@ pub(crate) enum HubError {
         /// The most documents one connection may have open.
         limit: usize,
     },
+
+    /// The update would make the document larger than a document may be.
+    #[error(
+        code = "YRS_017",
+        message = "This change makes the document too large",
+        developer_message = "the document would hold {bytes} bytes, more than the {limit} allowed",
+        status = 413
+    )]
+    DocumentTooLarge {
+        /// How long the document's snapshot would be with the update applied.
+        bytes: usize,
+        /// The most bytes a document may hold.
+        limit: usize,
+    },
+
+    /// The client's presence is not one awareness state of its own.
+    #[error(
+        code = "YRS_018",
+        message = "This cursor could not be read",
+        developer_message = "{bytes} bytes are not the sender's presence: {detail}",
+        status = 400
+    )]
+    NotPresence {
+        /// How many bytes were sent.
+        bytes: usize,
+        /// What was wrong with them, never a byte of them.
+        detail: &'static str,
+    },
+
+    /// The app could not say who the principal is shown as.
+    #[error(
+        code = "YRS_019",
+        message = "Your cursor could not be shown",
+        developer_message = "the identities failed",
+        status = 500
+    )]
+    Identity {
+        /// What the app's identities said.
+        #[source]
+        cause: AnyError,
+    },
 }
 
 impl HubError {
@@ -97,7 +138,7 @@ impl HubError {
     pub(crate) fn is_fault(&self) -> bool {
         matches!(
             self,
-            Self::Gate { .. } | Self::Store(_) | Self::Unreadable { .. }
+            Self::Gate { .. } | Self::Store(_) | Self::Unreadable { .. } | Self::Identity { .. }
         )
     }
 }
@@ -132,6 +173,26 @@ mod tests {
                 500,
             ),
             (HubError::TooManyOpen { limit: 2 }, "YRS_016", 429),
+            (
+                HubError::DocumentTooLarge { bytes: 3, limit: 2 },
+                "YRS_017",
+                413,
+            ),
+            (
+                HubError::NotPresence {
+                    bytes: 1,
+                    detail: "x",
+                },
+                "YRS_018",
+                400,
+            ),
+            (
+                HubError::Identity {
+                    cause: AnyError::new(HubError::Denied),
+                },
+                "YRS_019",
+                500,
+            ),
         ];
         for (error, code, status) in cases {
             assert_eq!(error.error_code(), code);
@@ -190,9 +251,12 @@ mod tests {
             HubError::from(StoreError::SnapshotAhead { up_to: 2, last: 1 }),
             HubError::Denied,
             HubError::NotOpen,
+            HubError::Identity {
+                cause: AnyError::new(HubError::Denied),
+            },
         ]
         .map(|error| error.is_fault());
 
-        assert_eq!(faults, [true, true, false, false]);
+        assert_eq!(faults, [true, true, false, false, true]);
     }
 }

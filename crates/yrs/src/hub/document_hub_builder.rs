@@ -3,17 +3,19 @@
 use crate::DocumentStore;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::{
-    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, LocalDocumentBus,
+    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, DocumentIdentities,
+    DocumentLimits, LocalDocumentBus, UnnamedIdentities,
 };
 
 /// Builds a [`DocumentHub`] from its store, its gate and its clock.
 #[must_use]
-pub struct DocumentHubBuilder<S, G, K, B = LocalDocumentBus> {
-    store: S,
-    gate: G,
-    clock: K,
-    bus: B,
-    limits: HubLimits,
+pub struct DocumentHubBuilder<S, G, K, B = LocalDocumentBus, I = UnnamedIdentities> {
+    pub(crate) store: S,
+    pub(crate) gate: G,
+    pub(crate) clock: K,
+    pub(crate) bus: B,
+    pub(crate) identities: I,
+    pub(crate) limits: HubLimits,
 }
 
 impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, G, K> {
@@ -25,28 +27,54 @@ impl<S: DocumentStore, G: DocumentGate, K: DocumentClock> DocumentHubBuilder<S, 
             gate,
             clock,
             bus: LocalDocumentBus::new(),
+            identities: UnnamedIdentities,
             limits: HubLimits::default(),
         }
     }
 }
 
-impl<S, G, K, B> DocumentHubBuilder<S, G, K, B>
+impl<S, G, K, B, I> DocumentHubBuilder<S, G, K, B, I>
 where
     S: DocumentStore,
     G: DocumentGate,
     K: DocumentClock,
     B: DocumentBus,
+    I: DocumentIdentities<G::Principal>,
 {
     /// The hub's end of the bus that carries accepted updates between the hubs on one store;
     /// unless set, the hub is alone on a bus of its own.
-    pub fn bus<Other: DocumentBus>(self, bus: Other) -> DocumentHubBuilder<S, G, K, Other> {
+    pub fn bus<Other: DocumentBus>(self, bus: Other) -> DocumentHubBuilder<S, G, K, Other, I> {
         DocumentHubBuilder {
             store: self.store,
             gate: self.gate,
             clock: self.clock,
             bus,
+            identities: self.identities,
             limits: self.limits,
         }
+    }
+
+    /// Who the app says a principal is shown as to the others on a document; unless set,
+    /// everyone is shown with an empty id, name and colour.
+    pub fn identities<Other>(self, identities: Other) -> DocumentHubBuilder<S, G, K, B, Other>
+    where
+        Other: DocumentIdentities<G::Principal>,
+    {
+        DocumentHubBuilder {
+            store: self.store,
+            gate: self.gate,
+            clock: self.clock,
+            bus: self.bus,
+            identities,
+            limits: self.limits,
+        }
+    }
+
+    /// The most bytes the presence of a client may hold, 4096 unless set; a longer one is
+    /// refused before it is decoded.
+    pub fn max_presence_bytes(mut self, bytes: usize) -> Self {
+        self.limits.max_presence_bytes = bytes;
+        self
     }
 
     /// The most bytes an update or a state vector of a client may hold, 1 MiB unless set;
@@ -64,12 +92,20 @@ where
         self
     }
 
+    /// How large an update and the document after it may be, the defaults of
+    /// [`DocumentLimits`] unless set; an update over either is answered `refused` before the
+    /// gate is asked. An update is held to `max_message_bytes` as well.
+    pub fn limits(mut self, limits: DocumentLimits) -> Self {
+        self.limits.document = limits;
+        self
+    }
+
     /// The hub, for connections of type `C`.
     #[must_use]
-    pub fn build<C>(self) -> DocumentHub<S, G, K, C, B>
+    pub fn build<C>(self) -> DocumentHub<S, G, K, C, B, I>
     where
         C: DocumentConnection<Principal = G::Principal>,
     {
-        DocumentHub::new(self.store, self.gate, self.clock, self.bus, self.limits)
+        DocumentHub::new(self)
     }
 }
