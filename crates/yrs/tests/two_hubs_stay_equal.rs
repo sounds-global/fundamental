@@ -27,6 +27,25 @@ async fn two_hubs_on_one_store_and_one_bus_keep_their_clients_equal() {
 }
 
 #[tokio::test]
+async fn an_update_the_bus_brings_while_a_document_loads_reaches_it() {
+    let (first, second, store) = two_hubs();
+    let (mut ada, mut grace) = (Client::new(Some("ada"), 1), Client::new(Some("grace"), 2));
+    ada.open(&first, document(7)).await;
+    let load = store.hold_loads().await;
+
+    // Grace's open is polled first: its load has read the log when ada's update is appended.
+    tokio::join!(grace.open(&second, document(7)), async {
+        ada.write(&first, document(7), "after the load read").await;
+        drop(load);
+        assert!(second.relay().await);
+    });
+    grace.catch_up();
+
+    assert_eq!(grace.text(), "after the load read");
+    assert_eq!(ada.state_vector(), grace.state_vector());
+}
+
+#[tokio::test]
 async fn an_update_from_the_bus_is_not_appended_to_the_store_again() {
     let (first, second, store) = two_hubs();
     let (mut ada, mut grace) = (Client::new(Some("ada"), 1), Client::new(Some("grace"), 2));

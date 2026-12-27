@@ -70,7 +70,9 @@ The first public release.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An
-  update never comes back to the hub that published it. `LocalDocumentBus` is the bus between
+  update never comes back to the hub that published it. One that comes while a hub is loading
+  the document waits for the load, so the first client to open a document on a hub misses
+  nothing another hub accepted meanwhile. `LocalDocumentBus` is the bus between
   the hubs of one process (`new` for the first end, `join` for each other hub), set with
   `DocumentHubBuilder::bus`; a hub built without one is alone on its own.
 - `DocumentHub::routes` (feature `hub`, the umbrella feature `yrs-hub`) mounts a hub on a

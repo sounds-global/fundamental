@@ -5,7 +5,7 @@ use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
 use crate::hub::{DocumentBus, DocumentClock, DocumentConnection, DocumentGate, LocalDocumentBus};
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
-use crate::{DocumentId, DocumentStore};
+use crate::{DocumentId, DocumentStore, SharedDocument};
 use fundamental_core::AnyError;
 use futures::lock::{Mutex as DocumentLock, OwnedMutexGuard};
 use std::collections::hash_map::Entry;
@@ -307,7 +307,8 @@ where
 
     /// Waits for the next update another hub on the bus accepted and sends it to the
     /// connections that have its document open on this hub; an update of a document nobody
-    /// has open here is passed over, since the store has it. Answers `false` once the bus has
+    /// has open here is passed over, since the store has it, and one that comes while the
+    /// document is loading waits for the load. Answers `false` once the bus has
     /// closed. Run it in a loop on a task of its own, as
     /// [`routes`](Self::routes) does: `while hub.relay().await {}`.
     #[instrument(level = "debug", skip_all)]
@@ -395,11 +396,14 @@ where
         }
     }
 
-    /// The document locked, loaded from the store when it is not in memory.
+    /// The document locked, loaded from the store when it is not in memory. Opens of one
+    /// document at once share one load.
     async fn loaded(&self, document: DocumentId) -> Result<Locked<C>, HubError> {
         loop {
-            let held = self.held_or_loaded(document).await?;
-            if let Some(open) = self.current(document, held).await {
+            if let Some(place) = self.placed(document) {
+                return self.filled(document, place).await;
+            }
+            if let Some(open) = self.locked(document).await {
                 return Ok(open);
             }
         }
@@ -420,12 +424,33 @@ where
             .then_some(open)
     }
 
-    /// The document as the hub holds it, loaded from the store when nobody had it open.
+    /// Holds the place of a document that is not in memory and answers it locked, from before
+    /// its load starts: an open or an update from the bus that comes meanwhile waits on it.
+    fn placed(&self, document: DocumentId) -> Option<Locked<C>> {
+        let mut documents = self.documents();
+        let Entry::Vacant(vacant) = documents.entry(document) else {
+            return None;
+        };
+        let empty = OpenDocument::new(SharedDocument::new(document));
+        let held = Arc::new(DocumentLock::new(empty));
+        let place = held.try_lock_owned();
+        vacant.insert(held);
+        place
+    }
+
+    /// Loads `document` from the store into its locked `place`. A load that fails, or is
+    /// dropped halfway, takes the place out of the hub's map before anyone waiting on it is
+    /// let in, so the empty document it held is never anyone's.
     #[instrument(level = "debug", skip_all)]
-    async fn held_or_loaded(&self, document: DocumentId) -> Result<Held<C>, HubError> {
-        if let Some(held) = self.held(document) {
-            return Ok(held);
-        }
+    async fn filled(
+        &self,
+        document: DocumentId,
+        mut place: Locked<C>,
+    ) -> Result<Locked<C>, HubError> {
+        let given_back = GivenBack {
+            documents: &self.documents,
+            document,
+        };
         let loaded = self
             .store
             .load(document)
@@ -433,13 +458,9 @@ where
             .open(document)
             .map_err(|cause| HubError::Unreadable { cause })?;
         debug!("the document is loaded from the store");
-        // Someone else may have loaded it meanwhile: theirs is the one everybody shares.
-        let held = Arc::clone(
-            self.documents()
-                .entry(document)
-                .or_insert_with(|| Arc::new(DocumentLock::new(OpenDocument::new(loaded)))),
-        );
-        Ok(held)
+        std::mem::forget(given_back);
+        place.replace(loaded);
+        Ok(place)
     }
 
     fn held(&self, document: DocumentId) -> Option<Held<C>> {
@@ -466,6 +487,22 @@ type Held<C> = Arc<DocumentLock<OpenDocument<C>>>;
 type Locked<C> = OwnedMutexGuard<OpenDocument<C>>;
 
 /// The documents one connection has open, as the hub counts them.
+/// Takes a document's place out of the hub's map when dropped: the load into it did not end.
+struct GivenBack<'a, C> {
+    documents: &'a Mutex<HashMap<DocumentId, Held<C>>>,
+    document: DocumentId,
+}
+
+impl<C> Drop for GivenBack<'_, C> {
+    fn drop(&mut self) {
+        self.documents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.document);
+        debug!("the load did not end and gave the document's place back");
+    }
+}
+
 struct Opened<C> {
     /// Kept so that no other connection gets this one's address while it is counted.
     _connection: Arc<C>,

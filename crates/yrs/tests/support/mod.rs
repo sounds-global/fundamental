@@ -73,6 +73,7 @@ pub struct CountingStore {
     inner: MemoryDocumentStore,
     loads: Arc<AtomicUsize>,
     held: Arc<Mutex<()>>,
+    held_loads: Arc<Mutex<()>>,
 }
 
 impl CountingStore {
@@ -84,6 +85,11 @@ impl CountingStore {
     /// Until what it answers is dropped, an append keeps the update and then does not return.
     pub async fn hold(&self) -> OwnedMutexGuard<()> {
         Arc::clone(&self.held).lock_owned().await
+    }
+
+    /// Until what it answers is dropped, a load reads the document and then does not return.
+    pub async fn hold_loads(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.held_loads).lock_owned().await
     }
 
     pub fn loads(&self) -> usize {
@@ -105,7 +111,9 @@ impl DocumentStore for CountingStore {
 
     async fn load(&self, document: DocumentId) -> Result<StoredDocument, StoreError> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        self.inner.load(document).await
+        let stored = self.inner.load(document).await?;
+        drop(self.held_loads.lock().await);
+        Ok(stored)
     }
 
     async fn put_snapshot(
