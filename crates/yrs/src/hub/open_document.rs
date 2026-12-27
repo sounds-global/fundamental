@@ -1,0 +1,173 @@
+//! A document a hub holds in memory, and the connections that have it open.
+
+use crate::SharedDocument;
+use crate::hub::DocumentConnection;
+use crate::wire::ServerMessage;
+use std::sync::Arc;
+use tracing::info;
+
+/// One document as a hub holds it while somebody has it open. A connection is told apart from
+/// another by the `Arc` it is held in, not by what it holds.
+pub(crate) struct OpenDocument<C> {
+    document: SharedDocument,
+    subscribers: Vec<Subscriber<C>>,
+}
+
+impl<C: DocumentConnection> OpenDocument<C> {
+    pub(crate) fn new(document: SharedDocument) -> Self {
+        Self {
+            document,
+            subscribers: Vec::new(),
+        }
+    }
+
+    pub(crate) fn document(&self) -> &SharedDocument {
+        &self.document
+    }
+
+    /// Makes `document` the hub's document: the copy that took an update whole.
+    pub(crate) fn replace(&mut self, document: SharedDocument) {
+        self.document = document;
+    }
+
+    /// Subscribes `connection`; one that opens again keeps one subscription, with the new
+    /// answer of the gate.
+    pub(crate) fn subscribe(&mut self, connection: &Arc<C>, writes: bool) {
+        self.unsubscribe(connection);
+        self.subscribers.push(Subscriber {
+            connection: Arc::clone(connection),
+            writes,
+        });
+    }
+
+    /// Whether `connection` may write, or `None` when it has not opened the document.
+    pub(crate) fn writes(&self, connection: &Arc<C>) -> Option<bool> {
+        self.subscribers
+            .iter()
+            .find(|subscriber| Arc::ptr_eq(&subscriber.connection, connection))
+            .map(|subscriber| subscriber.writes)
+    }
+
+    /// Ends the subscription of `connection`, and says whether it had one.
+    pub(crate) fn unsubscribe(&mut self, connection: &Arc<C>) -> bool {
+        let before = self.subscribers.len();
+        self.subscribers
+            .retain(|subscriber| !Arc::ptr_eq(&subscriber.connection, connection));
+        self.subscribers.len() < before
+    }
+
+    /// Sends `message` to every subscriber but `sender`; one that does not take it is ended
+    /// and loses its subscription, so it holds up nobody.
+    pub(crate) fn push_to_others(&mut self, sender: &Arc<C>, message: &ServerMessage) {
+        self.subscribers.retain(|subscriber| {
+            Arc::ptr_eq(&subscriber.connection, sender)
+                || deliver(&*subscriber.connection, message.clone())
+        });
+    }
+}
+
+/// A connection that has the document open.
+struct Subscriber<C> {
+    connection: Arc<C>,
+    writes: bool,
+}
+
+/// Sends `message` and says whether the connection took it; one that did not is ended, and
+/// may connect and open again.
+pub(crate) fn deliver<C: DocumentConnection>(connection: &C, message: ServerMessage) -> bool {
+    let Err(refusal) = connection.send(message) else {
+        return true;
+    };
+    info!(refusal = %refusal, "the connection took no message and is ended");
+    connection.disconnect();
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OpenDocument, deliver};
+    use crate::hub::MemoryConnection;
+    use crate::wire::{ReplyStatus, ServerMessage};
+    use crate::{DocumentId, SharedDocument};
+    use fundamental_core::Identifier as _;
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    type Connection = MemoryConnection<&'static str>;
+
+    fn open() -> OpenDocument<Connection> {
+        OpenDocument::new(SharedDocument::new(DocumentId::from_inner(
+            Uuid::from_u128(7),
+        )))
+    }
+
+    fn connection(capacity: usize) -> Arc<Connection> {
+        Arc::new(MemoryConnection::new(Some("ada"), capacity))
+    }
+
+    fn message() -> ServerMessage {
+        ServerMessage::answer(1, ReplyStatus::Acknowledged)
+    }
+
+    #[test]
+    fn a_connection_that_opens_again_keeps_one_subscription_with_the_new_access() {
+        let (mut open, ada, other) = (open(), connection(4), connection(4));
+        open.subscribe(&ada, true);
+
+        open.subscribe(&ada, false);
+        open.push_to_others(&other, &message());
+
+        assert_eq!(open.writes(&ada), Some(false));
+        assert_eq!(ada.received(), Some(message()));
+        assert_eq!(ada.received(), None);
+    }
+
+    #[test]
+    fn a_clone_of_a_connection_in_another_arc_is_another_subscriber() {
+        let (mut open, ada) = (open(), connection(4));
+        open.subscribe(&ada, true);
+
+        assert_eq!(open.writes(&Arc::new(Connection::clone(&ada))), None);
+    }
+
+    #[test]
+    fn a_push_goes_to_everyone_but_its_sender() {
+        let (mut open, ada, grace) = (open(), connection(4), connection(4));
+        open.subscribe(&ada, true);
+        open.subscribe(&grace, true);
+
+        open.push_to_others(&ada, &message());
+
+        assert_eq!(ada.received(), None);
+        assert_eq!(grace.received(), Some(message()));
+    }
+
+    #[test]
+    fn a_subscriber_whose_queue_is_full_is_ended_and_unsubscribed() {
+        let (mut open, ada, slow) = (open(), connection(4), connection(0));
+        open.subscribe(&slow, true);
+
+        open.push_to_others(&ada, &message());
+
+        assert!(!slow.is_connected());
+        assert_eq!(open.writes(&slow), None);
+    }
+
+    #[test]
+    fn unsubscribing_says_whether_the_connection_had_the_document_open() {
+        let (mut open, ada) = (open(), connection(4));
+        open.subscribe(&ada, true);
+
+        assert!(open.unsubscribe(&ada));
+        assert!(!open.unsubscribe(&ada));
+    }
+
+    #[test]
+    fn a_connection_that_takes_no_message_is_ended() {
+        let ada = connection(1);
+
+        assert!(deliver(&*ada, message()));
+        assert!(!deliver(&*ada, message()));
+        assert!(!ada.is_connected());
+    }
+}

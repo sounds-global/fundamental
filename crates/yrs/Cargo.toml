@@ -19,8 +19,8 @@ workspace = true
 fake = []
 # The messages a hub and a client exchange; builds for the browser.
 wire = ["dep:base64", "dep:serde"]
-# What a hub is built from: the gate, the connection and the clock.
-hub = ["wire"]
+# The hub, and what it is built from: the gate, the connection and the clock.
+hub = ["wire", "dep:futures"]
 conformance = ["fake", "dep:futures"]
 
 [dependencies]

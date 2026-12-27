@@ -1,0 +1,305 @@
+//! [`DocumentHub`]: the server side of co-editing.
+
+use crate::hub::hub_error::HubError;
+use crate::hub::open_document::{OpenDocument, deliver};
+use crate::hub::{DocumentClock, DocumentConnection, DocumentGate};
+use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
+use crate::{DocumentId, DocumentStore};
+use futures::lock::Mutex as DocumentLock;
+use std::collections::HashMap;
+use std::error::Error;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tracing::{debug, instrument, warn};
+
+/// Keeps the people who have a document open in step: it answers an open with what the client
+/// lacks, applies each update, appends it to the store and sends it to the others.
+///
+/// A [`DocumentHubBuilder`](crate::hub::DocumentHubBuilder) makes one. Every answer goes out
+/// on the connection the message came from. A hub knows a connection by
+/// the `Arc` it is handed in: hand in the same one for every message of a connection.
+///
+/// # Example
+/// ```rust
+/// use fundamental_core::{AnyError, Identifier};
+/// use fundamental_yrs::hub::{
+///     DocumentAccess, DocumentGate, DocumentHubBuilder, HandSetClock, MemoryConnection,
+/// };
+/// use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage};
+/// use fundamental_yrs::{DocumentId, MemoryDocumentStore, SharedDocument};
+/// use std::sync::Arc;
+/// use uuid::Uuid;
+///
+/// /// Lets everyone who signed in write.
+/// struct Everyone;
+///
+/// impl DocumentGate for Everyone {
+///     type Principal = &'static str;
+///
+///     async fn open(&self, _: &&'static str, _: DocumentId) -> Result<DocumentAccess, AnyError> {
+///         Ok(DocumentAccess::Write)
+///     }
+///
+///     async fn update(
+///         &self,
+///         _: &&'static str,
+///         _: DocumentId,
+///         _before: &SharedDocument,
+///         _after: &SharedDocument,
+///     ) -> Result<bool, AnyError> {
+///         Ok(true)
+///     }
+/// }
+///
+/// # tokio::runtime::Builder::new_current_thread().build().expect("a runtime").block_on(async {
+/// let hub = DocumentHubBuilder::new(MemoryDocumentStore::new(), Everyone, HandSetClock::new())
+///     .build();
+/// let ada = Arc::new(MemoryConnection::new(Some("ada"), 16));
+/// let document = DocumentId::from_inner(Uuid::nil());
+///
+/// let state_vector = EncodedBytes::encode(&SharedDocument::new(document).state_vector());
+/// hub.handle(&ada, ClientMessage::Open { request_id: 1, document, state_vector }).await;
+///
+/// let Some(ServerMessage::Answer { request_id: 1, status, .. }) = ada.received() else {
+///     panic!("an open is answered");
+/// };
+/// assert_eq!(status, ReplyStatus::Acknowledged);
+/// # });
+/// ```
+pub struct DocumentHub<S, G, K, C> {
+    store: S,
+    gate: G,
+    clock: K,
+    max_message_bytes: usize,
+    documents: Mutex<HashMap<DocumentId, Held<C>>>,
+}
+
+impl<S, G, K, C> DocumentHub<S, G, K, C>
+where
+    S: DocumentStore,
+    G: DocumentGate,
+    K: DocumentClock,
+    C: DocumentConnection<Principal = G::Principal>,
+{
+    pub(crate) fn new(store: S, gate: G, clock: K, max_message_bytes: usize) -> Self {
+        Self {
+            store,
+            gate,
+            clock,
+            max_message_bytes,
+            documents: Mutex::default(),
+        }
+    }
+
+    /// Does what `message` asks and answers on `connection` with the message's `request_id`.
+    ///
+    /// An open that is let in is answered with what the client lacks and the hub's state
+    /// vector. An update is acknowledged once the store has it and the other connections with
+    /// the document open were sent it. What is refused changes nothing and is answered
+    /// `refused`, or `closed` when the connection does not have the document open: that one
+    /// answer is given to a connection that has not signed in, to one the gate keeps out and
+    /// for a document that was never opened, so it does not say whether a document exists.
+    /// Why something was refused is logged, never sent.
+    ///
+    /// An update is tried on a copy of the document, so one that is rejected halfway leaves
+    /// the hub's document as it was. A connection that does not take a message is ended.
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(document = %message.document(), request_id = message.request_id())
+    )]
+    pub async fn handle(&self, connection: &Arc<C>, message: ClientMessage) {
+        let request_id = message.request_id();
+        let opening = matches!(message, ClientMessage::Open { .. });
+        let Err(refusal) = self.served(connection, message).await else {
+            return;
+        };
+        let status = if opening || refusal.closes() {
+            ReplyStatus::Closed
+        } else {
+            ReplyStatus::Refused
+        };
+        refused(&refusal, status);
+        deliver(&**connection, ServerMessage::answer(request_id, status));
+    }
+
+    /// Does what `message` asks and sends its answer, or says why not; then nothing was sent.
+    async fn served(&self, connection: &Arc<C>, message: ClientMessage) -> Result<(), HubError> {
+        let principal = connection.principal().ok_or(HubError::NoPrincipal)?;
+        match message {
+            ClientMessage::Open {
+                request_id,
+                document,
+                state_vector,
+            } => {
+                let theirs = Theirs {
+                    request_id,
+                    document,
+                    bytes: state_vector,
+                };
+                self.open(connection, principal, theirs).await
+            }
+            ClientMessage::Update {
+                request_id,
+                document,
+                update,
+            } => {
+                let theirs = Theirs {
+                    request_id,
+                    document,
+                    bytes: update,
+                };
+                self.update(connection, principal, theirs).await
+            }
+            ClientMessage::Close {
+                request_id,
+                document,
+            } => {
+                self.close(connection, request_id, document).await;
+                Ok(())
+            }
+        }
+    }
+
+    /// Asks the gate, loads the document if nobody has it open, and subscribes the connection
+    /// with the answer it is sent, so it misses no update after it.
+    #[instrument(level = "debug", skip_all)]
+    async fn open(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let document = theirs.document;
+        let access = self
+            .gate
+            .open(principal, document)
+            .await
+            .map_err(|cause| HubError::Gate { cause })?;
+        if !access.reads() {
+            return Err(HubError::Denied);
+        }
+        let state_vector = theirs.bytes.decode(self.max_message_bytes)?;
+        let held = self.held_or_loaded(document).await?;
+        let mut open = held.lock().await;
+        let missing = open.document().update_since(&state_vector)?;
+        let ours = open.document().state_vector();
+        let answer = ServerMessage::opened(theirs.request_id, &missing, &ours);
+        if deliver(&**connection, answer) {
+            open.subscribe(connection, access.writes());
+            debug!(writes = access.writes(), "the document is open");
+        }
+        Ok(())
+    }
+
+    /// Tries the update on a copy, asks the gate, appends it, and only then makes the copy the
+    /// hub's document and tells the others. The document is held from the first step to the
+    /// last, so updates of one document are checked and kept one after the other.
+    #[instrument(level = "debug", skip_all)]
+    async fn update(
+        &self,
+        connection: &Arc<C>,
+        principal: &G::Principal,
+        theirs: Theirs,
+    ) -> Result<(), HubError> {
+        let document = theirs.document;
+        let held = self.held(document).ok_or(HubError::NotOpen)?;
+        let mut open = held.lock().await;
+        let writes = open.writes(connection).ok_or(HubError::NotOpen)?;
+        if !writes {
+            return Err(HubError::Denied);
+        }
+        let update = theirs.bytes.decode(self.max_message_bytes)?;
+        let started = self.clock.now();
+        let mut after = open.document().copy()?;
+        after.apply_update(&update)?;
+        let allowed = self
+            .gate
+            .update(principal, document, open.document(), &after)
+            .await
+            .map_err(|cause| HubError::Gate { cause })?;
+        if !allowed {
+            return Err(HubError::Denied);
+        }
+        let sequence = self.store.append(document, &update).await?;
+        open.replace(after);
+        let push = ServerPush::Update {
+            document,
+            update: theirs.bytes,
+        };
+        open.push_to_others(connection, &ServerMessage::Push(push));
+        let acknowledged = ServerMessage::answer(theirs.request_id, ReplyStatus::Acknowledged);
+        deliver(&**connection, acknowledged);
+        let took_ms = self.clock.now().duration_since(started).as_millis();
+        debug!(
+            sequence,
+            bytes = update.len(),
+            took_ms,
+            "the update is kept"
+        );
+        Ok(())
+    }
+
+    /// Ends the connection's subscription; leaving a document that is not open is no error.
+    #[instrument(level = "debug", skip_all)]
+    async fn close(&self, connection: &Arc<C>, request_id: u64, document: DocumentId) {
+        let was_open = match self.held(document) {
+            Some(held) => held.lock().await.unsubscribe(connection),
+            None => false,
+        };
+        debug!(was_open, "the connection left the document");
+        let acknowledged = ServerMessage::answer(request_id, ReplyStatus::Acknowledged);
+        deliver(&**connection, acknowledged);
+    }
+
+    /// The document as the hub holds it, loaded from the store when nobody had it open.
+    #[instrument(level = "debug", skip_all)]
+    async fn held_or_loaded(&self, document: DocumentId) -> Result<Held<C>, HubError> {
+        if let Some(held) = self.held(document) {
+            return Ok(held);
+        }
+        let loaded = self.store.load(document).await?.open(document)?;
+        debug!("the document is loaded from the store");
+        // Someone else may have loaded it meanwhile: theirs is the one everybody shares.
+        let held = Arc::clone(
+            self.documents()
+                .entry(document)
+                .or_insert_with(|| Arc::new(DocumentLock::new(OpenDocument::new(loaded)))),
+        );
+        Ok(held)
+    }
+
+    fn held(&self, document: DocumentId) -> Option<Held<C>> {
+        self.documents().get(&document).cloned()
+    }
+
+    fn documents(&self) -> MutexGuard<'_, HashMap<DocumentId, Held<C>>> {
+        self.documents
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One document in memory, held by one message at a time.
+type Held<C> = Arc<DocumentLock<OpenDocument<C>>>;
+
+/// What a client sent about a document: its number and its update or state vector.
+struct Theirs {
+    request_id: u64,
+    document: DocumentId,
+    bytes: EncodedBytes,
+}
+
+/// Logs why a message was refused, once: as a warning when the gate or the store failed, since
+/// that is not the client's doing.
+fn refused(refusal: &HubError, status: ReplyStatus) {
+    let error: &(dyn Error + 'static) = refusal;
+    if refusal.is_fault() {
+        failed(error, status);
+    } else {
+        debug!(error, ?status, "the message is refused");
+    }
+}
+
+fn failed(error: &(dyn Error + 'static), status: ReplyStatus) {
+    warn!(error, ?status, "the hub could not do what was asked");
+}

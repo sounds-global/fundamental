@@ -45,6 +45,18 @@ The first public release.
   (`YRS_008`) or the connection has ended (`YRS_009`). `DocumentClock` is where a hub reads
   the time. `MemoryConnection` and `HandSetClock` (feature `fake`) stand in for a socket and
   the time in tests.
+- `fundamental_yrs::hub::DocumentHub` (feature `hub`), the server side of co-editing, built
+  with `DocumentHubBuilder::new(store, gate, clock).build()`. `handle(&connection, message)`
+  answers on the connection with the message's `request_id`: an open is answered with what
+  the client lacks and the hub's state vector, an update is acknowledged once the store has
+  it and the other connections with the document open were sent it, and a close ends the
+  subscription. An update is tried on a copy of the document (`SharedDocument::copy`), shown
+  to the gate with the document before it, and becomes the hub's document only when the copy
+  took it whole, so one that is rejected halfway changes nothing. A refusal is answered
+  `refused`; a connection that has not signed in, one the gate keeps out and an update for a
+  document the connection has not opened all get the one answer `closed`, which does not say
+  whether a document exists. Why a message was refused is logged, never sent. An update or a
+  state vector longer than `max_message_bytes` (1 MiB unless set) is refused undecoded.
 - `fundamental_ws::WsContext` lets a handler that sends to many connections keep a slow one
   from holding up the rest: `try_send` sends without waiting and answers `WsError::QueueFull`
   (`WS_015`) when the connection's outbound queue is full, `closed` completes once the

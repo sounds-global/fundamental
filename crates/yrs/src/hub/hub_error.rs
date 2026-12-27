@@ -1,0 +1,142 @@
+//! Why a hub did not do what a client asked.
+
+use crate::wire::EncodedBytesError;
+use crate::{DocumentError, StoreError};
+use fundamental_core::AnyError;
+use fundamental_macros::Error;
+
+/// Why a hub refused a client message. The client is told only that it was refused; the reason
+/// goes to the log, and never holds an update or any content.
+#[derive(Debug, Error)]
+pub(crate) enum HubError {
+    /// The connection has not signed in.
+    #[error(
+        code = "YRS_010",
+        message = "Sign in to open this document",
+        developer_message = "the connection has no principal",
+        status = 401
+    )]
+    NoPrincipal,
+
+    /// The connection has not opened the document on this hub.
+    #[error(
+        code = "YRS_011",
+        message = "This document is not open",
+        developer_message = "the connection has not opened the document",
+        status = 409
+    )]
+    NotOpen,
+
+    /// The gate does not let the person open the document, or make this change.
+    #[error(
+        code = "YRS_012",
+        message = "You may not do this",
+        developer_message = "the gate said no",
+        status = 403
+    )]
+    Denied,
+
+    /// The gate could not answer, which counts as a no.
+    #[error(
+        code = "YRS_013",
+        message = "You may not do this",
+        developer_message = "the gate failed",
+        status = 403
+    )]
+    Gate {
+        /// What the gate said.
+        #[source]
+        cause: AnyError,
+    },
+
+    /// The bytes in the message are too long or not base64.
+    #[error(transparent)]
+    Bytes(#[from] EncodedBytesError),
+
+    /// The document refused the update or the state vector.
+    #[error(transparent)]
+    Document(#[from] DocumentError),
+
+    /// The store did not load the document or keep the update.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl HubError {
+    /// Whether the connection does not have the document open, as far as it is told.
+    pub(crate) fn closes(&self) -> bool {
+        matches!(self, Self::NoPrincipal | Self::NotOpen)
+    }
+
+    /// Whether the hub's own side failed, not what the client sent.
+    pub(crate) fn is_fault(&self) -> bool {
+        matches!(self, Self::Gate { .. } | Self::Store(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HubError;
+    use crate::{DocumentError, StoreError};
+    use fundamental_core::{AnyError, Error as _};
+
+    #[test]
+    fn every_variant_of_its_own_carries_its_own_code() {
+        let cases = [
+            (HubError::NoPrincipal, "YRS_010", 401),
+            (HubError::NotOpen, "YRS_011", 409),
+            (HubError::Denied, "YRS_012", 403),
+            (
+                HubError::Gate {
+                    cause: AnyError::new(HubError::Denied),
+                },
+                "YRS_013",
+                403,
+            ),
+        ];
+        for (error, code, status) in cases {
+            assert_eq!(error.error_code(), code);
+            assert_eq!(error.http_status_code(), status, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_forwarded_error_keeps_its_code() {
+        let document = HubError::from(DocumentError::NotAnUpdate {
+            bytes: 1,
+            detail: "x",
+        });
+        let store = HubError::from(StoreError::SnapshotAhead { up_to: 2, last: 1 });
+
+        assert_eq!(document.error_code(), "YRS_001");
+        assert_eq!(store.error_code(), "YRS_005");
+    }
+
+    #[test]
+    fn only_a_missing_principal_and_an_unopened_document_close() {
+        let closes = [
+            HubError::NoPrincipal,
+            HubError::NotOpen,
+            HubError::Denied,
+            HubError::from(StoreError::SnapshotAhead { up_to: 2, last: 1 }),
+        ]
+        .map(|error| error.closes());
+
+        assert_eq!(closes, [true, true, false, false]);
+    }
+
+    #[test]
+    fn a_failing_gate_or_store_is_the_hubs_fault_and_a_refusal_is_not() {
+        let faults = [
+            HubError::Gate {
+                cause: AnyError::new(HubError::Denied),
+            },
+            HubError::from(StoreError::SnapshotAhead { up_to: 2, last: 1 }),
+            HubError::Denied,
+            HubError::NotOpen,
+        ]
+        .map(|error| error.is_fault());
+
+        assert_eq!(faults, [true, true, false, false]);
+    }
+}
