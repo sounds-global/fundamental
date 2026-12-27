@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod bounded_reader;
 #[cfg(feature = "conformance")]
 mod conformance;
 mod document_error;
@@ -14,6 +15,7 @@ mod memory_document_store;
 mod shared_document;
 mod store_error;
 mod stored_document;
+mod update_shape;
 
 #[cfg(feature = "conformance")]
 pub use conformance::Conformance;

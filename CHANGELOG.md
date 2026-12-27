@@ -17,7 +17,10 @@ The first public release.
   on its own. Bytes that are not an update are refused as `DocumentError::NotAnUpdate`
   (`YRS_001`) and leave the document unchanged, an update that decodes and cannot join the
   document is `YRS_002`, and bytes that are not a state vector are `YRS_003`. `Debug` shows a
-  document's id and nothing written in it. The crate builds for `wasm32`.
+  document's id and nothing written in it. The crate builds for `wasm32`. Reading hostile bytes
+  costs time and memory in proportion to their length: a count the bytes cannot hold, a client
+  id over 53 bits and a clock past 32 bits are refused before `yrs` decodes anything, in the
+  browser too, where a panic cannot be caught.
 - `fundamental_yrs::DocumentStore`, the port an app's own tables implement to keep shared
   documents: `append` adds an update to a document's log and answers its sequence number,
   which rises from 1 with no gap also when callers append at once; `put_snapshot` keeps a

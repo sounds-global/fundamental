@@ -1,6 +1,6 @@
 //! [`SharedDocument`]: one text several people edit at once.
 
-use crate::{DocumentError, DocumentId};
+use crate::{DocumentError, DocumentId, update_shape};
 use std::fmt;
 use std::panic::catch_unwind;
 use tracing::{instrument, warn};
@@ -85,8 +85,9 @@ impl SharedDocument {
     #[instrument(level = "debug", skip_all, fields(document = %self.id, bytes = update.len()))]
     pub fn apply_update(&mut self, update: &[u8]) -> Result<(), DocumentError> {
         let bytes = update.len();
-        let update: Update =
-            decoded(update).map_err(|detail| DocumentError::NotAnUpdate { bytes, detail })?;
+        let update: Update = update_shape::update(update)
+            .and_then(|()| decoded(update))
+            .map_err(|detail| DocumentError::NotAnUpdate { bytes, detail })?;
         self.doc.transact_mut().apply_update(update).map_err(
             |UpdateError::InvalidParent(parent, kind)| DocumentError::UpdateRejected {
                 bytes,
@@ -111,8 +112,9 @@ impl SharedDocument {
     /// [`DocumentError::NotAStateVector`] if `state_vector` does not decode.
     #[instrument(level = "debug", skip_all, fields(document = %self.id, bytes = state_vector.len()))]
     pub fn update_since(&self, state_vector: &[u8]) -> Result<Vec<u8>, DocumentError> {
-        let theirs: StateVector =
-            decoded(state_vector).map_err(|detail| DocumentError::NotAStateVector {
+        let theirs: StateVector = update_shape::state_vector(state_vector)
+            .and_then(|()| decoded(state_vector))
+            .map_err(|detail| DocumentError::NotAStateVector {
                 bytes: state_vector.len(),
                 detail,
             })?;
@@ -139,10 +141,11 @@ impl fmt::Debug for SharedDocument {
 }
 
 /// Decodes `bytes`, or says what was wrong with them: a fixed text, since the decoder's own
-/// message can quote what it read.
+/// message can quote what it read. [`update_shape`] has checked their shape and refused what
+/// yrs is known to panic on; catching a panic here covers what is not known, where panics
+/// unwind.
 #[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
 fn decoded<T: Decode>(bytes: &[u8]) -> Result<T, &'static str> {
-    // yrs asserts on some malformed input where it could refuse it; decoding touches no document.
     let Ok(read) = catch_unwind(|| T::decode_v1(bytes)) else {
         warn!("the decoder panicked; the bytes are refused");
         return Err("the decoder gave up on the bytes");
@@ -164,9 +167,16 @@ mod tests {
     use super::SharedDocument;
     use crate::{DocumentError, DocumentId};
     use fundamental_core::{Error as _, Identifier as _};
+    use proptest::prelude::*;
+    use std::collections::HashMap;
     use uuid::Uuid;
+    use yrs::types::Attrs;
     use yrs::updates::decoder::Decode;
-    use yrs::{Doc, GetString, ReadTxn, Text, Transact, Update};
+    use yrs::updates::encoder::Encode;
+    use yrs::{
+        Any, Array, Doc, GetString, Map, MapPrelim, Number, ReadTxn, Text, Transact, Update, Xml,
+        XmlElementPrelim, XmlFragment,
+    };
 
     fn id() -> DocumentId {
         DocumentId::from_inner(Uuid::from_u128(7))
@@ -310,16 +320,7 @@ mod tests {
             inputs.extend((0..update.len()).map(|len| update[..len].to_vec()));
             inputs.extend(corrupted(update));
         }
-        // yrs reserves room for a count the bytes declare before it reads that many entries, so
-        // a first byte that goes on to a count of billions costs seconds and gigabytes: the
-        // random input keeps its leading count to one byte.
-        inputs.extend((0..2_000).map(|seed| {
-            let mut bytes = noise(seed, usize::try_from(seed % 96).unwrap_or(0));
-            if let Some(first) = bytes.first_mut() {
-                *first &= 0x7f;
-            }
-            bytes
-        }));
+        inputs.extend((0..2_000).map(|seed| noise(seed, usize::try_from(seed % 96).unwrap_or(0))));
         inputs.push(vec![0xff; 1 << 20]);
         inputs.push(vec![0x00; 1 << 20]);
         inputs.push(noise(1, 1 << 20));
@@ -333,6 +334,192 @@ mod tests {
             }
             let _ = document.update_since(input);
             let _ = SharedDocument::from_snapshot(id(), input);
+        }
+    }
+
+    #[test]
+    fn a_count_the_bytes_cannot_hold_is_refused_before_yrs_reads_it() {
+        const COUNT: &str = "a count is larger than the bytes left";
+        // A count of 2^32 - 1, which yrs reserves room for before it reads one entry.
+        let huge = [0xff, 0xff, 0xff, 0xff, 0x0f];
+        // One writer, one block of embedded values, the first a map.
+        let embedded_map = [&[1, 1, 5, 0, 0x08, 1, 1, b't', 1, 118][..], &huge].concat();
+        // No blocks, then a delete set of one writer.
+        let delete_set_ranges = [&[0, 1, 5][..], &huge].concat();
+        let updates: [&[u8]; 6] = [
+            &[0xff, 0xff, 0xff, 0x7f],
+            &[&huge[..], &[0; 28]].concat(),
+            &[&[1][..], &huge, &[5, 0]].concat(),
+            &embedded_map,
+            &[&[0][..], &huge].concat(),
+            &delete_set_ranges,
+        ];
+
+        for update in updates {
+            let refused = document().apply_update(update).expect_err("a count");
+            assert!(
+                matches!(refused, DocumentError::NotAnUpdate { detail: COUNT, .. }),
+                "{update:?}: {refused:?}"
+            );
+        }
+        let refused = document().update_since(&huge).expect_err("a count");
+        assert!(
+            matches!(
+                refused,
+                DocumentError::NotAStateVector { detail: COUNT, .. }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_input_yrs_would_panic_on_is_refused_without_reaching_it() {
+        // 2^53, one past the largest client id.
+        let client = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10];
+        let last_clock = [0xff, 0xff, 0xff, 0xff, 0x0f];
+        // One writer, one block of embedded values in the text `t`, up to the first value.
+        let embedded = [1, 1, 5, 0, 0x08, 1, 1, b't', 1];
+        let updates = [
+            (
+                [&[1, 0][..], &client, &[0, 0]].concat(),
+                "a client id is over 53 bits",
+            ),
+            (
+                [&[1, 1, 5, 0, 0x84][..], &client, &[0, 1, b'a', 0]].concat(),
+                "a client id is over 53 bits",
+            ),
+            (
+                [&[0, 1][..], &client, &[0]].concat(),
+                "a client id is over 53 bits",
+            ),
+            (
+                [&[0, 1, 5, 1][..], &last_clock, &[1]].concat(),
+                "a clock runs past 32 bits",
+            ),
+            (
+                [&[1, 1, 5][..], &last_clock, &[0, 1, 0]].concat(),
+                "a clock runs past 32 bits",
+            ),
+            (
+                [&embedded[..], &[125], &[0xff; 10], &[0, 0]].concat(),
+                "a variable-length integer is malformed",
+            ),
+            (
+                [&embedded[..], &[117, 1].repeat(200_000), &[127, 0]].concat(),
+                "embedded values nest too deep",
+            ),
+        ];
+
+        for (update, why) in &updates {
+            let refused = document().apply_update(update).expect_err(why);
+            assert!(
+                matches!(refused, DocumentError::NotAnUpdate { detail, .. } if detail == *why),
+                "{why}: {refused:?}"
+            );
+        }
+        let refused = document()
+            .update_since(&[&[1][..], &client, &[0]].concat())
+            .expect_err("a client id");
+        assert!(
+            matches!(
+                refused,
+                DocumentError::NotAStateVector {
+                    detail: "a client id is over 53 bits",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// One edit in a writer's editor: `kind` picks among every content an update carries.
+    fn edited(writer: &Doc, kind: u8, words: &str, number: i64) {
+        let (body, map, list) = (
+            writer.get_or_insert_text("body"),
+            writer.get_or_insert_map("map"),
+            writer.get_or_insert_array("list"),
+        );
+        let nodes = writer.get_or_insert_xml_fragment("nodes");
+        let value = Any::from(HashMap::from([(
+            words.to_owned(),
+            Any::from(vec![
+                Any::Number(Number::Int(number)),
+                Any::Number(Number::Float(0.5)),
+                Any::Null,
+                Any::Undefined,
+                Any::from(number % 2 == 0),
+                Any::from(words),
+                Any::from(words.as_bytes()),
+            ]),
+        )]));
+        let txn = &mut writer.transact_mut();
+        match kind {
+            0 => body.insert(txn, 0, words),
+            1 => {
+                let len = body.len(txn);
+                body.insert(txn, len, words);
+            }
+            2 => {
+                map.insert(txn, words, value);
+            }
+            3 => {
+                map.remove(txn, words);
+            }
+            4 => {
+                list.push_back(txn, value);
+            }
+            5 if list.len(txn) > 0 => list.remove(txn, 0),
+            6 => {
+                body.insert_embed(txn, 0, value);
+            }
+            7 => {
+                let len = body.len(txn);
+                body.format(txn, 0, len, Attrs::from([("bold".into(), true.into())]));
+            }
+            8 => {
+                let node = nodes.push_back(txn, XmlElementPrelim::empty("p"));
+                node.insert_attribute(txn, "lang", words);
+            }
+            9 if nodes.len(txn) > 0 => nodes.remove(txn, 0),
+            10 => {
+                map.insert(txn, words, MapPrelim::default());
+            }
+            11 => {
+                list.push_back(txn, Doc::new());
+            }
+            _ => {
+                list.push_back(txn, number);
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_update_a_document_writes_passes_the_check(
+            edits in prop::collection::vec((0..3_usize, 0..13_u8, "\\PC{0,6}", any::<i64>()), 0..48),
+        ) {
+            // The third writer has the largest client id there is.
+            let writers = [1, 2, (1 << 53) - 1].map(Doc::with_client_id);
+            let mut kept = document();
+
+            for (writer, kind, words, number) in &edits {
+                let writer = &writers[*writer];
+                // The writer catches up with the others, then edits.
+                let behind = writer.transact().state_vector().encode_v1();
+                let missing = kept.update_since(&behind);
+                prop_assert!(missing.is_ok(), "{missing:?}");
+                let missing = Update::decode_v1(&missing.unwrap_or_default()).expect("an update");
+                writer.transact_mut().apply_update(missing).expect("what it lacked");
+
+                let before = writer.transact().state_vector();
+                edited(writer, *kind, words, *number);
+                let update = writer.transact().encode_state_as_update_v1(&before);
+                let applied = kept.apply_update(&update);
+                prop_assert!(applied.is_ok(), "{applied:?}");
+            }
+
+            let opened = SharedDocument::from_snapshot(id(), &kept.snapshot());
+            prop_assert!(opened.is_ok(), "{opened:?}");
         }
     }
 
