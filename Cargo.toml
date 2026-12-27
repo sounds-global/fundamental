@@ -171,6 +171,9 @@ license = "Apache-2.0"
 repository = "https://github.com/sounds-global/fundamental"
 publish = false
 
+[workspace.metadata.sleeve]
+docs = "handbook"
+
 [workspace.lints.rust]
 missing_docs = "warn"
 unsafe_code = "forbid"
