@@ -1,4 +1,5 @@
-//! The shape of an encoded update and of a state vector, walked before yrs decodes them.
+//! The shape of an encoded update, of a state vector and of a cursor, walked before yrs
+//! decodes them.
 //!
 //! yrs reserves room for a count the bytes declare before it reads that many entries, and
 //! asserts on a few values it could refuse. The walk here reads the same fields in the same
@@ -54,6 +55,23 @@ pub(crate) fn state_vector(bytes: &[u8]) -> Checked {
         id(&mut reader)?;
     }
     Ok(())
+}
+
+/// Refuses bytes yrs could not decode as a position in a text: what it is relative to (a
+/// block, a named text or a nested one), then the side it sticks to, in one byte.
+#[instrument(level = "debug", skip_all, fields(bytes = bytes.len()))]
+pub(crate) fn cursor(bytes: &[u8]) -> Checked {
+    let mut reader = BoundedReader::new(bytes);
+    match reader.byte()? {
+        0 | 2 => id(&mut reader)?,
+        1 => drop(reader.string()?),
+        _ => return Err(UNKNOWN_VALUE),
+    }
+    if reader.byte()? < 0x80 {
+        Ok(())
+    } else {
+        Err(MALFORMED_INTEGER)
+    }
 }
 
 fn client(reader: &mut BoundedReader<'_>) -> Checked {

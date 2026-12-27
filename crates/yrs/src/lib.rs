@@ -1,5 +1,6 @@
 //! Shared documents: a [`SharedDocument`] is a Yjs document with a [`DocumentId`], moved between
-//! people as encoded updates and kept behind a [`DocumentStore`] as a log of them.
+//! people as encoded updates and kept behind a [`DocumentStore`] as a log of them. A
+//! [`DocumentCursor`] is a place in its text that moves with the text.
 //!
 //! The feature `wire` adds the messages a hub and a client exchange (`wire`), which build for
 //! the browser; `hub` adds the hub (`hub::DocumentHub`, made by `hub::DocumentHubBuilder`), the
@@ -13,6 +14,7 @@
 mod bounded_reader;
 #[cfg(feature = "conformance")]
 mod conformance;
+mod document_cursor;
 mod document_error;
 mod document_id;
 mod document_store;
@@ -29,6 +31,7 @@ pub mod wire;
 
 #[cfg(feature = "conformance")]
 pub use conformance::Conformance;
+pub use document_cursor::DocumentCursor;
 pub use document_error::DocumentError;
 pub use document_id::DocumentId;
 pub use document_store::DocumentStore;

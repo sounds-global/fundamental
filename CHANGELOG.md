@@ -21,6 +21,12 @@ The first public release.
   costs time and memory in proportion to their length: a count the bytes cannot hold, a client
   id over 53 bits and a clock past 32 bits are refused before `yrs` decodes anything, in the
   browser too, where a panic cannot be caught.
+- `fundamental_yrs::DocumentCursor`: a cursor, or one end of a selection, that moves with the
+  text. `SharedDocument::cursor(text, index)` makes one before the character at an index of a
+  named text, `to_bytes` and `DocumentCursor::from_bytes` carry it between people in Yjs's
+  encoding of a relative position, and `SharedDocument::index_of` says where it is now: at
+  the same character after others typed or deleted before it. Bytes that are not a cursor
+  are refused as `DocumentError::NotACursor` (`YRS_020`), checked before `yrs` decodes them.
 - `fundamental_yrs::DocumentStore`, the port an app's own tables implement to keep shared
   documents: `append` adds an update to a document's log and answers its sequence number,
   which rises from 1 with no gap also when callers append at once; `put_snapshot` keeps a
