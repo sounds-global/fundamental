@@ -20,6 +20,16 @@ pub enum ServerPush {
     },
 }
 
+impl ServerPush {
+    /// The push's action as it is on the wire, for a span or an event.
+    #[must_use]
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::Update { .. } => "document.update",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ServerPush;
@@ -44,6 +54,27 @@ mod tests {
         });
 
         assert_eq!(to_value(&push).expect("json"), wire);
+        assert_eq!(wire["action"], push.action());
         assert_eq!(from_value::<ServerPush>(wire).expect("a push"), push);
+    }
+
+    #[test]
+    fn a_push_with_an_action_no_hub_sends_is_not_read() {
+        let read = from_value::<ServerPush>(json!({
+            "action": "document.erase",
+            "data": { "document": "00000000-0000-0000-0000-000000000007", "update": "AAA=" },
+        }));
+
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn an_update_without_its_bytes_is_not_read() {
+        let read = from_value::<ServerPush>(json!({
+            "action": "document.update",
+            "data": { "document": "00000000-0000-0000-0000-000000000007" },
+        }));
+
+        assert!(read.is_err());
     }
 }

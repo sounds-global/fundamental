@@ -70,7 +70,7 @@ mod tests {
     }
 
     #[test]
-    fn every_answer_carries_a_top_level_request_id_and_every_push_an_action_and_data() {
+    fn every_answer_carries_a_top_level_request_id_and_a_status() {
         let answers = [
             (ServerMessage::opened(5, &[0, 0], &[0]), "acknowledged"),
             (
@@ -87,7 +87,10 @@ mod tests {
             assert!(wire.get("error").is_none(), "{status}");
             assert!(wire.get("action").is_none(), "{status}");
         }
+    }
 
+    #[test]
+    fn every_push_carries_an_action_and_data_and_no_request_id() {
         let wire = to_value(push()).expect("json");
         assert_eq!(wire["action"], "document.update");
         assert!(wire["data"].is_object());
@@ -114,6 +117,37 @@ mod tests {
         let wire = to_value(ServerMessage::answer(8, ReplyStatus::Refused)).expect("json");
 
         assert_eq!(wire, json!({ "request_id": 8, "status": "refused" }));
+    }
+
+    #[test]
+    fn an_answer_with_a_status_no_hub_gives_is_not_read() {
+        let read = from_value::<ServerMessage>(json!({ "request_id": 8, "status": "accepted" }));
+
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn an_answer_without_a_status_is_not_read() {
+        let read = from_value::<ServerMessage>(json!({ "request_id": 8 }));
+
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn a_push_with_an_unknown_action_is_not_read() {
+        let read = from_value::<ServerMessage>(json!({
+            "action": "document.erase",
+            "data": { "document": "00000000-0000-0000-0000-000000000007" },
+        }));
+
+        assert!(read.is_err());
+    }
+
+    #[test]
+    fn a_message_that_is_neither_an_answer_nor_a_push_is_not_read() {
+        let read = from_value::<ServerMessage>(json!({ "hello": "world" }));
+
+        assert!(read.is_err());
     }
 
     #[test]

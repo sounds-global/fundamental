@@ -3,8 +3,10 @@
 use crate::hub::{ConnectionError, DocumentConnection};
 use crate::wire::ServerMessage;
 use std::collections::VecDeque;
+use std::mem::replace;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tracing::instrument;
+use tracing::field::Empty;
+use tracing::{Span, debug, instrument};
 
 /// A [`DocumentConnection`] whose messages wait in memory until the test reads them with
 /// [`received`](Self::received); clones are one connection.
@@ -62,23 +64,32 @@ impl<P: Send + Sync + 'static> DocumentConnection for MemoryConnection<P> {
         self.shared.principal.as_ref()
     }
 
-    #[instrument(level = "debug", skip_all)]
+    #[instrument(
+        level = "debug",
+        skip_all,
+        fields(capacity = self.shared.capacity, queued = Empty, request_id = Empty, action = Empty)
+    )]
     fn send(&self, message: ServerMessage) -> Result<(), ConnectionError> {
         let capacity = self.shared.capacity;
         let mut state = self.state();
+        record(&message, state.queue.len());
         if state.gone {
-            return Err(ConnectionError::Gone);
+            return Err(dropped(ConnectionError::Gone));
         }
         if state.queue.len() >= capacity {
-            return Err(ConnectionError::QueueFull { capacity });
+            return Err(dropped(ConnectionError::QueueFull { capacity }));
         }
         state.queue.push_back(message);
         Ok(())
     }
 
-    #[instrument(level = "debug", skip_all)]
+    #[instrument(level = "debug", skip_all, fields(queued = Empty))]
     fn disconnect(&self) {
-        self.state().gone = true;
+        let mut state = self.state();
+        Span::current().record("queued", state.queue.len());
+        if replace(&mut state.gone, true) {
+            already_ended();
+        }
     }
 }
 
@@ -94,6 +105,26 @@ struct Shared<P> {
 struct State {
     queue: VecDeque<ServerMessage>,
     gone: bool,
+}
+
+/// Puts on the span of a send which message it is and how many wait before it.
+fn record(message: &ServerMessage, queued: usize) {
+    let span = Span::current();
+    span.record("queued", queued);
+    match message {
+        ServerMessage::Answer { request_id, .. } => span.record("request_id", request_id),
+        ServerMessage::Push(push) => span.record("action", push.action()),
+    };
+}
+
+/// Says which refusal dropped a message, in the span of its send.
+fn dropped(refusal: ConnectionError) -> ConnectionError {
+    debug!(refusal = %refusal, "the message is dropped");
+    refusal
+}
+
+fn already_ended() {
+    debug!("the connection had already ended");
 }
 
 #[cfg(test)]
@@ -134,15 +165,41 @@ mod tests {
     #[test]
     fn a_disconnected_connection_takes_no_message() {
         let connection = MemoryConnection::new(Some("ada"), 4);
-        connection.send(answer(1)).expect("room for one");
 
-        connection.disconnect();
         connection.disconnect();
         let error = connection.send(answer(2)).expect_err("it has ended");
 
         assert!(matches!(error, ConnectionError::Gone));
-        assert!(!connection.is_connected());
+    }
+
+    #[test]
+    fn what_was_sent_before_a_disconnect_can_still_be_read() {
+        let connection = MemoryConnection::new(Some("ada"), 4);
+        connection.send(answer(1)).expect("room for one");
+
+        connection.disconnect();
+
         assert_eq!(connection.received(), Some(answer(1)));
+    }
+
+    #[test]
+    fn a_connection_is_connected_until_it_is_disconnected() {
+        let connection = MemoryConnection::new(Some("ada"), 4);
+        let before = connection.is_connected();
+
+        connection.disconnect();
+
+        assert_eq!((before, connection.is_connected()), (true, false));
+    }
+
+    #[test]
+    fn a_second_disconnect_changes_nothing() {
+        let connection = MemoryConnection::new(Some("ada"), 4);
+        connection.disconnect();
+
+        connection.disconnect();
+
+        assert!(!connection.is_connected());
     }
 
     #[test]
@@ -152,6 +209,5 @@ mod tests {
 
         assert_eq!(signed_in.principal(), Some(&"ada"));
         assert_eq!(anonymous.principal(), None);
-        assert!(signed_in.is_connected());
     }
 }

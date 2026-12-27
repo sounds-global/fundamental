@@ -20,7 +20,7 @@ pub enum ReplyStatus {
 #[cfg(test)]
 mod tests {
     use super::ReplyStatus;
-    use serde_json::{json, to_value};
+    use serde_json::{from_value, json, to_value};
 
     #[test]
     fn each_status_has_its_own_word_on_the_wire() {
@@ -35,5 +35,12 @@ mod tests {
             words,
             [json!("acknowledged"), json!("refused"), json!("closed")]
         );
+    }
+
+    #[test]
+    fn a_word_that_is_no_status_is_not_read() {
+        let read = from_value::<ReplyStatus>(json!("accepted"));
+
+        assert!(read.is_err());
     }
 }

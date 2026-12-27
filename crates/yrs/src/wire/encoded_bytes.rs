@@ -1,5 +1,6 @@
 //! [`EncodedBytes`]: an update or a state vector as it travels in a JSON message.
 
+use base64::DecodeError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use fundamental_macros::Error;
@@ -35,7 +36,7 @@ impl EncodedBytes {
         }
         let bytes = STANDARD
             .decode(&self.0)
-            .map_err(|_| EncodedBytesError::NotBase64 { encoded })?;
+            .map_err(|cause| not_base64(encoded, &cause))?;
         // The last group may hold one or two bytes more than the bound on the text lets through.
         if bytes.len() > limit {
             return Err(too_large);
@@ -75,13 +76,33 @@ pub enum EncodedBytesError {
     #[error(
         code = "YRS_007",
         message = "This change could not be read",
-        developer_message = "{encoded} characters are not padded standard base64",
+        developer_message = "{encoded} characters are not padded standard base64: {detail} at {at}",
         status = 400
     )]
     NotBase64 {
         /// How long the text is.
         encoded: usize,
+        /// What was wrong with it, never a character of it.
+        detail: &'static str,
+        /// Where: the offset of the character, or the length of the text when its length or
+        /// its padding is wrong.
+        at: usize,
     },
+}
+
+/// What the decoder said, without the character it stopped at.
+fn not_base64(encoded: usize, cause: &DecodeError) -> EncodedBytesError {
+    let (detail, at) = match *cause {
+        DecodeError::InvalidByte(at, _) => ("a character outside the alphabet", at),
+        DecodeError::InvalidLength(at) => ("a length no base64 text has", at),
+        DecodeError::InvalidLastSymbol(at, _) => ("a last character with bits left over", at),
+        DecodeError::InvalidPadding => ("wrong padding", encoded),
+    };
+    EncodedBytesError::NotBase64 {
+        encoded,
+        detail,
+        at,
+    }
 }
 
 #[cfg(test)]
@@ -131,14 +152,37 @@ mod tests {
     }
 
     #[test]
-    fn text_that_is_not_base64_is_refused() {
+    fn text_that_is_not_base64_is_refused_with_what_was_wrong_and_where() {
         let text: EncodedBytes = from_str(r#""a b!""#).expect("a string");
 
         let error = text.decode(64).expect_err("a space and a bang");
 
-        assert!(matches!(error, EncodedBytesError::NotBase64 { encoded: 4 }));
+        assert!(matches!(
+            error,
+            EncodedBytesError::NotBase64 {
+                encoded: 4,
+                detail: "a character outside the alphabet",
+                at: 1
+            }
+        ));
         assert_eq!(error.error_code(), "YRS_007");
         assert_eq!(error.http_status_code(), 400);
+    }
+
+    #[test]
+    fn text_with_its_padding_cut_off_is_refused_as_wrong_padding() {
+        let text: EncodedBytes = from_str(r#""AA""#).expect("a string");
+
+        let error = text.decode(64).expect_err("one byte without its padding");
+
+        assert!(matches!(
+            error,
+            EncodedBytesError::NotBase64 {
+                detail: "wrong padding",
+                at: 2,
+                ..
+            }
+        ));
     }
 
     #[test]
