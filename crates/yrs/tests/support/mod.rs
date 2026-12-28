@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 use yrs::block::ClientID;
 use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
+use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{Doc, GetString, ReadTxn, StateVector, Text, Transact, Update};
@@ -669,6 +670,29 @@ pub fn text_of(update: &[u8]) -> String {
 }
 
 /// The state vector of a document nobody wrote in.
+/// The text of a snapshot with its format: what is bold reads in upper case, so two documents
+/// read the same when they show the same words in the same format.
+pub fn rendered(update: &[u8]) -> String {
+    let reader = Doc::new();
+    let update = Update::decode_v1(update).expect("an update");
+    reader
+        .transact_mut()
+        .apply_update(update)
+        .expect("the update applies");
+    let body = reader.get_or_insert_text("body");
+    let txn = reader.transact();
+    body.diff(&txn, YChange::identity)
+        .into_iter()
+        .map(|part| {
+            let words = part.insert.to_string(&txn);
+            match part.attributes {
+                Some(format) if format.contains_key("bold") => words.to_uppercase(),
+                _ => words,
+            }
+        })
+        .collect()
+}
+
 pub fn empty_state_vector() -> Vec<u8> {
     StateVector::default().encode_v1()
 }
