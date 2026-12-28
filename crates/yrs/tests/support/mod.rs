@@ -4,7 +4,7 @@
 
 #![allow(dead_code, reason = "shared by test binaries that each use a part")]
 
-use fundamental_core::{AnyError, Identifier as _};
+use fundamental_core::{AnyError, AuthenticatedPrincipal, Identifier as _};
 use fundamental_yrs::hub::{
     DocumentAccess, DocumentActor, DocumentConnection as _, DocumentGate, DocumentHub,
     DocumentHubBuilder, DocumentIdentities, DocumentProjection, HandSetClock, LocalDocumentBus,
@@ -627,6 +627,31 @@ impl Client {
                 answer => return answer,
             }
         }
+    }
+}
+
+/// Lets everyone who signed in write: the gate of a hub mounted on a `WsServer`.
+pub struct Everyone;
+
+impl DocumentGate for Everyone {
+    type Principal = AuthenticatedPrincipal;
+
+    async fn open(
+        &self,
+        _: &AuthenticatedPrincipal,
+        _: DocumentId,
+    ) -> Result<DocumentAccess, AnyError> {
+        Ok(DocumentAccess::Write)
+    }
+
+    async fn update(
+        &self,
+        _: &AuthenticatedPrincipal,
+        _: DocumentId,
+        _before: &SharedDocument,
+        _after: &SharedDocument,
+    ) -> Result<bool, AnyError> {
+        Ok(true)
     }
 }
 

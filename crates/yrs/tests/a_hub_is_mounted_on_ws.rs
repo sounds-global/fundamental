@@ -4,53 +4,25 @@
 
 mod support;
 
-use fundamental_core::{AnyError, AuthenticatedPrincipal, UserId};
+use fundamental_core::{AuthenticatedPrincipal, UserId};
 use fundamental_ws::test_support::{Socket, connect, next_text, serve, until};
 use fundamental_ws::{
     CloseReason, Route, WsConfig, WsContext, WsListener, WsResult, WsRouter, WsStats,
 };
-use fundamental_yrs::hub::{
-    DocumentAccess, DocumentGate, DocumentHub, DocumentHubBuilder, HandSetClock, WsConnection,
-};
+use fundamental_yrs::hub::{DocumentHub, DocumentHubBuilder, HandSetClock, WsConnection};
 use fundamental_yrs::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
-use fundamental_yrs::{DocumentId, SharedDocument};
 use futures::SinkExt as _;
 use serde::Deserialize;
 use serde_json::{from_value, json, to_string};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use support::{Client, CountingStore, document, empty_state_vector, text_of};
+use support::{Client, CountingStore, Everyone, document, empty_state_vector, text_of};
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 /// How long a test waits for what the server is bound to do.
 const PATIENCE: Duration = Duration::from_secs(20);
-
-/// Lets everyone who signed in write.
-struct Everyone;
-
-impl DocumentGate for Everyone {
-    type Principal = AuthenticatedPrincipal;
-
-    async fn open(
-        &self,
-        _: &AuthenticatedPrincipal,
-        _: DocumentId,
-    ) -> Result<DocumentAccess, AnyError> {
-        Ok(DocumentAccess::Write)
-    }
-
-    async fn update(
-        &self,
-        _: &AuthenticatedPrincipal,
-        _: DocumentId,
-        _before: &SharedDocument,
-        _after: &SharedDocument,
-    ) -> Result<bool, AnyError> {
-        Ok(true)
-    }
-}
 
 #[derive(Deserialize)]
 struct Login {
