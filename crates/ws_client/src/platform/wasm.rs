@@ -24,8 +24,8 @@ use web_sys::{CloseEvent, ErrorEvent, MessageEvent, WebSocket};
 use crate::TransportError;
 use crate::connect_failure::ConnectFailure;
 use crate::connection::{
-    CONNECT_DEADLINE, Inbound, LiveReceiver, LiveSender, REQUEST_DEADLINE, Transport, classify,
-    encode, route_push,
+    CONNECT_DEADLINE, Inbound, LiveReceiver, LiveSender, PushReceiver, PushSender,
+    REQUEST_DEADLINE, Transport, classify, encode, route_push,
 };
 use crate::reconnect_hint::ReconnectHint;
 
@@ -39,6 +39,7 @@ pub(crate) struct PlatformTransport {
     next_id: AtomicU64,
     timeout: Duration,
     live_rx: RefCell<Option<LiveReceiver>>,
+    push_rx: RefCell<Option<PushReceiver>>,
     close_code: Rc<Cell<Option<u16>>>,
     lost: Rc<Cell<bool>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
@@ -65,14 +66,16 @@ impl PlatformTransport {
         let open_slot: OpenSlot = Rc::new(RefCell::new(Some(open_tx)));
 
         let (live_tx, live_rx): (LiveSender, LiveReceiver) = futures::channel::mpsc::unbounded();
+        let (push_tx, push_rx): (PushSender, PushReceiver) = futures::channel::mpsc::unbounded();
         let close_code = Rc::new(Cell::new(None));
         let lost = Rc::new(Cell::new(false));
 
         let message_pending = pending.clone();
         let message_live = live_tx.clone();
+        let message_pushes = push_tx.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             if let Some(text) = event.data().as_string() {
-                dispatch(&message_pending, &message_live, &text);
+                dispatch(&message_pending, &message_live, &message_pushes, &text);
             }
         });
         socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -88,6 +91,7 @@ impl PlatformTransport {
         let close_pending = pending.clone();
         let close_open = open_slot.clone();
         let close_live = live_tx.clone();
+        let close_pushes = push_tx.clone();
         let close_slot = close_code.clone();
         let close_lost = lost.clone();
         let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |event: CloseEvent| {
@@ -103,6 +107,7 @@ impl PlatformTransport {
             fail_all(&close_pending);
             // Ending the live stream is how the session learns the connection is gone.
             close_live.close_channel();
+            close_pushes.close_channel();
         });
         socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
@@ -119,6 +124,7 @@ impl PlatformTransport {
             error_lost.set(true);
             fail_all(&error_pending);
             error_live.close_channel();
+            push_tx.close_channel();
         });
         socket.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
@@ -152,6 +158,7 @@ impl PlatformTransport {
             next_id: AtomicU64::new(1),
             timeout: REQUEST_DEADLINE,
             live_rx: RefCell::new(Some(live_rx)),
+            push_rx: RefCell::new(Some(push_rx)),
             close_code,
             lost,
             _on_message: on_message,
@@ -159,6 +166,11 @@ impl PlatformTransport {
             _on_close: on_close,
             _on_error: on_error,
         })
+    }
+
+    /// Takes the receiver of the pushes that are not live changes; available once per connection.
+    pub(crate) fn take_pushes(&self) -> Option<PushReceiver> {
+        self.push_rx.borrow_mut().take()
     }
 }
 
@@ -235,7 +247,7 @@ fn detach(socket: &WebSocket) {
 }
 
 /// Resolves the request an inbound frame names, or fails all on a connection-level error.
-fn dispatch(pending: &Pending, live: &LiveSender, text: &str) {
+fn dispatch(pending: &Pending, live: &LiveSender, pushes: &PushSender, text: &str) {
     match classify(text) {
         Inbound::Response { request_id, result } => {
             let entry = pending.borrow_mut().remove(&request_id);
@@ -246,7 +258,7 @@ fn dispatch(pending: &Pending, live: &LiveSender, text: &str) {
                 None => warn!(request_id, "reply for unknown request id; dropped"),
             }
         }
-        Inbound::Push { action, data } => route_push(live, &action, data),
+        Inbound::Push { action, data } => route_push(live, pushes, action, data),
         Inbound::Fatal(error) => {
             warn!(error = %error, "server reported a connection-level error");
             fail_all(pending);

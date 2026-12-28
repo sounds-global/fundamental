@@ -151,6 +151,12 @@ The first public release.
   snapshot unless set with `DocumentHubBuilder::compaction`), once the update is
   acknowledged. An adapter written against the earlier port adds `trim`;
   `Conformance::check` holds a store to it.
+- `fundamental_ws_client::keep_connected(url, session)` runs a session of another client on
+  the crate's connection and its reconnect schedule: it connects, hands the session a
+  `WsLink`, and after a failed connect or a session that answers `SessionOutcome::Lost` waits
+  what the schedule of `SyncClient` draws before it connects again; `SessionOutcome::Done`
+  ends it. A `WsLink` sends a request and awaits its reply (`request`), and `pushes` gives
+  every server push that is not a `slice.change` as a `WsPush`.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An
