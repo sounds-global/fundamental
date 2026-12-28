@@ -26,8 +26,10 @@ below may point at a file that does not exist yet. Decisions that span contexts 
   limiter.
   Crates: `auth`, `authz`, `limiter`.
 - [Surfaces](./docs/glossary/surfaces.md): the App value and the ways an app is reached: the
-  HTTP core, the API, rendered web pages, the native shell, WebSockets and introspection.
-  Crates: `app`, `server`, `api`, `web`, `native`, `ws`, `ws_client`, `ws_wire`, `introspect`.
+  HTTP core, the API, rendered web pages, the native shell, WebSockets, Web Push and
+  introspection.
+  Crates: `app`, `server`, `api`, `web`, `native`, `ws`, `ws_client`, `ws_wire`, `push`,
+  `introspect`.
 - [Sync](./docs/glossary/sync.md): the offline mirror and sync overlay of a syncable model, and
   the endpoint devices sync against.
   Crates: `sync`, `sync_server`.
