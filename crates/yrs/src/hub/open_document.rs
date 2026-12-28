@@ -1,7 +1,7 @@
 //! A document a hub holds in memory, and the connections that have it open.
 
 use crate::hub::presence::Presence;
-use crate::hub::{DocumentConnection, PresenceIdentity};
+use crate::hub::{CompactionPolicy, DocumentConnection, PresenceIdentity};
 use crate::wire::{EncodedBytes, ServerMessage, ServerPush};
 use crate::{DocumentId, SharedDocument};
 use std::mem::take;
@@ -20,6 +20,9 @@ pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) struct OpenDocument<C> {
     document: SharedDocument,
     subscribers: Vec<Subscriber<C>>,
+    /// How many updates the log took since its last snapshot, as far as this hub knows, and
+    /// how many bytes they hold.
+    logged: (usize, usize),
 }
 
 impl<C: DocumentConnection> OpenDocument<C> {
@@ -27,7 +30,24 @@ impl<C: DocumentConnection> OpenDocument<C> {
         Self {
             document,
             subscribers: Vec::new(),
+            logged: (0, 0),
         }
+    }
+
+    /// Counts an update of `bytes` bytes that the log took.
+    pub(crate) fn logged(&mut self, bytes: usize) {
+        self.logged.0 += 1;
+        self.logged.1 += bytes;
+    }
+
+    /// Whether the log grew past `policy` since its last snapshot; when it did, the count
+    /// starts again, since the caller compacts it.
+    pub(crate) fn is_due(&mut self, policy: CompactionPolicy) -> bool {
+        let due = policy.is_due(self.logged.0, self.logged.1);
+        if due {
+            self.logged = (0, 0);
+        }
+        due
     }
 
     pub(crate) fn document(&self) -> &SharedDocument {

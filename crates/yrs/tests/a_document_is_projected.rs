@@ -3,9 +3,13 @@
 
 mod support;
 
-use fundamental_yrs::wire::{ReplyStatus, ServerMessage};
+use fundamental_yrs::DocumentStore as _;
+use fundamental_yrs::hub::{DocumentActor, HubError};
+use fundamental_yrs::wire::{ClientMessage, ReplyStatus, ServerMessage};
+use serde_json::{from_value, json};
 use std::time::SystemTime;
-use support::{Client, document, projected_hub};
+use support::{Client, Seen, document, projected_hub};
+use tokio::task::yield_now;
 
 fn status(answer: &ServerMessage) -> Option<ReplyStatus> {
     match answer {
@@ -99,4 +103,166 @@ async fn a_refused_update_never_reaches_the_projection() {
     assert_eq!(status(&answer), Some(ReplyStatus::Refused));
     assert_eq!(projection.seen(), []);
     assert_eq!(store.kept(document(7)).await, 0);
+}
+
+#[tokio::test]
+async fn the_last_state_is_projected_before_the_last_update_is_acknowledged() {
+    let (hub, store, projection) = projected_hub();
+    let (mut ada, mut grace) = (Client::new(Some("ada"), 1), Client::new(Some("grace"), 2));
+    ada.open(&hub, document(7)).await;
+    grace.open(&hub, document(7)).await;
+    // Two updates at once, then a last one whose commit is held back: what the projection has
+    // seen while the store holds it is what it saw before the acknowledgement.
+    tokio::join!(
+        ada.write(&hub, document(7), "hello"),
+        grace.write(&hub, document(7), " world")
+    );
+    let held = store.hold().await;
+
+    let (last, seen_before) = tokio::join!(ada.write(&hub, document(7), "!"), async {
+        while projection.seen().len() < 3 {
+            yield_now().await;
+        }
+        let seen = projection.seen();
+        drop(held);
+        seen
+    });
+
+    assert_eq!(status(&last), Some(ReplyStatus::Acknowledged));
+    let mut late = Client::new(Some("lin"), 3);
+    late.open(&hub, document(7)).await;
+    let last_seen = seen_before.last().map(|seen| seen.text.clone());
+    assert_eq!(last_seen, Some(late.text()));
+}
+
+#[tokio::test]
+async fn a_change_applied_by_the_server_reaches_the_open_clients_and_the_projection() {
+    let (hub, store, projection) = projected_hub();
+    let mut ada = Client::new(Some("ada"), 1);
+    ada.open(&hub, document(7)).await;
+    let update = Client::new(None, 9).typed("from the server");
+
+    let applied = hub.apply(document(7), &update, DocumentActor::Server).await;
+
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(ada.catch_up(), [document(7)]);
+    assert_eq!(ada.text(), "from the server");
+    let seen = Seen {
+        text: "from the server".to_owned(),
+        actor: "the server",
+        at: SystemTime::UNIX_EPOCH,
+    };
+    assert_eq!(projection.seen(), [seen]);
+    assert_eq!(store.kept(document(7)).await, 1);
+}
+
+#[tokio::test]
+async fn a_change_applied_to_a_document_nobody_has_open_is_kept_and_leaves_memory() {
+    let (hub, store, projection) = projected_hub();
+    let update = Client::new(None, 9).typed("from the server");
+
+    let applied = hub
+        .apply(document(7), &update, DocumentActor::Principal(&"ada"))
+        .await;
+
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(store.kept(document(7)).await, 1);
+    let actors: Vec<_> = projection
+        .seen()
+        .into_iter()
+        .map(|seen| seen.actor)
+        .collect();
+    assert_eq!(actors, ["ada"]);
+    let loads = store.loads();
+    let mut ada = Client::new(Some("ada"), 1);
+    ada.open(&hub, document(7)).await;
+    assert_eq!(store.loads(), loads + 1, "the open loads it again");
+    assert_eq!(ada.text(), "from the server");
+}
+
+#[tokio::test]
+async fn a_change_of_the_server_that_is_not_an_update_keeps_nothing() {
+    let (hub, store, projection) = projected_hub();
+    let mut ada = Client::new(Some("ada"), 1);
+    ada.open(&hub, document(7)).await;
+
+    let applied = hub
+        .apply(document(7), b"words", DocumentActor::Server)
+        .await;
+
+    assert!(matches!(applied, Err(HubError::Document(_))), "{applied:?}");
+    assert_eq!(store.kept(document(7)).await, 0);
+    assert_eq!(projection.seen(), []);
+    assert_eq!(ada.catch_up(), []);
+}
+
+#[tokio::test]
+async fn a_change_of_the_server_the_projection_fails_for_keeps_nothing() {
+    let (hub, store, projection) = projected_hub();
+    let update = Client::new(None, 9).typed("from the server");
+    projection.fail(true);
+
+    let applied = hub.apply(document(7), &update, DocumentActor::Server).await;
+
+    assert!(
+        matches!(applied, Err(HubError::Projection { .. })),
+        "{applied:?}"
+    );
+    assert_eq!(store.kept(document(7)).await, 0);
+}
+
+#[tokio::test]
+async fn no_message_of_a_client_is_a_change_of_the_server() {
+    let (hub, _store, projection) = projected_hub();
+    let mut ada = Client::new(Some("ada"), 1);
+    ada.open(&hub, document(7)).await;
+    ada.write(&hub, document(7), "hello").await;
+    ada.show(&hub, document(7), &json!({ "cursor": 1 })).await;
+    ada.close(&hub, document(7)).await;
+
+    let actors: Vec<_> = projection
+        .seen()
+        .into_iter()
+        .map(|seen| seen.actor)
+        .collect();
+    assert_eq!(actors, ["ada"], "every kind of message is its sender's");
+    // And the wire has no message that asks for it.
+    let asked = json!({
+        "action": "document.apply",
+        "data": { "request_id": 1, "document": document(7), "update": "AAA=" },
+    });
+    assert!(from_value::<ClientMessage>(asked).is_err());
+}
+
+#[tokio::test]
+async fn a_document_is_projected_again_from_its_store_alone() {
+    let (hub, store, projection) = projected_hub();
+    let update = Client::new(None, 1).typed("kept words");
+    store.append(document(7), &update).await.expect("an append");
+
+    let projected = hub.reproject(document(7)).await;
+
+    assert!(projected.is_ok(), "{projected:?}");
+    let seen = Seen {
+        text: "kept words".to_owned(),
+        actor: "the server",
+        at: SystemTime::UNIX_EPOCH,
+    };
+    assert_eq!(projection.seen(), [seen]);
+    assert_eq!(store.kept(document(7)).await, 1, "the log is as it was");
+}
+
+#[tokio::test]
+async fn a_projection_that_fails_again_is_reported() {
+    let (hub, store, projection) = projected_hub();
+    let update = Client::new(None, 1).typed("kept words");
+    store.append(document(7), &update).await.expect("an append");
+    projection.fail(true);
+
+    let projected = hub.reproject(document(7)).await;
+
+    assert!(
+        matches!(projected, Err(HubError::Projection { .. })),
+        "{projected:?}"
+    );
 }

@@ -1,14 +1,16 @@
-//! Why a hub did not do what a client asked.
+//! Why a hub did not do what it was asked.
 
 use crate::wire::EncodedBytesError;
 use crate::{DocumentError, StoreError};
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
-/// Why a hub refused a client message. The client is told only that it was refused; the reason
-/// goes to the log, and never holds an update or any content.
+/// Why a hub did not do what it was asked. A client is told only that its message was refused
+/// and the reason goes to the log; the app's own code is answered with it. It never holds an
+/// update or any content.
 #[derive(Debug, Error)]
-pub(crate) enum HubError {
+#[non_exhaustive]
+pub enum HubError {
     /// The connection has not signed in.
     #[error(
         code = "YRS_010",

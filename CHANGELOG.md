@@ -134,6 +134,23 @@ The first public release.
   (`YRS_021`). A refused update never reaches the projection. A hub built without one
   projects nothing (`NoProjection`). `DocumentHub` and `DocumentHubBuilder` have a seventh
   and a sixth type parameter for the projection, with a default.
+- `DocumentHub::apply(document, update, actor)` (feature `hub`), for a change the app's own
+  code makes on the server: it is appended and projected in one unit of work as a client's
+  update is, and sent to everyone who has the document open and to the other hubs. The gate
+  is not asked; the actor is the one the code names, `DocumentActor::Server` or a principal.
+  `DocumentHub::reproject(document)` shows the projection a document as the store holds it,
+  for an app that changed its read tables. Both answer a `HubError`, which is now public,
+  when nothing was kept. No message of a client reaches either.
+- Compaction of a shared document's log (feature `hub`). `DocumentHub::compact(document)`
+  writes a snapshot that stands for every update the store has and then removes those updates
+  with the new `DocumentStore::trim`, which answers how many it removed. An update that
+  comes meanwhile is after the snapshot in the log; a compaction that stopped after its
+  snapshot leaves a document that loads the same, and the next one removes the rest; a
+  snapshot an app kept earlier still opens. The hub compacts on its own after an update that
+  takes the log past its `CompactionPolicy` (more than 500 updates or 1 MiB since the last
+  snapshot unless set with `DocumentHubBuilder::compaction`), once the update is
+  acknowledged. An adapter written against the earlier port adds `trim`;
+  `Conformance::check` holds a store to it.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

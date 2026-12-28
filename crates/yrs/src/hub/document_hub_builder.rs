@@ -3,8 +3,9 @@
 use crate::DocumentStore;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::{
-    DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub, DocumentIdentities,
-    DocumentLimits, DocumentProjection, LocalDocumentBus, NoProjection, UnnamedIdentities,
+    CompactionPolicy, DocumentBus, DocumentClock, DocumentConnection, DocumentGate, DocumentHub,
+    DocumentIdentities, DocumentLimits, DocumentProjection, LocalDocumentBus, NoProjection,
+    UnnamedIdentities,
 };
 
 /// Builds a [`DocumentHub`] from its store, its gate and its clock.
@@ -126,6 +127,14 @@ where
     /// gate is asked. An update is held to `max_message_bytes` as well.
     pub fn limits(mut self, limits: DocumentLimits) -> Self {
         self.limits.document = limits;
+        self
+    }
+
+    /// When the hub compacts the log of a document, the defaults of [`CompactionPolicy`]
+    /// unless set: after an update that takes the log past it, once the update is
+    /// acknowledged.
+    pub fn compaction(mut self, policy: CompactionPolicy) -> Self {
+        self.limits.compaction = policy;
         self
     }
 

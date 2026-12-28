@@ -8,8 +8,12 @@
 //! is on a document and where, goes to its subscribers under the [`PresenceIdentity`] the
 //! app's [`DocumentIdentities`] give. The app's [`DocumentProjection`] is shown the document
 //! after each accepted update, by whom ([`DocumentActor`]) and when, in the unit of work that
-//! appends the update.
+//! appends the update; a change the app's own code makes goes the same way through
+//! [`DocumentHub::apply`], which answers a [`HubError`] when it is not kept. A log that grew
+//! past the hub's [`CompactionPolicy`] is compacted: a snapshot is written and the updates it
+//! stands for are removed.
 
+mod compaction_policy;
 mod document_access;
 mod document_actor;
 mod document_bus;
@@ -36,6 +40,7 @@ mod unnamed_identities;
 mod ws_connection;
 mod ws_routes;
 
+pub use compaction_policy::CompactionPolicy;
 pub use document_access::DocumentAccess;
 pub use document_actor::DocumentActor;
 pub use document_bus::DocumentBus;
@@ -49,6 +54,7 @@ pub use document_limits::DocumentLimits;
 pub use document_projection::DocumentProjection;
 #[cfg(feature = "fake")]
 pub use hand_set_clock::HandSetClock;
+pub use hub_error::HubError;
 pub use local_document_bus::LocalDocumentBus;
 #[cfg(feature = "fake")]
 pub use memory_connection::MemoryConnection;

@@ -15,6 +15,10 @@ use std::future::Future;
 /// one, [`append_in`](Self::append_in) appends in it, the app writes its own rows through it,
 /// and [`commit`](Self::commit) keeps all of it or nothing. A unit of work that is dropped
 /// keeps nothing.
+///
+/// A log is kept short by compaction: a snapshot of the whole log is put, and then
+/// [`trim`](Self::trim) removes the updates it stands for. The two are separate steps, and a
+/// document loads the same between them and after them.
 pub trait DocumentStore: Send + Sync + 'static {
     /// What is written together: for a database its transaction, which the app's own code
     /// writes through as well. Dropping it gives up everything done in it.
@@ -87,4 +91,13 @@ pub trait DocumentStore: Send + Sync + 'static {
         up_to: u64,
         snapshot: &[u8],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Removes the updates of `document` that the snapshot kept stands for, and answers how
+    /// many it removed: 0 when no snapshot is kept or nothing is left to remove. What a load
+    /// answers and the sequence numbers given later are as before.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the store could not remove them; a part that was removed
+    /// stays removed, and trimming again removes the rest.
+    fn trim(&self, document: DocumentId) -> impl Future<Output = Result<u64, StoreError>> + Send;
 }

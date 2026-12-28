@@ -66,13 +66,10 @@ impl DocumentStore for MemoryDocumentStore {
         document: DocumentId,
         update: &[u8],
     ) -> Result<u64, StoreError> {
-        let kept = self
-            .documents()?
-            .get(&document)
-            .map_or(0, |held| held.updates.len());
+        let kept = self.documents()?.get(&document).map_or(0, Held::last);
         work.appended.push((document, update.to_vec()));
         let own = work.appended.iter().filter(|(of, _)| *of == document);
-        Ok((kept + own.count()) as u64)
+        Ok(kept + own.count() as u64)
     }
 
     #[instrument(level = "debug", skip_all, fields(appended = work.appended.len()))]
@@ -91,9 +88,8 @@ impl DocumentStore for MemoryDocumentStore {
             debug!("an unknown document loads empty");
             return Ok(StoredDocument::default());
         };
-        let covered = held.snapshot.as_ref().map_or(0, |(up_to, _)| *up_to);
-        let after = usize::try_from(covered).unwrap_or(usize::MAX);
-        let updates = held.updates.get(after..).unwrap_or_default().to_vec();
+        let updates = held.updates.get(held.covered()..).unwrap_or_default();
+        let updates = updates.to_vec();
         Ok(StoredDocument::new(held.snapshot.clone(), updates))
     }
 
@@ -106,7 +102,7 @@ impl DocumentStore for MemoryDocumentStore {
     ) -> Result<(), StoreError> {
         let mut documents = self.documents()?;
         let held = documents.entry(document).or_default();
-        let last = held.updates.len() as u64;
+        let last = held.last();
         if up_to > last {
             return Err(StoreError::SnapshotAhead { up_to, last });
         }
@@ -118,13 +114,41 @@ impl DocumentStore for MemoryDocumentStore {
         held.snapshot = Some((up_to, snapshot.to_vec()));
         Ok(())
     }
+
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    async fn trim(&self, document: DocumentId) -> Result<u64, StoreError> {
+        let mut documents = self.documents()?;
+        let Some(held) = documents.get_mut(&document) else {
+            debug!("an unknown document has nothing to trim");
+            return Ok(0);
+        };
+        let covered = held.covered();
+        held.updates.drain(..covered);
+        held.trimmed += covered as u64;
+        Ok(covered as u64)
+    }
 }
 
-/// What the store holds of one document: its whole log and the latest snapshot.
+/// What the store holds of one document: the log that was not trimmed and the latest snapshot.
 #[derive(Default)]
 struct Held {
+    /// How many updates were trimmed: the sequence number before the first of `updates`.
+    trimmed: u64,
     updates: Vec<Vec<u8>>,
     snapshot: Option<(u64, Vec<u8>)>,
+}
+
+impl Held {
+    /// The sequence number of the last update.
+    fn last(&self) -> u64 {
+        self.trimmed + self.updates.len() as u64
+    }
+
+    /// How many of `updates` the snapshot stands for.
+    fn covered(&self) -> usize {
+        let up_to = self.snapshot.as_ref().map_or(0, |(up_to, _)| *up_to);
+        usize::try_from(up_to.saturating_sub(self.trimmed)).unwrap_or(usize::MAX)
+    }
 }
 
 /// The cause a store that was set unavailable gives.

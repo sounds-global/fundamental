@@ -162,8 +162,10 @@ impl DocumentProjection<MemoryUnitOfWork, &'static str> for SeenProjection {
         if self.failing.load(Ordering::SeqCst) {
             return Err(out_of_reach());
         }
-        let DocumentActor::Principal(actor) = actor else {
-            panic!("a client's update is made by its connection's principal");
+        let actor = match actor {
+            DocumentActor::Principal(actor) => actor,
+            DocumentActor::Server => "the server",
+            other => panic!("an actor the tests do not know: {other:?}"),
         };
         let text = text_of(&document.snapshot());
         self.seen
@@ -181,6 +183,7 @@ pub struct CountingStore {
     loads: Arc<AtomicUsize>,
     held: Arc<Mutex<()>>,
     held_loads: Arc<Mutex<()>>,
+    held_snapshots: Arc<Mutex<()>>,
 }
 
 impl CountingStore {
@@ -197,6 +200,17 @@ impl CountingStore {
     /// Until what it answers is dropped, a load reads the document and then does not return.
     pub async fn hold_loads(&self) -> OwnedMutexGuard<()> {
         Arc::clone(&self.held_loads).lock_owned().await
+    }
+
+    /// Until what it answers is dropped, a snapshot is kept and then `put_snapshot` does not
+    /// return: a compaction stands between its snapshot and its trim.
+    pub async fn hold_snapshots(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.held_snapshots).lock_owned().await
+    }
+
+    /// What the store holds of `document`.
+    pub async fn stored(&self, document: DocumentId) -> StoredDocument {
+        self.inner.load(document).await.expect("a load")
     }
 
     pub fn loads(&self) -> usize {
@@ -244,7 +258,13 @@ impl DocumentStore for CountingStore {
         up_to: u64,
         snapshot: &[u8],
     ) -> Result<(), StoreError> {
-        self.inner.put_snapshot(document, up_to, snapshot).await
+        self.inner.put_snapshot(document, up_to, snapshot).await?;
+        drop(self.held_snapshots.lock().await);
+        Ok(())
+    }
+
+    async fn trim(&self, document: DocumentId) -> Result<u64, StoreError> {
+        self.inner.trim(document).await
     }
 }
 

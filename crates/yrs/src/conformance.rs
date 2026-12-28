@@ -23,6 +23,10 @@ impl Conformance {
         let (document, other) = (fresh(), fresh());
         a_dropped_unit_of_work_keeps_nothing(store, document, other).await;
         a_committed_unit_of_work_is_kept_whole(store, document, other).await;
+        let document = fresh();
+        a_trim_removes_only_what_the_snapshot_stands_for(store, document).await;
+        the_log_goes_on_after_a_trim(store, document).await;
+        trims_at_once_leave_one_valid_log(store, fresh()).await;
     }
 }
 
@@ -183,6 +187,81 @@ async fn a_committed_unit_of_work_is_kept_whole<S: DocumentStore>(
 
     let given = store.append(document, b"three").await.expect("an append");
     assert_eq!(given, 3, "numbers go on after a unit of work");
+}
+
+async fn a_trim_removes_only_what_the_snapshot_stands_for<S: DocumentStore>(
+    store: &S,
+    document: DocumentId,
+) {
+    nothing_is_trimmed_without_a_snapshot(store, document).await;
+    store
+        .put_snapshot(document, 3, b"up to three")
+        .await
+        .expect("a snapshot of the whole log");
+    // An update that comes between the snapshot and the trim is after the snapshot.
+    store.append(document, b"four").await.expect("an append");
+    let before = store.load(document).await.expect("a load");
+
+    let removed = store.trim(document).await.expect("a trim");
+    assert_eq!(
+        removed, 3,
+        "a trim removes the updates the snapshot stands for"
+    );
+    let after = store.load(document).await.expect("a load");
+    assert_eq!(after, before, "a document loads the same after a trim");
+    assert_eq!(after.updates(), [b"four"]);
+    assert_eq!(after.sequence(), 4);
+}
+
+async fn nothing_is_trimmed_without_a_snapshot<S: DocumentStore>(store: &S, document: DocumentId) {
+    let removed = store.trim(document).await.expect("a trim");
+    assert_eq!(removed, 0, "an unknown document has nothing to trim");
+    for update in [&b"one"[..], b"two", b"three"] {
+        store.append(document, update).await.expect("an append");
+    }
+    let removed = store.trim(document).await.expect("a trim");
+    assert_eq!(removed, 0, "without a snapshot nothing is removed");
+}
+
+/// Goes on from [`a_trim_removes_only_what_the_snapshot_stands_for`], on the same document.
+async fn the_log_goes_on_after_a_trim<S: DocumentStore>(store: &S, document: DocumentId) {
+    let removed = store.trim(document).await.expect("a trim");
+    assert_eq!(removed, 0, "a second trim finds nothing left");
+    let given = store.append(document, b"five").await.expect("an append");
+    assert_eq!(given, 5, "numbers go on after a trim");
+
+    let ahead = store.put_snapshot(document, 6, b"ahead").await;
+    assert!(
+        matches!(ahead, Err(StoreError::SnapshotAhead { up_to: 6, last: 5 })),
+        "{ahead:?}"
+    );
+    store
+        .put_snapshot(document, 5, b"up to five")
+        .await
+        .expect("a snapshot of the whole log");
+    let removed = store.trim(document).await.expect("a trim");
+    assert_eq!(removed, 2, "a later trim removes what came since");
+    let stored = store.load(document).await.expect("a load");
+    assert_eq!(stored.snapshot(), Some(&b"up to five"[..]));
+    assert!(stored.updates().is_empty());
+    assert_eq!(stored.sequence(), 5);
+}
+
+async fn trims_at_once_leave_one_valid_log<S: DocumentStore>(store: &S, document: DocumentId) {
+    for update in [&b"one"[..], b"two", b"three"] {
+        store.append(document, update).await.expect("an append");
+    }
+    store
+        .put_snapshot(document, 2, b"up to two")
+        .await
+        .expect("a snapshot the log has reached");
+
+    let (first, second) = join(store.trim(document), store.trim(document)).await;
+    let removed = first.expect("a trim") + second.expect("a trim");
+    assert_eq!(removed, 2, "each update is removed once");
+    let stored = store.load(document).await.expect("a load");
+    assert_eq!(stored.snapshot_sequence(), 2);
+    assert_eq!(stored.updates(), [b"three"]);
 }
 
 /// Goes on from [`a_snapshot_stands_for_the_updates_up_to_it`], on the same document.
