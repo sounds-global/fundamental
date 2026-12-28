@@ -1,0 +1,32 @@
+[package]
+name = "fundamental_push"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Web Push behind a port: a browser's subscription checked before anything is sent to it, a message within the limit of Web Push, one send with a typed outcome, and a fake for tests."
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[features]
+fake = []
+conformance = ["fake"]
+
+[dependencies]
+fundamental_core.workspace = true
+fundamental_macros.workspace = true
+base64 = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+fundamental_push = { path = ".", features = ["conformance"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

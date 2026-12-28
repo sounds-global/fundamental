@@ -3209,6 +3209,7 @@ dependencies = [
  "fundamental_nats",
  "fundamental_observability",
  "fundamental_offline",
+ "fundamental_push",
  "fundamental_runtime",
  "fundamental_schema",
  "fundamental_secrets",
@@ -4109,6 +4110,20 @@ dependencies = [
  "tempfile",
  "tracing",
  "zstd 0.13.3",
+]
+
+[[package]]
+name = "fundamental_push"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fundamental_core",
+ "fundamental_macros",
+ "fundamental_push",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
