@@ -7,11 +7,12 @@ use crate::support::{Client, Connection, Hub, text_of};
 use fundamental_yrs::DocumentId;
 use fundamental_yrs::client::{DocumentClient, DocumentEvent, DocumentEvents, SaveState};
 use fundamental_yrs::hub::MemoryConnection;
-use fundamental_yrs::wire::ClientMessage;
+use fundamental_yrs::wire::{ClientMessage, ServerMessage, ServerPush};
 use std::iter::from_fn;
 use std::sync::Arc;
+use yrs::block::ClientID;
 use yrs::updates::decoder::Decode;
-use yrs::{Doc, ReadTxn, StateVector, Text, Transact, Update};
+use yrs::{Doc, Options, ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update};
 
 /// One person at a `DocumentClient`: a plain Yjs document stands in for the app's editor.
 pub struct Desk {
@@ -21,6 +22,9 @@ pub struct Desk {
     writer: u64,
     principal: &'static str,
     connection: Arc<Connection>,
+    /// What the hub sent and the client has not been handed yet, oldest first.
+    inbox: Vec<ServerMessage>,
+    online: bool,
     requests: u64,
     updates_sent: usize,
 }
@@ -32,10 +36,12 @@ impl Desk {
         Self {
             client,
             events,
-            editor: Doc::with_client_id(writer),
+            editor: editor(writer),
             writer,
             principal,
             connection: Arc::new(MemoryConnection::new(Some(principal), 64)),
+            inbox: Vec::new(),
+            online: false,
             requests: 0,
             updates_sent: 0,
         }
@@ -49,7 +55,7 @@ impl Desk {
         document: DocumentId,
     ) -> Self {
         let mut desk = Self::new(principal, writer, document);
-        desk.client.connected();
+        desk.connect();
         desk.pump(hub).await;
         desk.starts_over();
         desk
@@ -73,6 +79,37 @@ impl Desk {
         self.changed(&before);
     }
 
+    /// Changes the editor's text as `edit` says and hands the client the change.
+    pub fn edits(&mut self, edit: impl FnOnce(&TextRef, &mut TransactionMut<'_>)) {
+        let before = self.editor.transact().state_vector();
+        let body = self.editor.get_or_insert_text("body");
+        edit(&body, &mut self.editor.transact_mut());
+        self.changed(&before);
+    }
+
+    /// Makes the editor follow the client, as an app does with the events: it applies what
+    /// others changed and starts over after a refusal.
+    pub fn follows(&mut self) {
+        for event in self.events() {
+            match event {
+                DocumentEvent::Changed { update } => self
+                    .editor
+                    .transact_mut()
+                    .apply_update(Update::decode_v1(&update).expect("an update"))
+                    .expect("the update applies"),
+                DocumentEvent::Refused { .. } => self.starts_over(),
+                _ => {}
+            }
+        }
+    }
+
+    /// What the editor shows, as a snapshot.
+    pub fn shows(&self) -> Vec<u8> {
+        self.editor
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    }
+
     fn changed(&mut self, before: &StateVector) {
         let update = self.editor.transact().encode_state_as_update_v1(before);
         self.client.change(&update).expect("an editor's update");
@@ -82,34 +119,60 @@ impl Desk {
     /// document and after a refusal.
     pub fn starts_over(&mut self) {
         let snapshot = self.client.document().snapshot();
-        self.editor = Doc::with_client_id(self.writer);
+        self.editor = editor(self.writer);
         self.editor
             .transact_mut()
             .apply_update(Update::decode_v1(&snapshot).expect("an update"))
             .expect("the snapshot applies");
     }
 
+    /// Hands the hub the next message the client has to send; whether there was one.
+    pub async fn send_one(&mut self, hub: &Hub) -> bool {
+        let Some(message) = self.client.outgoing(|| {
+            self.requests += 1;
+            self.requests
+        }) else {
+            return false;
+        };
+        if matches!(message, ClientMessage::Update { .. }) {
+            self.updates_sent += 1;
+        }
+        hub.handle(&self.connection, message).await;
+        true
+    }
+
     /// Hands the hub every message the client has to send; whether there was one.
     pub async fn send(&mut self, hub: &Hub) -> bool {
         let mut any = false;
-        while let Some(message) = self.client.outgoing(|| {
-            self.requests += 1;
-            self.requests
-        }) {
-            if matches!(message, ClientMessage::Update { .. }) {
-                self.updates_sent += 1;
-            }
-            hub.handle(&self.connection, message).await;
+        while self.send_one(hub).await {
             any = true;
         }
         any
     }
 
+    /// How many messages of the hub wait for the client. It takes them off the connection, so
+    /// a test that delivers late calls it after each message to the hub, before the
+    /// connection's queue is full.
+    pub fn waiting(&mut self) -> usize {
+        self.inbox.extend(from_fn(|| self.connection.received()));
+        self.inbox.len()
+    }
+
+    /// Hands the client the waiting message at `at`. With `again` a pushed update stays and
+    /// arrives a second time; an answer arrives once, as the client expects of its transport.
+    pub fn receive_at(&mut self, at: usize, again: bool) {
+        let message = self.inbox.remove(at);
+        if again && matches!(message, ServerMessage::Push(ServerPush::Update { .. })) {
+            self.inbox.push(message.clone());
+        }
+        self.client.received(message);
+    }
+
     /// Hands the client every message the hub sent it; whether there was one.
     pub fn receive(&mut self) -> bool {
         let mut any = false;
-        while let Some(message) = self.connection.received() {
-            self.client.received(message);
+        while self.waiting() > 0 {
+            self.receive_at(0, false);
             any = true;
         }
         any
@@ -126,16 +189,24 @@ impl Desk {
         }
     }
 
-    /// Loses the connection.
+    /// Loses the connection, and with it what the hub sent and the client did not get.
     pub async fn lose(&mut self, hub: &Hub) {
         hub.lost(&self.connection).await;
         self.client.disconnected();
+        self.waiting();
+        self.inbox.clear();
+        self.online = false;
     }
 
     /// Gets a new connection, as a transport that reconnected.
     pub fn connect(&mut self) {
         self.connection = Arc::new(MemoryConnection::new(Some(self.principal), 64));
         self.client.connected();
+        self.online = true;
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.online
     }
 
     pub fn text(&self) -> String {
@@ -155,6 +226,17 @@ impl Desk {
     pub fn updates_sent(&self) -> usize {
         self.updates_sent
     }
+}
+
+/// An editor's Yjs document that writes as `writer`. It leaves the format marks of others
+/// alone: yrs would delete the ones it finds needless after each update of the others, and
+/// an app has to hand its client those deletions as changes of its own, which a desk does
+/// not do.
+fn editor(writer: u64) -> Doc {
+    Doc::with_options(Options {
+        cleanup_formatting: false,
+        ..Options::with_client_id(ClientID::new(writer))
+    })
 }
 
 /// The text the hub hands someone who opens `document` now.
