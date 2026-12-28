@@ -16,19 +16,31 @@ bench = false
 workspace = true
 
 [features]
-fake = []
+fake = ["dep:futures"]
 # The messages a hub and a client exchange; builds for the browser.
 wire = ["dep:base64", "dep:serde"]
 # The hub, what it is built from (the gate, the connection, the clock, the bus) and its
 # routes for a `WsRouter` of `fundamental_ws`; a server feature, not for the browser.
 hub = ["wire", "dep:futures", "dep:fundamental_ws", "dep:serde_json", "dep:tokio"]
-conformance = ["fake", "dep:futures"]
+# The client side of co-editing: the local document, what the server has not acknowledged yet
+# and the events an editor redraws from, on a connection of `fundamental_ws_client`; builds
+# for the browser and for native code.
+client = [
+    "wire",
+    "dep:futures",
+    "dep:fundamental_ws_client",
+    "dep:fundamental_ws_wire",
+    "dep:serde_json",
+]
+conformance = ["fake"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }
 fundamental_core.workspace = true
 fundamental_macros.workspace = true
 fundamental_ws = { workspace = true, optional = true }
+fundamental_ws_client = { workspace = true, optional = true }
+fundamental_ws_wire = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -38,7 +50,7 @@ uuid = { workspace = true }
 yrs = { workspace = true }
 
 [dev-dependencies]
-fundamental_yrs = { path = ".", features = ["conformance", "hub"] }
+fundamental_yrs = { path = ".", features = ["client", "conformance", "hub"] }
 fundamental_ws = { workspace = true, features = ["test-support"] }
 fundamental_ws_wire = { workspace = true }
 futures = { workspace = true }

@@ -1,12 +1,12 @@
 //! [`DocumentHub`]: the server side of co-editing.
 
-use crate::hub::hub_error::HubError;
 use crate::hub::hub_limits::HubLimits;
 use crate::hub::open_document::{OpenDocument, deliver};
 use crate::hub::presence::{NOT_THE_SENDERS, Presence};
 use crate::hub::{
-    DocumentAccess, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
-    DocumentHubBuilder, DocumentIdentities, LocalDocumentBus, UnnamedIdentities,
+    DocumentAccess, DocumentActor, DocumentBus, DocumentClock, DocumentConnection, DocumentGate,
+    DocumentHubBuilder, DocumentIdentities, DocumentProjection, HubError, LocalDocumentBus,
+    NoProjection, UnnamedIdentities,
 };
 use crate::wire::{ClientMessage, EncodedBytes, ReplyStatus, ServerMessage, ServerPush};
 use crate::{DocumentId, DocumentStore, SharedDocument};
@@ -40,6 +40,16 @@ use tracing::{debug, error, instrument};
 ///
 /// After an app changed who may read or write a document it calls
 /// [`recheck`](Self::recheck), which asks the gate again for everyone who has it open.
+///
+/// The app's [`DocumentProjection`] is shown the document after each update the hub accepts,
+/// in the store's unit of work that appends the update: when it fails the update is not kept,
+/// nobody is sent it and its sender is answered `refused`. A hub built without one projects
+/// nothing. [`apply`](Self::apply) takes a change the app's own code made on the server down
+/// the same path, and [`reproject`](Self::reproject) shows the projection a document again.
+///
+/// A log that grew past the hub's [`CompactionPolicy`](crate::hub::CompactionPolicy) is
+/// compacted after the update that took it there was acknowledged; [`compact`](Self::compact)
+/// does it when asked.
 ///
 /// # Example
 /// ```rust
@@ -88,18 +98,19 @@ use tracing::{debug, error, instrument};
 /// assert_eq!(status, ReplyStatus::Acknowledged);
 /// # });
 /// ```
-pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities> {
+pub struct DocumentHub<S, G, K, C, B = LocalDocumentBus, I = UnnamedIdentities, X = NoProjection> {
     store: S,
     gate: G,
     clock: K,
     bus: B,
     identities: I,
+    projection: X,
     limits: HubLimits,
     documents: Mutex<HashMap<DocumentId, Held<C>>>,
     connections: Mutex<HashMap<usize, Opened<C>>>,
 }
 
-impl<S, G, K, C, B, I> DocumentHub<S, G, K, C, B, I>
+impl<S, G, K, C, B, I, X> DocumentHub<S, G, K, C, B, I, X>
 where
     S: DocumentStore,
     G: DocumentGate,
@@ -107,14 +118,16 @@ where
     C: DocumentConnection<Principal = G::Principal>,
     B: DocumentBus,
     I: DocumentIdentities<G::Principal>,
+    X: DocumentProjection<S::UnitOfWork, G::Principal>,
 {
-    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I>) -> Self {
+    pub(crate) fn new(parts: DocumentHubBuilder<S, G, K, B, I, X>) -> Self {
         Self {
             store: parts.store,
             gate: parts.gate,
             clock: parts.clock,
             bus: parts.bus,
             identities: parts.identities,
+            projection: parts.projection,
             limits: parts.limits,
             documents: Mutex::default(),
             connections: Mutex::default(),
@@ -140,6 +153,12 @@ where
     /// [`limits`](crate::hub::DocumentHubBuilder::limits); a connection that opened with read
     /// access is refused without asking it. A client whose update was refused opens the
     /// document again to get the hub's state.
+    ///
+    /// An update the gate let through is appended and the hub's
+    /// [`projection`](crate::hub::DocumentHubBuilder::projection) is shown the document it
+    /// makes, who sent it (the connection's principal) and the time of the hub's clock, in one
+    /// unit of work of the store. When the projection fails nothing is kept and the update is
+    /// answered `refused`.
     ///
     /// A presence is the sender's own state in Yjs's awareness encoding, at most
     /// [`max_presence_bytes`](crate::hub::DocumentHubBuilder::max_presence_bytes) long. The
@@ -296,8 +315,8 @@ where
     }
 
     /// Holds the update to the limits, tries it on a copy, holds the copy to its limit, asks
-    /// the gate, appends the update, and only then makes the copy the hub's document and tells
-    /// the others. The document is held from the first step to the last, so updates of one
+    /// the gate, appends the update and projects the copy in one unit of work, and only then
+    /// makes the copy the hub's document and tells the others. The document is held from the first step to the last, so updates of one
     /// document are checked and kept one after the other.
     #[instrument(level = "debug", skip_all)]
     async fn update(
@@ -314,19 +333,11 @@ where
         if !writes {
             return Err(HubError::Denied);
         }
-        let limits = self.limits.document;
-        let most = limits.max_update_bytes.min(self.limits.max_message_bytes);
-        let update = theirs.bytes.decode(most)?;
-        let mut after = open
-            .document()
-            .copy()
-            .map_err(|cause| HubError::Unreadable { cause })?;
-        after.apply_update(&update)?;
-        let bytes = after.snapshot().len();
-        if bytes > limits.max_document_bytes {
-            let limit = limits.max_document_bytes;
-            return Err(HubError::DocumentTooLarge { bytes, limit });
-        }
+        let most = self.limits.document.max_update_bytes;
+        let update = theirs
+            .bytes
+            .decode(most.min(self.limits.max_message_bytes))?;
+        let after = self.tried(&open, &update)?;
         let allowed = self
             .gate
             .update(principal, document, open.document(), &after)
@@ -335,8 +346,10 @@ where
         if !allowed {
             return Err(HubError::Denied);
         }
-        let sequence = self.store.append(document, &update).await?;
+        let actor = DocumentActor::Principal(principal);
+        let sequence = self.kept(actor, &after, &update).await?;
         open.replace(after);
+        open.logged(update.len());
         let push = ServerPush::Update {
             document,
             update: theirs.bytes,
@@ -354,7 +367,169 @@ where
             took_ms,
             "the update is kept"
         );
+        let due = open.is_due(self.limits.compaction);
+        drop(open);
+        self.tidied(document, due).await;
         Ok(())
+    }
+
+    /// A copy of the hub's document with `update` applied, held to the limit on a document.
+    fn tried(&self, open: &OpenDocument<C>, update: &[u8]) -> Result<SharedDocument, HubError> {
+        let mut after = open
+            .document()
+            .copy()
+            .map_err(|cause| HubError::Unreadable { cause })?;
+        after.apply_update(update)?;
+        let bytes = after.snapshot().len();
+        let limit = self.limits.document.max_document_bytes;
+        if bytes > limit {
+            return Err(HubError::DocumentTooLarge { bytes, limit });
+        }
+        Ok(after)
+    }
+
+    /// Applies `update`, a change the app's own code made on the server, to `document`: it is
+    /// appended and projected in one unit of work as a client's update is, with `actor` as
+    /// who made it, and sent to everyone who has the document open and to the other hubs on
+    /// the bus. The document need not be open: it is loaded from the store for the change.
+    ///
+    /// The gate is not asked and the update is not held to the bound on a client's update,
+    /// since the app's code is not a client; the bound on the document holds. No message of
+    /// a client ends here: a client's update goes through [`handle`](Self::handle), with its
+    /// connection's principal as the actor.
+    ///
+    /// # Errors
+    /// A [`HubError`] when the update is not one or makes the document too large, or when the
+    /// store or the projection failed; then nothing is kept and nobody is sent anything.
+    #[instrument(level = "debug", skip_all, fields(document = %document, bytes = update.len()))]
+    pub async fn apply(
+        &self,
+        document: DocumentId,
+        update: &[u8],
+        actor: DocumentActor<'_, G::Principal>,
+    ) -> Result<(), HubError> {
+        let mut open = self.loaded(document).await?;
+        let applied = self.applied(&mut open, update, actor).await;
+        self.released(document, &open);
+        let due = applied.is_ok() && open.is_due(self.limits.compaction);
+        drop(open);
+        self.tidied(document, due).await;
+        applied
+    }
+
+    /// Compacts the log of `document`: writes a snapshot that stands for every update the
+    /// store has of it, then removes those updates, and answers how many it removed. The hub
+    /// does this on its own after an update that takes the log past its
+    /// [`CompactionPolicy`](crate::hub::CompactionPolicy), once that update is acknowledged.
+    ///
+    /// The document stays open for everyone meanwhile: an update that comes during a
+    /// compaction is after the snapshot in the log. A compaction that stopped after its
+    /// snapshot left a document that loads the same, and the next one removes what it left.
+    /// A snapshot the app kept earlier still opens, since a snapshot needs no log.
+    ///
+    /// # Errors
+    /// A [`HubError`] when the store failed or the stored document does not open; the
+    /// document loads as before.
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    pub async fn compact(&self, document: DocumentId) -> Result<u64, HubError> {
+        let stored = self.store.load(document).await?;
+        let up_to = stored.sequence();
+        if stored.updates().is_empty() {
+            debug!(up_to, "the snapshot already stands for the whole log");
+        } else {
+            let unreadable = |cause| HubError::Unreadable { cause };
+            let snapshot = stored.open(document).map_err(unreadable)?.snapshot();
+            self.store.put_snapshot(document, up_to, &snapshot).await?;
+        }
+        let removed = self.store.trim(document).await?;
+        debug!(up_to, removed, "the log is compacted");
+        Ok(removed)
+    }
+
+    /// Compacts the log of `document` when it is `due`. A compaction that fails is logged and
+    /// costs nothing but the longer log: the update that brought it is kept and acknowledged.
+    async fn tidied(&self, document: DocumentId, due: bool) {
+        if !due {
+            return;
+        }
+        debug!("the log grew past the policy");
+        if let Err(cause) = self.compact(document).await {
+            uncompacted(&cause);
+        }
+    }
+
+    /// Keeps the server's `update` and tells everyone, with the document held.
+    async fn applied(
+        &self,
+        open: &mut OpenDocument<C>,
+        update: &[u8],
+        actor: DocumentActor<'_, G::Principal>,
+    ) -> Result<(), HubError> {
+        let after = self.tried(open, update)?;
+        let document = after.id();
+        let sequence = self.kept(actor, &after, update).await?;
+        open.replace(after);
+        open.logged(update.len());
+        let push = ServerPush::Update {
+            document,
+            update: EncodedBytes::encode(update),
+        };
+        open.push_to_all(&ServerMessage::Push(push));
+        if let Err(cause) = self.bus.publish(document, update).await {
+            unpublished(&cause);
+        }
+        debug!(sequence, "the server's update is kept");
+        Ok(())
+    }
+
+    /// Shows the projection `document` as the store holds it, in a unit of work of its own,
+    /// with [`DocumentActor::Server`] as the actor: for an app that changed its read tables
+    /// and fills them again. Nobody need have the document open, and its log stays as it is.
+    ///
+    /// # Errors
+    /// A [`HubError`] when the store or the projection failed, or the stored document does
+    /// not open; then the projection kept nothing.
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    pub async fn reproject(&self, document: DocumentId) -> Result<(), HubError> {
+        let open = self.loaded(document).await?;
+        let projected = self.projected(open.document()).await;
+        self.released(document, &open);
+        projected
+    }
+
+    /// Shows the projection `document` in a unit of work that holds nothing else.
+    async fn projected(&self, document: &SharedDocument) -> Result<(), HubError> {
+        let mut work = self.store.begin().await?;
+        self.projection
+            .project(
+                &mut work,
+                document,
+                DocumentActor::Server,
+                self.clock.time(),
+            )
+            .await
+            .map_err(|cause| HubError::Projection { cause })?;
+        Ok(self.store.commit(work).await?)
+    }
+
+    /// Appends `update` and shows the projection `after`, the document it makes, in one unit
+    /// of work; answers the update's sequence number. A step that fails drops the unit of
+    /// work, so nothing of it is kept.
+    #[instrument(level = "debug", skip_all, fields(bytes = update.len()))]
+    async fn kept(
+        &self,
+        actor: DocumentActor<'_, G::Principal>,
+        after: &SharedDocument,
+        update: &[u8],
+    ) -> Result<u64, HubError> {
+        let mut work = self.store.begin().await?;
+        let sequence = self.store.append_in(&mut work, after.id(), update).await?;
+        self.projection
+            .project(&mut work, after, actor, self.clock.time())
+            .await
+            .map_err(|cause| HubError::Projection { cause })?;
+        self.store.commit(work).await?;
+        Ok(sequence)
     }
 
     /// Reads the connection's presence, stamps it with the identity of its principal and
@@ -512,6 +687,7 @@ where
         let mut after = open.document().copy().map_err(unreadable)?;
         after.apply_update(update).map_err(unreadable)?;
         open.replace(after);
+        open.logged(update.len());
         let push = ServerPush::Update {
             document,
             update: EncodedBytes::encode(update),
@@ -555,6 +731,11 @@ where
         if open.writes(connection).is_none() {
             self.forget(connection, document);
         }
+        self.released(document, open);
+    }
+
+    /// Takes `open`, which the caller holds locked, out of memory when nobody has it open.
+    fn released(&self, document: DocumentId, open: &OpenDocument<C>) {
         if open.is_unused() {
             self.documents().remove(&document);
             debug!("the document nobody has open left memory");
@@ -628,15 +809,16 @@ where
             documents: &self.documents,
             document,
         };
-        let loaded = self
-            .store
-            .load(document)
-            .await?
+        let stored = self.store.load(document).await?;
+        let loaded = stored
             .open(document)
             .map_err(|cause| HubError::Unreadable { cause })?;
         debug!("the document is loaded from the store");
         std::mem::forget(given_back);
         place.replace(loaded);
+        for update in stored.updates() {
+            place.logged(update.len());
+        }
         Ok(place)
     }
 
@@ -714,6 +896,11 @@ fn failed(error: &(dyn Error + 'static), status: ReplyStatus) {
 }
 
 /// Logs that an update the store has did not reach the other hubs.
+fn uncompacted(cause: &HubError) {
+    let error: &(dyn Error + 'static) = cause;
+    error!(error, "the log could not be compacted");
+}
+
 fn unpublished(cause: &AnyError) {
     let error: &(dyn Error + 'static) = cause;
     error!(error, "the update did not reach the bus");

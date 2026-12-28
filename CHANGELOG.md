@@ -114,6 +114,62 @@ The first public release.
   (`ServerPush::Closed`), gets no further update or presence and leaves the others' presence;
   its later messages for the document are answered `closed`. One that may only read stays and
   its updates are refused. A gate that fails counts as no access and is logged as an error.
+- A unit of work on `fundamental_yrs::DocumentStore`, for what has to be kept together:
+  `begin` starts one (the store's associated type `UnitOfWork`, for a database its
+  transaction), `append_in` appends in it and answers the sequence number the update has once
+  it is committed, and `commit` keeps all of it or nothing; one that is dropped keeps nothing.
+  `append` is now a provided method, a unit of work of one append. An adapter written against
+  the earlier port adds `UnitOfWork`, `begin`, `append_in` and `commit`, and may drop its own
+  `append`. `MemoryDocumentStore` has `MemoryUnitOfWork`, and `Conformance::check` holds a
+  store to it.
+- `fundamental_yrs::hub::DocumentProjection` (feature `hub`), the app's function from a
+  document to its read tables, set with `DocumentHubBuilder::projection`. A hub calls
+  `project` for each update it accepted, after the gate said yes, with the store's unit of
+  work that appends the update, the document as it is with the update, who made the change
+  (`DocumentActor::Principal`, the principal of the connection, never anything in the
+  message) and the time (`DocumentClock::time`, the system's unless a clock says otherwise;
+  `HandSetClock` starts at the Unix epoch). The append and what the projection wrote through
+  the unit of work are committed together. When the projection fails the update is not kept,
+  nobody is sent it, the sender is answered `refused` and the failure is logged as an error
+  (`YRS_021`). A refused update never reaches the projection. A hub built without one
+  projects nothing (`NoProjection`). `DocumentHub` and `DocumentHubBuilder` have a seventh
+  and a sixth type parameter for the projection, with a default.
+- `DocumentHub::apply(document, update, actor)` (feature `hub`), for a change the app's own
+  code makes on the server: it is appended and projected in one unit of work as a client's
+  update is, and sent to everyone who has the document open and to the other hubs. The gate
+  is not asked; the actor is the one the code names, `DocumentActor::Server` or a principal.
+  `DocumentHub::reproject(document)` shows the projection a document as the store holds it,
+  for an app that changed its read tables. Both answer a `HubError`, which is now public,
+  when nothing was kept. No message of a client reaches either.
+- Compaction of a shared document's log (feature `hub`). `DocumentHub::compact(document)`
+  writes a snapshot that stands for every update the store has and then removes those updates
+  with the new `DocumentStore::trim`, which answers how many it removed. An update that
+  comes meanwhile is after the snapshot in the log; a compaction that stopped after its
+  snapshot leaves a document that loads the same, and the next one removes the rest; a
+  snapshot an app kept earlier still opens. The hub compacts on its own after an update that
+  takes the log past its `CompactionPolicy` (more than 500 updates or 1 MiB since the last
+  snapshot unless set with `DocumentHubBuilder::compaction`), once the update is
+  acknowledged. An adapter written against the earlier port adds `trim`;
+  `Conformance::check` holds a store to it.
+- `fundamental_ws_client::keep_connected(url, session)` runs a session of another client on
+  the crate's connection and its reconnect schedule: it connects, hands the session a
+  `WsLink`, and after a failed connect or a session that answers `SessionOutcome::Lost` waits
+  what the schedule of `SyncClient` draws before it connects again; `SessionOutcome::Done`
+  ends it. A `WsLink` sends a request and awaits its reply (`request`), and `pushes` gives
+  every server push that is not a `slice.change` as a `WsPush`.
+- `fundamental_yrs::client` (feature `client`, builds for the browser and for native code):
+  `DocumentClient`, the other side of a hub. `change` applies an update of the app's editor
+  to the local document at once and keeps it until the hub acknowledged it; changes made
+  while one is on its way or the connection is lost go as one update, after the open that
+  exchanges state vectors. `state` is a `SaveState`: all acknowledged, waiting, offline or
+  refused. What others wrote and their presence come as `DocumentEvent`s from the client's
+  `DocumentEvents`, with the update that changed the document. A refused change puts the
+  local document back on the server's (`DocumentEvent::Refused` carries its snapshot). After
+  an answer or push `closed`, or a server message that cannot be read within
+  `max_message_bytes` (16 MiB unless set), the client is closed (`DocumentEvent::Closed`)
+  and opens nothing on a later connection. The client does no I/O and keeps nothing on
+  disk; `client::serve(&client, &link)` runs it as the session of
+  `fundamental_ws_client::keep_connected`.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An

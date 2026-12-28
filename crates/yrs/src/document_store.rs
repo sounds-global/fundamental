@@ -10,8 +10,48 @@ use std::future::Future;
 /// which `Conformance` (feature `conformance`) checks: the sequence numbers of one document rise
 /// by one with no gap, also when callers append at once; an append or a snapshot is kept whole
 /// or not at all; a document nobody wrote to loads empty.
+///
+/// What has to be kept together goes through a unit of work: [`begin`](Self::begin) starts
+/// one, [`append_in`](Self::append_in) appends in it, the app writes its own rows through it,
+/// and [`commit`](Self::commit) keeps all of it or nothing. A unit of work that is dropped
+/// keeps nothing.
+///
+/// A log is kept short by compaction: a snapshot of the whole log is put, and then
+/// [`trim`](Self::trim) removes the updates it stands for. The two are separate steps, and a
+/// document loads the same between them and after them.
 pub trait DocumentStore: Send + Sync + 'static {
-    /// Appends `update` to the log of `document` and answers its sequence number.
+    /// What is written together: for a database its transaction, which the app's own code
+    /// writes through as well. Dropping it gives up everything done in it.
+    type UnitOfWork: Send;
+
+    /// Starts a unit of work.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the store could not start one.
+    fn begin(&self) -> impl Future<Output = Result<Self::UnitOfWork, StoreError>> + Send;
+
+    /// Appends `update` to the log of `document` in `work` and answers the sequence number it
+    /// has once `work` is committed. Nobody else sees the update before that, and nobody else
+    /// is given that number.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the store could not take it.
+    fn append_in(
+        &self,
+        work: &mut Self::UnitOfWork,
+        document: DocumentId,
+        update: &[u8],
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
+
+    /// Keeps everything done in `work`, or nothing of it.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the store could not keep it; nothing of `work` is kept.
+    fn commit(&self, work: Self::UnitOfWork)
+    -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Appends `update` to the log of `document` and answers its sequence number: a unit of
+    /// work of that one append.
     ///
     /// # Errors
     /// [`StoreError::Unavailable`] if the store could not keep it.
@@ -19,7 +59,14 @@ pub trait DocumentStore: Send + Sync + 'static {
         &self,
         document: DocumentId,
         update: &[u8],
-    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        async move {
+            let mut work = self.begin().await?;
+            let sequence = self.append_in(&mut work, document, update).await?;
+            self.commit(work).await?;
+            Ok(sequence)
+        }
+    }
 
     /// The latest snapshot of `document` with the updates after it, in order. A document the
     /// store does not know is empty.
@@ -44,4 +91,13 @@ pub trait DocumentStore: Send + Sync + 'static {
         up_to: u64,
         snapshot: &[u8],
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// Removes the updates of `document` that the snapshot kept stands for, and answers how
+    /// many it removed: 0 when no snapshot is kept or nothing is left to remove. What a load
+    /// answers and the sequence numbers given later are as before.
+    ///
+    /// # Errors
+    /// [`StoreError::Unavailable`] if the store could not remove them; a part that was removed
+    /// stays removed, and trimming again removes the rest.
+    fn trim(&self, document: DocumentId) -> impl Future<Output = Result<u64, StoreError>> + Send;
 }

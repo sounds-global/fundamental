@@ -1,14 +1,16 @@
-//! Why a hub did not do what a client asked.
+//! Why a hub did not do what it was asked.
 
 use crate::wire::EncodedBytesError;
 use crate::{DocumentError, StoreError};
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
 
-/// Why a hub refused a client message. The client is told only that it was refused; the reason
-/// goes to the log, and never holds an update or any content.
+/// Why a hub did not do what it was asked. A client is told only that its message was refused
+/// and the reason goes to the log; the app's own code is answered with it. It never holds an
+/// update or any content.
 #[derive(Debug, Error)]
-pub(crate) enum HubError {
+#[non_exhaustive]
+pub enum HubError {
     /// The connection has not signed in.
     #[error(
         code = "YRS_010",
@@ -126,6 +128,19 @@ pub(crate) enum HubError {
         #[source]
         cause: AnyError,
     },
+
+    /// The app's projection did not take the document, so the update is not kept.
+    #[error(
+        code = "YRS_021",
+        message = "This change could not be saved",
+        developer_message = "the projection failed",
+        status = 500
+    )]
+    Projection {
+        /// What the app's projection said.
+        #[source]
+        cause: AnyError,
+    },
 }
 
 impl HubError {
@@ -138,7 +153,11 @@ impl HubError {
     pub(crate) fn is_fault(&self) -> bool {
         matches!(
             self,
-            Self::Gate { .. } | Self::Store(_) | Self::Unreadable { .. } | Self::Identity { .. }
+            Self::Gate { .. }
+                | Self::Store(_)
+                | Self::Unreadable { .. }
+                | Self::Identity { .. }
+                | Self::Projection { .. }
         )
     }
 }
@@ -191,6 +210,13 @@ mod tests {
                     cause: AnyError::new(HubError::Denied),
                 },
                 "YRS_019",
+                500,
+            ),
+            (
+                HubError::Projection {
+                    cause: AnyError::new(HubError::Denied),
+                },
+                "YRS_021",
                 500,
             ),
         ];
@@ -254,9 +280,12 @@ mod tests {
             HubError::Identity {
                 cause: AnyError::new(HubError::Denied),
             },
+            HubError::Projection {
+                cause: AnyError::new(HubError::Denied),
+            },
         ]
         .map(|error| error.is_fault());
 
-        assert_eq!(faults, [true, true, false, false, true]);
+        assert_eq!(faults, [true, true, false, false, true, true]);
     }
 }

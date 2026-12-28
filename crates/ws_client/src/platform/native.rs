@@ -22,8 +22,8 @@ use tracing::{debug, info, warn};
 use crate::TransportError;
 use crate::connect_failure::ConnectFailure;
 use crate::connection::{
-    CONNECT_DEADLINE, Inbound, LiveReceiver, LiveSender, REQUEST_DEADLINE, Transport, classify,
-    encode, route_push,
+    CONNECT_DEADLINE, Inbound, LiveReceiver, LiveSender, PushReceiver, PushSender,
+    REQUEST_DEADLINE, Transport, classify, encode, route_push,
 };
 use crate::reconnect_hint::ReconnectHint;
 use crate::reconnect_schedule::ReconnectSchedule;
@@ -38,6 +38,7 @@ pub(crate) struct PlatformTransport {
     next_id: AtomicU64,
     timeout: Duration,
     live_rx: Mutex<Option<LiveReceiver>>,
+    push_rx: Mutex<Option<PushReceiver>>,
     close_code: Arc<OnceLock<u16>>,
     lost: Arc<AtomicBool>,
     reader: JoinHandle<()>,
@@ -82,6 +83,7 @@ impl PlatformTransport {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let (outbound, mut rx) = mpsc::unbounded_channel::<Message>();
         let (live_tx, live_rx): (LiveSender, LiveReceiver) = futures::channel::mpsc::unbounded();
+        let (push_tx, push_rx): (PushSender, PushReceiver) = futures::channel::mpsc::unbounded();
         let close_code = Arc::new(OnceLock::new());
         let lost = Arc::new(AtomicBool::new(false));
 
@@ -103,7 +105,7 @@ impl PlatformTransport {
         let reader = tokio::spawn(async move {
             while let Some(frame) = read.next().await {
                 match frame {
-                    Ok(Message::Text(text)) => dispatch(&reader_pending, &live_tx, &text),
+                    Ok(Message::Text(text)) => dispatch(&reader_pending, &live_tx, &push_tx, &text),
                     Ok(Message::Close(frame)) => {
                         if let Some(frame) = frame {
                             let code = u16::from(frame.code);
@@ -140,6 +142,7 @@ impl PlatformTransport {
             next_id: AtomicU64::new(1),
             timeout: REQUEST_DEADLINE,
             live_rx: Mutex::new(Some(live_rx)),
+            push_rx: Mutex::new(Some(push_rx)),
             close_code,
             lost,
             reader,
@@ -174,6 +177,11 @@ impl PlatformTransport {
                 }
             }
         }
+    }
+
+    /// Takes the receiver of the pushes that are not live changes; available once per connection.
+    pub(crate) fn take_pushes(&self) -> Option<PushReceiver> {
+        self.push_rx.lock().take()
     }
 }
 
@@ -292,7 +300,7 @@ fn refusal(error: WsError) -> ConnectFailure {
 }
 
 /// Resolves the request an inbound frame names, or fails all on a connection-level error.
-fn dispatch(pending: &Pending, live: &LiveSender, text: &str) {
+fn dispatch(pending: &Pending, live: &LiveSender, pushes: &PushSender, text: &str) {
     match classify(text) {
         Inbound::Response { request_id, result } => {
             if let Some(tx) = pending.lock().remove(&request_id) {
@@ -301,7 +309,7 @@ fn dispatch(pending: &Pending, live: &LiveSender, text: &str) {
                 warn!(request_id, "reply for unknown request id; dropped");
             }
         }
-        Inbound::Push { action, data } => route_push(live, &action, data),
+        Inbound::Push { action, data } => route_push(live, pushes, action, data),
         Inbound::Fatal(error) => {
             let message = error.to_string();
             fail_all(pending, move || TransportError::Protocol(message.clone()));

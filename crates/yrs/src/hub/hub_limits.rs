@@ -1,6 +1,6 @@
 //! The bounds a hub holds its clients to.
 
-use crate::hub::DocumentLimits;
+use crate::hub::{CompactionPolicy, DocumentLimits};
 
 /// What a client may ask of a hub at most; a
 /// [`DocumentHubBuilder`](crate::hub::DocumentHubBuilder) sets each.
@@ -14,6 +14,8 @@ pub(crate) struct HubLimits {
     pub(crate) max_presence_bytes: usize,
     /// The bounds on an update and on the document after it.
     pub(crate) document: DocumentLimits,
+    /// When the log of a document is compacted.
+    pub(crate) compaction: CompactionPolicy,
 }
 
 impl Default for HubLimits {
@@ -23,6 +25,7 @@ impl Default for HubLimits {
             max_open_documents: 64,
             max_presence_bytes: 4096,
             document: DocumentLimits::default(),
+            compaction: CompactionPolicy::default(),
         }
     }
 }

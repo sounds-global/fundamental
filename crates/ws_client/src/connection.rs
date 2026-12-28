@@ -8,10 +8,10 @@ use fundamental_sync::wire::action::SLICE_CHANGE;
 use fundamental_ws_wire::WsEnvelope;
 use futures::channel::mpsc;
 use serde_json::Value;
-use tracing::warn;
+use tracing::{debug, warn};
 
-use crate::TransportError;
 use crate::reconnect_hint::ReconnectHint;
+use crate::{TransportError, WsPush};
 
 /// How long TCP, TLS and the upgrade together may take (gRPC's `MIN_CONNECT_TIMEOUT`):
 /// shorter never connects on a weak link; none parks the device on a silent hub.
@@ -23,6 +23,11 @@ pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 pub(crate) type LiveSender = mpsc::UnboundedSender<SliceChange>;
 
 pub(crate) type LiveReceiver = mpsc::UnboundedReceiver<SliceChange>;
+
+/// Filled by the receive loop from every server push that is not a `slice.change`.
+pub(crate) type PushSender = mpsc::UnboundedSender<WsPush>;
+
+pub(crate) type PushReceiver = mpsc::UnboundedReceiver<WsPush>;
 
 /// One multiplexed request/response socket that also surfaces server pushes.
 ///
@@ -105,11 +110,17 @@ pub(crate) fn classify(text: &str) -> Inbound {
     Inbound::Ignored
 }
 
-/// Routes a `slice.change` push to the live channel; a malformed one is dropped.
+/// Routes a `slice.change` push to the live channel, a malformed one being dropped, and any
+/// other push to `pushes`.
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-pub(crate) fn route_push(live: &LiveSender, action: &str, data: Value) {
+pub(crate) fn route_push(live: &LiveSender, pushes: &PushSender, action: String, data: Value) {
     if action != SLICE_CHANGE {
-        warn!(action, "ignoring an unknown server push");
+        if let Err(unread) = pushes.unbounded_send(WsPush { action, data }) {
+            debug!(
+                action = unread.into_inner().action,
+                "dropping a server push whose reader is gone"
+            );
+        }
         return;
     }
     match serde_json::from_value::<SliceChange>(data) {

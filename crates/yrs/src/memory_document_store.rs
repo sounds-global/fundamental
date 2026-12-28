@@ -1,8 +1,9 @@
 //! A document store held in memory, for tests and previews.
 
-use crate::{DocumentId, DocumentStore, StoreError, StoredDocument};
+use crate::{DocumentId, DocumentStore, MemoryUnitOfWork, StoreError, StoredDocument};
 use fundamental_core::AnyError;
 use fundamental_macros::Error;
+use futures::lock::Mutex as WriterLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,8 @@ use tracing::{debug, instrument};
 pub struct MemoryDocumentStore {
     documents: Arc<Mutex<HashMap<DocumentId, Held>>>,
     unavailable: Arc<AtomicBool>,
+    /// Held by the one unit of work that is open.
+    writer: Arc<WriterLock<()>>,
 }
 
 impl MemoryDocumentStore {
@@ -45,12 +48,37 @@ impl MemoryDocumentStore {
 }
 
 impl DocumentStore for MemoryDocumentStore {
+    type UnitOfWork = MemoryUnitOfWork;
+
+    #[instrument(level = "debug", skip_all)]
+    async fn begin(&self) -> Result<MemoryUnitOfWork, StoreError> {
+        drop(self.documents()?);
+        Ok(MemoryUnitOfWork {
+            appended: Vec::new(),
+            _writer: Arc::clone(&self.writer).lock_owned().await,
+        })
+    }
+
     #[instrument(level = "debug", skip_all, fields(document = %document, bytes = update.len()))]
-    async fn append(&self, document: DocumentId, update: &[u8]) -> Result<u64, StoreError> {
+    async fn append_in(
+        &self,
+        work: &mut MemoryUnitOfWork,
+        document: DocumentId,
+        update: &[u8],
+    ) -> Result<u64, StoreError> {
+        let kept = self.documents()?.get(&document).map_or(0, Held::last);
+        work.appended.push((document, update.to_vec()));
+        let own = work.appended.iter().filter(|(of, _)| *of == document);
+        Ok(kept + own.count() as u64)
+    }
+
+    #[instrument(level = "debug", skip_all, fields(appended = work.appended.len()))]
+    async fn commit(&self, work: MemoryUnitOfWork) -> Result<(), StoreError> {
         let mut documents = self.documents()?;
-        let updates = &mut documents.entry(document).or_default().updates;
-        updates.push(update.to_vec());
-        Ok(updates.len() as u64)
+        for (document, update) in work.appended {
+            documents.entry(document).or_default().updates.push(update);
+        }
+        Ok(())
     }
 
     #[instrument(level = "debug", skip_all, fields(document = %document))]
@@ -60,9 +88,8 @@ impl DocumentStore for MemoryDocumentStore {
             debug!("an unknown document loads empty");
             return Ok(StoredDocument::default());
         };
-        let covered = held.snapshot.as_ref().map_or(0, |(up_to, _)| *up_to);
-        let after = usize::try_from(covered).unwrap_or(usize::MAX);
-        let updates = held.updates.get(after..).unwrap_or_default().to_vec();
+        let updates = held.updates.get(held.covered()..).unwrap_or_default();
+        let updates = updates.to_vec();
         Ok(StoredDocument::new(held.snapshot.clone(), updates))
     }
 
@@ -75,7 +102,7 @@ impl DocumentStore for MemoryDocumentStore {
     ) -> Result<(), StoreError> {
         let mut documents = self.documents()?;
         let held = documents.entry(document).or_default();
-        let last = held.updates.len() as u64;
+        let last = held.last();
         if up_to > last {
             return Err(StoreError::SnapshotAhead { up_to, last });
         }
@@ -87,13 +114,41 @@ impl DocumentStore for MemoryDocumentStore {
         held.snapshot = Some((up_to, snapshot.to_vec()));
         Ok(())
     }
+
+    #[instrument(level = "debug", skip_all, fields(document = %document))]
+    async fn trim(&self, document: DocumentId) -> Result<u64, StoreError> {
+        let mut documents = self.documents()?;
+        let Some(held) = documents.get_mut(&document) else {
+            debug!("an unknown document has nothing to trim");
+            return Ok(0);
+        };
+        let covered = held.covered();
+        held.updates.drain(..covered);
+        held.trimmed += covered as u64;
+        Ok(covered as u64)
+    }
 }
 
-/// What the store holds of one document: its whole log and the latest snapshot.
+/// What the store holds of one document: the log that was not trimmed and the latest snapshot.
 #[derive(Default)]
 struct Held {
+    /// How many updates were trimmed: the sequence number before the first of `updates`.
+    trimmed: u64,
     updates: Vec<Vec<u8>>,
     snapshot: Option<(u64, Vec<u8>)>,
+}
+
+impl Held {
+    /// The sequence number of the last update.
+    fn last(&self) -> u64 {
+        self.trimmed + self.updates.len() as u64
+    }
+
+    /// How many of `updates` the snapshot stands for.
+    fn covered(&self) -> usize {
+        let up_to = self.snapshot.as_ref().map_or(0, |(up_to, _)| *up_to);
+        usize::try_from(up_to.saturating_sub(self.trimmed)).unwrap_or(usize::MAX)
+    }
 }
 
 /// The cause a store that was set unavailable gives.
@@ -159,6 +214,24 @@ mod tests {
         assert_eq!(failed, [true; 3]);
         let kept = store.load(id()).await.expect("a load");
         assert_eq!(kept, StoredDocument::new(None, vec![vec![1]]));
+    }
+
+    #[tokio::test]
+    async fn a_store_set_unavailable_during_a_unit_of_work_keeps_nothing_of_it() {
+        let store = MemoryDocumentStore::new();
+        let mut work = store.begin().await.expect("a unit of work");
+        store
+            .append_in(&mut work, id(), &[1])
+            .await
+            .expect("an append");
+        store.set_unavailable(true);
+
+        let committed = store.commit(work).await;
+        store.set_unavailable(false);
+
+        assert!(matches!(committed, Err(StoreError::Unavailable { .. })));
+        let kept = store.load(id()).await.expect("a load");
+        assert_eq!(kept, StoredDocument::default());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -80,7 +80,7 @@ impl Drop for SyncClient {
     }
 }
 
-async fn sleep(dur: Duration) {
+pub(crate) async fn sleep(dur: Duration) {
     #[cfg(not(target_arch = "wasm32"))]
     tokio::time::sleep(dur).await;
     #[cfg(target_arch = "wasm32")]
@@ -88,7 +88,7 @@ async fn sleep(dur: Duration) {
 }
 
 /// How a connection attempt ended, and the class of failure the next wait is for.
-enum SessionEnd {
+pub(crate) enum SessionEnd {
     /// The session was authenticated and then lost after `lived` in the live state.
     LostAfterConnected {
         lived: Duration,
@@ -147,7 +147,7 @@ where
 
 /// The wait before the next session; every ending draws from the schedule, none redials at once.
 #[expect(clippy::cognitive_complexity, reason = "readability baseline")]
-fn next_wait<E: Entropy>(
+pub(crate) fn next_wait<E: Entropy>(
     schedule: &mut ReconnectSchedule<E>,
     end: SessionEnd,
 ) -> (Duration, WaitCause) {

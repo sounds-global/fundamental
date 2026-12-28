@@ -3,7 +3,8 @@
 use crate::DocumentStore;
 use crate::hub::open_document::PRESENCE_PAUSE;
 use crate::hub::{
-    DocumentBus, DocumentClock, DocumentGate, DocumentHub, DocumentIdentities, WsConnection,
+    DocumentBus, DocumentClock, DocumentGate, DocumentHub, DocumentIdentities, DocumentProjection,
+    WsConnection,
 };
 use crate::wire::ClientMessage;
 use fundamental_core::AuthenticatedPrincipal;
@@ -23,13 +24,14 @@ const ACTIONS: [&str; 4] = [
     "document.presence",
 ];
 
-impl<S, G, K, B, I> DocumentHub<S, G, K, WsConnection, B, I>
+impl<S, G, K, B, I, X> DocumentHub<S, G, K, WsConnection, B, I, X>
 where
     S: DocumentStore,
     G: DocumentGate<Principal = AuthenticatedPrincipal>,
     K: DocumentClock,
     B: DocumentBus,
     I: DocumentIdentities<AuthenticatedPrincipal>,
+    X: DocumentProjection<S::UnitOfWork, AuthenticatedPrincipal>,
 {
     /// The hub's actions (`document.open`, `document.update`, `document.close`,
     /// `document.presence`) as routes for a `WsRouter`. Who a socket is comes from the [`AuthenticatedPrincipal`] the app's own
@@ -74,18 +76,19 @@ where
 }
 
 /// A hub and the sockets it has heard from, each with the one connection the hub knows it by.
-struct Mounted<S, G, K, B, I> {
-    hub: Arc<DocumentHub<S, G, K, WsConnection, B, I>>,
+struct Mounted<S, G, K, B, I, X> {
+    hub: Arc<DocumentHub<S, G, K, WsConnection, B, I, X>>,
     sockets: Mutex<HashMap<ConnectionId, Arc<WsConnection>>>,
 }
 
-impl<S, G, K, B, I> Mounted<S, G, K, B, I>
+impl<S, G, K, B, I, X> Mounted<S, G, K, B, I, X>
 where
     S: DocumentStore,
     G: DocumentGate<Principal = AuthenticatedPrincipal>,
     K: DocumentClock,
     B: DocumentBus,
     I: DocumentIdentities<AuthenticatedPrincipal>,
+    X: DocumentProjection<S::UnitOfWork, AuthenticatedPrincipal>,
 {
     /// Gives the hub the message that `action` and its `data` make, from the socket of
     /// `context`, and waits until the hub has answered.
