@@ -4608,6 +4608,7 @@ dependencies = [
  "fundamental_core",
  "fundamental_macros",
  "fundamental_ws",
+ "fundamental_ws_client",
  "fundamental_ws_wire",
  "fundamental_yrs",
  "futures",

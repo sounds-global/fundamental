@@ -6,12 +6,16 @@
 //! the browser; `hub` adds the hub (`hub::DocumentHub`, made by `hub::DocumentHubBuilder`), the
 //! server side of co-editing that keeps the people on one document in step, and what it is
 //! built from: the app's gate, the connection a hub answers on, its clock, the bus between
-//! hubs and the app's projection of a document to its read tables. `hub` is a server feature: it mounts on a `WsRouter` of `fundamental_ws`.
+//! hubs and the app's projection of a document to its read tables. `hub` is a server feature: it
+//! mounts on a `WsRouter` of `fundamental_ws`. `client` adds the other side
+//! (`client::DocumentClient`), for the browser and for native code.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod bounded_reader;
+#[cfg(feature = "client")]
+pub mod client;
 #[cfg(feature = "conformance")]
 mod conformance;
 mod document_cursor;

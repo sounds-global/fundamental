@@ -157,6 +157,19 @@ The first public release.
   what the schedule of `SyncClient` draws before it connects again; `SessionOutcome::Done`
   ends it. A `WsLink` sends a request and awaits its reply (`request`), and `pushes` gives
   every server push that is not a `slice.change` as a `WsPush`.
+- `fundamental_yrs::client` (feature `client`, builds for the browser and for native code):
+  `DocumentClient`, the other side of a hub. `change` applies an update of the app's editor
+  to the local document at once and keeps it until the hub acknowledged it; changes made
+  while one is on its way or the connection is lost go as one update, after the open that
+  exchanges state vectors. `state` is a `SaveState`: all acknowledged, waiting, offline or
+  refused. What others wrote and their presence come as `DocumentEvent`s from the client's
+  `DocumentEvents`, with the update that changed the document. A refused change puts the
+  local document back on the server's (`DocumentEvent::Refused` carries its snapshot). After
+  an answer or push `closed`, or a server message that cannot be read within
+  `max_message_bytes` (16 MiB unless set), the client is closed (`DocumentEvent::Closed`)
+  and opens nothing on a later connection. The client does no I/O and keeps nothing on
+  disk; `client::serve(&client, &link)` runs it as the session of
+  `fundamental_ws_client::keep_connected`.
 - `fundamental_yrs::hub::DocumentBus`, the port that keeps the hubs on one store in step: a hub
   publishes each update once its store has it, and `DocumentHub::relay` sends what another hub
   published to the connections that have the document open, without appending it again. An
