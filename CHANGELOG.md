@@ -54,8 +54,20 @@ The first public release.
   refused (`PUSH_012`). `PushSender::send` answers a `PushOutcome`: `Delivered`, `Gone`,
   `Refused`, or `TryAgain` with the time the service asks for. `MemoryPushSender` (feature
   `fake`) records every message and gives the answer it is told to, and `Conformance::check`
-  (feature `conformance`) holds any sender to the contract. An adapter that speaks to the push
-  services is not in it yet.
+  (feature `conformance`) holds any sender to the contract. Inside, a message is encrypted for
+  one subscription as RFC 8291 says, with a new key pair and salt each time; a subscription key
+  that is not on the P-256 curve is `PUSH_015`, and a random source that fails is `PUSH_016`.
+- `fundamental_push::WebPushSender`: the adapter that sends to every browser's push service. It
+  encrypts a message, signs the request with the app's VAPID key and posts it once. Created and
+  accepted are `Delivered`, 404 and 410 `Gone`, 429 and 5xx `TryAgain` with the `Retry-After` the
+  service gives in seconds or as a date, and anything else `Refused`; a service that is not reached
+  within the time limit is `TryAgain`. `WebPushSettings` reads the private key, the contact and the
+  time limit from configuration, `generate_vapid_key` makes a key, and `public_key` gives the half
+  the browser needs. A signature is valid for twelve hours and reused per push service. Redirects
+  are not followed, no proxy is used, and a host that resolves to a private or local address is
+  refused (`PUSH_019`). A private key or contact that is not valid is `PUSH_017` or `PUSH_018`, and
+  an HTTP client that cannot be made is `PUSH_020`. `fundamental_push::guide` goes from a new key
+  pair to a first push.
 - `fundamental_yrs` (the umbrella feature `yrs`, `fundamental::yrs`): shared documents on
   [`yrs`](https://docs.rs/yrs), the Rust port of Yjs. A `SharedDocument` is a Yjs document with
   a `DocumentId`: `apply_update` takes an encoded update, and one applied twice or two applied
