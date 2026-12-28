@@ -30,6 +30,16 @@ const MAX_MESSAGE_BYTES: usize = 16 << 20;
 /// the server closes the document, or sends a message that cannot be read, the client is
 /// [closed](Self::is_closed) for good.
 ///
+/// # What the editor hands over
+///
+/// The app hands [`change`](Self::change) every update its editor's document produces (with
+/// yrs, each one `Doc::observe_update_v1` reports), also those produced while the editor
+/// applies a [`DocumentEvent::Changed`] or starts again from a snapshot, and not only what
+/// the person typed. A Yjs document with default options (`cleanup_formatting` on) removes
+/// the format marks it finds needless after it applied the changes of others, and those
+/// removals are changes of the editor. An editor that keeps them to itself can end up
+/// showing other formatting than the local document.
+///
 /// # Example
 /// ```rust
 /// use fundamental_core::Identifier;
@@ -171,6 +181,10 @@ impl DocumentClient {
     /// Takes a change the app made, as a Yjs update of its editor: it is in the local document
     /// at once and is kept until the server acknowledged it. On a closed client it is never
     /// sent, and the state reads [`SaveState::Refused`].
+    ///
+    /// Every update the editor's document produces is handed in, also one produced while the
+    /// editor applied the changes of others: see
+    /// [what the editor hands over](Self#what-the-editor-hands-over).
     ///
     /// # Errors
     /// As [`SharedDocument::apply_update`], for bytes that are not an update or that cannot

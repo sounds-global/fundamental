@@ -421,6 +421,24 @@ async fn a_writer_whose_update_is_refused_ends_equal_to_the_others_without_that_
 }
 
 #[tokio::test]
+async fn editors_with_default_options_that_hand_over_every_update_end_equal_to_their_clients() {
+    for seed in seeds() {
+        let mut room = Room::new(seed, Delivery::InOrder, 2, |hub| hub).await;
+        for desk in &mut room.desks {
+            desk.tidies();
+        }
+        // Both make letters bold and plain again among their other edits.
+        for _ in 0..80 {
+            room.scribbles();
+            room.stirs(2).await;
+        }
+
+        // `agreed` holds what each editor shows against its client's document.
+        room.agreed().await;
+    }
+}
+
+#[tokio::test]
 async fn compaction_in_the_middle_of_a_run_changes_no_outcome() {
     for seed in seeds() {
         let mut plain = three_scribble(seed, Delivery::Unruly, |hub| hub).await;
