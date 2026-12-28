@@ -2,7 +2,9 @@
 //! [`SearchKind`]s, and a search needs a [`TenantKey`], which finds one tenant's documents only.
 //!
 //! The feature `fake` adds `MemorySearchIndex`, which keeps the port's contract in memory, and
-//! `conformance` adds `Conformance`, the tests every index passes.
+//! `conformance` adds `Conformance`, the tests every index passes. `meilisearch` adds
+//! `MeilisearchIndex`, the adapter for a Meilisearch engine. `outbox` adds `IndexRelay`, which
+//! brings an index up to date with the app's data after each committed change.
 //!
 //! ```rust
 //! use chrono::Utc;
@@ -40,8 +42,12 @@
 #[cfg(feature = "conformance")]
 mod conformance;
 mod filter_value;
+#[cfg(feature = "meilisearch")]
+mod meilisearch;
 #[cfg(feature = "fake")]
 mod memory_search_index;
+#[cfg(feature = "outbox")]
+mod outbox;
 mod search_document;
 mod search_error;
 mod search_filter;
@@ -58,8 +64,12 @@ mod word_match;
 #[cfg(feature = "conformance")]
 pub use conformance::Conformance;
 pub use filter_value::FilterValue;
+#[cfg(feature = "meilisearch")]
+pub use meilisearch::{MeilisearchClock, MeilisearchIndex, MeilisearchSettings, SystemClock};
 #[cfg(feature = "fake")]
 pub use memory_search_index::MemorySearchIndex;
+#[cfg(feature = "outbox")]
+pub use outbox::{DocumentSource, IndexChange, IndexRelay};
 pub use search_document::SearchDocument;
 pub use search_error::SearchError;
 pub use search_filter::SearchFilter;

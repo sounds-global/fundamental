@@ -4185,13 +4185,27 @@ dependencies = [
 name = "fundamental_search"
 version = "0.1.0"
 dependencies = [
+ "axum 0.8.9",
+ "base64 0.22.1",
+ "blake3",
  "chrono",
+ "fundamental_config",
  "fundamental_core",
+ "fundamental_db",
+ "fundamental_encryption",
  "fundamental_macros",
  "fundamental_search",
+ "fundamental_sql",
+ "fundamental_sql_memory",
+ "fundamental_test_containers",
+ "jsonwebtoken",
+ "reqwest 0.13.4",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-test",
+ "uuid",
 ]
 
 [[package]]
