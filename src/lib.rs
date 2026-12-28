@@ -281,6 +281,11 @@ pub use fundamental_runtime::LiveSyncSurface;
 #[cfg_attr(docsrs, doc(cfg(feature = "yrs")))]
 pub use fundamental_yrs as yrs;
 
+/// Web Push behind a port. See [`fundamental_push`].
+#[cfg(feature = "push")]
+#[cfg_attr(docsrs, doc(cfg(feature = "push")))]
+pub use fundamental_push as push;
+
 /// A crate's MessageFormat 2 messages, said in the reader's language.
 #[cfg(feature = "messages")]
 #[cfg_attr(docsrs, doc(cfg(feature = "messages")))]

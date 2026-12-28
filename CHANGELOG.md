@@ -9,6 +9,20 @@ The first public release.
 
 ### Added
 
+- `fundamental_push` (the umbrella feature `push`, `fundamental::push`): the port an app sends
+  Web Push through. `PushSubscription::from_json` parses what a browser gives for its
+  subscription and refuses a missing, malformed or wrongly sized value with its own
+  `SubscriptionError` (`PUSH_001` to `PUSH_005`). Its address is not trusted: only `https` on
+  port 443, with no user info and no IP address, on a host of `PushServiceHosts` or under one,
+  is accepted (`PUSH_006` to `PUSH_011`). The list has the push services of Chrome, Firefox,
+  Edge and Safari, and `allow` adds a host. `PushMessage` holds a payload, how long the service
+  may hold it, a `PushUrgency` and a `PushTopic` under which a newer message replaces an older
+  one; a payload over 3993 bytes, which would pass the 4096 of Web Push once encrypted, is
+  refused (`PUSH_012`). `PushSender::send` answers a `PushOutcome`: `Delivered`, `Gone`,
+  `Refused`, or `TryAgain` with the time the service asks for. `MemoryPushSender` (feature
+  `fake`) records every message and gives the answer it is told to, and `Conformance::check`
+  (feature `conformance`) holds any sender to the contract. An adapter that speaks to the push
+  services is not in it yet.
 - `fundamental_yrs` (the umbrella feature `yrs`, `fundamental::yrs`): shared documents on
   [`yrs`](https://docs.rs/yrs), the Rust port of Yjs. A `SharedDocument` is a Yjs document with
   a `DocumentId`: `apply_update` takes an encoded update, and one applied twice or two applied
