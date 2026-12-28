@@ -3212,6 +3212,7 @@ dependencies = [
  "fundamental_push",
  "fundamental_runtime",
  "fundamental_schema",
+ "fundamental_search",
  "fundamental_secrets",
  "fundamental_seed",
  "fundamental_server",
@@ -4162,6 +4163,19 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "fundamental_search"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fundamental_core",
+ "fundamental_macros",
+ "fundamental_search",
+ "tokio",
+ "tracing",
+ "tracing-test",
 ]
 
 [[package]]

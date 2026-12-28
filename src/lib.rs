@@ -286,6 +286,11 @@ pub use fundamental_yrs as yrs;
 #[cfg_attr(docsrs, doc(cfg(feature = "push")))]
 pub use fundamental_push as push;
 
+/// Full-text search behind a port, with a key per tenant. See [`fundamental_search`].
+#[cfg(feature = "search")]
+#[cfg_attr(docsrs, doc(cfg(feature = "search")))]
+pub use fundamental_search as search;
+
 /// A crate's MessageFormat 2 messages, said in the reader's language.
 #[cfg(feature = "messages")]
 #[cfg_attr(docsrs, doc(cfg(feature = "messages")))]
