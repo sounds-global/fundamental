@@ -1,4 +1,5 @@
 use fundamental_macros::Error;
+use std::io;
 
 /// Why an index could not do what was asked; never holds a key, the words searched for or a
 /// document's text.
@@ -90,12 +91,117 @@ pub enum SearchError {
         status = 403
     )]
     KeyRefused,
+
+    /// The engine took a write and then could not do it.
+    #[error(
+        code = "SEARCH_008",
+        message = "The search index could not be changed",
+        developer_message = "the engine's task {task} failed with {code:?}",
+        status = 500
+    )]
+    TaskFailed {
+        /// The engine's number of the task, which its own log names.
+        task: u64,
+        /// The engine's code.
+        code: String,
+    },
+
+    /// The engine refused the key the server writes with.
+    #[error(
+        code = "SEARCH_009",
+        message = "The search could not be done",
+        developer_message = "the engine refused the server's key with {code:?}",
+        status = 500
+    )]
+    EngineKeyRefused {
+        /// The engine's code.
+        code: String,
+    },
+
+    /// The engine did not answer, or did not do a write, in time.
+    #[error(
+        code = "SEARCH_010",
+        message = "The search took too long. Try again",
+        developer_message = "the engine did not finish in time",
+        status = 504,
+        retryable
+    )]
+    EngineTimeout,
+
+    /// The engine's answer is not one it documents, or is too large.
+    #[error(
+        code = "SEARCH_011",
+        message = "The search could not be done",
+        developer_message = "the engine's answer cannot be read: {problem}",
+        status = 502
+    )]
+    UnreadableAnswer {
+        /// What is wrong with it.
+        problem: String,
+    },
+
+    /// The engine failed, or has too much to do.
+    #[error(
+        code = "SEARCH_012",
+        message = "The search is not available. Try again",
+        developer_message = "the engine answered HTTP {http} with {code:?}",
+        status = 503,
+        retryable
+    )]
+    EngineFailed {
+        /// The HTTP status.
+        http: u16,
+        /// The engine's code.
+        code: String,
+    },
+
+    /// The engine cannot be reached.
+    #[error(
+        code = "SEARCH_013",
+        message = "The search is not available. Try again",
+        developer_message = "the engine cannot be reached",
+        status = 503,
+        retryable
+    )]
+    EngineUnreachable {
+        /// Why not.
+        #[source]
+        source: io::Error,
+    },
+
+    /// The engine refused a request.
+    #[error(
+        code = "SEARCH_014",
+        message = "The search could not be done",
+        developer_message = "the engine refused the request: HTTP {http} with {code:?}",
+        status = 500
+    )]
+    EngineRefused {
+        /// The HTTP status.
+        http: u16,
+        /// The engine's code.
+        code: String,
+    },
+
+    /// The settings of the engine cannot be used.
+    #[error(
+        code = "SEARCH_015",
+        message = "The search settings are not valid",
+        developer_message = "the search engine's settings are not valid: {problem}",
+        status = 500
+    )]
+    InvalidSettings {
+        /// What is wrong with them; never a value of theirs.
+        problem: &'static str,
+    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::SearchError;
     use fundamental_core::Error as _;
+    use std::error::Error as _;
+    use std::io;
 
     #[test]
     fn every_variant_carries_its_own_code_and_status() {
@@ -138,6 +244,55 @@ mod tests {
             assert_eq!(error.error_code(), code);
             assert_eq!(error.http_status_code(), status, "{code}");
             assert!(!error.is_retryable(), "{code}");
+        }
+    }
+
+    #[test]
+    fn an_engines_error_is_retryable_when_the_engine_may_answer_later() {
+        let code = || "internal".to_owned();
+        let (http, problem) = (500, String::new);
+        let unreachable = SearchError::EngineUnreachable {
+            source: io::Error::other("refused"),
+        };
+        assert!(unreachable.source().is_some());
+        let cases = [
+            (
+                SearchError::TaskFailed {
+                    task: 1,
+                    code: code(),
+                },
+                ("SEARCH_008", 500, false),
+            ),
+            (
+                SearchError::EngineKeyRefused { code: code() },
+                ("SEARCH_009", 500, false),
+            ),
+            (SearchError::EngineTimeout, ("SEARCH_010", 504, true)),
+            (
+                SearchError::UnreadableAnswer { problem: problem() },
+                ("SEARCH_011", 502, false),
+            ),
+            (
+                SearchError::EngineFailed { http, code: code() },
+                ("SEARCH_012", 503, true),
+            ),
+            (unreachable, ("SEARCH_013", 503, true)),
+            (
+                SearchError::EngineRefused { http, code: code() },
+                ("SEARCH_014", 500, false),
+            ),
+            (
+                SearchError::InvalidSettings { problem: "" },
+                ("SEARCH_015", 500, false),
+            ),
+        ];
+        for (error, expected) in cases {
+            let is = (
+                error.error_code(),
+                error.http_status_code(),
+                error.is_retryable(),
+            );
+            assert_eq!(is, expected);
         }
     }
 }

@@ -148,6 +148,7 @@ yrs = ["dep:fundamental_yrs"]
 yrs-hub = ["yrs", "ws", "fundamental_yrs?/hub"]
 push = ["dep:fundamental_push"]
 search = ["dep:fundamental_search"]
+search-meilisearch = ["search", "fundamental_search?/meilisearch"]
 
 full = ["schema", "canonical-registry", "text", "introspect", "config", "db", "encryption", "secrets", "sql", "cql", "typeql", "offline", "migrator", "i18n", "nats", "ws", "ws_client", "keys", "auth", "sync_server", "seed", "command", "sync", "build", "runtime", "lease", "inbox", "jobs", "limiter", "observability", "server", "api", "web", "app", "native", "native-sync-host", "yrs", "yrs-hub", "push", "search"]
 

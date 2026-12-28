@@ -20,7 +20,18 @@ The first public release.
   field that was not declared is refused (`SEARCH_002` to `SEARCH_004`). `MemorySearchIndex`
   (feature `fake`) keeps the contract in memory with a time the test sets, and
   `Conformance::check` (feature `conformance`) holds any index to it, tenant isolation included.
-  An adapter that speaks to a search engine is not in it yet.
+- `MeilisearchIndex` (`fundamental_search`'s feature `meilisearch`, the umbrella feature
+  `search-meilisearch`): `SearchIndex` and `TenantKeys` on a Meilisearch engine. Each kind is one
+  index, declared once and left alone when its settings are right. A write returns when the engine
+  has done its task; a search of several groups is one request, signed with the tenant key only.
+  A tenant key is a tenant token with the tenant's filter for every kind declared before it was
+  minted. `MeilisearchSettings::from_config` reads the address, the write key and the search key
+  with its id from the section `[meilisearch]`; an address without TLS is refused unless its host
+  is a loopback address. A failed task (`SEARCH_008`), a refused write key (`SEARCH_009`), a
+  timeout (`SEARCH_010`), an answer that cannot be read (`SEARCH_011`), a failing (`SEARCH_012`)
+  or unreachable engine (`SEARCH_013`), a refused request (`SEARCH_014`) and settings that cannot
+  be used (`SEARCH_015`) are errors of their own; a timeout and a failing or unreachable engine
+  are retryable.
 - `fundamental_push` (the umbrella feature `push`, `fundamental::push`): the port an app sends
   Web Push through. `PushSubscription::from_json` parses what a browser gives for its
   subscription and refuses a missing, malformed or wrongly sized value with its own

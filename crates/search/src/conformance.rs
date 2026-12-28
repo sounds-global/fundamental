@@ -18,10 +18,7 @@ impl Conformance {
     /// # Panics
     /// When the index breaks the contract: that is the assertion.
     pub async fn check<S: SearchIndex + TenantKeys>(index: &S, expired: &TenantKey) {
-        let suite = Suite {
-            index,
-            key: mint(index, "acme"),
-        };
+        let suite = Suite { index };
         suite.matches_words().await;
         suite.says_where_words_matched().await;
         suite.reads_words_as_text().await;
@@ -39,11 +36,15 @@ impl Conformance {
 
 struct Suite<'a, S> {
     index: &'a S,
-    /// A key of the tenant `acme`, which has every document made by [`document`].
-    key: TenantKey,
 }
 
 impl<S: SearchIndex + TenantKeys> Suite<'_, S> {
+    /// A key of the tenant `acme`, which has every document made by [`document`]. Minted for each
+    /// search, since a key need not find a kind declared after it.
+    fn key(&self) -> TenantKey {
+        mint(self.index, "acme")
+    }
+
     async fn matches_words(&self) {
         const KIND: &str = "conformance_words";
         self.hold(
@@ -222,7 +223,7 @@ impl<S: SearchIndex + TenantKeys> Suite<'_, S> {
         ];
         let answer = self
             .index
-            .search(&self.key, &words("lantern"), &groups)
+            .search(&self.key(), &words("lantern"), &groups)
             .await
             .expect("a search of several groups");
         let found: Vec<Vec<(&str, &str)>> = answer
@@ -423,12 +424,12 @@ impl<S: SearchIndex + TenantKeys> Suite<'_, S> {
 
     async fn search(&self, group: &SearchGroup) -> Result<Vec<Vec<SearchHit>>, SearchError> {
         self.index
-            .search(&self.key, &words("lantern"), std::slice::from_ref(group))
+            .search(&self.key(), &words("lantern"), std::slice::from_ref(group))
             .await
     }
 
     async fn hits(&self, text: &str, group: &SearchGroup) -> Vec<SearchHit> {
-        self.hits_with(&self.key, text, group).await
+        self.hits_with(&self.key(), text, group).await
     }
 
     async fn hits_with(&self, key: &TenantKey, text: &str, group: &SearchGroup) -> Vec<SearchHit> {
@@ -442,7 +443,7 @@ impl<S: SearchIndex + TenantKeys> Suite<'_, S> {
     }
 
     async fn ids(&self, text: &str, group: &SearchGroup) -> Vec<String> {
-        self.ids_with(&self.key, text, group).await
+        self.ids_with(&self.key(), text, group).await
     }
 
     async fn ids_with(&self, key: &TenantKey, text: &str, group: &SearchGroup) -> Vec<String> {
