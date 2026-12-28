@@ -1,3 +1,35 @@
+
+
+use fundamental_yrs::wire::ClientMessage;
+use yrs::{Doc, ReadTxn, StateVector, Text, Transact, Update};
+
+
+            editor: Doc::with_client_id(writer),
+
+        desk.client.connected();
+
+
+
+
+        self.editor = Doc::with_client_id(self.writer);
+
+        while let Some(message) = self.client.outgoing(|| {
+        }) {
+            if matches!(message, ClientMessage::Update { .. }) {
+                self.updates_sent += 1;
+            hub.handle(&self.connection, message).await;
+
+        while let Some(message) = self.connection.received() {
+            self.client.received(message);
+
+
+    /// Loses the connection.
+
+
+
+
+
+
 //! What the client tests share: a `DocumentClient` with an editor of its own and a connection
 //! to a real hub, and the pump that moves their messages until both are quiet.
 
