@@ -9,7 +9,8 @@ use fundamental_yrs::client::{DocumentClient, DocumentEvent, DocumentEvents, Sav
 use fundamental_yrs::hub::MemoryConnection;
 use fundamental_yrs::wire::{ClientMessage, ServerMessage, ServerPush};
 use std::iter::from_fn;
-use std::sync::Arc;
+use std::mem::take;
+use std::sync::{Arc, Mutex};
 use yrs::block::ClientID;
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, Options, ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update};
@@ -19,6 +20,10 @@ pub struct Desk {
     pub client: DocumentClient,
     events: DocumentEvents,
     editor: Doc,
+    /// Whether the editor is a Yjs document with default options, which tidies format marks.
+    tidy: bool,
+    /// The updates a tidy editor's document produced and the client was not handed yet.
+    produced: Arc<Mutex<Vec<Vec<u8>>>>,
     writer: u64,
     principal: &'static str,
     connection: Arc<Connection>,
@@ -36,7 +41,9 @@ impl Desk {
         Self {
             client,
             events,
-            editor: editor(writer),
+            editor: editor(writer, false),
+            tidy: false,
+            produced: Arc::default(),
             writer,
             principal,
             connection: Arc::new(MemoryConnection::new(Some(principal), 64)),
@@ -101,6 +108,24 @@ impl Desk {
                 _ => {}
             }
         }
+        self.hands_over();
+    }
+
+    /// Makes the editor a Yjs document with default options, which removes the format marks
+    /// it finds needless, also after a change of the others. From here on the desk hands the
+    /// client every update the editor's document produces, as the rule of
+    /// `DocumentClient::change` says.
+    pub fn tidies(&mut self) {
+        self.tidy = true;
+        self.starts_over();
+    }
+
+    /// Hands the client what a tidy editor's document produced since the last time.
+    fn hands_over(&mut self) {
+        let produced = take(&mut *self.produced.lock().expect("the updates"));
+        for update in produced {
+            self.client.change(&update).expect("an editor's update");
+        }
     }
 
     /// What the editor shows, as a snapshot.
@@ -111,6 +136,9 @@ impl Desk {
     }
 
     fn changed(&mut self, before: &StateVector) {
+        if self.tidy {
+            return self.hands_over();
+        }
         let update = self.editor.transact().encode_state_as_update_v1(before);
         self.client.change(&update).expect("an editor's update");
     }
@@ -119,11 +147,23 @@ impl Desk {
     /// document and after a refusal.
     pub fn starts_over(&mut self) {
         let snapshot = self.client.document().snapshot();
-        self.editor = editor(self.writer);
+        self.editor = editor(self.writer, self.tidy);
+        if self.tidy {
+            let produced = self.produced.clone();
+            self.editor
+                .observe_update_v1("desk", move |_, event| {
+                    produced
+                        .lock()
+                        .expect("the updates")
+                        .push(event.update.clone());
+                })
+                .expect("no transaction is open");
+        }
         self.editor
             .transact_mut()
             .apply_update(Update::decode_v1(&snapshot).expect("an update"))
             .expect("the snapshot applies");
+        self.hands_over();
     }
 
     /// Hands the hub the next message the client has to send; whether there was one.
@@ -228,13 +268,13 @@ impl Desk {
     }
 }
 
-/// An editor's Yjs document that writes as `writer`. It leaves the format marks of others
-/// alone: yrs would delete the ones it finds needless after each update of the others, and
-/// an app has to hand its client those deletions as changes of its own, which a desk does
-/// not do.
-fn editor(writer: u64) -> Doc {
+/// An editor's Yjs document that writes as `writer`. Unless `tidy`, it leaves the format
+/// marks of others alone: yrs would delete the ones it finds needless after each update of
+/// the others, and an app has to hand its client those deletions as changes of its own,
+/// which only a tidy desk does.
+fn editor(writer: u64, tidy: bool) -> Doc {
     Doc::with_options(Options {
-        cleanup_formatting: false,
+        cleanup_formatting: tidy,
         ..Options::with_client_id(ClientID::new(writer))
     })
 }

@@ -154,4 +154,33 @@ mod tests {
         assert_eq!(waits, Vec::<Duration>::new(), "no wait follows Done");
         assert_eq!(left, 1, "no connection follows Done");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tracing_test::traced_test]
+    #[test]
+    fn a_lost_connection_is_logged_with_its_fields_and_not_as_a_sync_connection() {
+        run(vec![
+            Step::Session(SessionOutcome::Lost),
+            Step::Session(SessionOutcome::Done),
+        ]);
+
+        logs_assert(|lines: &[&str]| {
+            // What follows the target, which names the module `sync_client`.
+            let lost: Vec<&str> = lines
+                .iter()
+                .filter_map(|line| line.rsplit(": ").next())
+                .filter(|event| event.contains("connection lost"))
+                .collect();
+            let fields = ["lived_ms=", "reset=", "cause=Closed", "delay_ms="];
+            match lost.as_slice() {
+                [event]
+                    if !event.contains("sync")
+                        && fields.iter().all(|field| event.contains(field)) =>
+                {
+                    Ok(())
+                }
+                _ => Err(format!("the lost connection was logged as {lost:?}")),
+            }
+        });
+    }
 }
