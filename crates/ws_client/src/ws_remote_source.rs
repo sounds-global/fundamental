@@ -34,6 +34,13 @@ pub struct WsRemoteSource<Sig = Unsigned> {
     signing: Option<Signing<Sig>>,
 }
 
+/// Gives up the pushes that are not live changes: a sync connection has no reader for them, so
+/// the receive loop drops each one as it comes instead of keeping it.
+fn without_pushes(transport: PlatformTransport) -> PlatformTransport {
+    drop(transport.take_pushes());
+    transport
+}
+
 /// A bound device signer and the id it signs as.
 struct Signing<Sig> {
     device_id: DeviceId,
@@ -62,7 +69,7 @@ impl WsRemoteSource<Unsigned> {
     /// Connects, keeping a refused upgrade's retry hint beside the error.
     pub(crate) async fn connect_hinted(url: &str) -> Result<Self, ConnectFailure> {
         Ok(Self {
-            transport: PlatformTransport::connect(url).await?,
+            transport: without_pushes(PlatformTransport::connect(url).await?),
             signing: None,
         })
     }
@@ -79,7 +86,9 @@ impl WsRemoteSource<Unsigned> {
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn connect_with_retry(url: &str, max_attempts: u32) -> Result<Self, TransportError> {
         Ok(Self {
-            transport: PlatformTransport::connect_with_retry(url, max_attempts).await?,
+            transport: without_pushes(
+                PlatformTransport::connect_with_retry(url, max_attempts).await?,
+            ),
             signing: None,
         })
     }
@@ -96,9 +105,11 @@ impl<Sig: DeviceSigner> WsRemoteSource<Sig> {
         signer: Sig,
     ) -> Result<Self, TransportError> {
         Ok(Self {
-            transport: PlatformTransport::connect(url)
-                .await
-                .map_err(|failure| failure.error)?,
+            transport: without_pushes(
+                PlatformTransport::connect(url)
+                    .await
+                    .map_err(|failure| failure.error)?,
+            ),
             signing: Some(Signing { device_id, signer }),
         })
     }
@@ -405,9 +416,60 @@ mod tests {
 
     use fundamental_core::Error as _;
     use fundamental_sync::SyncMeta;
-    use serde_json::Value;
+    use futures::{SinkExt as _, StreamExt as _};
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
+
+    /// A server that upgrades one connection and answers its first request with a `doc.update`
+    /// push and then the reply.
+    async fn pushing_server() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("ws://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut ws) = accept_async(socket).await else {
+                return;
+            };
+            let Some(Ok(Message::Text(text))) = ws.next().await else {
+                return;
+            };
+            let request: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+            let id = request["data"]["request_id"].as_u64().unwrap_or_default();
+            let push = json!({ "action": "doc.update", "data": { "doc": "d1", "seq": 4 } });
+            let reply = json!({ "request_id": id, "joined": true });
+            let _ = ws.send(Message::text(push.to_string())).await;
+            let _ = ws.send(Message::text(reply.to_string())).await;
+            // Keeps the socket open until the client leaves.
+            while ws.next().await.is_some() {}
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_push_that_is_no_slice_change_is_not_kept() {
+        let url = pushing_server().await;
+        let source = WsRemoteSource::connect(&url).await.expect("connect");
+
+        // The reply comes after the push on the same socket, so the push was routed by now.
+        let id = source.transport.next_request_id();
+        let request = WsEnvelope::new("doc.join", json!({ "request_id": id }));
+        let reply = source.transport.request(id, request).await;
+
+        assert_eq!(
+            reply.ok(),
+            Some(json!({ "request_id": id, "joined": true }))
+        );
+        assert!(
+            source.transport.take_pushes().is_none(),
+            "the push waits for a reader that never comes"
+        );
+    }
 
     /// A scripted [`Transport`] that records each request it is sent.
     #[derive(Default)]

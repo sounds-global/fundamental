@@ -160,7 +160,7 @@ pub(crate) fn next_wait<E: Entropy>(
                 reset,
                 ?cause,
                 delay_ms = delay.as_millis(),
-                "sync connection lost; reconnecting after a jittered wait"
+                "connection lost; reconnecting after a jittered wait"
             );
             (delay, cause)
         }

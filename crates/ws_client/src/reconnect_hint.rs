@@ -17,10 +17,6 @@ pub(crate) enum ReconnectHint {
     /// Close code 1013, or a 503 / 429 upgrade refusal with no usable `Retry-After`.
     TryAgainLater,
     /// A refused upgrade's `Retry-After` delay (RFC 9110 §10.2.3), clamped to [`MAX_HINT_FLOOR`].
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "the browser reports no refused upgrade")
-    )]
     RetryAfter(Duration),
 }
 
@@ -35,7 +31,8 @@ impl ReconnectHint {
     }
 
     /// The hint a refused 503 or 429 upgrade carries; `Retry-After` in `delay-seconds` form only.
-    // Only a native build sees a refused upgrade.
+    // Only a native build sees a refused upgrade. The expectation also covers what only this
+    // function uses: `RetryAfter` and `parse_delay_seconds`.
     #[cfg_attr(
         target_arch = "wasm32",
         expect(dead_code, reason = "the browser reports no refused upgrade")
@@ -83,10 +80,6 @@ impl ReconnectHint {
 }
 
 /// `delay-seconds = 1*DIGIT` (RFC 9110 §10.2.3); an HTTP-date or an overlong value is `None`.
-#[cfg_attr(
-    target_arch = "wasm32",
-    expect(dead_code, reason = "the browser reports no refused upgrade")
-)]
 fn parse_delay_seconds(value: &str) -> Option<u64> {
     if value.is_empty() || value.len() > 10 || !value.bytes().all(|b| b.is_ascii_digit()) {
         return None;
