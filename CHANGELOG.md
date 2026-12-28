@@ -32,6 +32,13 @@ The first public release.
   or unreachable engine (`SEARCH_013`), a refused request (`SEARCH_014`) and settings that cannot
   be used (`SEARCH_015`) are errors of their own; a timeout and a failing or unreachable engine
   are retryable.
+- `IndexRelay` (`fundamental_search`'s feature `outbox`, the umbrella feature `search-outbox`):
+  brings an index up to date from the app's outbox. The app implements `IndexChange` on its outbox
+  row and `DocumentSource` for each kind; for each row the relay writes the document as it is then,
+  or deletes it when it is gone, and marks the row relayed. `IndexRelay::reindex` writes every
+  document of one tenant again and deletes those that are gone, while people search. A kind without
+  a source (`SEARCH_016`) and a document of another tenant than its row's (`SEARCH_017`) are
+  refused. `SearchIndex::ids` lists the documents one tenant has in the index.
 - `fundamental_push` (the umbrella feature `push`, `fundamental::push`): the port an app sends
   Web Push through. `PushSubscription::from_json` parses what a browser gives for its
   subscription and refuses a missing, malformed or wrongly sized value with its own

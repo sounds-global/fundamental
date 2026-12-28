@@ -26,6 +26,13 @@ fn decode_id(key: &str) -> Option<String> {
     String::from_utf8(URL_SAFE_NO_PAD.decode(key).ok()?).ok()
 }
 
+/// The id whose primary key is `key`.
+pub(super) fn read_id(key: &str) -> Result<String, SearchError> {
+    decode_id(key).ok_or_else(|| SearchError::UnreadableAnswer {
+        problem: "a primary key is not an encoded id".to_owned(),
+    })
+}
+
 /// The filter that keeps the documents of `tenant`.
 ///
 /// On a hash, since the engine compares texts without letter case and only their first bytes.

@@ -240,6 +240,29 @@ async fn a_delete_sends_encoded_ids_and_waits_for_the_task() {
 }
 
 #[tokio::test]
+async fn the_ids_of_a_tenant_are_read_a_page_at_a_time() {
+    let full = json!({ "results": vec![json!({ "_key": "w6UvMQ" }); 1000], "total": 1001 });
+    let last = json!({ "results": [{ "_key": "Mg" }], "offset": 1000, "total": 1001 });
+    let (engine, index) = declared(vec![(200, full), (200, last)]).await;
+    let ids = index.ids("article", &TenantId::new("acme")).await;
+    let ids = ids.expect("the ids");
+    assert_eq!(ids.len(), 1001);
+    assert_eq!([&ids[0], &ids[1000]], ["å/1", "2"]);
+
+    let requests = engine.requests();
+    assert_eq!(requests.len(), 2);
+    for (sent, offset) in requests.iter().zip([0, 1000]) {
+        assert_eq!(sent.line, "POST /indexes/article/documents/fetch");
+        assert_eq!(sent.key, WRITE_KEY);
+        let filter = format!("_tenant_hash = \"{}\"", blake3::hash(b"acme").to_hex());
+        assert_eq!(
+            sent.body,
+            json!({ "filter": filter, "fields": ["_key"], "offset": offset, "limit": 1000 })
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_search_sends_every_group_in_one_request_and_reads_the_hits() {
     let mut hit = lamp_record();
     hit["body"] = "a lantern".into();

@@ -3,7 +3,8 @@
 //!
 //! The feature `fake` adds `MemorySearchIndex`, which keeps the port's contract in memory, and
 //! `conformance` adds `Conformance`, the tests every index passes. `meilisearch` adds
-//! `MeilisearchIndex`, the adapter for a Meilisearch engine.
+//! `MeilisearchIndex`, the adapter for a Meilisearch engine. `outbox` adds `IndexRelay`, which
+//! brings an index up to date with the app's data after each committed change.
 //!
 //! ```rust
 //! use chrono::Utc;
@@ -45,6 +46,8 @@ mod filter_value;
 mod meilisearch;
 #[cfg(feature = "fake")]
 mod memory_search_index;
+#[cfg(feature = "outbox")]
+mod outbox;
 mod search_document;
 mod search_error;
 mod search_filter;
@@ -65,6 +68,8 @@ pub use filter_value::FilterValue;
 pub use meilisearch::{MeilisearchClock, MeilisearchIndex, MeilisearchSettings, SystemClock};
 #[cfg(feature = "fake")]
 pub use memory_search_index::MemorySearchIndex;
+#[cfg(feature = "outbox")]
+pub use outbox::{DocumentSource, IndexChange, IndexRelay};
 pub use search_document::SearchDocument;
 pub use search_error::SearchError;
 pub use search_filter::SearchFilter;

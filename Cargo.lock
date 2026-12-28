@@ -4175,17 +4175,21 @@ dependencies = [
  "chrono",
  "fundamental_config",
  "fundamental_core",
+ "fundamental_db",
+ "fundamental_encryption",
  "fundamental_macros",
  "fundamental_search",
+ "fundamental_sql",
+ "fundamental_sql_memory",
  "fundamental_test_containers",
  "jsonwebtoken",
  "reqwest 0.13.4",
  "serde",
  "serde_json",
  "tokio",
- "toml 1.2.2+spec-1.1.0",
  "tracing",
  "tracing-test",
+ "uuid",
 ]
 
 [[package]]

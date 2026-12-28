@@ -96,6 +96,17 @@ impl SearchIndex for MemorySearchIndex {
         Ok(())
     }
 
+    #[instrument(name = "fundamental.search.memory.ids", skip(self))]
+    async fn ids(&self, kind: &str, tenant: &TenantId) -> Result<Vec<String>, SearchError> {
+        let state = self.state();
+        state.kind(kind)?;
+        let held = state.documents.values();
+        Ok(held
+            .filter(|document| document.kind == kind && document.tenant == *tenant)
+            .map(|document| document.id.clone())
+            .collect())
+    }
+
     #[instrument(name = "fundamental.search.memory.search", skip_all, fields(groups = groups.len()))]
     async fn search(
         &self,

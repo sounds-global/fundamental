@@ -194,6 +194,32 @@ pub enum SearchError {
         /// What is wrong with them; never a value of theirs.
         problem: &'static str,
     },
+
+    /// No source of documents was registered for the kind.
+    #[error(
+        code = "SEARCH_016",
+        message = "The search index could not be changed",
+        developer_message = "the search kind {kind:?} has no document source",
+        status = 500
+    )]
+    UnknownSource {
+        /// The kind's name.
+        kind: String,
+    },
+
+    /// A document belongs to another tenant than the one it was to be indexed for.
+    #[error(
+        code = "SEARCH_017",
+        message = "The search index could not be changed",
+        developer_message = "the document {id:?} of the kind {kind:?} is not of the tenant it was to be indexed for",
+        status = 500
+    )]
+    ForeignDocument {
+        /// The kind's name.
+        kind: String,
+        /// The document's id.
+        id: String,
+    },
 }
 
 #[cfg(test)]
@@ -248,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn an_engines_error_is_retryable_when_the_engine_may_answer_later() {
+    fn an_error_is_retryable_when_the_engine_may_answer_later() {
         let code = || "internal".to_owned();
         let (http, problem) = (500, String::new);
         let unreachable = SearchError::EngineUnreachable {
@@ -284,6 +310,17 @@ mod tests {
             (
                 SearchError::InvalidSettings { problem: "" },
                 ("SEARCH_015", 500, false),
+            ),
+            (
+                SearchError::UnknownSource { kind: code() },
+                ("SEARCH_016", 500, false),
+            ),
+            (
+                SearchError::ForeignDocument {
+                    kind: code(),
+                    id: code(),
+                },
+                ("SEARCH_017", 500, false),
             ),
         ];
         for (error, expected) in cases {

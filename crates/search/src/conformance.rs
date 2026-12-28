@@ -28,6 +28,7 @@ impl Conformance {
         suite.replaces_whole_documents().await;
         suite.deletes_by_id().await;
         suite.keeps_tenants_apart().await;
+        suite.lists_the_ids_of_one_tenant().await;
         suite.refuses_undeclared_searches().await;
         suite.refuses_undeclared_writes().await;
         suite.refuses_keys(expired).await;
@@ -331,6 +332,32 @@ impl<S: SearchIndex + TenantKeys> Suite<'_, S> {
         assert!(
             self.ids("lantern", &group).await.is_empty(),
             "a document that changed its tenant is gone from the first"
+        );
+    }
+
+    async fn lists_the_ids_of_one_tenant(&self) {
+        const KIND: &str = "conformance_ids";
+        let odd_id = "år/1 ? \"x\"";
+        let of_globex = SearchDocument::new(KIND, "b", TenantId::new("globex"), moment(1));
+        self.hold(
+            KIND,
+            vec![document(KIND, "a", 1), document(KIND, odd_id, 1), of_globex],
+        )
+        .await;
+        for (tenant, held) in [
+            ("acme", &["a", odd_id][..]),
+            ("globex", &["b"]),
+            ("ACME", &[]),
+        ] {
+            let ids = self.index.ids(KIND, &TenantId::new(tenant)).await;
+            let mut ids = ids.expect("the ids");
+            ids.sort();
+            assert_eq!(ids, held, "the documents of {tenant}");
+        }
+        let refused = self.index.ids("undeclared", &TenantId::new("acme")).await;
+        assert!(
+            matches!(refused, Err(SearchError::UnknownKind { .. })),
+            "{refused:?}"
         );
     }
 

@@ -1,5 +1,6 @@
 use crate::{
-    SearchDocument, SearchError, SearchGroup, SearchHit, SearchKind, SearchWords, TenantKey,
+    SearchDocument, SearchError, SearchGroup, SearchHit, SearchKind, SearchWords, TenantId,
+    TenantKey,
 };
 use std::future::Future;
 
@@ -47,6 +48,18 @@ pub trait SearchIndex: Send + Sync + 'static {
         kind: &str,
         ids: &[&str],
     ) -> impl Future<Output = Result<(), SearchError>> + Send;
+
+    /// The ids of every document of `kind` that `tenant` has in the index, in no order: what a
+    /// rebuild compares with the app's data. It needs no key, so it is for the server only.
+    ///
+    /// # Errors
+    ///
+    /// [`SearchError::UnknownKind`], or the engine's refusal.
+    fn ids(
+        &self,
+        kind: &str,
+        tenant: &TenantId,
+    ) -> impl Future<Output = Result<Vec<String>, SearchError>> + Send;
 
     /// Finds `words` among the documents of the key's tenant: one list per group, in the order of
     /// `groups`, best hit first.

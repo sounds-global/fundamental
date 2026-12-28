@@ -1,7 +1,9 @@
 use super::engine::{Engine, EngineProblem};
 use super::index_settings::IndexSettings;
 use super::meilisearch_clock::{MeilisearchClock, SystemClock};
-use super::record::{KEY, encode_id, filter_expression, from_document, to_document};
+use super::record::{
+    KEY, encode_id, filter_expression, from_document, read_id, tenant_filter, to_document,
+};
 use super::tenant_token::{is_over, sign};
 use crate::search_words::words_in;
 use crate::tenant_keys::later;
@@ -23,6 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TASK_TIMEOUT: Duration = Duration::from_secs(60);
 const FIRST_PAUSE: Duration = Duration::from_millis(20);
 const LONGEST_PAUSE: Duration = Duration::from_secs(1);
+const IDS_PER_PAGE: usize = 1000;
 /// The words of a query the engine reads; it ignores the rest.
 const ENGINE_WORDS: usize = 10;
 
@@ -107,6 +110,17 @@ struct Hit {
     matches: BTreeMap<String, Vec<Bounds>>,
     #[serde(flatten)]
     record: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    results: Vec<HeldKey>,
+}
+
+#[derive(Deserialize)]
+struct HeldKey {
+    #[serde(rename = "_key")]
+    key: String,
 }
 
 /// In bytes.
@@ -212,6 +226,36 @@ impl<C: MeilisearchClock> SearchIndex for MeilisearchIndex<C> {
             .await?;
         debug!("documents deleted");
         Ok(())
+    }
+
+    #[instrument(name = "fundamental.search.meilisearch.ids", skip(self))]
+    async fn ids(&self, kind: &str, tenant: &TenantId) -> Result<Vec<String>, SearchError> {
+        self.0.kind(kind)?;
+        let path = format!("/indexes/{kind}/documents/fetch");
+        let filter = tenant_filter(tenant);
+        let mut ids = Vec::new();
+        loop {
+            let page = json!({
+                "filter": filter,
+                "fields": [KEY],
+                "offset": ids.len(),
+                "limit": IDS_PER_PAGE,
+            });
+            let key = &self.0.settings.write_key;
+            let page: Page = self
+                .0
+                .engine
+                .send(Method::POST, &path, key, Some(&page))
+                .await?;
+            let count = page.results.len();
+            for held in page.results {
+                ids.push(read_id(&held.key)?);
+            }
+            if count < IDS_PER_PAGE {
+                debug!(count = ids.len(), "ids listed");
+                return Ok(ids);
+            }
+        }
     }
 
     #[instrument(name = "fundamental.search.meilisearch.search", skip_all, fields(groups = groups.len()))]
