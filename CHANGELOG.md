@@ -9,6 +9,18 @@ The first public release.
 
 ### Added
 
+- `fundamental_search` (the umbrella feature `search`, `fundamental::search`): the port an app
+  searches through. `SearchIndex` declares a `SearchKind` with its search fields in order of
+  weight and its filter fields, upserts and deletes `SearchDocument`s, and searches one or more
+  `SearchGroup`s in one call. A search does not compile without a `TenantKey`, which `TenantKeys`
+  mints for one tenant and a lifetime, and finds that tenant's documents only; an expired key
+  (`SEARCH_006`) and one the index did not mint (`SEARCH_007`) are refused. Every word must
+  match, the last also as the start of a word; an earlier field ranks first, then the newer
+  document. `SearchWords` are text and never syntax, at most 512 bytes (`SEARCH_005`). A kind or
+  field that was not declared is refused (`SEARCH_002` to `SEARCH_004`). `MemorySearchIndex`
+  (feature `fake`) keeps the contract in memory with a time the test sets, and
+  `Conformance::check` (feature `conformance`) holds any index to it, tenant isolation included.
+  An adapter that speaks to a search engine is not in it yet.
 - `fundamental_push` (the umbrella feature `push`, `fundamental::push`): the port an app sends
   Web Push through. `PushSubscription::from_json` parses what a browser gives for its
   subscription and refuses a missing, malformed or wrongly sized value with its own

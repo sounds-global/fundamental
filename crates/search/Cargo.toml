@@ -1,0 +1,31 @@
+[package]
+name = "fundamental_search"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Full-text search behind a port: documents of declared kinds, a search that needs a short-lived key for one tenant, and a fake for tests."
+
+[lib]
+bench = false
+
+[lints]
+workspace = true
+
+[features]
+fake = []
+conformance = ["fake"]
+
+[dependencies]
+fundamental_core.workspace = true
+fundamental_macros.workspace = true
+chrono = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+fundamental_search = { path = ".", features = ["conformance"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing-test = { workspace = true, features = ["no-env-filter"] }
