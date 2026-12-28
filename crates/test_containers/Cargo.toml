@@ -20,6 +20,7 @@ typeql = ["dep:fundamental_typeql", "dep:fundamental_db", "fundamental_db/epheme
 nats = ["dep:fundamental_nats", "dep:fundamental_db", "fundamental_db/ephemeral"]
 openbao = ["dep:reqwest", "dep:serde_json"]
 browser = ["dep:reqwest", "dep:serde_json"]
+meilisearch = ["dep:reqwest", "dep:serde_json"]
 
 [dependencies]
 fundamental_sql = { workspace = true, features = ["test-support"], optional = true }

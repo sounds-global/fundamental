@@ -1,11 +1,12 @@
 //! A search index held in memory, for tests.
 
 use crate::search_words::words_in;
+use crate::tenant_keys::later;
 use crate::{
     FilterValue, SearchDocument, SearchError, SearchFilter, SearchGroup, SearchHit, SearchIndex,
     SearchKind, SearchWords, TenantId, TenantKey, TenantKeys, WordMatch,
 };
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use fundamental_core::secrets::SecretString;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -93,6 +94,17 @@ impl SearchIndex for MemorySearchIndex {
             debug!(id, held, "document deleted");
         }
         Ok(())
+    }
+
+    #[instrument(name = "fundamental.search.memory.ids", skip(self))]
+    async fn ids(&self, kind: &str, tenant: &TenantId) -> Result<Vec<String>, SearchError> {
+        let state = self.state();
+        state.kind(kind)?;
+        let held = state.documents.values();
+        Ok(held
+            .filter(|document| document.kind == kind && document.tenant == *tenant)
+            .map(|document| document.id.clone())
+            .collect())
     }
 
     #[instrument(name = "fundamental.search.memory.search", skip_all, fields(groups = groups.len()))]
@@ -225,12 +237,4 @@ fn meets(document: &SearchDocument, filter: &SearchFilter) -> bool {
             matches!(held, FilterValue::Moment(at) if at >= moment)
         }
     }
-}
-
-/// `by` after `moment`, or the last moment there is.
-fn later(moment: DateTime<Utc>, by: Duration) -> DateTime<Utc> {
-    TimeDelta::from_std(by)
-        .ok()
-        .and_then(|by| moment.checked_add_signed(by))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
