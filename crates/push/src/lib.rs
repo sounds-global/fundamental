@@ -3,6 +3,9 @@
 //!
 //! The crate stores nothing: the app keeps its subscriptions and decides who gets what.
 //!
+//! [`WebPushSender`] is the sender that reaches the browsers' push services; the [`guide`] goes from
+//! a new key pair to a first push.
+//!
 //! The feature `fake` adds `MemoryPushSender`, which records what was sent, and `conformance` adds
 //! `Conformance`, the tests every sender passes.
 //!
@@ -42,8 +45,13 @@
 
 #[cfg(feature = "conformance")]
 mod conformance;
+mod encrypt;
+mod generate_vapid_key;
+pub mod guide;
+mod http_transport;
 #[cfg(feature = "fake")]
 mod memory_push_sender;
+mod public_addresses;
 mod push_error;
 mod push_message;
 mod push_outcome;
@@ -53,9 +61,14 @@ mod push_subscription;
 mod push_topic;
 mod push_urgency;
 mod subscription_error;
+mod transport;
+mod vapid_signer;
+mod web_push_sender;
+mod web_push_settings;
 
 #[cfg(feature = "conformance")]
 pub use conformance::Conformance;
+pub use generate_vapid_key::generate_vapid_key;
 #[cfg(feature = "fake")]
 pub use memory_push_sender::MemoryPushSender;
 pub use push_error::PushError;
@@ -67,3 +80,5 @@ pub use push_subscription::PushSubscription;
 pub use push_topic::PushTopic;
 pub use push_urgency::PushUrgency;
 pub use subscription_error::SubscriptionError;
+pub use web_push_sender::WebPushSender;
+pub use web_push_settings::WebPushSettings;
