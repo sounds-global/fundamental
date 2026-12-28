@@ -398,33 +398,43 @@ mod tests {
         );
     }
 
+    fn handle_a_request() {
+        let span = info_span!("server.dispatch", method = "GET", path = "/users");
+        let _guard = span.enter();
+        info!("handled");
+    }
+
+    fn poll_the_traces() {
+        let span = info_span!(
+            "server.dispatch",
+            method = "GET",
+            path = "/_fundamental/traces.json"
+        );
+        let _guard = span.enter();
+        take_the_snapshot();
+    }
+
+    fn take_the_snapshot() {
+        let child = info_span!("snapshot");
+        let _child_guard = child.enter();
+        info!("served the trace buffer");
+    }
+
+    fn poll_the_logs() {
+        let span = info_span!("request", method = "GET", uri = "/_fundamental/logs.json");
+        let _guard = span.enter();
+        info!("served the log buffer");
+    }
+
     #[test]
     fn drops_the_dev_tools_own_introspection_polls() {
         let drain = Drain::new();
         let subscriber = tracing_subscriber::registry().with(drain.clone());
         tracing::subscriber::with_default(subscriber, || {
-            {
-                let span = info_span!("server.dispatch", method = "GET", path = "/users");
-                let _guard = span.enter();
-                info!("handled");
-            }
+            handle_a_request();
             // A poll of the traces endpoint is dropped with every span and event beneath it.
-            {
-                let span = info_span!(
-                    "server.dispatch",
-                    method = "GET",
-                    path = "/_fundamental/traces.json"
-                );
-                let _guard = span.enter();
-                let child = info_span!("snapshot");
-                let _child_guard = child.enter();
-                info!("served the trace buffer");
-            }
-            {
-                let span = info_span!("request", method = "GET", uri = "/_fundamental/logs.json");
-                let _guard = span.enter();
-                info!("served the log buffer");
-            }
+            poll_the_traces();
+            poll_the_logs();
         });
 
         let spans = drain.spans();
