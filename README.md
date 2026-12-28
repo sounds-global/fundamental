@@ -119,6 +119,7 @@ door; the building blocks live in focused crates you can also depend on directly
 | [`fundamental_auth`] | Principal authentication: a token becomes a typed `AuthenticatedPrincipal` (bundled `JwtVerifier`) |
 | [`fundamental_limiter`] | Action limiter: rules of a highest count in a fixed window, counted behind a store port that sees only a keyed hash of the subject |
 | [`fundamental_push`] | Web Push behind a port: a browser's subscription checked against a list of push service hosts, one `send` with a typed outcome, and a fake for tests |
+| [`fundamental_search`] | Full-text search behind a port: documents of declared kinds, a search that needs a short-lived key for one tenant, and a fake for tests |
 | [`fundamental_keys`] | Per-device identity: ed25519 signing keys held in platform-native secure storage |
 | [`fundamental_sync`] | Offline-first device sync: the engine, the slice model, and the wire protocol |
 | [`fundamental_sync_server`] | Server sync endpoint: slice-resolved, principal-scoped WebSocket sync, with reactive projection maintenance |
@@ -156,6 +157,7 @@ door; the building blocks live in focused crates you can also depend on directly
 [`fundamental_auth`]: crates/auth
 [`fundamental_limiter`]: crates/limiter
 [`fundamental_push`]: crates/push
+[`fundamental_search`]: crates/search
 [`fundamental_keys`]: crates/keys
 [`fundamental_sync`]: crates/sync
 [`fundamental_sync_server`]: crates/sync_server
