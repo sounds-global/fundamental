@@ -220,6 +220,23 @@ pub enum SearchError {
         /// The document's id.
         id: String,
     },
+
+    /// A document changed again each time it was sent to the index.
+    #[error(
+        code = "SEARCH_018",
+        message = "The search index could not be changed",
+        developer_message = "the document {id:?} of the kind {kind:?} still differed from its source after it was sent {sends} times",
+        status = 503,
+        retryable
+    )]
+    UnsettledDocument {
+        /// The kind's name.
+        kind: String,
+        /// The document's id; the first when there are several.
+        id: String,
+        /// How often it was sent.
+        sends: usize,
+    },
 }
 
 #[cfg(test)]
@@ -311,6 +328,14 @@ mod tests {
                 SearchError::InvalidSettings { problem: "" },
                 ("SEARCH_015", 500, false),
             ),
+        ];
+        check_metadata(cases);
+    }
+
+    #[test]
+    fn an_error_of_the_relay_is_retryable_when_the_document_may_settle() {
+        let code = || "internal".to_owned();
+        check_metadata([
             (
                 SearchError::UnknownSource { kind: code() },
                 ("SEARCH_016", 500, false),
@@ -322,7 +347,19 @@ mod tests {
                 },
                 ("SEARCH_017", 500, false),
             ),
-        ];
+            (
+                SearchError::UnsettledDocument {
+                    kind: code(),
+                    id: code(),
+                    sends: 4,
+                },
+                ("SEARCH_018", 503, true),
+            ),
+        ]);
+    }
+
+    /// Checks each error's code, status and whether it is retryable.
+    fn check_metadata<const N: usize>(cases: [(SearchError, (&str, u16, bool)); N]) {
         for (error, expected) in cases {
             let is = (
                 error.error_code(),

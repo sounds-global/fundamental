@@ -1,5 +1,5 @@
 use super::document_source::AnySource;
-use crate::{DocumentSource, IndexChange, SearchError, SearchIndex, TenantId};
+use crate::{DocumentSource, IndexChange, SearchDocument, SearchError, SearchIndex, TenantId};
 use chrono::Utc;
 use fundamental_core::AnyError;
 use fundamental_core::model::{BoundTo, Database};
@@ -11,14 +11,21 @@ use tracing::{debug, info, instrument, warn};
 /// The most documents one write of a rebuild sends.
 const BATCH: usize = 100;
 
+/// How often documents that changed while they were sent are sent again.
+const REPEATS: usize = 3;
+
 /// Brings an index up to date from the outbox: the [`Relay`] of the app's [`IndexChange`] rows.
 ///
 /// For each row it reads the document from the [`DocumentSource`] of the row's kind, writes it to
 /// the index as it is now or deletes it when it is gone, and marks the row relayed. A row relayed
 /// again, or after a later one, sends the same.
 ///
-/// Two processes that send one document at the same moment can write what they read in the other
-/// order; the document's next change, or a [`reindex`](Self::reindex), puts that right.
+/// Two processes can send one document at the same moment, and the one that read it first can
+/// write last. So once the index has confirmed a write or a delete, the relay reads the documents
+/// from their source again, and sends those that differ again as they are now: whoever writes last
+/// leaves the newest. A document that still differs after three repeats fails the send with
+/// [`SearchError::UnsettledDocument`], and its row stays pending. A source must therefore give an
+/// unchanged document the same at every read, its `updated_at` included.
 ///
 /// `D` is the database of the rows and `Rows` their repository.
 pub struct IndexRelay<D, S, Rows> {
@@ -57,8 +64,9 @@ impl<D: Database, S: SearchIndex, Rows> IndexRelay<D, S, Rows> {
     ///
     /// # Errors
     ///
-    /// [`SearchError::ForeignDocument`] when a source lists a document of another tenant, a
-    /// source's own error or the index's. What was written stays, and the rebuild can run again.
+    /// [`SearchError::ForeignDocument`] when a source lists a document of another tenant,
+    /// [`SearchError::UnsettledDocument`] when one keeps changing while it is sent, a source's own
+    /// error or the index's. What was written stays, and the rebuild can run again.
     #[instrument(
         name = "fundamental.search.index_relay.reindex",
         skip(self),
@@ -111,8 +119,9 @@ impl<D: Database, S: SearchIndex, Rows> IndexRelay<D, S, Rows> {
         }
     }
 
-    /// Writes the documents `ids` of `kind` as they are now, and deletes those that are gone.
-    /// Sends nothing when one is not of the tenant `expected`.
+    /// Writes the documents `ids` of `kind` as they are now and deletes those that are gone, until
+    /// a read after the write agrees with it. Each read is checked before any of it is sent:
+    /// nothing is when one is not of the tenant `expected`.
     async fn send(
         &self,
         kind: &str,
@@ -120,18 +129,52 @@ impl<D: Database, S: SearchIndex, Rows> IndexRelay<D, S, Rows> {
         ids: &[String],
         expected: Option<&TenantId>,
     ) -> Result<(), AnyError> {
-        let mut documents = Vec::new();
-        let mut gone = Vec::new();
+        let mut unsent = Vec::new();
         for id in ids {
-            match source.load_any(id).await? {
-                Some(document) if expected.is_some_and(|tenant| document.tenant != *tenant) => {
-                    return Err(AnyError::new(SearchError::ForeignDocument {
-                        kind: kind.to_owned(),
-                        id: id.clone(),
-                    }));
-                }
-                Some(document) => documents.push(document),
-                None => gone.push(id.as_str()),
+            unsent.push((id.as_str(), load(kind, source, id, expected).await?));
+        }
+        let mut sends = 0;
+        loop {
+            let sent = self.write(kind, unsent).await?;
+            sends += 1;
+            unsent = Vec::new();
+            for (id, was) in sent {
+                let is = load(kind, source, id, expected).await?;
+                unsent.extend((is != was).then_some((id, is)));
+            }
+            let Some((id, _)) = unsent.first() else {
+                return Ok(());
+            };
+            debug!(
+                kind,
+                id,
+                changed = unsent.len(),
+                sends,
+                "documents changed while they were sent"
+            );
+            if sends > REPEATS {
+                return Err(AnyError::new(SearchError::UnsettledDocument {
+                    kind: kind.to_owned(),
+                    id: (*id).to_owned(),
+                    sends,
+                }));
+            }
+        }
+    }
+
+    /// Writes each document of `kind`, or deletes it when it is gone; answers what it sent.
+    async fn write<'a>(
+        &self,
+        kind: &str,
+        unsent: Vec<Read<'a>>,
+    ) -> Result<Vec<Read<'a>>, AnyError> {
+        let (mut written, mut documents, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+        for (id, document) in unsent {
+            if let Some(document) = document {
+                written.push(id);
+                documents.push(document);
+            } else {
+                gone.push(id);
             }
         }
         if !documents.is_empty() {
@@ -146,8 +189,33 @@ impl<D: Database, S: SearchIndex, Rows> IndexRelay<D, S, Rows> {
             deleted = gone.len(),
             "documents sent"
         );
-        Ok(())
+        let written = written.into_iter().zip(documents.into_iter().map(Some));
+        Ok(written
+            .chain(gone.into_iter().map(|id| (id, None)))
+            .collect())
     }
+}
+
+/// A document's id and what its source gave for it: nothing when it is gone.
+type Read<'a> = (&'a str, Option<SearchDocument>);
+
+/// The document `id` as it is now; refused when it is not of the tenant `expected`.
+async fn load(
+    kind: &str,
+    source: &dyn AnySource,
+    id: &str,
+    expected: Option<&TenantId>,
+) -> Result<Option<SearchDocument>, AnyError> {
+    let document = source.load_any(id).await?;
+    if let (Some(document), Some(tenant)) = (&document, expected)
+        && document.tenant != *tenant
+    {
+        return Err(AnyError::new(SearchError::ForeignDocument {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+        }));
+    }
+    Ok(document)
 }
 
 impl<D, R, S, Rows> Relay<R> for IndexRelay<D, S, Rows>

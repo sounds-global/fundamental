@@ -17,6 +17,11 @@ use fundamental_search::{
 use fundamental_sql::Repositories as _;
 use fundamental_sql_memory::{MemoryDatabase, MemoryRepository};
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing_test::traced_test;
 use uuid::Uuid;
@@ -544,6 +549,256 @@ async fn a_rebuild_refuses_a_document_of_another_tenant_and_ends_when_a_page_com
     relay.reindex(&acme()).await.expect("rebuilt");
     assert_eq!(ids(&app.index, "acme", "").await, ["1"]);
     assert!(logs_contain("the source gave a page again"));
+}
+
+type Step = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Reads the articles and runs the next of its steps after each read, before the relay gets what
+/// was read: what another process does in that moment.
+struct Stepped {
+    articles: Articles,
+    steps: Arc<Mutex<VecDeque<Step>>>,
+}
+
+impl DocumentSource for Stepped {
+    async fn load(&self, id: &str) -> Result<Option<SearchDocument>, AnyError> {
+        let read = self.articles.load(id).await;
+        let step = self.steps.lock().expect("the steps").pop_front();
+        if let Some(step) = step {
+            step.await;
+        }
+        read
+    }
+
+    async fn page(
+        &self,
+        tenant: &TenantId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<String>, AnyError> {
+        self.articles.page(tenant, after, limit).await
+    }
+}
+
+/// A second relay on the app's data and index, slowed down by the steps run after its reads.
+struct Slow {
+    relay: ArticleRelay,
+    steps: Arc<Mutex<VecDeque<Step>>>,
+}
+
+impl Slow {
+    fn new(app: &App, steps: impl IntoIterator<Item = Step>) -> Self {
+        let steps = Arc::new(Mutex::new(steps.into_iter().collect()));
+        let source = Stepped {
+            articles: Articles {
+                articles: app.db.repository(),
+                finds: None,
+            },
+            steps: Arc::clone(&steps),
+        };
+        let relay = IndexRelay::new(app.index.clone(), app.db.repository::<Change>())
+            .with_source(ARTICLE, source);
+        Self { relay, steps }
+    }
+
+    /// Checks that the relay read as often as there were steps.
+    fn check_steps_done(&self) {
+        assert!(self.steps.lock().expect("the steps").is_empty());
+    }
+}
+
+/// Brings the article `1` to `title`, or removes it when there is none.
+async fn set_title(app: &App, title: Option<&str>) {
+    match title {
+        Some(title) => app.save(&article("1", "acme", title)).await,
+        None => app.remove("1").await,
+    }
+}
+
+/// The article `1` goes to `after`, and `fast` is relayed, whole.
+fn change_and_relay(app: &Arc<App>, after: Option<&'static str>, fast: Change) -> Step {
+    let app = Arc::clone(app);
+    Box::pin(async move {
+        set_title(&app, after).await;
+        app.relay.relay(&fast).await.expect("relayed");
+    })
+}
+
+/// Relays two rows of the article `1`: the first reads it as `before`, then it goes to `after`
+/// and the second row is relayed whole, and only then does the first write. Answers the titles the
+/// index holds.
+async fn overlap(before: Option<&str>, after: Option<&'static str>) -> Vec<String> {
+    let app = Arc::new(App::new().await);
+    let rows = [change("1"), change("1")];
+    for row in &rows {
+        app.enqueue(row).await;
+    }
+    set_title(&app, before).await;
+    let slow = Slow::new(&app, [change_and_relay(&app, after, rows[1].clone())]);
+
+    slow.relay.relay(&rows[0]).await.expect("relayed");
+    slow.check_steps_done();
+    for row in &rows {
+        assert!(app.row(row).await.relayed_at.is_some());
+    }
+    titles(&app.index, "acme").await
+}
+
+/// The titles of every article the tenant has in the index.
+async fn titles(index: &MemorySearchIndex, tenant: &str) -> Vec<String> {
+    let key = index
+        .mint(&TenantId::new(tenant), Duration::from_secs(60))
+        .expect("a key");
+    let words = SearchWords::new("").expect("words");
+    let groups = [SearchGroup::new(ARTICLE, 1000)];
+    let found = index.search(&key, &words, &groups).await.expect("found");
+    found[0]
+        .iter()
+        .map(|hit| hit.document.fields["title"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_newest_text_stays_when_the_older_is_written_last() {
+    assert_eq!(overlap(Some("velvet"), Some("lantern")).await, ["lantern"]);
+}
+
+#[tokio::test]
+async fn a_deleted_document_stays_out_when_its_text_is_written_last() {
+    assert!(overlap(Some("velvet"), None).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_document_made_anew_stays_when_its_delete_is_sent_last() {
+    assert_eq!(overlap(None, Some("lantern")).await, ["lantern"]);
+}
+
+#[tokio::test]
+async fn a_rebuild_beside_a_relayed_row_leaves_the_document_as_the_source_has_it() {
+    for after in [Some("lantern"), None] {
+        let app = Arc::new(App::new().await);
+        let row = change("1");
+        app.enqueue(&row).await;
+        set_title(&app, Some("velvet")).await;
+        let slow = Slow::new(&app, [change_and_relay(&app, after, row)]);
+
+        slow.relay.reindex(&acme()).await.expect("rebuilt");
+        slow.check_steps_done();
+        let expected: Vec<&str> = after.into_iter().collect();
+        assert_eq!(titles(&app.index, "acme").await, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_document_that_did_not_change_is_written_once() {
+    let app = Arc::new(App::new().await);
+    let row = change("1");
+    app.enqueue(&row).await;
+    set_title(&app, Some("lantern")).await;
+    // Marks the index after the first write: a second write would take the mark away.
+    let marking = Arc::clone(&app);
+    let mark: Step = Box::pin(async move {
+        assert_eq!(titles(&marking.index, "acme").await, ["lantern"]);
+        marking.index_directly(&[("1", "acme", "mark")]).await;
+    });
+    let slow = Slow::new(&app, [Box::pin(async {}) as Step, mark]);
+
+    slow.relay.relay(&row).await.expect("relayed");
+    slow.check_steps_done();
+    assert_eq!(titles(&app.index, "acme").await, ["mark"]);
+}
+
+#[tokio::test]
+async fn a_row_is_marked_only_after_a_read_agrees_with_what_was_sent() {
+    let app = Arc::new(App::new().await);
+    let row = change("1");
+    app.enqueue(&row).await;
+    set_title(&app, Some("first")).await;
+    // The article changes after the first two reads, so only the fourth agrees with what was sent.
+    let steps = ["second", "third", "third", "third"].map(|title| {
+        let (app, row) = (Arc::clone(&app), row.clone());
+        Box::pin(async move {
+            assert_eq!(app.row(&row).await.relayed_at, None);
+            set_title(&app, Some(title)).await;
+        }) as Step
+    });
+    let slow = Slow::new(&app, steps);
+
+    slow.relay.relay(&row).await.expect("relayed");
+    slow.check_steps_done();
+    assert!(app.row(&row).await.relayed_at.is_some());
+    assert_eq!(titles(&app.index, "acme").await, ["third"]);
+}
+
+#[tokio::test]
+async fn a_document_that_goes_to_another_tenant_while_it_is_sent_is_refused() {
+    let app = Arc::new(App::new().await);
+    let row = change("1");
+    app.enqueue(&row).await;
+    set_title(&app, Some("velvet")).await;
+    let moving = Arc::clone(&app);
+    let moves: Step = Box::pin(async move {
+        moving.save(&article("1", "globex", "lantern")).await;
+    });
+    let slow = Slow::new(&app, [moves]);
+
+    let refused = slow.relay.relay(&row).await.expect_err("foreign");
+    assert!(
+        matches!(
+            refused.downcast_ref(),
+            Some(SearchError::ForeignDocument { kind, id }) if kind == ARTICLE && id == "1"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(titles(&app.index, "acme").await, ["velvet"]);
+    assert!(titles(&app.index, "globex").await.is_empty());
+    assert_eq!(app.row(&row).await.relayed_at, None);
+}
+
+/// Has another title for its article at every read, and counts the reads.
+struct Restless(Arc<AtomicUsize>);
+
+impl DocumentSource for Restless {
+    async fn load(&self, id: &str) -> Result<Option<SearchDocument>, AnyError> {
+        let read = self.0.fetch_add(1, Ordering::Relaxed);
+        let document = SearchDocument::new(ARTICLE, id, acme(), now());
+        Ok(Some(document.with_field("title", format!("lantern{read}"))))
+    }
+
+    async fn page(
+        &self,
+        _tenant: &TenantId,
+        _after: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<String>, AnyError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_document_that_keeps_changing_fails_the_send_and_its_row_stays_pending() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut app = App::new().await;
+    app.relay = app.relay.with_source(ARTICLE, Restless(Arc::clone(&reads)));
+    let row = change("1");
+    app.enqueue(&row).await;
+
+    let report = app.drain(now()).await;
+    assert_eq!((report.claimed, report.relayed), (1, 0));
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        5,
+        "the first read, and one after the write and each of its three repeats"
+    );
+    let failed = app.row(&row).await;
+    assert_eq!((failed.relayed_at, failed.attempts), (None, 1));
+    assert!(failed.next_attempt_at > now(), "it is tried again later");
+    let recorded = failed.last_error.expect("the error is recorded");
+    assert!(recorded.starts_with("[SEARCH_018] "), "{recorded}");
+    assert!(!recorded.contains("lantern"), "{recorded}");
+    assert!(logs_contain("documents changed while they were sent"));
+    assert!(!logs_contain("lantern"));
 }
 
 #[tokio::test]

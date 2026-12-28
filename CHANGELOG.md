@@ -36,9 +36,12 @@ The first public release.
   brings an index up to date from the app's outbox. The app implements `IndexChange` on its outbox
   row and `DocumentSource` for each kind; for each row the relay writes the document as it is then,
   or deletes it when it is gone, and marks the row relayed. `IndexRelay::reindex` writes every
-  document of one tenant again and deletes those that are gone, while people search. A kind without
-  a source (`SEARCH_016`) and a document of another tenant than its row's (`SEARCH_017`) are
-  refused. `SearchIndex::ids` lists the documents one tenant has in the index.
+  document of one tenant again and deletes those that are gone, while people search. Both read
+  each document again after its write and send it again when it changed, so the newest stays when
+  two processes send one document at once; one that still differs after three repeats fails the
+  send (`SEARCH_018`, retryable) and its row stays pending. A kind without a source (`SEARCH_016`)
+  and a document of another tenant than its row's (`SEARCH_017`) are refused. `SearchIndex::ids`
+  lists the documents one tenant has in the index.
 - `fundamental_push` (the umbrella feature `push`, `fundamental::push`): the port an app sends
   Web Push through. `PushSubscription::from_json` parses what a browser gives for its
   subscription and refuses a missing, malformed or wrongly sized value with its own
