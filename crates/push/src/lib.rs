@@ -42,6 +42,7 @@
 
 #[cfg(feature = "conformance")]
 mod conformance;
+mod encrypt;
 #[cfg(feature = "fake")]
 mod memory_push_sender;
 mod push_error;

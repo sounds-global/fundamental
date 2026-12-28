@@ -22,11 +22,19 @@ conformance = ["fake"]
 [dependencies]
 fundamental_core.workspace = true
 fundamental_macros.workspace = true
+# Only for its feature: with it, the cipher in `aes-gcm` wipes its key when dropped.
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { workspace = true, features = ["zeroize"] }
 base64 = { workspace = true }
+hkdf = "0.13"
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
 serde_json = { workspace = true }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 tracing = { workspace = true }
 url = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 fundamental_push = { path = ".", features = ["conformance"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "getrandom"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

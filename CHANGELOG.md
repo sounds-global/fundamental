@@ -21,8 +21,10 @@ The first public release.
   refused (`PUSH_012`). `PushSender::send` answers a `PushOutcome`: `Delivered`, `Gone`,
   `Refused`, or `TryAgain` with the time the service asks for. `MemoryPushSender` (feature
   `fake`) records every message and gives the answer it is told to, and `Conformance::check`
-  (feature `conformance`) holds any sender to the contract. An adapter that speaks to the push
-  services is not in it yet.
+  (feature `conformance`) holds any sender to the contract. Inside, a message is encrypted for
+  one subscription as RFC 8291 says, with a new key pair and salt each time; a subscription key
+  that is not on the P-256 curve is `PUSH_015`, and a random source that fails is `PUSH_016`. An
+  adapter that speaks to the push services is not in it yet.
 - `fundamental_yrs` (the umbrella feature `yrs`, `fundamental::yrs`): shared documents on
   [`yrs`](https://docs.rs/yrs), the Rust port of Yjs. A `SharedDocument` is a Yjs document with
   a `DocumentId`: `apply_update` takes an encoded update, and one applied twice or two applied

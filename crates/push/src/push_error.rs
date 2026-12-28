@@ -1,4 +1,5 @@
 use fundamental_macros::Error;
+use std::io;
 
 /// Why a push could not be sent at all; what a push service answers is a
 /// [`PushOutcome`](crate::PushOutcome).
@@ -41,5 +42,33 @@ pub enum PushError {
     InvalidHost {
         /// The name.
         host: String,
+    },
+
+    /// The subscription's public key is not a point on the P-256 curve, so nothing can be
+    /// encrypted for it.
+    #[error(
+        code = "PUSH_015",
+        message = "This push subscription is not valid",
+        developer_message = "the subscription's keys.p256dh is not a point on the P-256 curve",
+        status = 400
+    )]
+    InvalidKey {
+        /// What the curve's crate says of it.
+        #[source]
+        cause: p256::elliptic_curve::Error,
+    },
+
+    /// The random source gave no bytes for a message's key pair or salt.
+    #[error(
+        code = "PUSH_016",
+        message = "The message could not be pushed",
+        developer_message = "the random source gave no bytes to encrypt with",
+        status = 500,
+        retryable
+    )]
+    RandomSource {
+        /// Why it gave none.
+        #[source]
+        cause: io::Error,
     },
 }
