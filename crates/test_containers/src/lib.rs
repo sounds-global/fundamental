@@ -43,6 +43,8 @@ pub mod browser;
 // `fundamental_cql::test_support` exists only with `debug_assertions`.
 #[cfg(all(feature = "cql", debug_assertions))]
 pub mod cql;
+#[cfg(feature = "meilisearch")]
+pub mod meilisearch;
 #[cfg(feature = "nats")]
 pub mod nats;
 #[cfg(feature = "openbao")]

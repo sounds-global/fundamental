@@ -7,7 +7,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Full-text search behind a port: documents of declared kinds, a search that needs a short-lived key for one tenant, and a fake for tests."
+description = "Full-text search behind a port: documents of declared kinds, a search that needs a short-lived key for one tenant, a fake for tests and a Meilisearch adapter."
 
 [lib]
 bench = false
@@ -18,14 +18,48 @@ workspace = true
 [features]
 fake = []
 conformance = ["fake"]
+# The adapter for a Meilisearch engine, over HTTP.
+meilisearch = [
+    "dep:base64",
+    "dep:blake3",
+    "dep:fundamental_config",
+    "dep:jsonwebtoken",
+    "dep:reqwest",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+]
+# The relay from an app's outbox to an index, and the rebuild of one tenant.
+outbox = ["dep:fundamental_db"]
 
 [dependencies]
-fundamental_core.workspace = true
-fundamental_macros.workspace = true
+base64 = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
 chrono = { workspace = true }
+fundamental_config = { workspace = true, optional = true }
+fundamental_core.workspace = true
+fundamental_db = { workspace = true, optional = true }
+fundamental_macros.workspace = true
+jsonwebtoken = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-fundamental_search = { path = ".", features = ["conformance"] }
+axum = { workspace = true }
+blake3 = { workspace = true }
+fundamental_config = { workspace = true }
+fundamental_search = { path = ".", features = ["conformance", "meilisearch", "outbox"] }
+fundamental_db = { workspace = true }
+fundamental_encryption = { workspace = true }
+fundamental_sql = { workspace = true }
+fundamental_sql_memory = { workspace = true }
+fundamental_test_containers = { workspace = true, features = ["meilisearch"] }
+jsonwebtoken = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+uuid = { workspace = true, features = ["v4"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
