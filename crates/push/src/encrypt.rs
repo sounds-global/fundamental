@@ -30,13 +30,6 @@ const LAST_RECORD: u8 = 2;
 ///
 /// [`PushError::InvalidKey`] when the subscription's public key is not on the curve, and
 /// [`PushError::RandomSource`] when `random` fails.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the adapter that posts the body is not written yet"
-    )
-)]
 #[instrument(name = "fundamental.push.encrypt", skip_all, fields(payload_len = message.payload().len()))]
 pub(crate) fn encrypt<R>(
     subscription: &PushSubscription,

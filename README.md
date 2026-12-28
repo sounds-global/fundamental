@@ -118,7 +118,7 @@ door; the building blocks live in focused crates you can also depend on directly
 | [`fundamental_native`] | Native (Tauri) surface: the same pages/actions in a desktop/mobile app — in-process SSR, no bound port, and a hosted offline database (`SyncHost`) syncing while the webview sleeps |
 | [`fundamental_auth`] | Principal authentication: a token becomes a typed `AuthenticatedPrincipal` (bundled `JwtVerifier`) |
 | [`fundamental_limiter`] | Action limiter: rules of a highest count in a fixed window, counted behind a store port that sees only a keyed hash of the subject |
-| [`fundamental_push`] | Web Push behind a port: a browser's subscription checked against a list of push service hosts, one `send` with a typed outcome, and a fake for tests |
+| [`fundamental_push`] | Web Push behind a port: a browser's subscription checked against a list of push service hosts, one `send` with a typed outcome, an adapter that encrypts, signs and posts to the push services, and a fake for tests. Start at its `guide` module |
 | [`fundamental_keys`] | Per-device identity: ed25519 signing keys held in platform-native secure storage |
 | [`fundamental_sync`] | Offline-first device sync: the engine, the slice model, and the wire protocol |
 | [`fundamental_sync_server`] | Server sync endpoint: slice-resolved, principal-scoped WebSocket sync, with reactive projection maintenance |
