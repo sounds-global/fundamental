@@ -46,6 +46,10 @@ impl PushSubscription {
         self.address.as_str()
     }
 
+    pub(crate) fn url(&self) -> &Url {
+        &self.address
+    }
+
     /// The browser's public key, an uncompressed P-256 point. Whether it is on the curve is not
     /// checked here.
     #[must_use]
