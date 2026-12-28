@@ -15,9 +15,9 @@ below may point at a file that does not exist yet. Decisions that span contexts 
   typed configuration, Vault credentials, field-level encryption and device keys.
   Crates: `manifest`, `config`, `secrets`, `encryption`, `keys`.
 - [Persistence](./docs/glossary/persistence.md): repositories, transactions, queries and
-  migrations, the engines that implement them, object storage and seeding.
+  migrations, the engines that implement them, object storage, full-text search and seeding.
   Crates: `database`, `database_migrator`, `sql`, `sql_memory`, `cql`, `typeql`,
-  `typeql_memory`, `typeql_check`, `offline`, `storage`, `seed`.
+  `typeql_memory`, `typeql_check`, `offline`, `storage`, `search`, `seed`.
 - [Durable work](./docs/glossary/durable-work.md): work that survives restarts and redelivery:
   the idempotent inbox, due jobs, fencing leases, NATS messaging and the surface supervisor.
   Crates: `inbox`, `jobs`, `lease`, `nats`, `runtime`.
