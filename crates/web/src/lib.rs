@@ -312,13 +312,16 @@ pub use web_server::WebServer;
 #[cfg(feature = "ssr")]
 pub use fundamental_api::ApiListener as WebListener;
 
+/// The `Referrer-Policy` a surface sends, or a page chooses for its own answer.
+pub use fundamental_core::referrer::ReferrerPolicy;
+
 /// The HTTP construction types a web surface is built from.
 #[cfg(feature = "ssr")]
 pub use fundamental_server::{
     BuildName, ContentSecurityPolicy, CredentialSource, CspHash, CspSource, FrameAncestors,
     FrameSource, Hsts, HstsMaxAge, HttpContext, Indexing, Locale, LocalePolicy, LocaleSource,
-    Method, NAVIGATE_HEADER, OpenerPolicy, PathParams, PreferencePolicy, ReferrerPolicy, Route,
-    Router, SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticExport,
+    Method, NAVIGATE_HEADER, OpenerPolicy, PathParams, PreferencePolicy, Route, Router,
+    SecurityHeaders, ServerConfig, ServerError, ServerListener, StaticAsset, StaticExport,
     StaticExportError, StaticExportReport, StaticParams, StaticSource,
 };
 

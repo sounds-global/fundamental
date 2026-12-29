@@ -7,6 +7,7 @@ use fundamental_core::asset::{AssetAddresses, AssetUrl};
 use fundamental_core::error::ShownError;
 use fundamental_core::i18n::Locale;
 use fundamental_core::identity::AuthenticatedPrincipal;
+use fundamental_core::referrer::ReferrerPolicy;
 #[cfg(feature = "ssr")]
 use fundamental_server::BuildName;
 use tracing::warn;
@@ -296,6 +297,13 @@ impl PageContext {
         if let Ok(mut headers) = self.headers.lock() {
             headers.push((name.into(), value.into()));
         }
+    }
+
+    /// Sends this page with `policy` as its `Referrer-Policy`, in place of the server's.
+    ///
+    /// Every other answer keeps the server's policy.
+    pub fn set_referrer_policy(&self, policy: ReferrerPolicy) {
+        self.set_response_header(ReferrerPolicy::ANSWER_HEADER, policy.token());
     }
 
     /// Sets the document title; the last call wins.

@@ -78,7 +78,7 @@ mod tests {
     use reqwest::{Client, Response};
     use serde_json::Value;
 
-    use crate::render_to_html;
+    use crate::{ReferrerPolicy, render_to_html};
 
     #[derive(Clone)]
     struct State {
@@ -166,6 +166,75 @@ mod tests {
             None,
             "HSTS is configured, not assumed"
         );
+        listener.stop().await.expect("stops cleanly");
+    }
+
+    /// The home page beside a route and a page that each choose `origin` for their own answer;
+    /// the route also tries to loosen another security header.
+    fn hand_off_router() -> Router<State> {
+        router()
+            .route(Route::html(
+                "/route",
+                |ctx: HttpContext<State>| async move {
+                    ctx.set_referrer_policy(ReferrerPolicy::Origin);
+                    ctx.set_response_header("x-frame-options", "ALLOWALL");
+                    ctx.set_response_header("referrer-policy", "unsafe-url");
+                    Ok("<p>route</p>".to_owned())
+                },
+            ))
+            .expect("unique route")
+            .route(Route::html("/page", |ctx: HttpContext<State>| async move {
+                let rendered = crate::render_page(&ctx, || {
+                    let page = use_context::<crate::PageContext>().expect("inside a page render");
+                    page.set_referrer_policy(ReferrerPolicy::Origin);
+                    view! { <p>"page"</p> }
+                });
+                Ok(rendered.body().to_owned())
+            }))
+            .expect("unique route")
+    }
+
+    /// The answer to a GET of `path` on `listener`.
+    async fn get(listener: &WebListener, path: &str) -> Response {
+        let url = format!("http://{}{path}", listener.local_addr());
+        Client::new().get(url).send().await.expect("request sent")
+    }
+
+    /// Every value of the header `name`, as the response was sent.
+    fn all<'a>(response: &'a Response, name: &str) -> Vec<&'a str> {
+        response
+            .headers()
+            .get_all(name)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn one_answer_carries_its_own_referrer_policy_and_the_others_keep_the_servers() {
+        let listener = start(hand_off_router(), None).await;
+
+        for path in ["/route", "/page"] {
+            let response = get(&listener, path).await;
+            assert_eq!(all(&response, "referrer-policy"), ["origin"], "{path}");
+            assert_eq!(
+                all(&response, ReferrerPolicy::ANSWER_HEADER),
+                [""; 0],
+                "{path}: the marker stays inside the server"
+            );
+        }
+        let route = get(&listener, "/route").await;
+        assert_eq!(
+            all(&route, "x-frame-options"),
+            ["DENY"],
+            "an answer cannot loosen another security header"
+        );
+        let home = get(&listener, "/").await;
+        assert_eq!(
+            all(&home, "referrer-policy"),
+            ["strict-origin-when-cross-origin"]
+        );
+
         listener.stop().await.expect("stops cleanly");
     }
 
