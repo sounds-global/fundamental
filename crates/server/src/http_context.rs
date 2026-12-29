@@ -421,6 +421,14 @@ impl<S> HttpContext<S> {
         self.response_headers.set(name, value);
     }
 
+    /// Sends this request's reply with `policy` as its `Referrer-Policy`, in place of the server's.
+    ///
+    /// Every other reply keeps the server's policy, and no other security header can be changed this way.
+    pub fn set_referrer_policy(&self, policy: crate::ReferrerPolicy) {
+        self.response_headers
+            .set(crate::ReferrerPolicy::ANSWER_HEADER, policy.token());
+    }
+
     /// Returns a clone of the response-header sink handle.
     #[must_use]
     pub fn response_headers(&self) -> ResponseHeaders {

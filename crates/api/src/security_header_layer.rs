@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use axum::http::{HeaderName, HeaderValue, Response};
-use fundamental_server::{HeaderCombine, INTERNAL_CSP_NONCE_HEADER, SecurityHeaders, ServerError};
+use fundamental_server::{
+    HeaderCombine, INTERNAL_CSP_NONCE_HEADER, ReferrerPolicy, SecurityHeaders, ServerError,
+};
 use tower::util::MapResponseLayer;
 use tracing::{error, info};
 
@@ -66,8 +68,15 @@ impl SecurityHeaderLayer {
             let nonce = headers
                 .remove(INTERNAL_CSP_NONCE_HEADER)
                 .and_then(|value| value.to_str().ok().map(str::to_owned));
+            // The policy one answer chose for itself: a known value only, so nothing else gets through.
+            let referrer = answer_referrer_policy(headers);
             for (name, value, combine) in fields.iter() {
-                let value = if name.as_str() == "content-security-policy" {
+                let value = if let Some(own) = referrer
+                    .as_ref()
+                    .filter(|_| name.as_str() == "referrer-policy")
+                {
+                    own.clone()
+                } else if name.as_str() == "content-security-policy" {
                     nonce
                         .as_deref()
                         .map_or_else(|| value.clone(), |nonce| csp_with_nonce(value, nonce))
@@ -86,6 +95,18 @@ impl SecurityHeaderLayer {
             response
         })
     }
+}
+
+/// Takes the answer's own `Referrer-Policy` marker off the response; a value no
+/// [`ReferrerPolicy`] has is dropped, and with two markers the last one wins.
+fn answer_referrer_policy(headers: &mut axum::http::HeaderMap) -> Option<HeaderValue> {
+    let chosen = headers
+        .get_all(ReferrerPolicy::ANSWER_HEADER)
+        .iter()
+        .filter_map(|value| value.to_str().ok().and_then(ReferrerPolicy::from_token))
+        .next_back();
+    headers.remove(ReferrerPolicy::ANSWER_HEADER);
+    chosen.map(|policy| HeaderValue::from_static(policy.token()))
 }
 
 /// Adds a per-response script nonce to the existing `script-src` directive.
@@ -154,6 +175,66 @@ mod tests {
         assert!(output.contains("sha256-test"), "{output}");
         assert!(output.contains("'nonce-requestNonce_123'"), "{output}");
         assert!(output.contains("style-src 'self'"), "{output}");
+    }
+
+    /// The `referrer-policy` values of an answer that set `markers`, and whether a marker is left.
+    async fn referrer_policy_after(markers: &'static [&'static str]) -> (Vec<String>, bool) {
+        use axum::http::{Request, Response};
+        use std::convert::Infallible;
+        use tower::{Layer, ServiceExt};
+
+        let layer = SecurityHeaderLayer::new(&SecurityHeaders::web()).expect("valid policy");
+        let service = tower::service_fn(move |_| async move {
+            let mut response = Response::new(());
+            for marker in markers {
+                response.headers_mut().append(
+                    ReferrerPolicy::ANSWER_HEADER,
+                    marker.parse().expect("header"),
+                );
+            }
+            Ok::<_, Infallible>(response)
+        });
+        let response = layer
+            .layer()
+            .layer(service)
+            .oneshot(Request::new(()))
+            .await
+            .expect("response");
+        let sent = response
+            .headers()
+            .get_all("referrer-policy")
+            .iter()
+            .map(|value| value.to_str().expect("text").to_owned())
+            .collect();
+        (
+            sent,
+            response
+                .headers()
+                .contains_key(ReferrerPolicy::ANSWER_HEADER),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_answer_names_its_own_referrer_policy_only_with_a_known_value() {
+        let server = "strict-origin-when-cross-origin";
+        assert_eq!(
+            referrer_policy_after(&[]).await,
+            (vec![server.to_owned()], false)
+        );
+        assert_eq!(
+            referrer_policy_after(&["origin"]).await,
+            (vec!["origin".to_owned()], false)
+        );
+        assert_eq!(
+            referrer_policy_after(&["origin", "no-referrer"]).await,
+            (vec!["no-referrer".to_owned()], false),
+            "the last choice wins"
+        );
+        assert_eq!(
+            referrer_policy_after(&["unsafe-url"]).await,
+            (vec![server.to_owned()], false),
+            "a value the type does not have is dropped"
+        );
     }
 
     #[tokio::test]
